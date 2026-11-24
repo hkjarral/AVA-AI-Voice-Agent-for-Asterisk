@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Knowledge indexes can rebuild or replace individual notes while readers continue using a complete generation.
+
 - Knowledge folders and Markdown notes now have a bounded reader that preserves front matter, identifies malformed metadata and refuses hidden or linked paths.
 
 - Knowledge notes split by heading and paragraph. Individual table rows retain their column labels, including prices, sizes and empty cells.
