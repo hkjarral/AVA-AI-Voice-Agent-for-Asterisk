@@ -11,7 +11,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ask
-from services import assistant_actions, chat_authority, chat_links
+from services import assistant_actions, chat_authority, chat_links, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -70,18 +70,19 @@ async def handle_message(payload):
                                         body.group_id, record_use=True)
     account_id = principal.on_behalf_of.id if principal else None
 
-    async def finish(result, text):
+    async def finish(result, text, card=None):
         await asyncio.to_thread(
             assistant_actions.record, account_id=account_id, channel=body.channel,
             kind="message", result=result,
             message_text=body.text if result == "completed" else None,
         )
-        return reply(text)
+        return card if card is not None else reply(text)
 
     if principal is None:
         return await finish("unlinked", UNLINKED)
     if not await asyncio.to_thread(chat_authority.admit, account_id, body.channel):
         return await finish("rate_limited", SLOW)
+    card = None
     try:
         question = " ".join(body.text.casefold().split()).rstrip("?.!")
         if question == "how many calls today":
@@ -93,16 +94,22 @@ async def handle_message(payload):
             text = f"{total} {unit} today."
             outcome = "completed"
         else:
-            answer = await ask(principal, body.text)
-            text = redact_for(principal, answer.text)
-            outcome = "completed" if answer.model or answer.proposals else "unavailable"
+            with contact_candidates.conversation(principal, body.conversation_id, body.text) as lookup:
+                card = lookup.pick(body.text)
+                if card:
+                    outcome, text = "completed", ""
+                else:
+                    answer = await ask(principal, body.text)
+                    card = lookup.card()
+                    text = "" if card else redact_for(principal, answer.text)
+                    outcome = "completed" if card or answer.model or answer.proposals else "unavailable"
     except Limited:
         return await finish("rate_limited", SLOW)
     except (ToolError, TimeoutError, OSError, sqlite3.Error, AdminStateError):
         return await finish("unavailable", "This request is unavailable.")
     if not await asyncio.to_thread(chat_authority.current, principal):
         return await finish("withheld", UNLINKED)
-    return await finish(outcome, text)
+    return await finish(outcome, text, card)
 
 
 @router.post("/message")

@@ -193,3 +193,28 @@ async def test_counts_from_revoked_group_are_withheld(site, monkeypatch):
     payload = {"channel":"telegram", "external_id":"desk", "conversation_id":"team", "group_id":"team",
                "is_group":True, "text":"How many calls today?"}
     assert (await gateway.handle_message(payload))["text"] == gateway.UNLINKED
+
+
+@pytest.mark.asyncio
+async def test_gateway_only_sends_code_built_contact_choices_to_the_same_human(site, monkeypatch):
+    from api import chat_gateway as gateway
+    from assistant.runtime import Answer
+    from services import contact_candidates
+
+    async def respond(principal, question):
+        lookup = contact_candidates.for_principal(principal)
+        assert lookup and lookup.accepts("Desk")
+        public = lookup.publish([("Desk Fixture", "+12025550145", "2026-01-01", "call_history")], "Desk", 5)
+        assert "Fixture" not in str(public) and "0145" not in str(public)
+        return Answer(text="Model-selected alternate destination")
+
+    fake = AsyncMock(side_effect=respond)
+    monkeypatch.setattr(gateway, "ask", fake)
+    data = {"channel":"telegram", "external_id":"desk", "conversation_id":"desk", "is_group":False, "text":"Find Desk"}
+    presented = await gateway.handle_message(data)
+    assert presented["card"]["kind"] == "contact_candidates"
+    assert "Desk Fixture" in str(presented["card"]["fields"])
+    assert "alternate destination" not in str(presented)
+    selected = await gateway.handle_message({**data,"text":"1"})
+    assert selected["card"]["kind"] == "contact_selected"
+    fake.assert_awaited_once()

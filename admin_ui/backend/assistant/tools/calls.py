@@ -2,7 +2,12 @@
 from __future__ import annotations
 
 import asyncio
+from contextlib import closing
 import json
+import os
+from pathlib import Path
+import sqlite3
+import time
 import re
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
@@ -18,6 +23,7 @@ from assistant.dispatcher import ToolError
 from assistant.redaction import redact_for
 from assistant.bounds import BoundedResult
 from assistant.registry import Principal, direct_admin, tool
+from services import contact_candidates
 from services.viewer_projection import call_reference, display_id
 from services.revisions import JournalNotReady, RevisionStore
 from src.core.call_history import get_call_history_store_async
@@ -52,6 +58,24 @@ class ListCallsArgs(Arguments):
 
 class WindowArgs(Arguments):
     window_hours: int = Field(default=24, ge=1, le=720)
+
+
+class ContactArgs(Arguments):
+    name: str = Field(min_length=2, max_length=128, strict=True)
+    limit: int = Field(default=5, ge=1, le=10, strict=True)
+
+
+class Contact(BaseModel):
+    handle: str
+    match: Literal["exact", "partial"]
+    source: Literal["call_history", "outbound_lead"]
+    observed_on: str | None = None
+
+
+class ContactResult(BaseModel):
+    count: int
+    matches: list[Contact]
+    truncated: bool
 
 
 class StatsArgs(WindowArgs):
@@ -261,6 +285,60 @@ async def list_calls(principal: Principal, args: ListCallsArgs):
                                include_details=False, normalize_time=True)
     return {"calls": [_routing_labels(principal, CallSummary.model_validate(record, from_attributes=True).model_dump(), vars(record))
                       for record in records]}
+
+
+def _contact_rows(name, limit):
+    # Call history and the native lead store share this database. Read only the
+    # four structured contact columns; never initialize the outbound service.
+    path = Path(os.getenv("CALL_HISTORY_DB_PATH", "/app/data/call_history.db"))
+    if not path.is_file():
+        raise ToolError("unavailable")
+    now = time.monotonic() + 1.5
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=.25)) as db:
+        db.set_progress_handler(lambda: int(time.monotonic() > now), 1000)
+        db.create_function("fold", 1, lambda value: value.casefold() if isinstance(value, str) else "", deterministic=True)
+        db.create_function("contact_number", 1, _contact_number, deterministic=True)
+        tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name IN ('call_records','outbound_leads')")}
+        if not tables:
+            raise ToolError("unavailable")
+        sources = []
+        if "call_records" in tables and os.getenv("CALL_HISTORY_ENABLED", "true").lower() in ("true", "1", "yes"):
+            sources.append("SELECT caller_name AS name, caller_number AS phone, start_time AS at, 'call_history' AS src FROM call_records")
+        if "outbound_leads" in tables:
+            sources.append("SELECT name, phone_number AS phone, created_at_utc AS at, 'outbound_lead' AS src FROM outbound_leads")
+        if not sources:
+            return [], 0
+        # Group repeated calls to the same contact, keeping its most recent
+        # structured source. A reused number with a different name stays distinct.
+        sql = ("WITH contacts AS (" + " UNION ALL ".join(sources) + "), matched AS ("
+               "SELECT name,contact_number(phone) AS number,substr(at,1,10) AS day,src,"
+               "row_number() OVER (PARTITION BY fold(trim(name)),contact_number(phone) ORDER BY at DESC,src,name) AS n "
+               "FROM contacts WHERE length(name) BETWEEN 1 AND 128 AND instr(fold(name),?) > 0 AND contact_number(phone) IS NOT NULL) "
+               "SELECT name,number,day,src,count(*) OVER () FROM matched WHERE n=1 ORDER BY day DESC,fold(name),number LIMIT ?")
+        rows = db.execute(sql, (name.casefold(), limit)).fetchall()
+        return [row[:4] for row in rows], rows[0][4] if rows else 0
+
+
+def _contact_number(value):
+    if not isinstance(value, str) or len(value) > 64 or not re.fullmatch(r"\+?[0-9() .-]+",value):
+        return None
+    digits = re.sub(r"[^0-9]", "", value)
+    if not 1 <= len(digits) <= 16:
+        return None
+    return ("+" if value.startswith("+") else "") + digits
+
+
+@tool("find_contact", capability="calls.read", args=ContactArgs, returns=ContactResult,
+      summary="Find a name supplied by the person in this message. Return opaque choices and source metadata. The person receives a separate contact card.")
+async def find_contact(principal: Principal, args: ContactArgs):
+    name = args.name.strip()
+    if len(name) < 2 or not name.isprintable():
+        raise ToolError("bad_args")
+    lookup = contact_candidates.for_principal(principal)
+    if lookup is None or not lookup.accepts(name):
+        raise ToolError("forbidden")
+    rows, count = await asyncio.to_thread(_contact_rows, name, args.limit)
+    return lookup.publish(rows, name, args.limit, count=count)
 
 
 @tool("call_stats", capability="calls.read", args=StatsArgs, returns=StatsResult,

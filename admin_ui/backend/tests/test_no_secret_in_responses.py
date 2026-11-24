@@ -790,6 +790,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
                 detail = json.loads(message["result"]["content"][0]["text"])["call"]
                 assert ("conversation_history" in detail) == content
     report["mcp_tool_checks"] = 2 * len(inputs)
+    inputs = {**inputs, "find_contact": {"name": "Privacy Fixture"}}
     checked = 0
     for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),
                                ("gateway-admin", gateway, {"X-AVA-On-Behalf-Of": administrator.id})):
@@ -806,7 +807,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
         assert status == 200
         _assert_clean(discovery)
         offered = {spec["function"]["name"] for spec in json.loads(discovery)["tools"]}
-        assert offered == set(inputs) - {"get_call_logs"}
+        assert offered == set(inputs) - {"get_call_logs", "find_contact"}
         for name, args in inputs.items():
             status = None
             try:
