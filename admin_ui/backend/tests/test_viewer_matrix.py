@@ -1,5 +1,6 @@
 """Exercise the real ASGI policy for every mounted method, without executing mutations."""
 import asyncio
+import hashlib
 from collections import Counter
 import json
 import os
@@ -14,7 +15,7 @@ from reviewed_access import differences, reviewed_routes
 from test_no_secret_in_responses import ASSET, BACKEND, REPO, _fixture, _isolate, _request
 
 
-def test_every_route_with_seven_authentication_identities(tmp_path):
+def test_mounted_routes_with_session_bearer_phone_and_chat_identities(tmp_path):
     result = subprocess.run([sys.executable, __file__, str(tmp_path)], cwd=tmp_path,
         env={"PYTHONPATH":os.pathsep.join(map(str,(BACKEND,REPO))),"PYTHONDONTWRITEBYTECODE":"1",
              "TMPDIR":str(tmp_path),"PROJECT_ROOT":str(tmp_path),"PATH":os.defpath,"ENABLE_API_DOCS":"true"},
@@ -24,6 +25,7 @@ def test_every_route_with_seven_authentication_identities(tmp_path):
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
     assert report.get("engine_phone_routes") == ["POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
+    assert report.get("chat_routes") == ["POST /internal/chat/message", "POST /internal/chat/redeem"]
     assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
     print("Mounted route matrix", json.dumps(report["counts"], sort_keys=True))
@@ -86,6 +88,7 @@ async def check_open_stream(viewer, store, token):
 async def exercise(root, report):
     _fixture(root)
     _isolate(root)
+    os.environ["AVA_CHAT_BOT_PEER_IP"] = "172.31.4.2"
     from dotenv import load_dotenv
     load_dotenv(root / ".env")
     from fastapi import Depends, HTTPException, Request
@@ -138,7 +141,7 @@ async def exercise(root, report):
     counts = {name: Counter() for name in identities}
     matrix = list(inventory(app))
     assert any(rule == "credential(speech)" for _, _, rule in matrix)
-    assert {path for _,path,rule in matrix if rule.startswith("service(")} == {"/api/assistant/tools","/api/assistant/tools/{name}"}
+    assert {path for _,path,rule in matrix if rule == "service(assistant)"} == {"/api/assistant/tools","/api/assistant/tools/{name}"}
     assert any(path == "/api/v1/calls/{id}" for _,path,_ in matrix)
     reviewed = reviewed_routes()
     report["errors"].extend(differences({(m, p): r for m, p, r in matrix}, reviewed))
@@ -183,6 +186,46 @@ async def exercise(root, report):
             else:
                 assert status == 403 and not labels, (method,path,status)
         report["engine_phone_routes"] = sorted(accepted)
+    # A genuine signature on a bot protocol request has no authority on other routes.
+    from services.chat_boundary import ChatVerifier, PATHS as chat_paths
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from cryptography.hazmat.primitives import serialization
+    from src.core.admin_request_auth import signature_input, signed_timestamp
+    signer = Ed25519PrivateKey.generate()
+    public = root / "bot.pub"
+    public.write_bytes(signer.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+    public.chmod(0o644)
+    app.state.chat_verifier = ChatVerifier(public)
+    body = b'{}'
+    admitted_chat = []
+    for method, path, rule in matrix:
+        dest = path if path in chat_paths else "/internal/chat/message"
+        stamp, nonce = signed_timestamp(), secrets.token_hex(16)
+        digest = hashlib.sha256(body).hexdigest()
+        headers = {"Content-Type":"application/json", "X-AVA-Nonce":nonce, "X-AVA-Timestamp":stamp,
+                   "X-AVA-Content-SHA256":digest, "X-AVA-Signature":signer.sign(signature_input('POST',dest,body,stamp,nonce)).hex()}
+        if method == "WS":
+            from starlette.testclient import TestClient
+            from starlette.websockets import WebSocketDisconnect
+            try:
+                with TestClient(app).websocket_connect(concrete(path), headers=headers):
+                    raise AssertionError("Chat signature admitted to a browser WebSocket")
+            except WebSocketDisconnect as exc:
+                assert exc.code == 1008
+            continue
+        async def bridge(scope, receive, send):
+            scope = {**scope, "ava.socket_peer": ("172.31.4.2",1234),
+                     "headers": [(k,v) for k,v in scope['headers'] if k != b'content-type'] + [(b'content-type',b'application/json')]}
+            await app(scope, receive, send)
+        labels.clear()
+        status, _ = await _request(bridge, concrete(path), method="GET" if method == "MOUNT" else method,
+                                   form=body, extra_headers=headers)
+        if path in chat_paths and method == 'POST':
+            assert status == 418 and labels == [routes[path,method].endpoint], (method, path, status)
+            admitted_chat.append(method + ' ' + path)
+        else:
+            assert status in (401,403) and not labels, (method,path,status)
+    report['chat_routes'] = sorted(admitted_chat)
     for method, path, rule in matrix:
         route = routes[path, method]
         if method == "WS":

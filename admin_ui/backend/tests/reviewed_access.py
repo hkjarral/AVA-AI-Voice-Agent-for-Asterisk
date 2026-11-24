@@ -4,6 +4,11 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("DELETE", "/api/chat/links/{link_id}"): "Administrator removes one external chat association.",
+    ("DELETE", "/api/chat/groups/{channel}/{group_id}"): "Administrator removes a chat group audience.",
+    ("PUT", "/api/chat/groups"): "Administrator registers a chat group audience.",
+    ("POST", "/internal/chat/redeem"): "Redeem a link code from a signed chat identity.",
+    ("POST", "/internal/chat/message"): "Resolve a signed channel sender for one message.",
     ("POST", "/api/system/phone-pairing/repair"): "Rotate the engine-owned phone signing identity from an administrator session.",
     ("PUT", "/api/call-ava"): "Update versioned phone settings from an administrator session.",
     ("POST", "/api/call-ava/regenerate-pin"): "Rotate the phone PIN from an administrator session.",

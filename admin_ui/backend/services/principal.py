@@ -100,9 +100,14 @@ def _service(token, behalf):
 
 async def get_principal(request: Request) -> Principal | None:
     from auth import oauth2_scheme
-    from services.route_policy import MCP_TOKEN, PUBLIC, request_policy
+    from services.route_policy import CHAT_SIGNED, MCP_TOKEN, PUBLIC, request_policy
 
     rule = request_policy(request)
+    if rule == CHAT_SIGNED:
+        from services.chat_boundary import has_chat_identity
+        if not has_chat_identity(request.scope):
+            raise HTTPException(403, "Signed chat credential required")
+        return Principal("service", "chat", "chat", frozenset(), False)
     if rule.kind == "credential":
         scheme, _, value = request.headers.get("authorization", "").partition(" ")
         if scheme.casefold() == "bearer" and value.startswith(("ava_", "avs_")):

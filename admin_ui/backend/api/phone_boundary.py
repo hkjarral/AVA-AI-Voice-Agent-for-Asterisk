@@ -2,8 +2,6 @@
 
 import asyncio
 from dataclasses import dataclass
-import json
-import math
 import re
 from types import SimpleNamespace
 
@@ -12,6 +10,7 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
 from assistant.dispatcher import ToolError
+from services.signed_input import Input, json_object
 from services.route_policy import credential, policy
 from src.core.admin_request_auth import Refused
 from src.core.phone_pairing import phone_destination, PairingUnavailable
@@ -40,34 +39,9 @@ def has_phone_identity(scope):
     )
 
 
-def _unique(items):
-    result = {}
-    for key, value in items:
-        if key in result:
-            raise ValueError
-        result[key] = value
-    return result
-
-
-def _invalid(_):
-    raise ValueError
-
-
-def _finite_float(text):
-    value = float(text)
-    if not math.isfinite(value):
-        raise ValueError
-    return value
-
-
 def decode(path, raw):
     try:
-        data = json.loads(
-            raw.decode("utf-8"),
-            object_pairs_hook=_unique,
-            parse_constant=_invalid,
-            parse_float=_finite_float,
-        )
+        data = json_object(raw)
         if (
             not isinstance(data, dict)
             or not isinstance(data.get("call_id"), str)
@@ -93,20 +67,6 @@ def decode(path, raw):
         return data
     except (ValueError, TypeError, RecursionError):
         raise Refused(422, "invalid_request") from None
-
-
-class Input:
-    def __init__(self, receive):
-        self.receive = receive
-
-    async def iter_chunked(self, size):
-        while True:
-            event = await self.receive()
-            if event["type"] != "http.request":
-                raise Refused(400, "invalid_request")
-            yield event.get("body", b"")
-            if not event.get("more_body"):
-                return
 
 
 def verify_call(**body):
@@ -155,6 +115,9 @@ class PhoneBoundary:
         path = scope.get("path", "")
         if scope["type"] != "http" or not path.startswith(PREFIX):
             if scope["type"] in {"http", "websocket"} and "x-ava-signature" in Headers(scope=scope):
+                from services.chat_boundary import has_chat_identity
+                if has_chat_identity(scope):
+                    return await self.app(scope, receive, send)
                 if scope["type"] == "websocket":
                     await send({"type": "websocket.close", "code": 1008})
                     return

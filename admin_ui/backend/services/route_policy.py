@@ -13,6 +13,7 @@ class Policy:
     names: tuple[str, ...] = ()
 
 
+CHAT_SIGNED = Policy("service", ("chat",))
 PUBLIC = Policy("public")
 AUTHENTICATED = Policy("authenticated")
 ADMIN = Policy("admin")
@@ -63,6 +64,9 @@ def request_policy(request):
 
 
 def permits(rule, principal, path):
+    if rule == CHAT_SIGNED:
+        from services.chat_boundary import PATHS
+        return path in PATHS and principal.kind == "service" and principal.id == "chat" and principal.on_behalf_of is None
     if rule == MCP_TOKEN:
         return path == "/mcp" and principal.kind == "token" and principal.has("mcp")
     if principal.kind == "service":

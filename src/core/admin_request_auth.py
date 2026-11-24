@@ -22,6 +22,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 PUBLIC_KEY = Path("/var/lib/ava-engine-trust/admin.pub")
+CHAT_PUBLIC_KEY = Path("/run/ava-chat-public/bot.pub")
 PHONE_PUBLIC_KEY = Path("/var/lib/ava-phone-trust/engine-phone.pub")
 _MOUNTINFO = Path("/proc/self/mountinfo")
 NANOSECOND = 1_000_000_000
@@ -30,7 +31,7 @@ MAX_BODY = 128 * 1024
 
 
 def _packaged(path):
-    return path == PHONE_PUBLIC_KEY or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
+    return path in (PHONE_PUBLIC_KEY, CHAT_PUBLIC_KEY) or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
 
 
 def has_trust_mount(directory, mode, mountinfo):
@@ -152,6 +153,10 @@ class AdminRequestVerifier:
         except (ValueError, IndexError):
             raise Refused() from None
 
+        return await self._read_signed_body(request)
+
+    async def _read_signed_body(self, request):
+        """The transport-specific boundary has already checked its actual socket peer."""
         nonce = request.headers.get("X-AVA-Nonce", "")
         digest = request.headers.get("X-AVA-Content-SHA256", "")
         if len(self._checking) >= 4:
