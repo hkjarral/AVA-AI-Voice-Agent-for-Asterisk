@@ -1035,8 +1035,8 @@ class Engine:
             )
 
         for key in await self._agent_text_deprecations():
-            logger.warning("Deprecated: %s is no longer used for agents managed in the Admin UI. "
-                           "Set greeting and prompt on the agent. This key will be removed in 9.0.", key)
+            logger.warning(f"Deprecated: {key} is no longer used for agents managed in the Admin UI. "
+                           "Set greeting and prompt on the agent. This key will be removed in 9.0.")
 
         if not hasattr(self, "_next_tool_generation_id"):
             self._next_tool_generation_id = 1

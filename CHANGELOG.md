@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Show the full dotted setting name when an agent overrides a legacy configuration value.
+
 - Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
 
 - Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.
