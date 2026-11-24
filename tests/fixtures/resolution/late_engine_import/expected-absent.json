@@ -1,0 +1,38 @@
+[
+  {
+    "selector": "default",
+    "selector_value": null,
+    "agent": null,
+    "provider": "desk_voice",
+    "pipeline": null,
+    "outcome": "fallback_default",
+    "greeting": "Welcome to the demonstration reception desk.",
+    "prompt_sha256": "65c993df36e50a0a7b8caacc84667f5f94638fdec4d1e7a02526ec7b61e27227",
+    "greeting_source": "provider:desk_voice",
+    "prompt_source": "llm_defaults"
+  },
+  {
+    "selector": "AI_CONTEXT",
+    "selector_value": "After Start",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  },
+  {
+    "selector": "AI_AGENT",
+    "selector_value": "After Start",
+    "agent": null,
+    "provider": null,
+    "pipeline": null,
+    "outcome": "rejected",
+    "greeting": null,
+    "prompt_sha256": null,
+    "greeting_source": null,
+    "prompt_source": null
+  }
+]
