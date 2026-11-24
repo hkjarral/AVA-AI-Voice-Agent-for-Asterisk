@@ -38,7 +38,7 @@ const cases = [
     { name:'OpenAI', Form:OpenAI, field:'organization', defaultValue:'' },
     { name:'OpenAI Realtime', Form:OpenAIRealtime, field:'base_url', defaultValue:'wss://api.openai.com/v1/realtime' },
     { name:'Telnyx', Form:Telnyx, field:'chat_base_url', defaultValue:'https://api.telnyx.com/v2/ai' },
-];
+] as const;
 
 describe.each(cases)('$name editor', ({ name, Form, field, defaultValue }) => {
     it('provides an accessible name for each visible field', () => {
@@ -66,7 +66,7 @@ describe.each(cases)('$name editor', ({ name, Form, field, defaultValue }) => {
         }
         expect(onChange).toHaveBeenCalled();
         const payload = onChange.mock.lastCall![0];
-        expect(payload).toEqual(recordings[name as keyof typeof recordings][kind]);
+        expect(payload).toEqual(recordings[name][kind]);
     });
 });
 
