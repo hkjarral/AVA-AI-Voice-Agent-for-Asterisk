@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
+
 - After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
 
 - Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
