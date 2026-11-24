@@ -52,7 +52,7 @@ def test_upgrade_of_an_existing_v14_account_store_creates_activity_once(activity
         db.execute('PRAGMA user_version=14')
     assert AccountStore(store.path).get(person.id).username == person.username
     with sqlite3.connect(store.path) as db:
-        assert db.execute('PRAGMA user_version').fetchone() == (15,)
+        assert db.execute('PRAGMA user_version').fetchone()[0] >= 15
         assert db.execute('SELECT COUNT(*) FROM assistant_actions').fetchone() == (0,)
 
 

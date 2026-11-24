@@ -82,10 +82,13 @@
     "POST /api/assistant/tools/{name}"
   ],
   "service(chat)": [
+    "POST /internal/chat/control",
     "POST /internal/chat/redeem",
     "POST /internal/chat/message"
   ],
   "session(config.approve)": [
+    "GET /api/chat/bot",
+    "PUT /api/chat/bot",
     "GET /api/chat/activity",
     "GET /api/chat/activity/settings",
     "PUT /api/chat/activity/settings",

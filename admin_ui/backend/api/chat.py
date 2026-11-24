@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import chat_links
+from services import bot_control, chat_links
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -49,7 +49,12 @@ def own(principal: Principal = Depends(get_principal)):
 def issue_code(body: CodeInput, response: Response, owner: str = Depends(own)):
     response.headers["Cache-Control"] = "no-store"
     with storage():
-        return chat_links.issue(owner, body.channel)
+        issued = chat_links.issue(owner, body.channel)
+        if body.channel == "telegram":
+            link = bot_control.telegram_start_link(issued["code"])
+            if link:
+                issued["start_url"] = link
+        return issued
 
 
 @router.get("/me/links")
@@ -104,3 +109,22 @@ def remove_group(channel: Channel, group_id: str):
     with storage():
         if not chat_links.remove_group(channel, group_id):
             raise HTTPException(404, "Chat group unavailable.")
+
+
+@router.get("/bot")
+@policy(SESSION_APPROVAL)
+def bot_settings(admin: str = Depends(own)):
+    with storage():
+        return bot_control.public(admin)
+
+
+@router.put("/bot")
+@policy(SESSION_APPROVAL)
+def update_bot(body: bot_control.Settings, admin: str = Depends(own)):
+    with storage():
+        try:
+            return bot_control.configure(body.model_dump(exclude_unset=True), actor=admin, account_id=admin)
+        except bot_control.Stale:
+            raise HTTPException(409, "Bot settings have changed.") from None
+        except ValueError:
+            raise HTTPException(422, "Invalid bot settings.") from None

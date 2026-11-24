@@ -27,6 +27,7 @@ def signed_site(tmp_path):
     verifier = ChatVerifier(path, clock=lambda: now[0])
     now[0] += 1
     app = FastAPI(dependencies=[Depends(enforce)])
+    @app.post('/internal/chat/control')
     @app.post('/internal/chat/redeem')
     @app.post('/internal/chat/message')
     @policy(CHAT_SIGNED)

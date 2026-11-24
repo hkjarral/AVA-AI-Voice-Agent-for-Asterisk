@@ -218,3 +218,39 @@ async def test_gateway_only_sends_code_built_contact_choices_to_the_same_human(s
     selected = await gateway.handle_message({**data,"text":"1"})
     assert selected["card"]["kind"] == "contact_selected"
     fake.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_acknowledged_linked_reply_updates_only_its_own_operator_once(site, monkeypatch):
+    from api import chat_gateway as gateway
+    from assistant import dispatcher
+    from services import bot_control
+    monkeypatch.setattr(dispatcher,'call_tool',AsyncMock(return_value={'total':2}))
+    payload = {'channel':'telegram','external_id':'desk','conversation_id':'desk','is_group':False}
+    reply = await gateway.handle_message({**payload,'text':'How many calls today?','want_receipt':True})
+    receipt = reply['receipt']
+    ack = {**payload,'kind':'delivered','receipt':receipt}
+    assert bot_control.public()['exchange_count'] == 0
+    assert (await gateway.handle_message({**ack,'conversation_id':'other'})) == {'accepted':False}
+    assert (await gateway.handle_message(ack)) == {'accepted':True}
+    assert (await gateway.handle_message(ack)) == {'accepted':False}
+    assert bot_control.public()['exchange_count'] == 1
+
+
+@pytest.mark.asyncio
+async def test_group_count_reply_does_not_complete_private_setup_exchange(site, monkeypatch):
+    from api import chat_gateway as gateway
+    from assistant import dispatcher
+    from services import bot_control
+    _, owner = site
+    chat_links.allow_group('telegram','team',owner=owner.id)
+    monkeypatch.setattr(dispatcher,'call_tool',AsyncMock(return_value={'total':2}))
+    for group in (True,False):
+        payload = {'channel':'telegram','external_id':'desk','conversation_id':'team' if group else 'desk','is_group':group}
+        if group:
+            payload['group_id']='team'
+        reply = await gateway.handle_message({**payload,'text':'How many calls today?','want_receipt':True})
+        assert (await gateway.handle_message({**payload,'kind':'delivered','receipt':reply['receipt']}))['accepted']
+        stats = bot_control.public(owner.id)
+        assert stats['my_test_exchange_count'] == (0 if group else 1)
+        assert stats['my_exchange_count'] == (1 if group else 2)

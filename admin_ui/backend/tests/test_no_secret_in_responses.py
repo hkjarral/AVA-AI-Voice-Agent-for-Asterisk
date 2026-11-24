@@ -849,7 +849,9 @@ async def _scan(root, report):
     load_dotenv(root / ".env")
     import auth
 
-    from services import call_ava
+    from services import bot_control, call_ava
+    bot_control.configure({"expected":0, "enabled":True, "telegram_token":"123456789:CANARY-TELEGRAM-BOT-TOKEN",
+                           "license_key":"ava-license-v1.CANARY-BOT-LICENSE.fixture"}, actor="scanner")
     with patch.object(call_ava, "_new_pin", return_value="038594"):
         SHAPES["phone-pin"] = call_ava.read(reveal=True)["pin"]
     password = secrets.token_urlsafe(32)

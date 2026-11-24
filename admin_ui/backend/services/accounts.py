@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 15
+_SCHEMA_VERSION = 16
 
 
 class AccountStore:
@@ -242,6 +242,17 @@ class AccountStore:
             db.execute("""CREATE TABLE IF NOT EXISTS assistant_activity_settings(
                 id INTEGER PRIMARY KEY CHECK(id=1),capture_text INTEGER NOT NULL CHECK(capture_text IN (0,1)))""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(15,?)", (self._now(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS bot_install(
+                id INTEGER PRIMARY KEY CHECK(id=1), install_id TEXT NOT NULL, generation INTEGER NOT NULL DEFAULT 0,
+                enabled INTEGER NOT NULL DEFAULT 0, telegram_token TEXT, telegram_username TEXT, license_key TEXT, first_connected_at INTEGER,
+                api_version INTEGER, last_seen_at INTEGER, health TEXT)""")
+            db.execute("INSERT OR IGNORE INTO bot_install(id,install_id) VALUES(1,lower(hex(randomblob(16))))")
+            db.execute("""CREATE TABLE IF NOT EXISTS bot_exchange_receipts(
+                receipt TEXT PRIMARY KEY, account_id TEXT NOT NULL, link_id TEXT NOT NULL, channel TEXT NOT NULL,
+                conversation TEXT NOT NULL, expires_at INTEGER NOT NULL, setup_test INTEGER NOT NULL)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS bot_exchange_counts(
+                account_id TEXT PRIMARY KEY, delivered INTEGER NOT NULL, tests_delivered INTEGER NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(16,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

@@ -274,7 +274,7 @@ class RevisionStore:
         imported = re.fullmatch(r"import:([0-9a-f]{32}):((?:user|api_token):[0-9a-f]{32}|service identities)", event["event_id"])
         if imported and event["summary"] == "Backup imported" and target == imported.group(2):
             group = imported.group(1)
-        elif target not in {"mcp_server", "call_ava"} and not target.startswith(("user:", "api_token:")):
+        elif target not in {"mcp_server", "call_ava", "chat_activity", "ava_bot"} and not target.startswith(("user:", "api_token:")):
             raise ValueError("Invalid access revision target")
         changes = json.loads(event["changes"])
         forward = _serialized_changes(changes, target, ())

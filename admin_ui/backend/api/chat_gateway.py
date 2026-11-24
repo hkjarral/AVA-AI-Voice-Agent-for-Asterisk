@@ -3,6 +3,7 @@ import asyncio
 import sqlite3
 from typing import Literal
 
+from fastapi.responses import JSONResponse
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
@@ -11,7 +12,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ask
-from services import assistant_actions, chat_authority, chat_links, contact_candidates
+from services import assistant_actions, bot_control, chat_authority, chat_links, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -36,7 +37,13 @@ class Sender(BaseModel):
         return self
 
 
+class Delivery(Sender):
+    kind: Literal["delivered"]
+    receipt: str = Field(pattern=r"^[a-zA-Z0-9_-]{32}$")
+
+
 class Message(Sender):
+    want_receipt: bool = False
     text: str = Field(min_length=1, max_length=4000)
 
 
@@ -62,6 +69,15 @@ async def redeem(request: Request):
 
 
 async def handle_message(payload):
+    if payload.get("kind") == "delivered":
+        try:
+            event = Delivery.model_validate(payload)
+        except ValidationError:
+            raise HTTPException(422, "Invalid delivery receipt.") from None
+        sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id)
+        accepted = bool(sender and await asyncio.to_thread(
+            bot_control.accept_receipt, sender, event.conversation_id, event.receipt))
+        return {"accepted":accepted}
     try:
         body = Message.model_validate(payload)
     except ValidationError:
@@ -70,13 +86,18 @@ async def handle_message(payload):
                                         body.group_id, record_use=True)
     account_id = principal.on_behalf_of.id if principal else None
 
+    setup_test = False
+
     async def finish(result, text, card=None):
         await asyncio.to_thread(
             assistant_actions.record, account_id=account_id, channel=body.channel,
             kind="message", result=result,
             message_text=body.text if result == "completed" else None,
         )
-        return card if card is not None else reply(text)
+        response = card if card is not None else reply(text)
+        if body.want_receipt and principal and result == "completed":
+            response["receipt"] = await asyncio.to_thread(bot_control.issue_receipt,principal,body.conversation_id,setup_test)
+        return response
 
     if principal is None:
         return await finish("unlinked", UNLINKED)
@@ -90,6 +111,7 @@ async def handle_message(payload):
             total = stats.get("total")
             if type(total) is not int or total < 0:
                 raise ToolError("unavailable")
+            setup_test = body.channel == "telegram" and not body.is_group
             unit = "call" if total == 1 else "calls"
             text = f"{total} {unit} today."
             outcome = "completed"
@@ -119,3 +141,17 @@ async def message(request: Request):
         return await handle_message(verified_chat_body(request))
     except (AdminStateError, sqlite3.Error, OSError):
         raise HTTPException(503, "Chat service unavailable.") from None
+
+
+@router.post("/control")
+@policy(CHAT_SIGNED)
+async def control(request: Request):
+    try:
+        response = await asyncio.to_thread(bot_control.control, verified_chat_body(request))
+        return JSONResponse(response, headers={"Cache-Control":"no-store"})
+    except bot_control.Stale:
+        raise HTTPException(409,"Bot configuration changed.") from None
+    except ValueError:
+        raise HTTPException(422,"Invalid bot control operation.") from None
+    except (AdminStateError, sqlite3.Error, OSError):
+        raise HTTPException(503,"Bot control unavailable.") from None
