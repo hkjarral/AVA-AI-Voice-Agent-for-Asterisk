@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Administrators can accept the current files after a failed backup restore. Change History preserves the failed import and records recovery outcomes. Once missing history is reconciled, the warning clears and a permanent gap entry records the interval. Base-file formatting changes no longer create an empty revision.
+
 - Confirm file playback from Asterisk before reporting greeting or reply audio, distinguish non-failing tool outcomes, and forward configured proxy and certificate settings to MCP stdio servers.
 
 - Save call records even when turn data or optional diagnostics are malformed. Isolate individual reporting failures from a database outage and apply PostgreSQL timeouts on poolers that reject connection options.

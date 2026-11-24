@@ -8,6 +8,7 @@ import os
 import threading
 import uuid
 
+from services import history_gaps
 from services.config_state import file_hash, file_state, observe, read_file, snapshot
 from services.revisions import RevisionStore
 from services.revision_privacy import list_digest, outer_list_paths
@@ -18,7 +19,9 @@ _locks = threading.local()
 _process_lock = threading.RLock()
 
 
-_gap_paths = set()
+# Memory covers the interval when both independent volumes refuse marker writes.
+_gap_paths = {}
+_gap_markers = history_gaps.marker_paths
 
 
 def _history_path():
@@ -26,25 +29,27 @@ def _history_path():
     return Path(os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
 
 
-def _gap_markers(path):
-    import hashlib
-    import settings
-    # The fallback outlives a process restart when the history volume failed.
-    scope = hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
-    return (path.with_suffix(".gap"), Path(settings.LOCAL_CONFIG_PATH).parent / f".ava-history-{scope}.gap")
-
-
-def _history_gap(path, exc):
+def _remember_gap(path, targets=()):
     path = Path(path).resolve()
-    _gap_paths.add(path)
-    logging.getLogger(__name__).error("Change history is incomplete (%s)", type(exc).__name__)
+    _locks.gap_generation = getattr(_locks, "gap_generation", 0) + 1
+    events = [*_gap_paths.pop(path, []), history_gaps.event(targets)]
     for marker in _gap_markers(path):
         try:
-            fd = os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
-            os.close(fd)
+            history_gaps.append_gap_events(marker, events)
             return
         except OSError:
             continue
+    _gap_paths[path] = events
+
+
+def _history_gap(path, exc):
+    logging.getLogger(__name__).error("Change history is incomplete (%s)", type(exc).__name__)
+    _remember_gap(path)
+
+
+def _confirmed_unrecorded(path, targets):
+    if targets:
+        _remember_gap(path, targets)
 
 
 def history_incomplete(path=None):
@@ -56,8 +61,21 @@ def history_incomplete(path=None):
             if marker.is_file():
                 return True
         except OSError:
-            continue
+            return True
     return False
+
+
+def _settle_gap(store):
+    path = store.path.resolve()
+    sources = {marker: history_gaps.read(marker) for marker in _gap_markers(path)}
+    events = [(str(index), entries) for index, entries in enumerate(sources.values()) if entries]
+    if memory := _gap_paths.get(path):
+        events.append(("memory", memory))
+    if events and store.record_recovered_gap(events):
+        for marker, entries in sources.items():
+            if entries:
+                history_gaps.remove_gap_marker(marker)
+        _gap_paths.pop(path, None)
 
 
 @contextmanager
@@ -85,7 +103,7 @@ def _resource_lock():
 
 
 @contextmanager
-def writer_lock(store):
+def writer_lock(store, *, retry_import=True):
     """Serialize read/modification/recovery across Admin UI processes and threads."""
     history_path = Path(getattr(store, "path", store)).resolve()
     path = history_path.with_suffix(".writer.lock")
@@ -107,7 +125,8 @@ def writer_lock(store):
             _locks.held = (*held, path)
             try:
                 from services.backup_import import recover
-                recover(history_path)
+                if retry_import:
+                    recover(history_path)
                 yield
             finally:
                 _locks.held = held
@@ -149,6 +168,7 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
             if undo_of is not None:
                 raise
             persist()
+            _confirmed_unrecorded(store.path, [e["target"] for e in entries if e["base_hash"] != e["new_hash"]])
             return {e["target"]: 0 for e in entries}
         if pending:
             try:
@@ -242,6 +262,7 @@ def record_file_text(target, text, *, path, persist, actor, summary, approved_by
                 raise
             if raw != text.encode():
                 persist_if_current()
+                _confirmed_unrecorded(_history_path(), [target])
             return 0
         if expected_hash is not None and base_hash != expected_hash:
             raise ValueError("Configuration changed during the edit")
@@ -446,6 +467,7 @@ def import_backup(yaml_text, env_text, *, actor):
             _history_gap(_history_path(), exc)
             try:
                 persist()
+                _confirmed_unrecorded(history, [key for key, text in texts.items() if originals[key] != text.encode()])
             finally:
                 backup_import.finish(path, history)
             return
@@ -474,6 +496,7 @@ def refresh_history(*, startup=False):
     # A damaged override must leave the repair editor accessible. Never
     # initialize a public environment baseline with unknown credential aliases.
     unavailable = []
+    generation = getattr(_locks, "gap_generation", 0)
     try:
         with writer_lock(_history_path()):
             store = RevisionStore()
@@ -487,6 +510,8 @@ def refresh_history(*, startup=False):
                         detect_external(target)
                 except Exception:
                     unavailable.append(target)
+            if not unavailable and generation == getattr(_locks, "gap_generation", 0):
+                _settle_gap(store)
     except Exception:
         unavailable = ["revision store"]
     if unavailable:

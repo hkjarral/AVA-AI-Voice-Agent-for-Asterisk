@@ -123,7 +123,6 @@ _DESTINATIONS = {
         '_cleanup_orphaned_model_downloads': {'extract_path', 'part_file'},
     },
     'services/config_writers.py': {
-        '_history_gap': {'marker'},
         'writer_lock': {'path'},
         '_persist_yaml': {'backup_path', 'path', 'temp_path'},
     },
@@ -135,6 +134,7 @@ _DESTINATIONS = {
         'atomic_write_text': {'path', 'temp_path'},
         'atomic_write_lines': {'path'},
     },
+    'services/history_gaps.py': {'append_gap_events': {'marker', 'fd'}, 'remove_gap_marker': {'marker'}},
     'services/login_throttle.py': {
         'remember_login_origin': {'path'},
     },
@@ -158,6 +158,8 @@ _PATH_HELPER_CALLS = {
         ('services/env_writes.py', '_persist_env', 'str(path)'),
         ('services/config_writers.py', '_persist_yaml', 'path'),
     },
+    'append_gap_events': {('services/config_writers.py', '_remember_gap', 'marker')},
+    'remove_gap_marker': {('services/config_writers.py', '_settle_gap', 'marker')},
     '_persist_env': {
         ('services/env_writes.py', scope, 'path') for scope in ('patch_env', 'write_env_text', 'restore_env_fields')
     } | {('services/backup_import.py', 'apply', 'target')},
@@ -177,6 +179,7 @@ _IMPORT_RECOVERY_OPS = {
     "_new_key": {"os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)",
                  "os.fdopen(fd, 'wb')"},
     "prepare": {"_key_path(path, group).unlink(missing_ok=True)"},
+    "_discard_accepted_staging": {"scratch.unlink(missing_ok=True)"},
     "recover": {"path.unlink()", "_key_path(path, group).unlink(missing_ok=True)",
                 "_key_path(path, orphan).unlink(missing_ok=True)"},
 }
@@ -400,6 +403,11 @@ def test_backup_recovery_paths_derive_from_the_journal_configuration():
     assert {value for key, value in assignments("_new_key") if key == "key_path"} == {"_key_path(path, group)"}
     assert {value for key, value in assignments("_new_key") if key == "fd"} == {
         "os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)"}
+    cleanup = functions["_discard_accepted_staging"]
+    scratch_loop, = [n for n in ast.walk(cleanup) if isinstance(n, ast.For) and ast.unparse(n.target) == "(scratch, expected)"]
+    assert ast.unparse(scratch_loop.iter) == (
+        "((_released_path(target, group), row['desired_hash']), (_restore_stage(target, group), row['before_hash']))"
+    )
     for scope in ("_restore", "apply"):
         assert {value for key, value in assignments(scope) if key == "target"} == {"_target(key)"}
     assert {value for key, value in assignments("_restore") if key == "held"} == {"_released_path(target, group)"}
@@ -413,7 +421,13 @@ def test_backup_recovery_paths_derive_from_the_journal_configuration():
 
 def test_gap_marker_write_targets_only_resource_scoped_evidence_files():
     module = ast.parse((BACKEND / "services" / "config_writers.py").read_text())
-    handler = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_history_gap")
+    handler = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_remember_gap")
     loops = [node for node in ast.walk(handler) if isinstance(node, ast.For)]
     assert [(ast.unparse(loop.target), ast.unparse(loop.iter)) for loop in loops] == [
         ("marker", "_gap_markers(path)")]
+    settle = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_settle_gap")
+    sources, = [item.value for item in settle.body if isinstance(item, ast.Assign)
+                and ast.unparse(item.targets[0]) == "sources"]
+    assert ast.unparse(sources) == "{marker: history_gaps.read(marker) for marker in _gap_markers(path)}"
+    cleanup, = [node for node in ast.walk(settle) if isinstance(node, ast.For)]
+    assert ast.unparse(cleanup.iter) == "sources.items()" and ast.unparse(cleanup.target) == "(marker, entries)"

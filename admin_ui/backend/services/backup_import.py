@@ -100,6 +100,8 @@ def _database(path):
         db.execute("PRAGMA secure_delete=ON")
         with db:
             db.execute("CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, phase TEXT NOT NULL, key_check TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS acceptances(
+                op TEXT PRIMARY KEY, actor TEXT NOT NULL)""")
             db.execute("""CREATE TABLE IF NOT EXISTS targets(
                 op TEXT NOT NULL, key TEXT NOT NULL, path_hash TEXT NOT NULL, previous BLOB,
                 before_hash TEXT, desired_hash TEXT NOT NULL, mode INTEGER NOT NULL,
@@ -254,7 +256,7 @@ def _rollback(db, group, signing_key, *, retry=False):
     with db:
         db.executemany("UPDATE targets SET status=? WHERE op=? AND key=?",
                        [(state, group, key) for key, state in states.items()])
-        phase = "repair" if "restore failed" in states.values() else "failed"
+        phase = "repair" if "restore failed" in states.values() else ("recovered" if retry else "failed")
         db.execute("UPDATE operations SET phase=? WHERE id=?", (phase, group))
     return states
 
@@ -301,9 +303,92 @@ def _exists(path):
         return False
 
 
+def _current_states(db, path, op):
+    signing_key = _read_key(path, op["id"], op["key_check"])
+    states = {}
+    for row in db.execute("SELECT * FROM targets WHERE op=? ORDER BY key", (op["id"],)):
+        target = _target(row["key"])
+        try:
+            current = _content(target)
+            if current is None:
+                state = "missing"
+            elif signing_key is None or _address(target) != row["path_hash"]:
+                state = "unverified contents"
+            else:
+                digest = _digest(signing_key, current)
+                if digest == row["before_hash"]:
+                    state = "original contents"
+                elif digest == row["desired_hash"]:
+                    state = "imported contents"
+                else:
+                    state = "changed outside import"
+        except OSError:
+            state = "unreadable"
+        states[row["key"]] = state
+    return states
+
+
+def unresolved_imports(history):
+    from services.config_writers import writer_lock
+    incidents = []
+    with writer_lock(history, retry_import=False):
+        for path in _locations(history):
+            if not _exists(path) or path.is_symlink():
+                continue
+            with _database(path) as db:
+                for op in db.execute("SELECT * FROM operations WHERE phase IN ('repair','accepting')"):
+                    incidents.append({"group_id": op["id"], "files": _current_states(db, path, op)})
+    return incidents
+
+
+class ResolvedImportError(Exception):
+    """The requested group no longer has a failed restore to accept."""
+
+
+def accept_current_files(store, group, actor):
+    from services.config_writers import writer_lock
+    with writer_lock(store, retry_import=False):
+        for path in _locations(store.path):
+            if not _exists(path) or path.is_symlink():
+                continue
+            with _database(path) as db:
+                op = db.execute("SELECT * FROM operations WHERE id=?", (group,)).fetchone()
+                if not op or op["phase"] not in ("repair", "accepting"):
+                    continue
+                if op["phase"] == "repair":
+                    # Commit the decision before attempting the journal. A crash
+                    # can only resume acceptance, never restart a declined restore.
+                    with db:
+                        db.execute("INSERT INTO acceptances VALUES (?,?)", (group, actor.id))
+                        db.execute("UPDATE operations SET phase='accepting' WHERE id=?", (group,))
+            recover(store.path, retry_restores=False)
+            break
+        receipt = store.import_resolution(group)
+        if receipt and receipt.actor_type == "user":
+            return receipt.rev
+        raise ResolvedImportError()
+
+
+def _discard_accepted_staging(db, path, group, check):
+    """Unlink only our reserved temporary files when their contents still match."""
+    signing_key = _read_key(path, group, check)
+    if signing_key is None:
+        return
+    for row in db.execute("SELECT * FROM targets WHERE op=?", (group,)):
+        target = _target(row["key"])
+        if _address(target) != row["path_hash"]:
+            continue
+        for scratch, expected in ((_released_path(target, group), row["desired_hash"]),
+                                  (_restore_stage(target, group), row["before_hash"])):
+            if expected and _digest(signing_key, _content(scratch)) == expected:
+                scratch.unlink(missing_ok=True)
+                _sync_directory(target.parent)
+
+
 def recover(history, *, sweep_orphans=False, retry_restores=True):
     from services.config_writers import _history_gap
-    from services.revisions import RevisionStore
+    from services.revisions import Actor, RevisionStore
+    from services.config_actor import SYSTEM
 
     history = Path(history)
     store = None
@@ -318,10 +403,37 @@ def recover(history, *, sweep_orphans=False, retry_restores=True):
                 for op in db.execute("SELECT * FROM operations").fetchall():
                     group, phase, check = op
                     if not re.fullmatch("[0-9a-f]{32}", group) or phase not in (
-                            "applying", "applied", "repair", "retained", "failed"):
+                            "applying", "applied", "repair", "retained", "failed", "recovered", "accepting", "accepted"):
                         raise ValueError
                     seen.add(group)
                     if phase == "retained":
+                        continue
+                    if phase == "accepting":
+                        decision = db.execute("SELECT actor FROM acceptances WHERE op=?", (group,)).fetchone()
+                        store = store or RevisionStore(history)
+                        initial = dict(db.execute("SELECT key,status FROM targets WHERE op=?", (group,)))
+                        store.finish_import_group(group, initial)
+                        # Do not erase the recovery record or unblock writers until
+                        # the exact operator decision and its observations are durable.
+                        store.append_import_resolution(group, _current_states(db, path, op),
+                                                       Actor(decision["actor"], "user"), accepted=True)
+                        with db:
+                            db.execute("UPDATE operations SET phase='accepted' WHERE id=?", (group,))
+                            db.execute("UPDATE targets SET previous=NULL WHERE op=?", (group,))
+                        phase = "accepted"
+                    if phase == "accepted":
+                        try:
+                            _discard_accepted_staging(db, path, group, check)
+                            _key_path(path, group).unlink(missing_ok=True)
+                            _sync_directory(path.parent)
+                        except OSError:
+                            # The durable audit has released configuration saves.
+                            # Clean reserved temporary names once their mount permits it.
+                            continue
+                        with db:
+                            db.execute("DELETE FROM targets WHERE op=?", (group,))
+                            db.execute("DELETE FROM acceptances WHERE op=?", (group,))
+                            db.execute("DELETE FROM operations WHERE id=?", (group,))
                         continue
                     if phase == "applying" or (phase == "repair" and retry_restores):
                         states = _rollback(db, group, _read_key(path, group, check), retry=(phase == "repair"))
@@ -341,6 +453,8 @@ def recover(history, *, sweep_orphans=False, retry_restores=True):
                     try:
                         store = store or RevisionStore(history)
                         store.finish_import_group(group, states)
+                        if phase == "recovered" or (phase == "repair" and states and "restore failed" not in states.values()):
+                            store.append_import_resolution(group, states, SYSTEM, accepted=False)
                     except Exception as exc:
                         _history_gap(history, exc)
                     else:

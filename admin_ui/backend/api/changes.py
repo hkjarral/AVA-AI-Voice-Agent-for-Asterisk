@@ -4,12 +4,14 @@ from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict
 
 import auth
 from services.apply_advice import public_steps
 from services.config_actor import current_actor
 from services.config_diff import has_secret_change, redact
 from services.revisions import IMPORT_FILE_STATES, RevisionStore
+from services.private_inputs import PrivateInputRoute
 
 router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
 _MAX_REV = 2**63 - 1
@@ -87,10 +89,23 @@ def _blocked(rows, aliases):
 
 
 @router.get('')
-def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Query(None, ge=1, le=_MAX_REV),
+def list_changes(user=Depends(auth.get_current_user), limit: int = Query(50, ge=1, le=500), before: int | None = Query(None, ge=1, le=_MAX_REV),
                  target: str | None = Query(None, max_length=512),
                  state: Literal['pending', 'committed', 'failed'] | None = None):
-    _refresh()
+    incidents = []
+    try:
+        _refresh()
+    except HTTPException as exc:
+        if exc.status_code != 503 or not _is_recovery_admin(user):
+            raise
+        from services.backup_import import unresolved_imports
+        from services.config_writers import _history_path
+        try:
+            incidents = unresolved_imports(_history_path())
+        except Exception:
+            raise HTTPException(503, "Could not read backup recovery status") from None
+        if not incidents:
+            raise
     store = RevisionStore()
     rows = store.list(limit=limit, before=before, target=target, state=state, collapse_imports=True)
     cursor = None
@@ -98,7 +113,34 @@ def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Quer
         cursor = rows[-1].rev
     from services.config_writers import history_incomplete
     return {'revisions': [_summary(row) for row in rows], 'next_before': cursor,
-            'history_incomplete': history_incomplete(store.path)}
+            'history_incomplete': history_incomplete(store.path), **({'import_recovery': incidents} if incidents else {})}
+
+
+def _is_recovery_admin(user):
+    # The single-administrator account is provisioned by auth.ensure_default_user.
+    return user.username == 'admin' and not user.disabled
+
+
+class AcceptCurrentFiles(BaseModel):
+    model_config = ConfigDict(extra='forbid')
+    decision: Literal['accept_current_files']
+
+
+def accept_import_recovery(decision: AcceptCurrentFiles, group_id: str = Path(pattern='^[0-9a-f]{32}$'),
+                           user=Depends(auth.get_current_user)):
+    if not _is_recovery_admin(user):
+        raise HTTPException(403, 'Administrator access required')
+    from services.backup_import import ResolvedImportError, accept_current_files
+    try:
+        return {'rev': accept_current_files(RevisionStore(), group_id, current_actor())}
+    except ResolvedImportError:
+        raise HTTPException(409, 'This import no longer needs a recovery decision') from None
+    except Exception:
+        raise HTTPException(503, 'Could not complete the recovery audit. Refresh Change History and retry.') from None
+
+
+router.add_api_route('/import-recovery/{group_id}/accept', accept_import_recovery, methods=['POST'],
+                     route_class_override=PrivateInputRoute)
 
 
 @router.get('/{rev}')

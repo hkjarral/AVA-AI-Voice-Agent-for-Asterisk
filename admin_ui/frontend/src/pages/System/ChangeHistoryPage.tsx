@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { History } from 'lucide-react';
+import ImportRecoveryPanel, {type ImportIncident} from './ImportRecoveryPanel';
 import { EmptyState } from '../../components/ui/EmptyState';
 import LoadingSpinner from '../../components/ui/LoadingSpinner';
 
@@ -14,7 +15,7 @@ type Change = { path: string; before: unknown; after: unknown };
 type Detail = Revision & { apply_steps?: {service: string; method: string}[]; changes: Change[]; group?: {rev: number; target: string; file_state?: string}[]; undo_blocked_reason?: string | null };
 type Conflict = { path: string; target: string; expected: unknown; current: unknown; actor_id?: string; ts?: string; rev?: number };
 type UndoFailure = {reason: string; conflicts: Conflict[]};
-type Page = { history_incomplete?: boolean; revisions: Revision[]; next_before: number | null };
+type Page = { import_recovery?: ImportIncident[]; history_incomplete?: boolean; revisions: Revision[]; next_before: number | null };
 
 const button = 'rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary';
 const column = 'px-4 py-3 text-left align-top';
@@ -178,6 +179,7 @@ export default function ChangeHistoryPage() {
     const [search, setSearch] = useSearchParams();
     const [filter, setFilter] = useState('');
     const [undoNotice, setUndoNotice] = useState('');
+    const [recoveryNotice, setRecoveryNotice] = useState('');
     const [cursors, setCursors] = useState<number[]>([]);
     const params = new URLSearchParams({ limit: '25' });
     if (filter) params.set('state', filter);
@@ -206,6 +208,9 @@ export default function ChangeHistoryPage() {
                 </select>
             </label>
         </header>
+        {data?.import_recovery?.map(incident => <ImportRecoveryPanel key={incident.group_id} incident={incident}
+            onRetry={retry} onAccepted={rev => { setRecoveryNotice(`Accepted current files in revision ${rev}.`); retry(); }} />)}
+        {recoveryNotice && <p role="status">{recoveryNotice}</p>}
         {undoNotice && <p role="status" aria-label="Undo result" className="rounded border border-border p-3 text-sm">{undoNotice}</p>}
         {selectedRev && <RevisionDetail key={selectedRev} rev={selectedRev} onUndone={rev => {
             setUndoNotice(`Undo saved as revision ${rev}.`);

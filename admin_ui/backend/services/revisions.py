@@ -207,6 +207,42 @@ class RevisionStore:
                               JOIN revision_checkpoints c USING(rev) WHERE r.rev=?""", (rev,))
             db.execute("DELETE FROM revision_checkpoints WHERE rev=?", (rev,))
 
+    def record_recovered_gap(self, sources):
+        """Commit recovery evidence and marker cursors together before removing markers."""
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM config_revisions WHERE state='pending' LIMIT 1").fetchone():
+                return False
+            db.execute("""CREATE TABLE IF NOT EXISTS history_gap_sources(
+                id TEXT PRIMARY KEY, acknowledged INTEGER NOT NULL)""")
+            pending = []
+            for location, events in sources:
+                source = location + ":" + events[0][0]
+                row = db.execute("SELECT acknowledged FROM history_gap_sources WHERE id=?", (source,)).fetchone()
+                offset = row[0] if row else 0
+                pending.extend(events[offset:])
+                if len(events) > offset:
+                    db.execute("INSERT OR REPLACE INTO history_gap_sources VALUES (?,?)", (source, len(events)))
+            if not pending:
+                return True
+            start = min(ts for _, ts, _ in pending)
+            end = max(self._now(), max(ts for _, ts, _ in pending))
+            insert = """INSERT INTO config_revisions(ts,actor_id,actor_type,target,summary,
+                changes,inverse,base_hash,new_hash,has_secret_change,state)
+                VALUES(?,?,?,?,?,'[]','[]','','',0,'committed')"""
+            confirmed = {}
+            for _, ts, targets in pending:
+                for target in targets:
+                    confirmed[target] = max(confirmed.get(target, ts), ts)
+            for target, since in sorted(confirmed.items()):
+                recorded = db.execute("""SELECT 1 FROM config_revisions WHERE target=?
+                    AND actor_type='external' AND state='committed' AND ts>=? LIMIT 1""", (target,since)).fetchone()
+                if not recorded:
+                    db.execute(insert, (end, "external", "external", target,
+                       "Confirmed write during a history gap. Its field changes could not be reconstructed."))
+            db.execute(insert, (end, "system", "system", "history", f"History was incomplete from {start} to {end}."))
+        return True
+
     def baseline(self, target):
         with self._connect() as db:
             row = db.execute("SELECT hash,flat FROM config_state WHERE target=?", (target,)).fetchone()
@@ -242,7 +278,7 @@ class RevisionStore:
                        (target, self.document_digest(digest), json.dumps(flat, allow_nan=False)))
 
     def advance_schema_baseline(self, target, previous_hash, digest, flat):
-        """Advance only the observed baseline after a nullable Agent column addition."""
+        """Advance an unchanged logical baseline after schema or formatting changes."""
         with self._connect() as db:
             db.execute("UPDATE config_state SET hash=?,flat=? WHERE target=? AND hash=?",
                        (digest, json.dumps(flat, allow_nan=False), target, previous_hash))
@@ -276,6 +312,30 @@ class RevisionStore:
                     raise ValueError("Unknown import outcome")
                 self._finish(db, rev, "failed" if reason else "committed", reason)
 
+    def import_resolution(self, group_id):
+        with self._connect() as db:
+            return Revision.from_row(db.execute("""SELECT * FROM config_revisions
+                WHERE target='import recovery' AND group_id=?""", (group_id,)).fetchone())
+
+    def append_import_resolution(self, group_id, states, actor, *, accepted):
+        """Append exactly one value-free outcome, even after a cross-database crash."""
+        allowed = ({"missing", "original contents", "imported contents", "changed outside import",
+                    "unverified contents", "unreadable"} if accepted else IMPORT_FILE_STATES - {"restore failed"})
+        if not states or set(states) - {"yaml", "env"} or any(s not in allowed for s in states.values()):
+            raise ValueError("Unknown backup recovery state")
+        title = "Accepted current backup files" if accepted else "Automatic backup recovery completed"
+        summary = title + " (" + ", ".join(f"{key} {states[key]}" for key in sorted(states)) + ")"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            existing = db.execute("""SELECT rev FROM config_revisions
+                WHERE target='import recovery' AND group_id=?""", (group_id,)).fetchone()
+            if existing:
+                return existing[0]
+            return db.execute("""INSERT INTO config_revisions
+                (ts,actor_id,actor_type,target,summary,changes,inverse,base_hash,new_hash,
+                 has_secret_change,state,group_id) VALUES (?,?,?,'import recovery',?,'[]','[]','','',0,'committed',?)""",
+                (self._now(), actor.id, actor.type, summary, group_id)).lastrowid
+
     def group(self, rev: int) -> list[Revision]:
         row = self.get(rev)
         if row is None:
@@ -299,7 +359,7 @@ class RevisionStore:
         if collapse_imports and target is None:
             # Use the newest member as the representative on every cursor page.
             filters.append("""(group_id IS NULL OR summary!='Backup imported' OR rev=(
-                SELECT MAX(r.rev) FROM config_revisions r WHERE r.group_id=config_revisions.group_id))""")
+                SELECT MAX(r.rev) FROM config_revisions r WHERE r.group_id=config_revisions.group_id AND r.summary='Backup imported'))""")
         if before is not None:
             filters.append("rev < ?")
             params.append(before)
