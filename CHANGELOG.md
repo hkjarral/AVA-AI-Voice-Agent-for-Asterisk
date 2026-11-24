@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- New installations give only Admin write access to the engine trust volume. Administrators can inspect and restore pairing under System → Docker.
+
 - Admin now provisions the engine signing pair on startup while retaining access to system settings if pairing is unavailable.
 
 - Packaged engine control requests fail closed when the verifier volume is absent, writable, or contains a key other identities can edit.

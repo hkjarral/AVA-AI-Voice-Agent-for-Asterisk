@@ -22,6 +22,7 @@ PRIVATE_ARTIFACTS = (
 )
 COMPAT_PATHS = tuple("config/"+name for name in PRIVATE_ARTIFACTS)
 HOST_PATHS = tuple("admin-state/"+name for name in PRIVATE_ARTIFACTS)
+PAIRING_PATHS = tuple("custom-state/"+name for name in ("admin-engine.key", "admin-engine.next", ".admin-engine.next.tmp"))
 RECOVERY_PATHS = ("config/users.json", "config/login_origins.db-wal", "config/.first-run-password",
                   "data/operator/config_revisions.db-wal", "data/operator/revision-state.key",
                   "config/config_revisions.db-shm", "config/revision-state.key")
@@ -29,7 +30,7 @@ PUBLIC_CONFIG = "config/ai-agent.yaml"
 
 
 def test_docker_context_archive_excludes_operational_authentication_files(tmp_path):
-    for name in (*COMPAT_PATHS, *HOST_PATHS, *RECOVERY_PATHS, PUBLIC_CONFIG):
+    for name in (*COMPAT_PATHS, *HOST_PATHS, *RECOVERY_PATHS, *PAIRING_PATHS, PUBLIC_CONFIG):
         path = tmp_path / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("synthetic packaging fixture")
@@ -37,7 +38,7 @@ def test_docker_context_archive_excludes_operational_authentication_files(tmp_pa
     with tar(str(tmp_path), exclude=patterns) as archive, tarfile.open(fileobj=archive) as reader:
         names = set(reader.getnames())
     assert PUBLIC_CONFIG in names
-    assert names.isdisjoint((*COMPAT_PATHS, *HOST_PATHS, *RECOVERY_PATHS))
+    assert names.isdisjoint((*COMPAT_PATHS, *HOST_PATHS, *RECOVERY_PATHS, *PAIRING_PATHS))
 
 
 def test_git_excludes_operator_files_and_preserves_runtime_yaml(tmp_path):
@@ -45,7 +46,7 @@ def test_git_excludes_operator_files_and_preserves_runtime_yaml(tmp_path):
         pytest.skip("Git is needed to check its ignore semantics")
     subprocess.run(["git","init","-q",str(tmp_path)], check=True)
     shutil.copyfile(ROOT/".gitignore",tmp_path/".gitignore")
-    paths = (*COMPAT_PATHS, *HOST_PATHS, *RECOVERY_PATHS, PUBLIC_CONFIG)
+    paths = (*COMPAT_PATHS, *HOST_PATHS, *RECOVERY_PATHS, *PAIRING_PATHS, PUBLIC_CONFIG)
     p = subprocess.run(["git","-c","core.excludesFile=/dev/null","check-ignore","--stdin"],input="\n".join(paths),
                        cwd=tmp_path,text=True,capture_output=True)
     assert p.returncode in (0,1) and set(p.stdout.splitlines()) == set(paths)-{PUBLIC_CONFIG}

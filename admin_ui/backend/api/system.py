@@ -3390,6 +3390,8 @@ def _compute_platform() -> dict:
 
     from services.admin_state import connection_check
     checks.append(connection_check())
+    from services import pairing_checks
+    checks.append(pairing_checks.connection_check())
 
     # Build summary
     passed = sum(1 for c in checks if c["status"] == "ok")

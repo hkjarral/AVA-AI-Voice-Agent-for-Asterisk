@@ -316,9 +316,10 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, proposals, users, v1
+from api import assistant, engine_pairing, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
+include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])
 include_admin_router(assistant.ask_router, tags=["assistant"])
