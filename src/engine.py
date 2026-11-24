@@ -1230,7 +1230,10 @@ class Engine:
         # teardown doesn't pay a synchronous _init_db() (mkdir/connect/CREATE) on the loop.
         try:
             from src.core.call_history import get_call_history_store_async
-            await get_call_history_store_async()
+            store = await get_call_history_store_async()
+            from src.core.call_export_worker import export_enabled, run_export_loop
+            if export_enabled(os.environ) and not getattr(self, "_call_export_task", None):
+                self._call_export_task = self._fire_and_forget(run_export_loop(store), name="call-history-export")
         except Exception:
             logger.debug("Call-history store warm-up failed", exc_info=True)
         # Call-history retention cleanup (HIGH-7): only runs when retention is set
@@ -4325,6 +4328,12 @@ class Engine:
         """
         sessions = await self.session_store.get_all_sessions()
         active_count = len(sessions)
+
+        export_task = getattr(self, "_call_export_task", None)
+        if export_task is not None:
+            export_task.cancel()
+            await asyncio.gather(export_task, return_exceptions=True)
+            self._call_export_task = None
 
         # Stop outbound scheduler early (it will see cancellation and exit).
         try:
@@ -22870,6 +22879,8 @@ class Engine:
             app.router.add_get('/tools/definitions', self._tools_definitions_handler)
             app.router.add_get('/sessions/stats', self._sessions_stats_handler)
             app.router.add_get('/config/state', self._config_state_handler)
+            app.router.add_get('/export/status', self._export_status_handler)
+            app.router.add_post('/export/backfill', self._export_backfill_handler)
             runner = web.AppRunner(app)
             await runner.setup()
             # Host/port configurable via YAML health block with environment overrides (AAVA-30)
@@ -22978,6 +22989,35 @@ class Engine:
         except Exception as exc:
             logger.debug("Sessions stats handler failed", error=str(exc), exc_info=True)
             return web.json_response({"active_calls": 0, "error": "internal_error"}, status=500)
+
+    async def _export_status_handler(self, request):
+        if not self._is_request_authorized(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        from src.core.call_history import get_call_history_store_async
+        store = await get_call_history_store_async()
+        return web.json_response(await store.get_export_status())
+
+    async def _export_backfill_handler(self, request):
+        if not self._is_request_authorized(request):
+            return web.json_response({"error": "Forbidden"}, status=403)
+        if request.content_type != "application/json":
+            return web.json_response({"error": "JSON required"}, status=415)
+        from src.core.call_history import get_call_history_store_async
+        store = await get_call_history_store_async()
+        status = await store.get_export_status()
+        if not status["enabled"] or not status["ready"]:
+            return web.json_response({"error": "Call export is disabled or unavailable"}, status=409)
+        try:
+            body = await request.json()
+            if not isinstance(body, dict) or set(body) != {"since", "until"}:
+                raise ValueError
+            start, end = (datetime.fromisoformat(body[key].replace("Z", "+00:00")) for key in ("since", "until"))
+            if start.tzinfo is None or end.tzinfo is None or start >= end:
+                raise ValueError
+            count = await store.enqueue_range(start.timestamp(), end.timestamp())
+        except (AttributeError, TypeError, ValueError, OverflowError, OSError):
+            return web.json_response({"error": "Provide an increasing range with explicit time zones"}, status=400)
+        return web.json_response({"enqueued": count})
 
     async def _mcp_status_handler(self, request):
         """Return MCP server/tool status for Admin UI (sanitized)."""
