@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
+
 - Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
 
 - Reconcile old agent edits by field fingerprint, preserve deliberate external clears and record them in Change History while retaining undo for normal operator edits.
