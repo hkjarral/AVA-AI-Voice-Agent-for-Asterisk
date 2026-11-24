@@ -10,6 +10,8 @@ from typing import Optional, Set, Dict, Any, List, TYPE_CHECKING
 import time
 from datetime import datetime
 
+from .stage_events import StageRecorder
+
 if TYPE_CHECKING:
     from .transport_orchestrator import TransportProfile as OrchestratorTransportProfile
     from .upstream_speech_evidence import UpstreamSpeechEvidence
@@ -287,6 +289,8 @@ class CallSession:
     external_disposition_payload: Dict[str, Any] = field(default_factory=dict)
     external_finalizing: bool = False
     external_finalized: bool = False
+
+    stage_events: StageRecorder = field(default_factory=StageRecorder, repr=False, compare=False)
 
     def __post_init__(self):
         """Initialize default VAD and fallback state."""
