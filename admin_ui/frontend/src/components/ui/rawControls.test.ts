@@ -21,7 +21,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/outbound/VicidialRemoteAgentsTab.tsx': 11,
     'pages/Advanced/LLMPage.tsx': 5,
     'pages/Advanced/RawYamlPage.recovery.test.tsx': 1,
-    'pages/Advanced/RawYamlPage.tsx': 3,
     'pages/Advanced/VADPage.tsx': 1,
     'pages/AgentsPage.tsx': 4,
     'pages/CallHistoryPage.tsx': 14,
