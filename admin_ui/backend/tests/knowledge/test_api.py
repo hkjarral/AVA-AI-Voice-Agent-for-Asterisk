@@ -269,3 +269,13 @@ async def test_connection_report_discloses_only_hosted_knowledge_count(monkeypat
     row = next(r for r in report.checks if r.id == "hosted_agent_knowledge")
     assert row.status == "warn" and "1 active Agent" in row.detail and "local prompt" in row.fix
     assert "Private" not in report.model_dump_json()
+
+
+def test_editor_read_discards_result_if_vault_generation_changed(editor, monkeypatch):
+    from services import knowledge_scan
+    client, _, _, _ = editor
+    sequence = iter(("old", "new"))
+    monkeypatch.setattr(knowledge_scan, "_verify_vault", lambda *args: next(sequence))
+    result = client.get("tree")
+    assert result.status_code == 503
+    assert "notes" not in result.json()

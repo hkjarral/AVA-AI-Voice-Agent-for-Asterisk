@@ -3,9 +3,7 @@ import asyncio
 from contextlib import contextmanager
 from datetime import date
 from dataclasses import asdict
-import os
 import re
-import stat
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -88,22 +86,11 @@ def errors(path=None):
         raise HTTPException(422, str(exc)) from None
 
 
-@contextmanager
-def verified_directory():
-    location = writes._layout()
-    with writes._area("vault") as directory:
-        current = os.fstat(directory)
-        knowledge_scan._verify_vault(current, location)
-        yield directory
-        knowledge_scan._verify_vault(current, location)
-
-
 @router.get("/tree")
 @policy(cap("config.read"))
 def tree():
-    with errors(), verified_directory() as directory:
-        available = {vault.GENERAL, *(name for name, info in vault._entries(directory, strict=True)
-                                     if stat.S_ISDIR(info.st_mode))}
+    with errors(), knowledge_scan.verified_directory() as directory:
+        available = set(knowledge_scan.available_folders(directory))
         order = [name for name in writes.folder_order() if name in available]
         return {"folders": order + sorted(available.difference(order)),
                 "notes": vault.list_notes(root_fd=directory)}
@@ -112,7 +99,7 @@ def tree():
 @router.get("/notes/{path:path}")
 @policy(cap("config.read"))
 def read_note(path: str, response: Response, principal=Depends(get_principal)):
-    with errors(), verified_directory() as directory:
+    with errors(), knowledge_scan.verified_directory() as directory:
         note = vault.read_note(path, root_fd=directory)
         response.headers["ETag"] = f'"{note.sha256}"'
         response.headers["Cache-Control"] = "no-store"
@@ -183,14 +170,14 @@ def order_folders(order: FolderOrder, principal=Depends(get_principal)):
 @router.get("/recovered")
 @policy(ADMIN)
 def copies(path: str, after: str | None = None, limit: int = Query(20, ge=1, le=50)):
-    with errors(), verified_directory():
+    with errors(), knowledge_scan.verified_directory():
         return {"copies": recovery.list_copies(path, after=after, limit=limit)}
 
 
 @router.get("/recovered/{copy_id}")
 @policy(ADMIN)
 def inspect(copy_id: str, path: str, response: Response):
-    with errors(), verified_directory():
+    with errors(), knowledge_scan.verified_directory():
         result = recovery.inspect_copy(path, copy_id)
         response.headers["ETag"] = f'"{result.copy.sha256}"'
         response.headers["Cache-Control"] = "no-store"
@@ -250,7 +237,7 @@ def _inactive(reason):
 def test_question(request: Question):
     if (request.agent is None) == (request.folders is None):
         raise HTTPException(422, "Choose one Agent or a list of folders.")
-    with errors(), verified_directory():
+    with errors(), knowledge_scan.verified_directory():
         location = writes._layout()
         folders = request.folders
         if request.agent is not None:
@@ -311,7 +298,7 @@ async def upload(request: Request, filename: str = Query(min_length=1, max_lengt
 @policy(cap("config.read"))
 def upload_preview(ident: str, response: Response):
     response.headers["Cache-Control"] = "no-store"
-    with errors(), verified_directory():
+    with errors(), knowledge_scan.verified_directory():
         return uploads.preview(ident)
 
 
