@@ -4,6 +4,7 @@ import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import yaml from 'js-yaml';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import {TextInput} from '../components/ui/TextInput';
 import PipelinesPage from './PipelinesPage';
 import ProfilesPage from './ProfilesPage';
 
@@ -26,7 +27,7 @@ vi.mock('../utils/configCache', () => ({
 }));
 // Keep the actual save validation/serialization while avoiding unrelated provider form UI.
 vi.mock('../components/config/PipelineForm', () => ({ default: ({ config, onChange }: { config: { description?: string }; onChange: (config: { description?: string }) => void }) => (
-    <input aria-label="Pipeline draft" value={config.description || ''} onChange={e => onChange({ ...config, description: e.target.value })} />
+    <TextInput aria-label="Pipeline draft" value={config.description || ''} onChange={e => onChange({ ...config, description: e.target.value })} />
 ) }));
 
 const deferred = () => {
@@ -67,9 +68,9 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             const save = within(dialog).getByRole('button', { name: 'Save Changes' });
             // Same event turn: a state-only guard would allow both submissions.
             act(() => { fireEvent.click(save); fireEvent.click(save); });
-            expect(axios.post).toHaveBeenCalledTimes(1);
+            await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
             expect(save).toBeDisabled();
-            expect(save.querySelector('.animate-spin')).not.toBeNull();
+            expect(save.querySelector('[class*=animate-spin]')).not.toBeNull();
             expect(input).toBeDisabled();
             expect(within(dialog).getByRole('button', { name: 'Cancel' })).toBeDisabled();
             expect(within(dialog).getByRole('button', { name: 'Close' })).toBeDisabled();
@@ -94,15 +95,20 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             const first = render(<Page />);
             await act(async () => undefined);
             fireEvent.click(screen.getByRole('button', { name: `Edit ${kind} spare` }));
+            if (kind==='pipeline') fireEvent.change(screen.getByLabelText('Pipeline draft'),{target:{value:'Edited'}});
+            else fireEvent.change(screen.getByRole('spinbutton', {name:/Internal Sample Rate/}), {target:{value:'24000'}});
             fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
             expect(screen.getByRole('dialog')).toBeInTheDocument();
             expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+            await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
             first.unmount();
             render(<Page />);
             await act(async () => undefined);
             fireEvent.click(screen.getByRole('button', { name: `Edit ${kind} spare` }));
             await act(async () => request.resolve({ data: {} }));
             expect(screen.getByRole('dialog')).toBeInTheDocument();
+            if (kind==='pipeline') fireEvent.change(screen.getByLabelText('Pipeline draft'),{target:{value:'Another edit'}});
+            else fireEvent.change(screen.getByRole('spinbutton', {name:/Internal Sample Rate/}), {target:{value:'24000'}});
             expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
             fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
             await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
@@ -130,13 +136,17 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             const sent = yaml.load((vi.mocked(axios.post).mock.calls[0][1] as { content: string }).content) as TestConfig;
             expect(sent[`${kind}s`].spare).toBeUndefined();
             if (kind === 'profile') expect(sent.contexts.demo.profile).toBeUndefined();
+            if (kind==='pipeline') mocks.config=sent;
             await act(async () => request.resolve({ data: {} }));
             expect(screen.queryByRole('button', { name: `Delete ${kind} spare` })).not.toBeInTheDocument();
         });
 
         it('recovers from a rejected delete without removing the item and allows retry', async () => {
             const request = deferred();
-            vi.mocked(axios.post).mockReturnValueOnce(request.promise).mockResolvedValue({ data: {} });
+            vi.mocked(axios.post).mockReturnValueOnce(request.promise).mockImplementation(async (_url,body)=>{
+                if (kind==='pipeline') mocks.config=yaml.load((body as {content:string}).content) as TestConfig;
+                return {data:{}};
+            });
             const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
             render(<Page />);
             await act(async () => undefined);

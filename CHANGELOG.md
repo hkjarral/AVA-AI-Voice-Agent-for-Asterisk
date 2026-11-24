@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Audio profile editing retains the draft on failure, checks the saved profile before writing, and links the confirmed revision after saving.
+
 - Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
 
 - Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.

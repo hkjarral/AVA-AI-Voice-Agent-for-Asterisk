@@ -1,3 +1,6 @@
+import {useSettingsForm, equalSettings, type SaveResult} from '../hooks/useSettingsForm';
+import {SaveBar} from '../components/ui/SaveBar';
+import {settingsSaveResult} from '../hooks/settingsSaveResult';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -41,7 +44,6 @@ const ProfilesPage = () => {
     const [error, setError] = useState<string | null>(null);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
 	const [editingProfile, setEditingProfile] = useState<string | null>(null);
-	const [profileForm, setProfileForm] = useState<any>({});
 	const [isNewProfile, setIsNewProfile] = useState(false);
 	const [newProfileName, setNewProfileName] = useState('');
 	const [applying, setApplying] = useState(false);
@@ -50,6 +52,15 @@ const ProfilesPage = () => {
         applyMethod: 'restart',
     });
     const { pendingApply, applyMethod } = applyState;
+    const form = useSettingsForm<Record<string, any>>({
+        initial: () => ({}), load: async () => ({}),
+        active: !!editingProfile && !isNewProfile,
+        canSave: () => !isPending(),
+        save: edited => saveProfileEdit(edited),
+        invalidate: ['agents','changes','home','profiles'],
+    });
+    const profileForm = form.value ?? {};
+    const setProfileForm = form.setValue;
     const [builtInAudioProfiles, setBuiltInAudioProfiles] = useState<ReadonlySet<string> | null>(null);
 
     useEffect(() => {
@@ -126,7 +137,7 @@ const ProfilesPage = () => {
         setApplyState((current) => mergeApplyRecommendation(current, method));
         const refreshed = await fetchConfig(true);
         if (refreshed && editingProfile === profileName) {
-            setProfileForm({ ...(refreshed.profiles?.[profileName] || {}) });
+            form.begin({ ...(refreshed.profiles?.[profileName] || {}) });
         }
     };
 
@@ -137,7 +148,7 @@ const ProfilesPage = () => {
             const method = (response.data?.recommended_apply_method || 'restart') as 'hot_reload' | 'restart';
             setApplyState((current) => mergeApplyRecommendation(current, method));
             setConfig(sanitized);
-            return true;
+            return settingsSaveResult(response.data);
         } catch (err) {
             console.error('Failed to save config', err);
             toast.error('Failed to save configuration', {
@@ -195,7 +206,7 @@ const ProfilesPage = () => {
 	const handleEditProfile = (name: string) => {
         if (isPending()) return;
 		setEditingProfile(name);
-		setProfileForm({ ...config.profiles?.[name] });
+		form.begin({ ...config.profiles?.[name] });
 		setIsNewProfile(false);
 		setNewProfileName('');
 	};
@@ -203,7 +214,7 @@ const ProfilesPage = () => {
 	const handleAddProfile = () => {
         if (isPending()) return;
 		setEditingProfile('new_profile');
-		setProfileForm({
+		form.begin({
 			output_resampler: 'linear',
 			chunk_ms: 'auto',
 			idle_cutoff_ms: 600,
@@ -223,6 +234,28 @@ const ProfilesPage = () => {
 		setNewProfileName('');
 	};
 
+    const saveProfileEdit = async (edited: Record<string, unknown>): Promise<SaveResult> => {
+        if (!editingProfile || agentsLoading || agentsLoadFailed) throw new Error('Agent usage could not be verified. Reload before saving.');
+        const using = getAgentsUsingProfile(editingProfile);
+        if (using.length) throw new Error(`Cannot modify '${editingProfile}' while in use by ${using.join(', ')}. Clone the profile first.`);
+        const live = await loadConfigYaml(true);
+        if (live.yamlError || !equalSettings(live.config?.profiles?.[editingProfile], form.savedValue))
+            throw new Error('The saved profile changed. Reopen it before editing.');
+        const config = {...live.config, profiles:{...live.config.profiles, [editingProfile]:edited}};
+        const result = await saveConfig(config);
+        if (!result) throw new Error('Failed to save the profile.');
+        setEditingProfile(null);
+        return result;
+    };
+
+    const closeEditor = async () => {
+        if (isPending() || form.saving) return;
+        if (!isNewProfile && form.dirty && !await confirm({title:'Discard unsaved changes?',
+            description:'Your profile edits have not been saved.', confirmText:'Discard changes', cancelText:'Keep editing', variant:'destructive'})) return;
+        setEditingProfile(null); setIsNewProfile(false); setNewProfileName('');
+        form.begin({});
+    };
+
 	const handleSaveProfile = () => runAction('save', async () => {
 		if (!editingProfile) return;
 
@@ -239,23 +272,6 @@ const ProfilesPage = () => {
 			toast.error(`Profile '${profileKey}' already exists`);
 			return;
 		}
-		if (!isNewProfile) {
-			if (agentsLoading || agentsLoadFailed) {
-				toast.error('Cannot safely modify this profile', {
-					description: 'Agent usage could not be verified. Reload the page and try again.',
-				});
-				return;
-			}
-			const agentsUsing = getAgentsUsingProfile(profileKey);
-			const currentProfile = config.profiles?.[profileKey] || {};
-			if (agentsUsing.length > 0 && JSON.stringify(profileForm) !== JSON.stringify(currentProfile)) {
-				toast.error(`Cannot modify '${profileKey}' while it is in use`, {
-					description: `Clone the profile, move Agent${agentsUsing.length === 1 ? '' : 's'} ${agentsUsing.join(', ')} to the clone, then edit it.`,
-				});
-				return;
-			}
-		}
-
 		const newConfig = {
 			...config,
 			profiles: { ...(config.profiles || {}) },
@@ -351,7 +367,7 @@ const ProfilesPage = () => {
             suffix++;
         }
         setEditingProfile('new_profile');
-        setProfileForm({ ...sourceData });
+        form.begin({ ...sourceData });
         setIsNewProfile(true);
         setNewProfileName(cloneName);
     };
@@ -448,7 +464,7 @@ const ProfilesPage = () => {
     const defaultProfile = profiles.default || 'telephony_ulaw_8k';
 
 	return (
-		<fieldset disabled={!!pendingAction} aria-busy={!!pendingAction} className="min-w-0 space-y-6">
+		<fieldset disabled={!!pendingAction || form.saving} aria-busy={!!pendingAction || form.saving} className="min-w-0 space-y-6">
 			{pendingApply && (
 				<div className="bg-orange-500/15 border border-orange-500/30 text-yellow-700 dark:text-yellow-400 p-4 rounded-md flex items-center justify-between">
 					<div className="flex items-center">
@@ -482,6 +498,8 @@ const ProfilesPage = () => {
 					</button>
 				</div>
 			)}
+            {!editingProfile && form.lastResult && <SaveBar receiptOnly dirty={false} saving={false} lastResult={form.lastResult}
+                onSave={form.save} onReset={form.reset}/>}
             {agentsLoadFailed && (
                 <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center">
                     <AlertCircle className="w-5 h-5 mr-2" />
@@ -685,14 +703,12 @@ const ProfilesPage = () => {
 
 				<Modal
 					isOpen={!!editingProfile}
-                    busy={!!pendingAction}
-					onClose={() => {
-                        if (isPending()) return;
-						setEditingProfile(null);
-					setIsNewProfile(false);
-					setNewProfileName('');
-				}}
-				title={isNewProfile ? 'Add Profile' : `Edit Profile: ${editingProfile}`}
+                    busy={!!pendingAction || form.saving}
+					onClose={closeEditor}
+                    headerActions={!isNewProfile && <SaveBar dirty={form.dirty} saving={form.saving}
+                        disabled={!!pendingAction} error={form.error} lastResult={form.lastResult}
+                        onSave={form.save} onReset={form.reset}/>}
+                    title={isNewProfile ? 'Add Profile' : `Edit Profile: ${editingProfile}`}
 					size="lg"
 					footer={
 						<>
@@ -726,24 +742,19 @@ const ProfilesPage = () => {
                                 </div>
                             )}
 							<button
-								onClick={() => {
-                                    if (isPending()) return;
-									setEditingProfile(null);
-									setIsNewProfile(false);
-								setNewProfileName('');
-							}}
-							className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
+								onClick={closeEditor}
+                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
 						>
 							Cancel
 						</button>
-                        <button
+                        {isNewProfile && <button
                             onClick={handleSaveProfile}
                             aria-busy={pendingAction === 'save'}
                             className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
                         >
                             {pendingAction === 'save' && <Loader2 aria-hidden="true" className="w-4 h-4 mr-2 animate-spin" />}
-                            Save Changes
-                        </button>
+                            Create profile
+                        </button>}
 					</>
 				}
 			>
