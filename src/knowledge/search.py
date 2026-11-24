@@ -1,5 +1,5 @@
 """Choose the strongest passages, then apply the operator's source precedence."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import json
 import os
 from pathlib import Path
@@ -9,12 +9,14 @@ from typing import Literal
 
 from src.knowledge import registry
 from src.knowledge.base import Hit, KnowledgeBackend
+from src.knowledge.links import links_in
 from src.knowledge.vault import layout, validate_name
 
 
 # Calibrated against the development vault and the E9 fixture, independently
 # of the sealed release evaluation. The scorer lives in fts.py.
 MATCH_THRESHOLD = 0.55
+COMPANION_FLOOR = 0.38
 MAX_PASSAGES = 5
 
 
@@ -22,7 +24,7 @@ MAX_PASSAGES = 5
 class Considered:
     hit: Hit
     passed: bool
-    reason: Literal["selected", "result_limit", "below_threshold"]
+    reason: Literal["selected", "linked", "result_limit", "below_threshold"]
 
 
 @dataclass(frozen=True)
@@ -82,18 +84,44 @@ def search(query: str, folders: list[str], *, limit: int = MAX_PASSAGES,
         return SearchResult("unavailable", reason="index_unavailable")
 
     ranked = sorted(hits, key=lambda hit: (-hit.score, hit.note_path, hit.ordinal))
+    matched = bool(ranked and ranked[0].score >= MATCH_THRESHOLD)
+    primary = [h for h in ranked if matched and h.score >= COMPANION_FLOOR][:count]
+    references = [links_in(h, folders) if count > 1 else [] for h in primary]
+    links = list(dict.fromkeys(link for group in references for link in group))
+    try:
+        linked = index.linked_passages(query, folders, links) if links else {}
+    except (sqlite3.Error, OSError):
+        return SearchResult("unavailable", reason="index_unavailable")
+
     selected = []
-    considered = []
-    for hit in ranked:
-        passed = hit.score >= MATCH_THRESHOLD
-        if not passed:
-            reason = "below_threshold"
-        elif len(selected) == count:
-            reason = "result_limit"
-        else:
-            reason = "selected"
+    by_key = {}
+
+    def select(hit):
+        key = hit.note_path, hit.ordinal
+        if key not in by_key and len(selected) < count:
             selected.append(hit)
-        if include_considered:
+            by_key[key] = hit
+            return True
+        return False
+
+    for pos, hit in enumerate(primary):
+        if not select(hit) or len(selected) >= count:
+            continue
+        for link in references[pos]:
+            companion = linked.get(link)
+            if companion and companion.note_path != hit.note_path:
+                select(replace(companion, linked_from=hit.source_label))
+                break
+    considered = []
+    if include_considered:
+        candidates = {(h.note_path, h.ordinal): h for h in ranked}
+        candidates.update(by_key)
+        for key, hit in sorted(candidates.items(), key=lambda item: (-item[1].score, item[0])):
+            passed = matched and hit.score >= COMPANION_FLOOR
+            if key in by_key:
+                reason = "linked" if hit.linked_from is not None else "selected"
+            else:
+                reason = "result_limit" if passed else "below_threshold"
             considered.append(Considered(hit, passed, reason))
 
     selected.sort(key=lambda hit: (

@@ -27,7 +27,7 @@ def test_selects_five_by_score_before_ordering_by_folder_then_date(tmp_path):
     rows = [hit(lo+"/high.md", .99, effective=date(2025, 1, 1)), hit(hi+"/undated.md", .98),
             hit(hi+"/old.md", .97, effective=date(2024, 1, 1)), hit(hi+"/new.md", .96, effective=date(2026, 1, 1)),
             hit(lo+"/low.md", .95), hit(hi+"/sixth.md", .94, effective=date(2027, 1, 1)),
-            hit(hi+"/weak.md", MATCH_THRESHOLD-.01)]
+            hit(hi+"/weak.md", .37)]
     backend, order = fixture(tmp_path, [hi, lo], rows[::-1])
     result = search("current price", [lo, hi], limit=19, backend=backend, folder_order_path=order)
     backend.search.assert_called_once_with("current price", [lo, hi], limit=None)
@@ -122,7 +122,7 @@ def test_calibrated_cutoff_rejects_near_matches_and_includes_its_boundary(tmp_pa
     assert search("partial overlap", ["Desk"], backend=backend, folder_order_path=order).status == "no_match"
     backend.search.return_value = [weak, exact_cutoff]
     result = search("sufficient overlap", ["Desk"], backend=backend, folder_order_path=order)
-    assert result.passages == (exact_cutoff,)
+    assert result.passages == (exact_cutoff, weak)
 
 
 def test_call_lookup_selects_same_sources_without_loading_every_candidate(tmp_path):
@@ -142,3 +142,111 @@ def test_call_lookup_selects_same_sources_without_loading_every_candidate(tmp_pa
     assert lookup.call_args.kwargs["limit"] == 5
     assert len(review.considered) == 12 and call.considered == ()
     assert call.passages == review.passages and call.status == review.status
+
+
+def test_best_evidence_gates_companions_in_both_inspector_and_normal_modes(tmp_path):
+    backend, order = fixture(tmp_path, [], [hit("A/strong.md", .55), hit("A/related.md", .38), hit("A/weak.md", .379)])
+    for inspector in (True, False):
+        result = search("query", ["A"], backend=backend, folder_order_path=order, include_considered=inspector)
+        assert [h.note_path for h in result.passages] == ["A/strong.md", "A/related.md"]
+        if inspector:
+            assert [c.reason for c in result.considered] == ["selected","selected","below_threshold"]
+        backend.search.return_value[0] = hit("A/strong.md", .549)
+        assert search("query", ["A"], backend=backend, folder_order_path=order, include_considered=inspector).status == "no_match"
+        backend.search.return_value[0] = hit("A/strong.md", .55)
+
+
+@pytest.mark.parametrize("backend_name", ["fts", "fake"])
+def test_explicit_note_links_choose_best_or_first_once_in_both_modes(tmp_path, backend_name):
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.fake import FakeBackend
+    from src.knowledge.passages import split
+    from src.knowledge.vault import Note
+    backend = FTSBackend(tmp_path/"index.db") if backend_name == "fts" else FakeBackend()
+    order=tmp_path/"order.json"
+    grants=["Current","Terms"]
+    def add(path, body):
+        folder, filename=path.split("/")
+        n=Note(path=path,folder=folder,title=filename,source_label=filename,effective=None,body=body,sha256="e"*64)
+        backend.index_note(n,split(n))
+    add("Current/Price.md", "Coral voucher price. [[Terms/Fees]] and [[Terms/Unrelated]]")
+    add("Terms/Fees.md", "# Opening\nMonday.\n# Courier\nDelivery by courier. [[Terms/Unrelated]]")
+    add("Terms/Unrelated.md", "unrelated data")
+    for q, section in [("coral voucher price courier","Courier"),("coral voucher price","Opening")]:
+        a=search(q,grants,backend=backend,folder_order_path=order)
+        b=search(q,grants,backend=backend,folder_order_path=order,include_considered=False)
+        assert a.passages==b.passages and not b.considered
+        assert {(h.note_path,h.section,h.linked_from) for h in a.passages if h.linked_from} == {
+            ("Terms/Fees.md",section,"Price.md")}
+        assert any(c.reason=="linked" and c.hit.linked_from=="Price.md" for c in a.considered)
+        assert len(a.passages)==2
+        limited=search(q,grants,limit=1,backend=backend,folder_order_path=order)
+        assert [h.note_path for h in limited.passages]==["Current/Price.md"]
+        hidden=search(q,["Current"],backend=backend,folder_order_path=order)
+        assert [h.note_path for h in hidden.passages]==["Current/Price.md"]
+
+
+def test_relative_markdown_links_never_expose_files_services_or_another_folder(tmp_path):
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.passages import split
+    from src.knowledge.vault import Note
+    backend=FTSBackend(tmp_path/"index.db")
+    for path,text in [("A/Guide.md","Saffron ticket. [route](../B/Check%20in.md)"),
+                      ("B/Check in.md","Bring a pass."),("A/No.md","Indigo. [local](file:///etc/passwd)"),
+                      ("A/URL.md","Violet. [web](https://example.invalid/B/Check.md)")]:
+        n=Note(path=path,folder=path.split("/")[0],title=path,source_label=path,effective=None,body=text,sha256="a"*64)
+        backend.index_note(n,split(n))
+    def paths(q,folders):
+        return [h.note_path for h in search(q,folders,backend=backend,folder_order_path=tmp_path/"order").passages]
+    assert set(paths("saffron ticket",["A","B"]))=={"A/Guide.md","B/Check in.md"}
+    assert paths("saffron ticket",["A"])==["A/Guide.md"]
+    assert paths("indigo",["A","B"])==["A/No.md"]
+    assert paths("violet",["A","B"])==["A/URL.md"]
+
+
+def test_multiple_links_share_a_bounded_number_of_index_queries(tmp_path):
+    from contextlib import contextmanager
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.passages import split
+    from src.knowledge.vault import Note
+    index=FTSBackend(tmp_path/"index.db")
+    for i in range(6):
+        for leaf, text in [(f"Item{i}",f"Saffron item [[Terms{i}]]"),(f"Terms{i}","Local contract.")]:
+            n=Note(f"Desk/{leaf}.md","Desk",leaf,leaf,None,text,"e"*64)
+            index.index_note(n,split(n))
+    queries=[]
+    reader=index._read
+    @contextmanager
+    def traced():
+        with reader() as db:
+            db.set_trace_callback(queries.append)
+            yield db
+    index._read=traced
+    hits=search("saffron item",["Desk"],backend=index,include_considered=False,folder_order_path=tmp_path/"order").passages
+    assert len(hits)==5 and sum(h.linked_from is not None for h in hits)==2
+    selects=[s for s in queries if s.lstrip().lower().startswith(("select","with ")) and "lookup_config" not in s]
+    assert len(selects)<=3
+
+
+def test_bare_wiki_name_requires_unique_permitted_target_across_other_folders(tmp_path):
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.passages import split
+    from src.knowledge.vault import Note
+    index=FTSBackend(tmp_path/"index.db")
+    for path,text in [("A/Desk.md","Cobalt voucher. [[Hours]]"),("B/Hours.md","Tuesday."),("C/Hours.md","Thursday.")]:
+        n=Note(path,path[0],path,path,None,text,"d"*64)
+        index.index_note(n,split(n))
+    def result(folders):
+        return search("cobalt voucher",folders,backend=index,folder_order_path=tmp_path/"order")
+    assert {p.note_path for p in result(["A","B"]).passages}=={"A/Desk.md","B/Hours.md"}
+    assert [p.note_path for p in result(["A","B","C"]).passages]==["A/Desk.md"]
+
+
+def test_wiki_and_relative_markdown_do_not_open_a_target_on_disk(tmp_path):
+    from src.knowledge.links import links_in
+    from dataclasses import replace
+    source=hit("Desk/Source.md", .8)
+    assert not links_in(replace(source,text="![[Embedded note]] ![map](Images.md) [raw](../../outside.md)"), ["Desk"])
+    ref,=links_in(replace(source,text="[Policies](../Policy.md)"), ["Desk","General"])
+    assert ref.preferred=="Policy.md" and not ref.unqualified_wiki
+    assert not links_in(replace(source,text="[Policies](../Policy.md)"), ["Desk"])

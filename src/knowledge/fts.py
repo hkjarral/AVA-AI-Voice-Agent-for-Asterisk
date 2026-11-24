@@ -138,6 +138,14 @@ def _hit(row: sqlite3.Row) -> Hit:
         raise sqlite3.DatabaseError("Invalid knowledge passage") from None
 
 
+def _scorer(db, terms):
+    def score(tokens, rank):
+        coverage = len(terms.intersection(tokens.split())) / len(terms)
+        strength = max(0.0, -rank)
+        return 0.9 * coverage + 0.1 * (strength / (1.0 + strength))
+    db.create_function("passage_score", 2, score, deterministic=True)
+
+
 class FTSBackend:
     name = "fts"
 
@@ -261,12 +269,7 @@ class FTSBackend:
         expression = " OR ".join(f'"{term}"' for term in sorted(terms))
         with self._read() as db:
 
-            def score(tokens, rank):
-                coverage = len(terms.intersection(tokens.split())) / len(terms)
-                strength = max(0.0, -rank)
-                return 0.9 * coverage + 0.1 * (strength / (1.0 + strength))
-
-            db.create_function("passage_score", 2, score, deterministic=True)
+            _scorer(db, terms)
             rows = db.execute(
                 """SELECT p.*, n.folder, passage_score(lookup.tokens, lookup.rank) AS score
                 FROM lookup JOIN passages AS p ON p.id=lookup.rowid JOIN notes AS n ON n.path=p.note_path
@@ -275,3 +278,49 @@ class FTSBackend:
                 (expression, json.dumps(folders), -1 if limit is None else limit),
             )
             return [_hit(row) for row in rows]
+
+    def linked_passages(self, query, folders, links):
+        if not links or not folders:
+            return {}
+        terms = frozenset(query_terms(query))
+        if not terms:
+            return {}
+        lookups = {link: link.candidates(folders) for link in links}
+        paths = sorted({key for keys in lookups.values() for key in keys})
+        expression = " OR ".join(f'"{term}"' for term in sorted(terms))
+        with self._read() as db:
+            db.execute("BEGIN")
+            # Exact index keys only. A bare wiki name is eligible across folders
+            # only when unambiguous, and SQL independently enforces the grant.
+            allowed = {r[0] for r in db.execute(
+                """SELECT path FROM notes WHERE path IN (SELECT value FROM json_each(?))
+                    AND folder IN (SELECT value FROM json_each(?))""",
+                (json.dumps(paths), json.dumps(folders)))}
+            targets = {link: link.resolve(allowed.intersection(keys)) for link, keys in lookups.items()}
+            _scorer(db, terms)
+            wanted = sorted({p for p in targets.values() if p})
+            if not wanted:
+                return {}
+            # Rank only passages owned by the resolved in-scope notes. Ordinal
+            # zero supplies the fallback even when FTS found no matching terms.
+            rows = db.execute("""
+                WITH target AS MATERIALIZED (
+                    SELECT path FROM notes WHERE path IN (SELECT value FROM json_each(?))
+                    AND folder IN (SELECT value FROM json_each(?))
+                ), candidates AS (
+                    SELECT p.id,p.note_path,p.ordinal,passage_score(lookup.tokens,lookup.rank) AS score
+                    FROM target t CROSS JOIN passages p CROSS JOIN lookup
+                    WHERE p.note_path=t.path AND lookup.rowid=p.id AND lookup MATCH ?
+                    UNION ALL
+                    SELECT p.id,p.note_path,p.ordinal,0.0 FROM target t JOIN passages p ON p.note_path=t.path
+                    WHERE p.ordinal=0
+                ), ranked AS (
+                    SELECT id,score,row_number() OVER (
+                        PARTITION BY note_path ORDER BY score DESC,ordinal
+                    ) AS pos FROM candidates
+                )
+                SELECT p.*,n.folder,r.score FROM ranked r JOIN passages p ON p.id=r.id
+                JOIN notes n ON n.path=p.note_path WHERE r.pos=1
+                """, (json.dumps(wanted), json.dumps(folders), expression))
+            best = {row["note_path"]: _hit(row) for row in rows}
+        return {link: best[path] for link, path in targets.items() if path in best}

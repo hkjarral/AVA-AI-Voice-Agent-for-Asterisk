@@ -38,6 +38,18 @@ class FakeBackend:
                         hits.append(Hit(**asdict(p), score=len(matched) / len(terms)))
         return sorted(hits, key=lambda p: (-p.score, p.note_path, p.ordinal))[:limit]
 
+    def linked_passages(self, query, folders, links):
+        terms = set(query_terms(query))
+        result = {}
+        for link in links:
+            allowed = {p for p in link.candidates(folders) if self.notes.get(p) and self.notes[p][0].folder in folders}
+            target = link.resolve(allowed)
+            if target and terms:
+                scored = [Hit(**asdict(p), score=len(terms.intersection(passage_words(p))) / len(terms))
+                          for p in self.notes[target]]
+                result[link] = max(scored, key=lambda h: (h.score, -h.ordinal))
+        return result
+
     def stats(self) -> dict[str, int]:
         return {
             "notes": len(self.notes),
