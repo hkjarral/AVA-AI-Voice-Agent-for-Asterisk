@@ -5,12 +5,15 @@ from __future__ import annotations
 import json
 import os
 import sqlite3
+import stat
+import tempfile
 import time
 from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
+from urllib.parse import quote
 
 from functools import cached_property
 
@@ -69,34 +72,65 @@ def _serialized_changes(changes, target, secret_names):
     return json.dumps(changes, allow_nan=False)
 
 
+def _restrict_file(path):
+    try:
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError("Invalid revision journal file")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            # A raw open/fchmod/close here can release another thread's SQLite
+            # advisory locks. Change metadata without opening the database inode.
+            os.chmod(path, 0o600, follow_symlinks=False)
+        return True
+    except FileNotFoundError:
+        # SQLite can remove its own sidecars after we inspect their metadata.
+        return False
+
+
+def _prepare_files(path):
+    exists = _restrict_file(path)
+    for suffix in ("-wal", "-shm", "-journal"):
+        _restrict_file(path.with_name(path.name + suffix))
+    if not exists:
+        # SQLite's Unix VFS creates the main file with the requested private
+        # mode before any connection can write. The template is never a DB inode.
+        with tempfile.NamedTemporaryFile(dir=path.parent, prefix=".revision-mode-") as template:
+            os.fchmod(template.fileno(), 0o600)
+            uri = path.absolute().as_uri() + "?mode=rwc&modeof=" + quote(template.name, safe="")
+            with closing(sqlite3.connect(uri, uri=True, timeout=2)):
+                pass
+        _restrict_file(path)
+
+
+def _enable_wal(db):
+    # Simultaneous transactions upgrading a rollback journal can receive BUSY
+    # immediately, even with a busy handler installed. Retry only contention.
+    deadline = time.monotonic() + 2
+    db.execute("PRAGMA busy_timeout=100")
+    try:
+        while True:
+            try:
+                if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] == "wal":
+                    return
+                if time.monotonic() >= deadline:
+                    raise sqlite3.OperationalError("Unable to enable WAL for revision history")
+            except sqlite3.OperationalError as exc:
+                code = getattr(exc, "sqlite_errorcode", 0) & 0xff
+                if code not in (sqlite3.SQLITE_BUSY, sqlite3.SQLITE_LOCKED) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(0.025)
+    finally:
+        db.execute("PRAGMA busy_timeout=2000")
+
+
 class RevisionStore:
     def __init__(self, db_path: str | Path | None = None):
         self.path = Path(db_path) if db_path else Path(
             os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        # SQLite inherits the main file mode when it creates WAL/SHM files.
-        # Protect both new databases and sidecars left by an older release.
-        for suffix in ("", "-wal", "-shm", "-journal"):
-            flags = os.O_RDWR | os.O_NOFOLLOW | (0 if suffix else os.O_CREAT)
-            try:
-                fd = os.open(str(self.path) + suffix, flags, 0o600)
-            except FileNotFoundError:
-                if suffix:
-                    continue
-                raise
-            try:
-                os.fchmod(fd, 0o600)
-            finally:
-                os.close(fd)
+        _prepare_files(self.path)
         with self._connect() as db:
-            for attempt in range(4):
-                try:
-                    db.execute("PRAGMA journal_mode=WAL")
-                    break
-                except sqlite3.OperationalError as exc:
-                    if "locked" not in str(exc) or attempt == 3:
-                        raise
-                    time.sleep(0.025 * (attempt + 1))
+            _enable_wal(db)
             db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS config_revisions(
@@ -154,7 +188,10 @@ class RevisionStore:
 
     @contextmanager
     def _connect(self):
-        with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+        # A store whose database was removed must not recreate an unprotected
+        # empty file behind the initializer's back.
+        uri = self.path.absolute().as_uri() + "?mode=rw"
+        with closing(sqlite3.connect(uri, uri=True, timeout=2)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             yield db
