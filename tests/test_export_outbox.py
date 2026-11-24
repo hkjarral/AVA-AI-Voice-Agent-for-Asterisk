@@ -242,3 +242,96 @@ async def test_bad_range_never_poisons_subsequent_delivery(path):
     assert await store.claim_export_batch() == [(row.call_id, 1)]
     with closing(sqlite3.connect(path)) as db:
         assert db.execute("SELECT COUNT(*) FROM export_reconcile").fetchone() == (0,)
+
+
+def older_insert(db, row, version=1):
+    db.execute("INSERT INTO call_records(id,call_id,start_time,end_time,record_version) VALUES (?,?,?,?,?)",
+               (row.id, row.call_id, row.start_time.isoformat(), row.end_time.isoformat(), version))
+
+
+async def test_source_gap_after_older_writer_uses_commit_order_and_resumes(path, monkeypatch):
+    from src.core import export_outbox
+
+    monkeypatch.setattr(export_outbox, "PAGE_SIZE", 1)
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    disabled = history.CallHistoryStore(path)
+    await disabled.configure_export_capture()
+    historical = call(20)
+    assert await disabled.save(historical)
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    active = history.CallHistoryStore(path)
+    await active.configure_export_capture()
+    existing = call(1)
+    assert await active.save(existing)
+    assert await active.claim_export_batch() == [(existing.call_id, 1)]
+    await active.ack_export([(existing.call_id, 1)])
+    first, second = call(3), call(7)
+    with closing(sqlite3.connect(path)) as db, db:
+        older_insert(db, first)
+        older_insert(db, second)
+        assert db.execute("SELECT COUNT(*) FROM export_keys WHERE call_id IN (?,?)",
+                          (first.call_id, second.call_id)).fetchone() == (0,)
+    assert await active.claim_export_batch() == [(first.call_id, 1)]
+    await active.ack_export([(first.call_id, 1)])
+    resumed = history.CallHistoryStore(path)
+    await resumed.configure_export_capture()
+    assert await resumed.claim_export_batch() == [(second.call_id, 1)]
+    await resumed.ack_export([(second.call_id, 1)])
+    assert await resumed.claim_export_batch() == []
+    status = await resumed.get_export_status()
+    assert status["last_gap_at"] is not None
+    assert status["gap_since_ts"] <= second.start_time.timestamp()
+    assert status["gap_until_ts"] >= first.start_time.timestamp()
+    assert status["gap_since_ts"] > historical.start_time.timestamp()
+    with closing(sqlite3.connect(path)) as db:
+        assert not db.execute("SELECT 1 FROM export_keys WHERE call_id=?", (historical.call_id,)).fetchone()
+
+
+async def test_older_versioned_update_is_reported_and_only_current_version_requeued(path):
+    store = history.CallHistoryStore(path)
+    await store.configure_export_capture()
+    row = call(1)
+    assert await store.save(row)
+    await store.ack_export(await store.claim_export_batch())
+    assert (await store.get_export_status())["last_gap_at"] is None
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE call_records SET record_version=record_version+1 WHERE id=?", (row.id,))
+        db.execute("UPDATE call_records SET record_version=record_version+1 WHERE id=?", (row.id,))
+    restarted = history.CallHistoryStore(path)
+    await restarted.configure_export_capture()
+    assert await restarted.claim_export_batch() == [(row.call_id, 3)]
+    status = await restarted.get_export_status()
+    assert status["gap_since_ts"] <= row.start_time.timestamp() < status["gap_until_ts"]
+    await restarted.ack_export([(row.call_id, 3)])
+    assert await restarted.claim_export_batch() == []
+
+
+async def test_disabled_interval_is_not_automatically_backfilled(path, monkeypatch):
+    store = history.CallHistoryStore(path)
+    await store.configure_export_capture()
+    assert await store.claim_export_batch() == []
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    off = history.CallHistoryStore(path)
+    await off.configure_export_capture()
+    ordinary = call()
+    assert await off.save(ordinary)
+    with closing(sqlite3.connect(path)) as db, db:
+        older_insert(db, call(2))
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    resumed = history.CallHistoryStore(path)
+    await resumed.configure_export_capture()
+    assert await resumed.claim_export_batch() == []
+    assert (await resumed.get_export_status())["last_gap_at"] is None
+
+
+async def test_passive_admin_open_cannot_disable_live_engine_capture(path, monkeypatch):
+    engine = history.CallHistoryStore(path)
+    await engine.configure_export_capture()
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    admin = history.CallHistoryStore(path)
+    historical = call(2)
+    with closing(sqlite3.connect(path)) as db, db:
+        older_insert(db, historical)
+    assert await engine.claim_export_batch() == [(historical.call_id, 1)]
+    assert (await engine.get_export_status())["last_gap_at"]
+    assert not (await admin.get_export_status())["enabled"]

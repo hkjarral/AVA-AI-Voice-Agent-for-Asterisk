@@ -74,6 +74,80 @@ def write_state(db, key, value):
     db.execute("INSERT OR REPLACE INTO export_state(key,value) VALUES (?,?)", (key, json.dumps(value)))
 
 
+def migrate_source_tracking(db):
+    # The sequence follows commits, irrespective of start time, rowid reuse,
+    # or an older writer that does not know about the outbox. Only indexed
+    # rows changed during an enabled interval enter the background scan.
+    if "export_source_seq" not in {row[1] for row in db.execute("PRAGMA table_info(call_records)")}:
+        db.execute("ALTER TABLE call_records ADD COLUMN export_source_seq INTEGER")
+    db.execute("""CREATE INDEX IF NOT EXISTS idx_export_source_seq ON call_records(export_source_seq)
+                  WHERE export_source_seq IS NOT NULL""")
+    db.executemany("INSERT OR IGNORE INTO export_state(key,value) VALUES (?,'0')",
+                   [("source_latest",), ("source_cursor",)])
+    for name, event, condition in (
+        ("insert", "INSERT", "1"),
+        ("version", "UPDATE OF record_version", "NEW.record_version > OLD.record_version"),
+    ):
+        db.execute(f"""CREATE TRIGGER IF NOT EXISTS export_source_{name} AFTER {event} ON call_records
+            WHEN {condition} AND (SELECT value FROM export_state WHERE key='source_capture')='true'
+            BEGIN
+                UPDATE export_state SET value=CAST(value AS INTEGER)+1 WHERE key='source_latest';
+                UPDATE call_records SET export_source_seq=(SELECT CAST(value AS INTEGER) FROM export_state
+                    WHERE key='source_latest') WHERE rowid=NEW.rowid;
+            END""")
+
+
+def configure_source_tracking(db, enabled):
+    mode = db.execute("SELECT value FROM export_state WHERE key='source_capture'").fetchone()
+    if mode is None or json.loads(mode[0]) != enabled:
+        write_state(db, "source_capture", enabled)
+
+
+def _record_source_gap(db, stamps):
+    if not stamps:
+        return
+    previous = dict(db.execute(
+        "SELECT key,value FROM export_state WHERE key IN ('gap_since_ts','gap_until_ts')"
+    ))
+    write_state(db, "last_gap_at", time.time())
+    write_state(db, "gap_since_ts", min(min(stamps) - 1, float(previous.get("gap_since_ts", math.inf))))
+    write_state(db, "gap_until_ts", max(max(stamps) + 1, float(previous.get("gap_until_ts", -math.inf))))
+
+
+def _reconcile_source_page(db):
+    """Compare one indexed page of committed source changes with delivery state."""
+    watermarks = dict(db.execute("SELECT key,value FROM export_state WHERE key IN ('source_latest','source_cursor')"))
+    cursor = int(watermarks["source_cursor"])
+    latest = int(watermarks["source_latest"])
+    if cursor == latest:
+        return cursor
+    rows = db.execute("""SELECT c.export_source_seq,c.call_id,c.record_version,c.start_time,
+                                 k.record_version,k.pending,k.deleted_at,q.call_id
+        FROM call_records c LEFT JOIN export_keys k ON k.call_id=c.call_id
+        LEFT JOIN export_outbox q ON q.call_id=c.call_id AND q.record_version=c.record_version
+        WHERE c.export_source_seq>? ORDER BY c.export_source_seq LIMIT ?""", (cursor, PAGE_SIZE)).fetchall()
+    gaps = []
+    for _, call_id, version, stamp, tracked_version, pending, deleted_at, queued in rows:
+        if deleted_at is not None or tracked_version is not None and (
+                tracked_version > version or tracked_version == version and (not pending or queued is not None)):
+            continue
+        db.execute("""INSERT INTO export_keys(call_id,record_version,started_at) VALUES(?,?,?)
+                      ON CONFLICT(call_id) DO UPDATE SET record_version=excluded.record_version,
+                      started_at=excluded.started_at WHERE export_keys.record_version<=excluded.record_version""",
+                   (call_id, version, stamp))
+        enqueue_export(db, call_id, version)
+        observed = datetime.fromisoformat(stamp)
+        if observed.tzinfo is None:
+            observed = observed.replace(tzinfo=timezone.utc)
+        gaps.append(observed.timestamp())
+    _record_source_gap(db, gaps)
+    # Superseded sequences can disappear when rows are updated or deleted.
+    # Advance through those holes too, alongside the repaired keys/versions.
+    cursor = rows[-1][0] if len(rows) == PAGE_SIZE else latest
+    write_state(db, "source_cursor", cursor)
+    return cursor
+
+
 def restore_queue(db):
     _create_queue(db)
     db.execute("UPDATE export_keys SET deferred=2 WHERE pending=1 AND deferred=0")
@@ -130,9 +204,13 @@ def claim(db, limit):
         return []
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='export_outbox'").fetchone():
         restore_queue(db)
-    # Refill only a bounded page. Deferred keys represent intentional offline writes.
+    cursor = _reconcile_source_page(db)
+    # Leave later source changes for their own page so their missing queue
+    # entries are reported before an ordinary deferred refill can cover them.
     missing = db.execute("""SELECT call_id,record_version FROM export_keys
-        WHERE pending=1 AND deferred!=0 ORDER BY call_id LIMIT ?""", (limit,)).fetchall()
+        WHERE pending=1 AND deferred!=0 AND NOT EXISTS (
+            SELECT 1 FROM call_records c WHERE c.call_id=export_keys.call_id AND c.export_source_seq>?
+        ) ORDER BY call_id LIMIT ?""", (cursor, limit)).fetchall()
     for call_id, version in missing:
         enqueue_export(db, call_id, version)
     return [tuple(row) for row in db.execute(

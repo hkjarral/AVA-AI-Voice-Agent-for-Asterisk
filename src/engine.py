@@ -1234,6 +1234,7 @@ class Engine:
         try:
             from src.core.call_history import get_call_history_store_async
             store = await get_call_history_store_async()
+            await store.configure_export_capture()
             from src.core.call_export_worker import export_enabled, run_export_loop
             if export_enabled(os.environ) and not getattr(self, "_call_export_task", None):
                 self._call_export_task = self._fire_and_forget(run_export_loop(store), name="call-history-export")

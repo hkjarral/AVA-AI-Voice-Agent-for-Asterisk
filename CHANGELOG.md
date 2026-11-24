@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Detect and reconcile reporting queue gaps from older call-history writers, including calls with backdated timestamps.
+
 - Configure, test and monitor the optional reporting database in System settings. Administrators can backfill a date range and track privacy re-export progress.
 
 - View observed call stages and explanations in Call History and support bundles. The latency endpoint aggregates measured turn timings by stack.

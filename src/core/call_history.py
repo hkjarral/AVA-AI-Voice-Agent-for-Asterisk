@@ -88,6 +88,7 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
 
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
+    (5, export_outbox.migrate_source_tracking),
 ]
 
 
@@ -480,14 +481,14 @@ class CallHistoryStore:
                     except Exception as exc:
                         _warn_optional_migration(self._db_path, type(exc).__name__)
                     self._columns = {row[1] for row in cursor.execute("PRAGMA table_info(call_records)")}
-                    self._export_ready = "record_version" in self._columns and bool(
+                    self._export_ready = "export_source_seq" in self._columns and bool(
                         cursor.execute("PRAGMA table_info(export_keys)").fetchone()
                     )
                     self._has_call_turns = bool(cursor.execute("PRAGMA table_info(call_turns)").fetchone())
                     self._version_update = (
                         ", record_version = record_version + 1" if "record_version" in self._columns else ""
                     )
-                    if self._export_requested and self._export_ready and not cursor.execute(
+                    if self._export_requested and self._export_ready and not conn.execute(
                         "SELECT 1 FROM sqlite_master WHERE type='table' AND name='export_outbox'"
                     ).fetchone():
                         try:
@@ -824,6 +825,11 @@ class CallHistoryStore:
                 return operation(db, *args)
 
         return await asyncio.to_thread(run)
+
+    async def configure_export_capture(self) -> None:
+        """Only engine startup sets capture mode shared by all SQLite connections."""
+        if self._export_ready:
+            await self._export_transaction(export_outbox.configure_source_tracking, self._export_requested)
 
     async def claim_export_batch(self, limit: int = 100) -> list[tuple[str, int]]:
         if not self._export_requested or not self._export_ready:
