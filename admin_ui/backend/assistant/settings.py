@@ -1,18 +1,33 @@
 """The saved operator choice is checked again for every model round."""
 from types import SimpleNamespace
+import re
+
+from services.credential_spans import credential_spans
+from services.yaml_secrets import credential_literals
 
 from src.core.assistant_providers import _choices, opted_in_provider
 
 
-def settings():
+def settings(*, include_model=False):
     from api.config import _read_merged_config_dict
     try:
         config = _read_merged_config_dict()
-        providers = [c.provider for c in _choices(SimpleNamespace(providers=config.get("providers", {})))]
+        choices = _choices(SimpleNamespace(providers=config.get("providers", {})))
+        providers = [c.provider for c in choices]
         selected = opted_in_provider(config.get("operator_assistant"))
         configured = config.get("operator_assistant") or {}
         chosen = configured.get("provider") if isinstance(configured, dict) else None
-        return {"enabled": bool(selected and selected in providers), "provider": chosen if chosen in providers else None,
-                "providers": providers}
+        result = {"enabled": bool(selected and selected in providers),
+                  "provider": chosen if chosen in providers else None, "providers": providers}
+        if include_model:
+            model = next((c.model for c in choices if c.provider == selected), None)
+            if model and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}", model):
+                names = (selected, model)
+                literals = credential_literals(config)
+                if all(not credential_spans(name, template=True) and
+                       not any((secret in name if len(secret) >= 4 else secret == name) for secret in literals)
+                       for name in names):
+                    result["model"] = model
+        return result
     except (OSError, TypeError, ValueError, AttributeError):
         return {"enabled": False, "provider": None, "providers": []}

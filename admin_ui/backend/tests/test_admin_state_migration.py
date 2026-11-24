@@ -316,3 +316,23 @@ def test_private_storage_keeps_checklist_and_alert_history(layout, monkeypatch):
     rows = alerts._read("open", 5, False, False, False)
     assert [row["kind"] for row in rows] == ["history_gap"]
     assert (private / "alerts.db").stat().st_mode & 0o777 == 0o600
+
+
+def test_model_checks_and_recent_check_quota_survive_private_state_switch(layout, monkeypatch):
+    from assistant import gate
+    from assistant.limits import AskLimits, Limited
+    from services.admin_state_migration import migrate_admin_state
+    _, _, private, _ = layout
+    result = dict(provider="fixture_llm", model="fixture-v1", passed=1, total=36, per_fixture=[],
+                  at="2026-11-24T12:00:00+00:00")
+    with monkeypatch.context() as direct:
+        direct.delenv("AAVA_ADMIN_STATE_DIR")
+        gate.record(result)
+        old = AskLimits(clock=lambda: 1000)
+        old.release(old.acquire("admin", evaluation=True))
+    current = AskLimits(clock=lambda: 1000)
+    current.release(current.acquire("unrelated"))
+    migrate_admin_state(private)
+    assert gate.last_run("fixture_llm", "fixture-v1") == result
+    with pytest.raises(Limited):
+        current.acquire("admin", evaluation=True)

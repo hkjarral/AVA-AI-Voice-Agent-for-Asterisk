@@ -38,7 +38,10 @@ __pycache__/
 *.so
 
 # Testing & Coverage
-tests/
+tests/*
+!tests/fixtures/
+tests/fixtures/*
+!tests/fixtures/call_stage_cases/
 .pytest_cache/
 .coverage
 .coverage.*

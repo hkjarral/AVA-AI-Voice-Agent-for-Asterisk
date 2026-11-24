@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
+
 - Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
 
 - Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.

@@ -61,6 +61,10 @@ class Answer(BaseModel):
     disclosure: str = ""
 
 
+class ModelChanged(Exception):
+    """A synthetic evaluation cannot carry its result across model configurations."""
+
+
 class CompletionUnavailable(Exception):
     def __init__(self, delivery="unknown"):
         self.delivery = delivery if delivery in {"none", "unknown", "confirmed"} else "unknown"
@@ -177,10 +181,11 @@ async def _release(limits, slot):
         logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
-async def _answer(principal, question, call_id, stage_data, trace, provider):
+async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None):
     schemas = tool_schemas(principal)
     if call_id:
-        schemas = [s for s in schemas if s["function"]["name"] in _CALL_TOOLS]
+        names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
+        schemas = [s for s in schemas if s["function"]["name"] in names]
     allowed = {spec["function"]["name"] for spec in schemas}
     prompt = {"question": question}
     system = SYSTEM
@@ -215,8 +220,12 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
 
     try:
         async with asyncio.timeout(220):
-            for _ in range(6):
-                current = await asyncio.to_thread(settings)
+            for _ in range(2 if evaluation_model is not None else 6):
+                current = (await asyncio.to_thread(settings, include_model=True) if evaluation_model is not None
+                           else await asyncio.to_thread(settings))
+                if evaluation_model is not None and (not current["enabled"] or current["provider"] != provider
+                                                     or current.get("model") != evaluation_model):
+                    raise ModelChanged
                 if not current["enabled"] or current["provider"] != provider:
                     return fallback("The assistant configuration changed.")
                 wire = {"messages": messages, "tools": schemas, "max_tokens": 1200, "model_binding": binding, "provider": provider}
@@ -224,6 +233,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
                     break
                 delivery = "unknown"
                 completion = _Completion.model_validate(await _complete(wire))
+                if evaluation_model is not None and (completion.model != evaluation_model or completion.provider != provider):
+                    raise ModelChanged
                 identity = ModelInfo.model_validate(redact_for(principal, {"provider": completion.provider, "model": completion.model}))
                 if completion.provider != provider or (binding != "auto" and (completion.model_binding != binding or model != identity)):
                     raise CompletionUnavailable
@@ -262,6 +273,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
                             raise ToolError("forbidden")
                         if call_id and call.name == "get_call_stages" and set(call.arguments) == {"call_id"}:
                             value = stage_data
+                        elif evaluation_model is not None:
+                            raise ToolError("forbidden")
                         else:
                             value = await call_tool(principal, call.name, call.arguments)
                         ok = True
@@ -275,6 +288,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
                     messages.append({"role": "user", "content": model_result("", {"error":"forbidden"}, {})})
                 if dispatched == 12:
                     break
+    except ModelChanged:
+        raise
     except CompletionUnavailable as exc:
         delivery = exc.delivery
         return fallback()

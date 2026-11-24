@@ -10,7 +10,7 @@ import sqlite3
 import stat
 import tempfile
 
-from assistant.limits import CREATE_ASKS, USAGE_DB
+from assistant.limits import CREATE_ASKS, CREATE_CHECKS, USAGE_DB
 from services import backup_import, history_gaps
 
 
@@ -109,6 +109,17 @@ def _merge_ask_slots(source, db):
         if not merged.rowcount:
             raise RuntimeError("Conflicting assistant quota slots. Both databases are preserved.")
 
+    if not source.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='model_checks'").fetchone():
+        return
+    db.execute(CREATE_CHECKS)
+    for row in source.execute("SELECT slot,account,started,heartbeat,active FROM model_checks"):
+        merged = db.execute("""INSERT INTO model_checks VALUES(?,?,?,?,?)
+            ON CONFLICT(slot) DO UPDATE SET active=MIN(model_checks.active, excluded.active),
+                heartbeat=MAX(model_checks.heartbeat, excluded.heartbeat)
+            WHERE model_checks.account=excluded.account AND model_checks.started=excluded.started""", row)
+        if not merged.rowcount:
+            raise RuntimeError("Conflicting model check reservations. Both databases are preserved.")
+
 
 def _merge_recreated_database(source, destination):
     # Returning to direct installation can recreate either operational cache.
@@ -160,7 +171,7 @@ def _migrate(directory):
              (origins, directory / origins.name)]
     legacy_config = origins.parent
     usage = legacy_config / USAGE_DB
-    pairs.extend((legacy_config / name, directory / name) for name in ("accounts.db", "alerts.db", USAGE_DB))
+    pairs.extend((legacy_config / name, directory / name) for name in ("accounts.db", "alerts.db", "model-evaluations.db", USAGE_DB))
     if legacy_config != directory:
         for service in ("assistant", "gateway"):
             legacy = _credential_directory(legacy_config, service)

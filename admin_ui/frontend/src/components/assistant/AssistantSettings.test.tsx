@@ -103,3 +103,32 @@ it('reports a model rate limit for a general question without inventing a local 
     expect(await screen.findByRole('alert')).toHaveTextContent('Ask AVA is at its request limit. Try again later.');
     expect(screen.queryByRole('heading',{name:'Recorded finding'})).toBeNull();
 });
+
+it('explains which provider will receive the synthetic evaluation and requires an explicit click', async () => {
+    const status = {enabled:true, provider:'office_llm', providers:['office_llm']};
+    const gate = {open:false, provider:'office_llm', model:'text-v1', last_run:null};
+    vi.mocked(axios.get).mockImplementation(async path => ({data:path === '/api/assistant/gate' ? gate : status}));
+    vi.mocked(axios.post).mockResolvedValue({data:{...gate, open:true,
+        last_run:{passed:36,total:36,per_fixture:[]}}});
+    render(<MemoryRouter><ConfirmDialogProvider><AssistantSettings onClose={vi.fn()} onSave={vi.fn()}/></ConfirmDialogProvider></MemoryRouter>);
+    const check = await screen.findByRole('button', {name:'Check this model'});
+    expect(screen.getByText(/up to 72 .*requests to office_llm/i)).toBeVisible();
+    expect(screen.getByText(/36 synthetic/i)).toBeVisible();
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.click(check);
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/assistant/gate/check',
+        {provider:'office_llm',model:'text-v1',run_all:false}, expect.anything()));
+    expect(await screen.findByText(/can propose changes/i)).toBeVisible();
+});
+
+it('prevents checking a provider selection that still needs saving', async () => {
+    vi.mocked(axios.get).mockImplementation(async path => ({data:path === '/api/assistant/gate'
+        ? {open:false,provider:'primary_llm',model:'test-v1',last_run:null}
+        : {enabled:true,provider:'primary_llm',providers:['primary_llm','backup_llm']}}));
+    render(<MemoryRouter><ConfirmDialogProvider><AssistantSettings onClose={vi.fn()} onSave={vi.fn()}/></ConfirmDialogProvider></MemoryRouter>);
+    const select = await screen.findByRole('combobox',{name:/text provider/i});
+    await screen.findByRole('button',{name:'Check this model'});
+    fireEvent.change(select, {target:{value:'backup_llm'}});
+    expect(screen.queryByRole('button',{name:'Check this model'})).toBeNull();
+    expect(axios.post).not.toHaveBeenCalled();
+});

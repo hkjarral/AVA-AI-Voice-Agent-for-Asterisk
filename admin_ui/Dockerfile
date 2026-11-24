@@ -58,6 +58,7 @@ COPY cli/internal/buildpolicy/compose-build.sh /usr/local/bin/aava-compose-build
 
 # Copy backend code
 COPY admin_ui/backend/ .
+COPY tests/fixtures/call_stage_cases/ ./assistant/call_stage_cases/
 
 # Keep config apply/restart classification identical to the AI Engine. The
 # Admin image has a separate runtime tree, so copy the dependency-free shared

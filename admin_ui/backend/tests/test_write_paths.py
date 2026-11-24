@@ -58,6 +58,7 @@ def test_admin_writes_use_audited_boundaries():
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
     'services/alerts.py': {'_db': {'path'}},
+    'assistant/gate.py': {'record': {'path'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {
         'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},
@@ -453,3 +454,13 @@ def test_home_state_only_opens_private_sibling_database():
     assert path_source == "return account_db_path().with_name('alerts.db')"
     assert ast.unparse(functions["_db"].body[0]) == "path = _path()"
     assert open_calls == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+
+
+def test_model_check_only_writes_its_private_database():
+    source = (BACKEND / "assistant/gate.py").read_text()
+    funcs = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
+    assert ast.unparse(funcs["_path"].body) == "return account_db_path().with_name('model-evaluations.db')"
+    assert ast.unparse(funcs["record"].body[0]) == "path = _path()"
+    opens = [ast.unparse(node) for node in ast.walk(funcs["record"])
+             if isinstance(node, ast.Call) and ast.unparse(node.func) == "os.open"]
+    assert opens == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
