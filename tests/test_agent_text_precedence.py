@@ -124,3 +124,24 @@ def test_old_writer_cleared_or_changed_text_is_observed_before_admin_reconciliat
         db.execute(f"UPDATE agents SET {field}='', {field}_owned_hash=?", (text_hash(None),))
         db.commit()
         assert getattr(store.resolve("desk"), field + "_owned_at") == "original"
+
+
+@pytest.mark.asyncio
+async def test_shadowed_setting_warning_contains_actual_dotted_key(monkeypatch):
+    from unittest.mock import AsyncMock, Mock
+    from src import engine as runtime
+    from src.core import legacy_agent_migration
+
+    class BeforeProviderStart(Exception):
+        pass
+
+    warning = Mock()
+    monkeypatch.setattr(runtime.logger, "warning", warning)
+    monkeypatch.setattr(legacy_agent_migration, "ensure_legacy_contexts_imported", lambda *a, **kw: {})
+    subject = object.__new__(Engine)
+    subject.config = NS(contexts={}, deprecated_settings=())
+    subject._agent_text_deprecations = AsyncMock(return_value=["providers.desk.greeting"])
+    subject._load_providers = AsyncMock(side_effect=BeforeProviderStart)
+    with pytest.raises(BeforeProviderStart):
+        await subject.start()
+    assert any("providers.desk.greeting is no longer used" in call.args[0] for call in warning.call_args_list)

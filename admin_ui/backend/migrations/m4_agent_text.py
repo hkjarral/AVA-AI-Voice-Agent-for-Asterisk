@@ -13,10 +13,11 @@ from uuid import uuid4
 import agents_store
 from agents_store import AgentsStore, _now
 from services.admin_state_migration import journal_path
-from services.agent_writes import audit_mutation, store_operation
+from services.agent_writes import audit_mutation, observe_agents, store_operation
 from services.config_actor import MIGRATION
 from services.config_writers import writer_lock
-from src.core.agent_text_markers import text_hash
+from services.revisions import RevisionStore
+from src.core.agent_text_markers import owns_text, text_hash
 from src.core.agent_text_ownership import assess_agent_text
 
 
@@ -70,17 +71,31 @@ def plan(config, agents):
     return edits
 
 
-def mark_editor_fields(data, submitted, existing=None):
-    """A whole-form submission can include the unchanged empty inherited field."""
+def mark_editor_fields(data, submitted, existing=None, *, modes=None):
+    """Distinguish a whole-form blank from deliberate selection of a built-in default."""
+    modes = modes or {}
     for field in ("greeting", "prompt"):
-        if field not in submitted:
+        mode = modes.get(field)
+        if field not in submitted and mode is None:
             continue
-        value = data.get(field)
-        if existing and (value or "") == (existing.get(field) or ""):
+        value = data.get(field) or ""
+        if mode and existing and not existing.get(field):
+            if (mode == "builtin") == owns_text(existing, field):
+                data.pop(field, None)
+                continue
+        if mode == "inherit":
+            data[field] = ""
+            data[field + "_owned_at"] = None
+            # Releasing existing ownership survives later migration scans.
+            data[field + "_owned_hash"] = text_hash(None) if existing else None
+            continue
+        if not mode and existing and value == (existing.get(field) or ""):
             data.pop(field, None)
             continue
-        if field == "prompt" and value is None:
+        if not value.strip():
             data[field] = ""  # 7.7.4's prompt column is NOT NULL.
+            if not existing and mode != "builtin":
+                continue
         data[field + "_owned_hash"] = text_hash(data.get(field))
         data[field + "_owned_at"] = _now()
 
@@ -95,19 +110,52 @@ def _exists(path):
     return True
 
 
-def _apply(make_plan, path):
+def _file_version(path):
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
+def _config_version():
+    """Fingerprint the file generations and inherited environment used by the planner."""
+    import settings
+    base = Path(settings.CONFIG_PATH)
+    paths = [base, base.with_suffix(".local" + base.suffix), Path(settings.ENV_PATH)]
+    contexts = base.parent / "contexts"
+    if contexts.is_dir():
+        paths.extend(sorted(p for p in contexts.iterdir() if p.suffix in {".yaml", ".yml"}))
+    return [(p, _file_version(p)) for p in paths], os.environ.copy()
+
+
+def _apply(make_plan, path, *, source_version=None):
     path = Path(path)
     if not _exists(path):
         return []
-    with writer_lock(journal_path(path)), AgentsStore(str(path), existing_only=True) as store:
+    lock_path = journal_path(path)
+    with writer_lock(lock_path):
+        version = _file_version(path)
+        store = AgentsStore(str(path), existing_only=True)
+    with store:
+        # SELECT runs in autocommit. A slow configuration load must never hold
+        # the writer lock needed by the engine's independent startup migration.
+        rows = {row["slug"]: row for row in store.list_all()
+                if any(_inheriting(row, field) for field in ("greeting", "prompt"))}
+        inputs = source_version() if rows and source_version else None
+        edits = make_plan(list(rows.values())) if rows else []
         summaries = {}
 
         def update():
-            rows = [row for row in store.list_all() if any(_inheriting(row, f) for f in ("greeting", "prompt"))]
-            if not rows:
-                return
+            if edits and source_version and source_version() != inputs:
+                raise ValueError("Agent text configuration changed during planning")
             now = _now()
-            for edit in make_plan(rows):
+            for edit in edits:
+                # The classifier sees both fields and every selectable route.
+                # Compare the whole row, including identity and both ownership
+                # fingerprints, under BEGIN IMMEDIATE before accepting its plan.
+                if store.get_by_slug(edit.slug) != rows[edit.slug]:
+                    continue
                 fields = {field: value if field != "prompt" or value is not None else ""
                           for field, value in edit.fields.items()}
                 fields.update({field + "_owned_at": now for field in edit.fields})
@@ -116,9 +164,19 @@ def _apply(make_plan, path):
                 provenance = ", ".join(f"{field} from {source}" for field, source in edit.sources.items())
                 summaries["agent:" + edit.slug] = "8.0 upgrade: " + provenance
 
-        _, revisions = audit_mutation(store, update, actor=MIGRATION, summary=summaries.__getitem__,
-                                      require_history=True, group_id=uuid4().hex)
-        return list(revisions.values())
+        with writer_lock(lock_path):
+            live = _file_version(path)
+            if live is None or version is None or live[:2] != version[:2]:
+                raise ValueError("Agent database changed during planning")
+            if not edits:
+                # Still reconcile outside writers and recover pending audit entries.
+                # The usual unchanged/inheriting roster needs only a read scan.
+                observe_agents(RevisionStore(lock_path), db_path=path)
+                return []
+            _, revisions = audit_mutation(store, update, actor=MIGRATION, summary=summaries.__getitem__,
+                                          require_history=True, group_id=uuid4().hex,
+                                          affected_slugs={edit.slug for edit in edits})
+            return list(revisions.values())
 
 
 def apply(config, db_path):
@@ -188,7 +246,7 @@ def _report(config, db_path):
 def run_pending(*, db_path=None):
     """Keep the repair editor available when a legacy source or journal requires repair."""
     try:
-        _apply(_classify_from_files, db_path or _db_path())
+        _apply(_classify_from_files, db_path or _db_path(), source_version=_config_version)
         return True
     except Exception:
         logging.getLogger(__name__).warning("Agent text upgrade deferred. Check configuration and Change History.")

@@ -1568,7 +1568,7 @@ const ProvidersPage: React.FC = () => {
                         </div>
                     )}
 
-                    <SetPerAgentNotice prefix={'providers.'+editingProvider} existing={!isNewProvider} report={report}>
+                    <SetPerAgentNotice prefix={'providers.'+editingProvider} existing={!isNewProvider} report={report} providerDisabled={providerForm.enabled===false}>
                         {renderProviderForm()}
                     </SetPerAgentNotice>
                 </div>

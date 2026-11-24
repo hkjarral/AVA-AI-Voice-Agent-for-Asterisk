@@ -130,3 +130,15 @@ it('omits a previously configured empty text key when its control is hidden',asy
     const write=vi.mocked(axios.post).mock.calls[0][1] as {content:string;preserve_agent_text:boolean};
     expect(write.content).not.toContain('instructions:');expect(write.preserve_agent_text).toBe(true);
 });
+
+it('retains a dormant provider fallback with a disabled label and the actual inheritor',async()=>{
+    mock.config.providers.fixture={...mock.config.providers.fixture,enabled:false,greeting:'When re-enabled'};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url.includes('section=deprecations')?{
+        deprecations:[],usage:{'providers.fixture.greeting':[{slug:'desk',display_name:'Front desk'}]},agent_text:{},unmanaged_routes:false,
+    }:{}}));
+    const dialog=await edit();
+    expect(within(dialog).getByDisplayValue('When re-enabled')).toBeEnabled();
+    expect(within(dialog).getByText(/provider is disabled/i)).toBeVisible();
+    expect(within(dialog).getByRole('link',{name:'Front desk'})).toBeVisible();
+    expect(within(dialog).queryByText(/no longer used/)).toBeNull();
+});

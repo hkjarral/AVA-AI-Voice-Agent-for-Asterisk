@@ -304,7 +304,7 @@ def _affected_slugs(store, slug):
     return affected
 
 
-def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None, require_history=False, group_id=None):
+def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None, require_history=False, group_id=None, affected_slugs=None):
     """Commit the Agent transaction once, including when audit storage is unavailable."""
     from services.config_writers import _confirmed_unrecorded, _history_gap, record_writes, writer_lock
     from services.config_state import observe
@@ -332,7 +332,7 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
         try:
             before = None
             try:
-                slugs = _affected_slugs(store, slug) if slug else None
+                slugs = affected_slugs if affected_slugs is not None else (_affected_slugs(store, slug) if slug else None)
                 before = _documents(store, slugs)
                 if history is not None:
                     for key, document in before.items():

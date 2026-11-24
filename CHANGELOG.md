@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recognize the OpenAI gpt-6-luna qualification after all 36 synthetic explanation cases passed.
 
 - Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
+- Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
+
+- Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
+
+- Preserve caller-specific templates, channel overrides and outbound context in route previews, and verify their text against actual engine selection and provider configuration.
+
+- Keep the agent database available during startup while configuration is assessed, and recheck concurrent edits before migrations write.
+
+- Show the full dotted setting name when an agent overrides a legacy configuration value.
 
 - Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
 

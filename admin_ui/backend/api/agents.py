@@ -96,7 +96,18 @@ class AgentAppearance(BaseModel):
     _check_avatar = field_validator("avatar_image")(normalize_avatar)
 
 
-class AgentIn(AgentAppearance):
+class AgentTextInput(AgentAppearance):
+    # Request intent only. Storage and journal rows use the existing ownership columns.
+    text_modes: dict[Literal["greeting", "prompt"], Literal["builtin", "inherit"]] = Field(default_factory=dict, exclude=True)
+
+    @model_validator(mode="after")
+    def validate_blank_text_modes(self):
+        if any((getattr(self, field) or "").strip() for field in self.text_modes):
+            raise ValueError("Choose inherited or built-in text only for a blank field.")
+        return self
+
+
+class AgentIn(AgentTextInput):
     display_name: str
     provider: str | None = None
     prompt: str
@@ -136,7 +147,7 @@ class AgentIn(AgentAppearance):
         except HangupPolicyConfigError as exc:
             raise ValueError(str(exc)) from exc
 
-class AgentPatch(AgentAppearance):
+class AgentPatch(AgentTextInput):
     display_name: str | None = None
     provider: str | None = None
     prompt: str | None = None
@@ -512,7 +523,7 @@ def create_agent(body: AgentIn, request: Request):
     if not _engine_ok(data.get("provider"), data.get("extra_json")):
         raise HTTPException(422, "agent must have a provider or a pipeline")
     from migrations.m4_agent_text import mark_editor_fields
-    mark_editor_fields(data, body.model_fields_set)
+    mark_editor_fields(data, body.model_fields_set, modes=body.text_modes)
     data["provider"] = (data.get("provider") or "").strip()
     try:
         return store_operation(_store_for_agent_write(), "create", data.pop("slug", None), data)[0]
@@ -554,7 +565,7 @@ def _patch_agent(store, slug, body):
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
     from migrations.m4_agent_text import mark_editor_fields
-    mark_editor_fields(fields, body.model_fields_set, existing)
+    mark_editor_fields(fields, body.model_fields_set, existing, modes=body.text_modes)
     return store_operation(store, "update", slug, fields)[0]
 
 

@@ -142,3 +142,22 @@ def test_equivalent_text_really_moves_without_changing_calls(case, expected_fiel
     assert run_pending()
     assert yaml_contents(fixture) == yaml_before and agent_rows(src.path) == actual
     assert hist.list() == revisions
+
+
+def test_caller_variables_and_channel_overrides_survive_repeat_migration(tmp_path, monkeypatch):
+    import settings
+    from migrations.m4_agent_text import run_pending
+    from src.core.resolution_snapshot import snapshot_calls
+
+    fixture = tmp_path / "config"
+    shutil.copytree(ROOT / "tests/fixtures/routed_call_matrix", fixture)
+    config, source = load_install(fixture / "expected.json", tmp_path / "operator", monkeypatch)
+    monkeypatch.setenv("AGENTS_DB_PATH", str(source.path))
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(fixture / "ai-agent.yaml"))
+    monkeypatch.setattr(settings, "ENV_PATH", str(tmp_path / ".env"))
+    cases = json.loads((fixture / "calls.json").read_text())
+    expected = json.loads((fixture / "expected.json").read_text())
+    assert snapshot_calls(config, source, cases) == expected
+    for _ in range(2):
+        assert run_pending()
+        assert snapshot_calls(config, source, cases) == expected

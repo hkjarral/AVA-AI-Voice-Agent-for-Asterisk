@@ -11,6 +11,7 @@ type Route = {
     value: string | null;
     source: string;
     key?: string | null;
+    provider_disabled?: boolean;
     value_hidden?: boolean;
     environment_managed?: boolean;
 };
@@ -41,14 +42,14 @@ export function useTextOwnership(enabled = true) {
     }, {enabled, staleMs:15_000});
 }
 
-type Scope = {prefix: string; existing: boolean; report?: Ownership};
+type Scope = {prefix: string; existing: boolean; report?: Ownership; providerDisabled?:boolean};
 const TextScope = createContext<Scope | null>(null);
 
-export function SetPerAgentNotice({prefix, existing, report, children}: Scope & {children?:ReactNode}) {
+export function SetPerAgentNotice({prefix, existing, report, providerDisabled, children}: Scope & {children?:ReactNode}) {
     const unused = existing && report && !report.unmanaged_routes
         ? report.deprecations.filter(key => key.startsWith(prefix + '.') && !key.slice(prefix.length+1).includes('.') && !report.usage[key]?.length)
         : [];
-    return <TextScope.Provider value={{prefix, existing, report}}>
+    return <TextScope.Provider value={{prefix, existing, report, providerDisabled}}>
         <div className="space-y-1 text-sm text-muted-foreground">
             <p>Greeting and prompt are set per agent. <Link className="text-brand-text underline" to="/agents">Manage agents</Link></p>
             {unused.map(key => <p key={key}>A value for <code>{key}</code> is still in your configuration file and is no longer used.</p>)}
@@ -65,6 +66,7 @@ export function InheritedField({name, children}: {name:string; children:ReactNod
     if (scope.report && !scope.report.unmanaged_routes && !users.length) return null;
     const field = ['initial_greeting', 'greeting'].includes(name) ? 'greeting' : 'prompt';
     return <div className="space-y-1">{children}
+        {scope.providerDisabled && <p className="text-xs text-muted-foreground">Provider is disabled. This fallback applies when it is enabled.</p>}
         {users.length ? <p className="text-xs text-muted-foreground">
             Used by {users.length} {users.length === 1 ? 'agent that has' : 'agents that have'} no {field} of their own.{' '}
             {users.map((user,index) => <span key={user.slug}>{index > 0 && ', '}
@@ -89,7 +91,7 @@ export function AgentTextRoutes({slug, field, report, adopt}: {
             const sourceKnown = route.source === 'builtin' || route.source === 'llm_defaults' || (typeof route.source === 'string' && route.source.startsWith('provider:'));
             const value = sourceKnown && !route.environment_managed && !route.value_hidden && typeof route.value === 'string' ? route.value : null;
             return <li key={route.kind+':'+route.name}>
-                <strong>{route.name}</strong> · {route.kind} · {route.key || route.source}
+                <strong>{route.name}</strong> · {route.kind}{route.provider_disabled && ' (provider is disabled)'} · {route.key || route.source}
                 <p className="whitespace-pre-wrap break-words">{value ?? (route.environment_managed ? 'Managed by environment' : route.value_hidden ? 'Value hidden' : !sourceKnown ? 'Value unavailable' : 'No configured text')}</p>
                 {value !== null && <Button variant="secondary" size="sm" onClick={()=>adopt(value)}>Make this the agent’s {field}</Button>}
             </li>;

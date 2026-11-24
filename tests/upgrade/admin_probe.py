@@ -133,6 +133,13 @@ def main():
             raise ValueError("Legacy Admin did not persist the explicit clear")
     roster = request("agents", token=token)
     proof = {"recovery_login": True, "agents": sorted(r["slug"] for r in roster)}
+    if task.get("check_blank_agent"):
+        with sqlite3.connect(Path(os.environ["AGENTS_DB_PATH"]).as_uri() + "?mode=ro", uri=True) as db:
+            values = db.execute("""SELECT greeting,prompt,greeting_owned_at,prompt_owned_at,greeting_owned_hash,prompt_owned_hash
+                                   FROM agents WHERE slug='created_blank'""").fetchone()
+        if values is None or any(values[:2]) or values[2:] != (None, None, None, None):
+            raise ValueError("The new agent's raw text and ownership markers must stay blank on both images")
+        proof["created_blank_unmarked"] = True
     if task.get("check_markers"):
         proof["markers"] = greeting_markers()
     if task.get("observe"):
