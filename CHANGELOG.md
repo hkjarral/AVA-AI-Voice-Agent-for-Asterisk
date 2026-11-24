@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Complete the call-history schema read before competing startup migrations open their write transactions.
+
 - Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.
 
 - Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.

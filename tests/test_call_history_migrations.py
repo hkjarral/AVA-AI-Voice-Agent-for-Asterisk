@@ -225,3 +225,26 @@ async def test_abandoned_call_can_open_history_before_engine_warmup(db_path, mon
     await Engine.__new__(Engine)._persist_abandoned_call_history(call_id)
     assert len(threads) == 1 and threads[0] != threading.get_ident()
     assert (await history.get_call_history_store().get_by_call_id(call_id)).outcome == "abandoned"
+
+
+def test_writer_commit_between_schema_inspection_and_startup_write(db_path, monkeypatch, caplog):
+    """A second writer may commit after optional table discovery under WAL."""
+    assert history.CallHistoryStore(db_path)._initialized
+    current = history.current_schema_version
+    commits = []
+
+    def version_after_another_writer(conn):
+        if not conn.in_transaction and not commits:
+            with closing(sqlite3.connect(db_path, timeout=1)) as other, other:
+                other.execute("CREATE TABLE concurrent_startup_probe (id INTEGER PRIMARY KEY)")
+            commits.append(True)
+        return current(conn)
+
+    monkeypatch.setattr(history, "current_schema_version", version_after_another_writer)
+    reopened = history.CallHistoryStore(db_path)
+    errors = [(row.exc_info[1].sqlite_errorname, row.exc_info[2].tb_lineno)
+              for row in caplog.records if row.exc_info and isinstance(row.exc_info[1], sqlite3.Error)]
+    assert commits and reopened._initialized, errors
+    assert reopened._has_call_turns
+    with closing(sqlite3.connect(db_path)) as conn:
+        assert current(conn) == history.MIGRATIONS[-1][0]

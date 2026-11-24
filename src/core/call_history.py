@@ -519,10 +519,13 @@ class CallHistoryStore:
                     except Exception as exc:
                         _warn_optional_migration(self._db_path, type(exc).__name__)
                     self._columns = {row[1] for row in cursor.execute("PRAGMA table_info(call_records)")}
-                    self._export_ready = "export_source_seq" in self._columns and bool(
-                        cursor.execute("PRAGMA table_info(export_keys)").fetchone()
-                    )
-                    self._has_call_turns = bool(cursor.execute("PRAGMA table_info(call_turns)").fetchone())
+                    # Exhaust the catalog read before BEGIN IMMEDIATE. Leaving a
+                    # PRAGMA table_info cursor half-read pins an old WAL snapshot.
+                    tables = {row[0] for row in cursor.execute("""
+                        SELECT name FROM sqlite_master WHERE type='table' AND name IN ('export_keys', 'call_turns')
+                    """)}
+                    self._export_ready = "export_source_seq" in self._columns and "export_keys" in tables
+                    self._has_call_turns = "call_turns" in tables
                     self._version_update = (
                         ", record_version = record_version + 1" if "record_version" in self._columns else ""
                     )
