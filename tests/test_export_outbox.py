@@ -1,0 +1,239 @@
+import sqlite3
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+from uuid import uuid4
+
+import pytest
+
+from src.core import call_history as history
+
+
+@pytest.fixture
+def path(tmp_path, monkeypatch):
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    return str(tmp_path / "history.db")
+
+
+def call(days=0):
+    now = datetime.now(timezone.utc) - timedelta(days=days)
+    return history.CallRecord(call_id=uuid4().hex, start_time=now, end_time=now)
+
+
+async def test_export_off_does_not_track_ordinary_calls(path, monkeypatch):
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    store = history.CallHistoryStore(path)
+    row = call()
+    assert await store.save(row)
+    assert await store.append_phase_tool(row.call_id, "pre_call", {"name": "generated"})
+    assert await store.delete(row.id)
+    assert await store.claim_export_batch() == []
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM export_outbox").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM export_keys").fetchone() == (0,)
+
+
+async def test_all_writes_and_exact_ack(path):
+    store = history.CallHistoryStore(path)
+    row = call()
+    assert await store.save(row, [{"turn_index": 0, "total_ms": 15, "stack": "generated"}])
+    assert await store.save(row)
+    assert await store.append_phase_tool(row.call_id, "post_call", {"name": "generated"})
+    assert await store.update_phase_tool(row.call_id, "post_call", "generated", None, {"status": "ok"})
+    assert await store.update_external_lifecycle(row.call_id, external_metadata={}, external_disposition="done")
+    assert await store.claim_export_batch(3) == [(row.call_id, i) for i in (1, 2, 3)]
+    live, turns, version = await store.read_export_record(row.call_id)
+    assert live["record_version"] == version == 4 and turns[0]["total_ms"] == 15
+    await store.ack_export([(row.call_id, 1), (row.call_id, 2)])
+    assert await store.claim_export_batch() == [(row.call_id, 3), (row.call_id, 4)]
+    assert await store.delete(row.id)
+    assert await store.read_export_record(row.call_id) == (None, [], 5)
+    assert not await store.save(row)
+    await store.ack_export([(row.call_id, 3), (row.call_id, 4)])
+    assert await store.claim_export_batch() == [(row.call_id, 5)]
+    await store.ack_export([(row.call_id, 5)])
+    assert await store.claim_export_batch() == []
+
+
+@pytest.mark.parametrize("method", ["delete", "delete_before", "cleanup_old_records"])
+async def test_tombstone_deferred_while_export_off(path, monkeypatch, method):
+    enabled = history.CallHistoryStore(path)
+    row = call(4)
+    await enabled.save(row)
+    await enabled.ack_export(await enabled.claim_export_batch())
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    monkeypatch.setenv("CALL_HISTORY_RETENTION_DAYS", "1")
+    off = history.CallHistoryStore(path)
+    if method == "delete":
+        assert await off.delete(row.id)
+    elif method == "delete_before":
+        assert await off.delete_before(datetime.now(timezone.utc)) == 1
+    else:
+        assert await off.cleanup_old_records() == 1
+    assert await off.claim_export_batch() == []
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM export_outbox").fetchone() == (0,)
+    assert await enabled.claim_export_batch() == [(row.call_id, 2)]
+    assert await enabled.read_export_record(row.call_id) == (None, [], 2)
+
+
+async def test_range_replay_and_policy_change_are_versioned(path, monkeypatch):
+    store = history.CallHistoryStore(path)
+    old, recent, erased = call(4), call(), call()
+    for row in (old, recent, erased):
+        await store.save(row)
+    await store.delete(erased.id)
+    await store.ack_export(await store.claim_export_batch())
+    since, until = (recent.start_time - timedelta(hours=1)).timestamp(), (recent.start_time + timedelta(hours=1)).timestamp()
+    assert await store.enqueue_range(since, until) == 2
+    assert await store.enqueue_range(since, until) == 0
+    assert set(await store.claim_export_batch()) == {(recent.call_id, 1), (erased.call_id, 2)}
+    await store.ack_export(await store.claim_export_batch())
+    await store.prepare_export_policy("include", "include")
+    await store.prepare_export_policy("omit", "mask")
+    assert set(await store.claim_export_batch()) == {(old.call_id, 2), (recent.call_id, 2)}
+    assert (await store.read_export_record(erased.call_id))[2] == 2
+    await store.prepare_export_policy("omit", "mask")
+    assert (await store.read_export_record(recent.call_id))[2] == 2
+
+
+@pytest.mark.parametrize("damage", ["DELETE FROM export_outbox", "DROP TABLE export_outbox"])
+async def test_missing_outbox_rebuilds_keys_and_reports_affected_window(path, damage):
+    store = history.CallHistoryStore(path)
+    old, new = call(1), call()
+    for row in (old, new):
+        assert await store.save(row)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(damage)
+    restarted = history.CallHistoryStore(path)
+    assert set(await restarted.claim_export_batch()) == {(old.call_id, 1), (new.call_id, 1)}
+    status = await restarted.get_export_status()
+    assert status["gap_since_ts"] <= old.start_time.timestamp()
+    assert status["gap_until_ts"] >= new.start_time.timestamp()
+    assert status["last_gap_at"] > 0
+
+
+async def test_failure_rolls_back_call_and_queue_together(path):
+    store = history.CallHistoryStore(path)
+    row = call()
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("""CREATE TRIGGER refuse_new_key BEFORE INSERT ON export_outbox
+                      BEGIN SELECT RAISE(ABORT, 'generated failure'); END""")
+    assert not await store.save(row)
+    assert await store.get_by_call_id(row.call_id) is None
+    assert await store.claim_export_batch() == []
+
+
+async def test_degraded_version_four_still_records(path, monkeypatch):
+    def broken(db):
+        raise sqlite3.OperationalError("generated failure")
+    monkeypatch.setattr(history, "MIGRATIONS", [(v, broken if v == 4 else m) for v, m in history.MIGRATIONS])
+    store = history.CallHistoryStore(path)
+    row = call()
+    assert await store.save(row)
+    assert (await store.get_by_call_id(row.call_id)).record_version == 1
+    assert await store.claim_export_batch() == []
+    assert not (await store.get_export_status())["ready"]
+
+
+async def test_interrupted_range_and_policy_resume_from_committed_cursor(path, monkeypatch):
+    from src.core import export_outbox
+
+    monkeypatch.setattr(export_outbox, "PAGE_SIZE", 2)
+    store = history.CallHistoryStore(path)
+    rows = [call() for _ in range(5)]
+    for row in rows:
+        await store.save(row)
+    await store.ack_export(await store.claim_export_batch())
+    await store.prepare_export_policy("include", "include")
+    original = export_outbox.reconcile_page
+
+    def fail_after_first_page(db, job=None):
+        if db.execute("SELECT 1 FROM export_reconcile WHERE cursor IS NOT NULL").fetchone():
+            raise RuntimeError("simulated interruption")
+        return original(db, job)
+
+    monkeypatch.setattr(export_outbox, "reconcile_page", fail_after_first_page)
+    with pytest.raises(RuntimeError):
+        await store.enqueue_range(0, 2**31)
+    monkeypatch.setattr(export_outbox, "reconcile_page", original)
+    restored = history.CallHistoryStore(path)
+    assert await restored.enqueue_range(0, 2**31) == 3
+    assert len(await restored.claim_export_batch()) == 5
+    await restored.ack_export(await restored.claim_export_batch())
+
+    monkeypatch.setattr(export_outbox, "reconcile_page", fail_after_first_page)
+    with pytest.raises(RuntimeError):
+        await restored.prepare_export_policy("omit", "mask")
+    monkeypatch.setattr(export_outbox, "reconcile_page", original)
+    restarted = history.CallHistoryStore(path)
+    assert await restarted.prepare_export_policy("omit", "mask") == 3
+    assert set(await restarted.claim_export_batch()) == {(row.call_id, 2) for row in rows}
+
+
+async def test_older_writer_cannot_resurrect_a_delivered_tombstone(path):
+    store = history.CallHistoryStore(path)
+    row = call()
+    assert await store.save(row)
+    await store.ack_export(await store.claim_export_batch())
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DELETE FROM call_records WHERE id=?", (row.id,))
+        # A rolled-back writer omits all M1 columns and uses INSERT OR REPLACE.
+        db.execute("INSERT OR REPLACE INTO call_records(id,call_id,start_time,end_time) VALUES (?,?,?,?)",
+                   (row.id, row.call_id, row.start_time.isoformat(), row.end_time.isoformat()))
+    assert await store.claim_export_batch() == [(row.call_id, 2)]
+    assert await store.read_export_record(row.call_id) == (None, [], 2)
+    await store.ack_export([(row.call_id, 2)])
+    assert await store.read_export_record(row.call_id) == (None, [], 2)
+
+
+async def test_range_respects_offsets_and_half_open_boundaries(path):
+    store = history.CallHistoryStore(path)
+    floor = datetime(2026, 5, 1, tzinfo=timezone.utc).timestamp()
+    rows = []
+    for delta in [-1, 0, 10, 11]:
+        row = call()
+        row.start_time = datetime.fromtimestamp(floor + delta, timezone(timedelta(hours=3)))
+        row.end_time = row.start_time
+        assert await store.save(row)
+        rows.append(row)
+    await store.ack_export(await store.claim_export_batch())
+    assert await store.enqueue_range(floor, floor + 11) == 2
+    assert set(await store.claim_export_batch()) == {(rows[1].call_id, 1), (rows[2].call_id, 1)}
+
+
+async def test_gap_is_visible_before_claim_and_preserves_disjoint_damage(path):
+    store = history.CallHistoryStore(path)
+    early, late = call(4), call()
+    for row in (early, late):
+        assert await store.save(row)
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("DELETE FROM export_outbox WHERE call_id=?", (row.call_id,))
+        status = await store.get_export_status()
+        assert status["last_gap_at"] is not None
+        assert status["gap_since_ts"] <= early.start_time.timestamp()
+        assert status["gap_until_ts"] >= row.start_time.timestamp()
+        await store.ack_export(await store.claim_export_batch())
+
+
+async def test_delete_of_unbackfilled_call_queues_only_terminal_version(path, monkeypatch):
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    existing = history.CallHistoryStore(path)
+    row = call()
+    assert await existing.save(row)
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    enabled = history.CallHistoryStore(path)
+    assert await enabled.delete(row.id)
+    assert await enabled.claim_export_batch() == [(row.call_id, 2)]
+    assert await enabled.read_export_record(row.call_id) == (None, [], 2)
+
+
+async def test_bad_range_never_poisons_subsequent_delivery(path):
+    store = history.CallHistoryStore(path)
+    with pytest.raises(ValueError):
+        await store.enqueue_range(0, 1e100)
+    row = call()
+    assert await store.save(row)
+    assert await store.claim_export_batch() == [(row.call_id, 1)]
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM export_reconcile").fetchone() == (0,)

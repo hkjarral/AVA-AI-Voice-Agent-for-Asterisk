@@ -19,6 +19,9 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
+from src.core import export_outbox
+from src.core.export_outbox import enqueue_export
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXTERNAL_ACTIVITY_MAX_ROWS = 5000
@@ -84,7 +87,7 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
 
 
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
-    (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3),
+    (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
 ]
 
 
@@ -437,6 +440,8 @@ class CallHistoryStore:
         except ValueError:
             self._retention_days = 0
         self._enabled = os.getenv("CALL_HISTORY_ENABLED", "true").lower() in ("true", "1", "yes")
+        self._export_requested = os.getenv("AAVA_EXPORT_ENABLED", "").lower() in {"true", "yes", "1"}
+        self._export_ready = False
         self._lock = threading.Lock()
         self._initialized = False
         
@@ -475,10 +480,23 @@ class CallHistoryStore:
                     except Exception as exc:
                         _warn_optional_migration(self._db_path, type(exc).__name__)
                     self._columns = {row[1] for row in cursor.execute("PRAGMA table_info(call_records)")}
+                    self._export_ready = "record_version" in self._columns and bool(
+                        cursor.execute("PRAGMA table_info(export_keys)").fetchone()
+                    )
                     self._has_call_turns = bool(cursor.execute("PRAGMA table_info(call_turns)").fetchone())
                     self._version_update = (
                         ", record_version = record_version + 1" if "record_version" in self._columns else ""
                     )
+                    if self._export_requested and self._export_ready and not cursor.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='export_outbox'"
+                    ).fetchone():
+                        try:
+                            with conn:
+                                conn.execute("BEGIN IMMEDIATE")
+                                export_outbox.restore_queue(conn)
+                        except sqlite3.Error as exc:
+                            _warn_optional_migration(self._db_path, type(exc).__name__)
+                            self._export_ready = False
                     # Only application-owned identifiers are interpolated. Newer schemas
                     # may have additional columns that must retain their own defaults.
                     writable = [name for name in CallRecord.__dataclass_fields__ if name in self._columns and name != "record_version"]
@@ -606,6 +624,8 @@ class CallHistoryStore:
                     ):
                         values[key] = json.dumps(values[key])
                     cursor.execute(self._insert_record_sql, values)
+                    if cursor.rowcount == 0:  # An erased call cannot be recreated by a late save.
+                        return False
                     if turns and self._has_call_turns:
                         cursor.executemany("""
                             INSERT INTO call_turns(call_id, turn_index, total_ms, stt_ms, llm_ms, tts_ms, stack)
@@ -615,6 +635,8 @@ class CallHistoryStore:
                              turn.get("llm_ms"), turn.get("tts_ms"), turn["stack"])
                             for turn in turns[:MAX_CALL_TURNS]
                         ))
+                    if self._export_requested and self._export_ready:
+                        enqueue_export(conn, record.call_id, 1)
                     conn.commit()
                     return True
                 except Exception as e:
@@ -676,6 +698,8 @@ class CallHistoryStore:
                         f"UPDATE call_records SET {column} = ?{self._version_update} WHERE call_id = ?",
                         (json.dumps(entries), call_id),
                     )
+                    if self._export_requested and self._export_ready:
+                        export_outbox.enqueue_live(conn, call_id)
                     conn.commit()
                     return True
                 except Exception as exc:
@@ -748,6 +772,8 @@ class CallHistoryStore:
                         f"UPDATE call_records SET {column} = ?{self._version_update} WHERE call_id = ?",
                         (json.dumps(entries), call_id),
                     )
+                    if self._export_requested and self._export_ready:
+                        export_outbox.enqueue_live(conn, call_id)
                     conn.commit()
                     return True
                 except Exception as exc:
@@ -791,6 +817,92 @@ class CallHistoryStore:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _get_sync)
     
+    async def _export_transaction(self, operation, *args):
+        def run():
+            with closing(self._get_connection()) as db, db:
+                db.execute("BEGIN IMMEDIATE")
+                return operation(db, *args)
+
+        return await asyncio.to_thread(run)
+
+    async def claim_export_batch(self, limit: int = 100) -> list[tuple[str, int]]:
+        if not self._export_requested or not self._export_ready:
+            return []
+        await self._export_transaction(export_outbox.reconcile_page)
+        return await self._export_transaction(export_outbox.claim, limit)
+
+    async def ack_export(self, items: list[tuple[str, int]]) -> None:
+        if self._export_requested and self._export_ready and items:
+            await self._export_transaction(export_outbox.ack, items)
+
+    async def _finish_export_reconcile(self, job: str) -> int:
+        total = 0
+        while True:
+            count, done = await self._export_transaction(export_outbox.reconcile_page, job)
+            total += count
+            if done:
+                return total
+
+    async def enqueue_range(self, since_ts: float, until_ts: float) -> int:
+        if not self._export_requested or not self._export_ready:
+            return 0
+        job = await self._export_transaction(export_outbox.start_range, since_ts, until_ts)
+        return await self._finish_export_reconcile(job)
+
+    async def prepare_export_policy(self, transcripts: str, numbers: str) -> int:
+        if not self._export_requested or not self._export_ready:
+            return 0
+        job = await self._export_transaction(export_outbox.start_policy, transcripts, numbers)
+        return await self._finish_export_reconcile(job)
+
+    async def set_export_state(self, key: str, value: Any) -> None:
+        if key not in {"last_success_at", "last_error_at", "last_error"}:
+            raise ValueError("Unknown export status key")
+        if self._export_ready:
+            await self._export_transaction(export_outbox.write_state, key, value)
+
+    async def get_export_status(self) -> dict:
+        status = {"enabled": self._export_requested, "ready": self._export_ready, "backlog": 0,
+                  "oldest_enqueued_at": None, "last_success_at": None, "last_error": None,
+                  "last_error_at": None, "last_gap_at": None, "gap_since_ts": None, "gap_until_ts": None}
+        if not self._export_ready:
+            return status
+
+        def read():
+            with closing(self._get_connection()) as db:
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='export_outbox'").fetchone():
+                    status["backlog"], status["oldest_enqueued_at"] = db.execute(
+                        "SELECT COUNT(*), MIN(enqueued_at) FROM export_outbox"
+                    ).fetchone()
+                for key, value in db.execute("SELECT key,value FROM export_state"):
+                    if key in status:
+                        status[key] = json.loads(value)
+                return status
+
+        return await asyncio.to_thread(read)
+
+    async def read_export_record(self, call_id: str) -> tuple[dict | None, list[dict], int | None]:
+        """Read the current record, children and version from one SQLite snapshot."""
+        if not self._export_ready:
+            return None, [], None
+
+        def read():
+            with closing(self._get_connection()) as db:
+                db.execute("BEGIN")
+                row = db.execute("SELECT * FROM call_records WHERE call_id=? ORDER BY record_version DESC LIMIT 1",
+                                 (call_id,)).fetchone()
+                if row is None:
+                    deleted = db.execute("SELECT record_version FROM export_keys WHERE call_id=? AND deleted_at IS NOT NULL",
+                                         (call_id,)).fetchone()
+                    return None, [], deleted[0] if deleted else None
+                record = CallRecord.from_dict(dict(row)).to_dict()
+                turns = [dict(item) for item in db.execute(
+                    "SELECT * FROM call_turns WHERE call_id=? ORDER BY turn_index", (call_id,)
+                )]
+                return record, turns, record["record_version"]
+
+        return await asyncio.to_thread(read)
+
     async def get_turns(self, call_id: str) -> List[Dict[str, Any]]:
         """Return only observed turn samples, in call order."""
         if not self._enabled or not self._has_call_turns:
@@ -932,6 +1044,8 @@ class CallHistoryStore:
                             call_id,
                         ),
                     )
+                    if self._export_requested and self._export_ready:
+                        export_outbox.enqueue_live(conn, call_id)
                     conn.commit()
                     return True
                 except Exception as exc:
@@ -1221,11 +1335,17 @@ class CallHistoryStore:
                     cursor = conn.cursor()
                     cursor.execute("BEGIN IMMEDIATE")
                     rows = cursor.execute("SELECT call_id, calendly_erasure_required FROM call_records WHERE id = ?", (record_id,)).fetchall()
+                    exporting = self._export_requested and self._export_ready
+                    if exporting:
+                        for row in rows:
+                            export_outbox.track_live(conn, row[0])
                     configured = _calendly_erasure_tracking_required()
                     cursor.executemany("INSERT OR IGNORE INTO pending_calendly_purges(call_id) VALUES(?)",
                                        [(row[0],) for row in rows if configured or row[1] != 0])
                     cursor.execute("DELETE FROM call_records WHERE id = ?", (record_id,))
                     deleted = cursor.rowcount > 0
+                    if exporting:
+                        export_outbox.enqueue_deleted(conn, rows)
                     conn.commit()
                     return deleted
                 finally:
@@ -1248,6 +1368,10 @@ class CallHistoryStore:
                     cursor = conn.cursor()
                     cursor.execute("BEGIN IMMEDIATE")
                     rows = cursor.execute("SELECT call_id, calendly_erasure_required FROM call_records WHERE start_time < ?", (before_date.isoformat(),)).fetchall()
+                    exporting = self._export_requested and self._export_ready
+                    if exporting:
+                        for row in rows:
+                            export_outbox.track_live(conn, row[0])
                     configured = _calendly_erasure_tracking_required()
                     cursor.executemany("INSERT OR IGNORE INTO pending_calendly_purges(call_id) VALUES(?)",
                                        [(row[0],) for row in rows if configured or row[1] != 0])
@@ -1256,6 +1380,8 @@ class CallHistoryStore:
                         (before_date.isoformat(),)
                     )
                     deleted = cursor.rowcount
+                    if exporting:
+                        export_outbox.enqueue_deleted(conn, rows)
                     conn.commit()
                     return deleted
                 finally:
