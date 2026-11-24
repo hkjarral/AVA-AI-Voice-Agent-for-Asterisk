@@ -52,7 +52,8 @@ def file_state(target, text):
 
     if target == "env":
         names = config._credential_env_references()
-        return dict(dotenv_values(stream=io.StringIO(text), interpolate=False)), names
+        document = dict(dotenv_values(stream=io.StringIO(text), interpolate=False))
+        return document, document.keys() if names is None else names
     try:
         parsed = config._safe_load_no_duplicates(text)
         if parsed is None:
