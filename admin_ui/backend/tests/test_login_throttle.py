@@ -208,3 +208,51 @@ def test_forwarded_chain_uses_only_explicitly_trusted_hops():
     assert client_address(proxy, chain, inner) == proxy
     assert client_address(proxy, chain, f"{proxy}/32,{inner}") == untrusted
     assert client_address(proxy, "invalid", proxy) == proxy
+
+
+@pytest.mark.asyncio
+async def test_account_protection_recognizes_existing_origin_for_full_window(login, monkeypatch):
+    post, username, password = login
+    now = [100.0]
+    assert (await post(username, password, host="known")).status_code == 200
+    account = LoginThrottle(max_failures=20, clock=lambda: now[0])
+    monkeypatch.setattr(auth, "_username_throttle", account)
+    monkeypatch.setattr(auth, "_delay_login", AsyncMock())
+    for _ in range(20):
+        account.record_failure(username)
+    assert (await post(username, password, host="new")).status_code == 429
+    assert (await post(username, password, host="known")).status_code == 200
+    assert (await post(username, password, host="new")).status_code == 429
+    now[0] += 900
+    assert (await post(username, password, host="new")).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_known_origin_has_its_own_pair_budget_under_saturation(login, monkeypatch):
+    post, username, password = login
+    assert (await post(username, password, host="known")).status_code == 200
+    for attr in ("_pair_throttle", "_address_throttle"):
+        full = LoginThrottle(max_failures=1, capacity=1)
+        full.record_failure("already locked")
+        monkeypatch.setattr(auth, attr, full)
+    assert (await post(username, password, host="known")).status_code == 200
+    assert (await post(username, password, host="new")).status_code == 429
+    for _ in range(5):
+        assert (await post(host="known")).status_code == 401
+    assert (await post(username, password, host="known")).status_code == 429
+
+
+@pytest.mark.asyncio
+async def test_password_change_obeys_the_valid_session_budget(login, monkeypatch):
+    post, username, password = login
+    token = (await post(username, password)).json()["access_token"]
+    budget = LoginThrottle(max_failures=1)
+    monkeypatch.setattr(auth, "_export_throttle", budget)
+    budget.record_failure(token)
+    app = FastAPI()
+    app.include_router(auth.router, prefix="/api/auth")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as cli:
+        response = await cli.post("/api/auth/change-password", headers={"Authorization": f"Bearer {token}"},
+                                  json={"old_password":password, "new_password":secrets.token_urlsafe()})
+    assert response.status_code == 429
+    assert (await post(username, password)).status_code == 200

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Treat stored webhook and tool URLs as complete credentials. Retained secrets require the same scheme, host and port. Templates and arguments use structural redaction while ordinary prose and public environment values remain visible.
+
+- Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
+
+- After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
+
 - Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
 
 - Mask embedded credentials in URLs, templates, headers, provider settings and tool previews. Signed placeholders preserve secrets when settings move to the same destination. Credential file paths stay editable, and deleting an environment credential requires JSON null.
@@ -58,6 +64,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit tool restrictions, and all 54 Kokoro voice/language choices.
 
 ### Changed
+
+- Show the origin of a stored tool URL and provide a Replace control for supplying a new complete destination. Agent and setup forms identify where to store credentials.
+
+- Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases.
+
+- Restored same-host proxy support for Admin UI HTTPS redirects and access logs. Login uses the socket peer unless the operator explicitly trusts its proxy chain.
 
 - Recover damaged local configuration overrides in the YAML editor. The editor validates replacement settings and backs up the original file, with revision checks for concurrent edits.
 

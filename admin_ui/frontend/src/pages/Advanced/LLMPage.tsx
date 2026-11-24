@@ -256,6 +256,7 @@ const LLMPage = () => {
             <ConfigSection title="Default Parameters" description="Fallback settings when not specified by a context.">
                 <ConfigCard>
                     <div className="space-y-6">
+                        <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. Keep credentials in dedicated credential fields.</p>
                         <FormInput
                             label="Initial Greeting"
                             value={llmConfig.initial_greeting || ''}

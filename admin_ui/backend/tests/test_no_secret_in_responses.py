@@ -105,6 +105,76 @@ SHAPES = {
 }
 
 
+PUBLIC_PROMPT = "Collect basic information from the caller."
+PUBLIC_MODEL_URL = "https://public.example.invalid/models?model=nova-3"
+TOOL_ORIGIN = "https://hooks.example.invalid:8443"
+
+
+def _structural_fixture():
+    """Synthetic editor data. No transport, provider or receiver consumes these values."""
+    import base64
+
+    def b64(value):
+        return base64.urlsafe_b64encode(json.dumps(value).encode()).decode().rstrip("=")
+
+    canaries = {label: hashlib.sha256(("editor-control/" + label).encode()).hexdigest()[:36]
+                for label in ("json-pair", "assignment", "flag-next", "flag-inline", "Token", "ApiKey", "Bearer",
+                              "sk_", "jwt", "database-userinfo", "header", "query", "environment", "extra-header", "account-json")}
+    canaries["jwt"] = ".".join((b64({"alg": "HS256", "typ": "JWT"}), b64({"sub": "fixture"}), canaries["jwt"]))
+    canaries["short-path"] = "q4R7"
+    template = json.dumps({"api_key": canaries["json-pair"], "message": " ".join(
+        ["token=" + canaries["assignment"], "sk_" + canaries["sk_"], canaries["jwt"]]
+        + [scheme + " " + canaries[scheme] for scheme in ("Bearer", "Token", "ApiKey")])})
+    desired = {
+        "greeting": PUBLIC_PROMPT, "instructions": PUBLIC_PROMPT,
+        "in_call_tools": {"fixture": {"kind": "in_call_http_lookup", "description": PUBLIC_PROMPT,
+            "url": TOOL_ORIGIN + "/editor-path/" + canaries["short-path"], "body_template": template,
+            "query_params": {"label": canaries["query"]},
+            "headers": {"X-Version": canaries["header"], "Content-Type": "application/json"}}},
+        "mcp": {"servers": {"fixture": {"env": {"LABEL": canaries["environment"]},
+            "args": ["--api-key", canaries["flag-next"], "--token=" + canaries["flag-inline"],
+                     "postgres://fixture:" + canaries["database-userinfo"] + "@db.example.invalid/report"]}}},
+        "providers": {"fixture": {"instructions": PUBLIC_PROMPT, "ws_extra_headers": {"X-Version": canaries["extra-header"]},
+                                  "service_account_json": json.dumps({"field": canaries["account-json"]})}},
+    }
+    return desired, canaries
+
+
+def test_editor_structural_canaries_and_public_roundtrip():
+    # Exercise the redaction boundary directly before any API integration. The
+    # archived baseline can run this check without an application, socket or DB.
+    import yaml
+    from services.secret_keys import redact_mapping
+    from services.yaml_secrets import has_markers, mask_config, mask_yaml_secrets, restore_config, restore_yaml_secrets
+
+    desired, canaries = _structural_fixture()
+    raw = yaml.safe_dump(desired)
+    structured = mask_config(desired)
+    masked_raw = mask_yaml_secrets(raw)
+    failures = []
+    for editor, output in (("structured", json.dumps(structured)), ("raw", masked_raw)):
+        failures.extend(f"{editor}/{label}" for label, value in canaries.items() if value in output)
+        if PUBLIC_PROMPT not in output:
+            failures.append(editor + "/public-prose")
+    if structured["in_call_tools"]["fixture"]["url"] != {"origin": TOOL_ORIGIN, "set": True}:
+        failures.append("structured/tool-origin")
+    raw_url = yaml.safe_load(masked_raw)["in_call_tools"]["fixture"]["url"]
+    if not (isinstance(raw_url, str) and TOOL_ORIGIN in raw_url and has_markers(raw_url) and "/editor-path/" not in raw_url):
+        failures.append("raw/tool-origin")
+    for editor, document in (("structured", structured), ("raw", yaml.safe_load(masked_raw))):
+        tool = document["in_call_tools"]["fixture"]
+        if any(value != PUBLIC_PROMPT for value in (document["greeting"], document["instructions"], tool["description"],
+                                                    document["providers"]["fixture"]["instructions"])):
+            failures.append(editor + "/public-fields")
+        if tool["headers"]["Content-Type"] != "application/json":
+            failures.append(editor + "/public-header")
+    if redact_mapping({"MODEL_CATALOG_URL": PUBLIC_MODEL_URL}) != {"MODEL_CATALOG_URL": PUBLIC_MODEL_URL}:
+        failures.append("dotenv/public-url")
+    if restore_config(structured, desired) != desired or yaml.safe_load(restore_yaml_secrets(masked_raw, raw)) != desired:
+        failures.append("editor/restore")
+    assert not failures, ", ".join(failures)
+
+
 def _seed_tool():
     return {
         "kind": "in_call_http_lookup", "phase": "in_call", "enabled": False, "method": "POST",
@@ -366,6 +436,39 @@ async def _scan_configuration_actions(app, token, root, report):
     return len(samples)
 
 
+async def _scan_editor_roundtrip(app, token, root):
+    """Check the normal editor reads. Save public text only, in the isolated fixture."""
+    import yaml
+
+    test_editor_structural_canaries_and_public_roundtrip()
+    desired, canaries = _structural_fixture()
+    path = root / "config/ai-agent.yaml"
+    original = path.read_bytes()
+    try:
+        base = yaml.safe_load(original)
+        base["greeting"] = PUBLIC_PROMPT
+        base["providers"]["openai_realtime"].update(desired["providers"]["fixture"])
+        base["in_call_tools"]["release_lookup"].update(desired["in_call_tools"]["fixture"])
+        base["mcp"]["servers"]["release_adapter"].update(desired["mcp"]["servers"]["fixture"])
+        path.write_text(yaml.safe_dump(base))
+        for route in ("/api/config", "/api/config/yaml", "/api/tools/managed/release_lookup"):
+            code, response = await _request(app, route, token)
+            assert code == 200, "editor read unavailable"
+            missed = [label for label, value in canaries.items() if value.encode() in response]
+            if missed:
+                raise CredentialInResponse(", ".join(missed))
+            assert PUBLIC_PROMPT.encode() in response, "public prose missing from editor read"
+            assert TOOL_ORIGIN.encode() in response, "public origin missing from editor read"
+        code, reply = await _request(app, "/api/config/env", token, method="POST", payload={"MODEL_CATALOG_URL": PUBLIC_MODEL_URL})
+        assert code == 200, "public env save unavailable"
+        _assert_clean(reply)
+        code, reply = await _request(app, "/api/config/env", token)
+        assert code == 200 and json.loads(reply)["MODEL_CATALOG_URL"] == PUBLIC_MODEL_URL, "public env value changed"
+        return 5
+    finally:
+        path.write_bytes(original)
+
+
 async def _scan(root, report):
     from fastapi.routing import iter_route_contexts
     from services import frontend_static
@@ -428,7 +531,7 @@ async def _scan(root, report):
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
             if path in {"/api/config", "/api/config/"}:
                 tool = json.loads(body)["in_call_tools"]["release_lookup"]
-                assert tool["url"].startswith("https://hooks.example.invalid/notify/")
+                assert tool["url"] == {"origin": "https://hooks.example.invalid", "set": True}
                 assert tool["headers"]["Content-Type"] == "application/json"
             if path in {"/api/config", "/api/config/", "/api/config/yaml", "/api/config/env", "/", "/index.html", ASSET}:
                 assert status == 200 and PUBLIC.encode() in body, "missing public fixture control"
@@ -452,11 +555,16 @@ async def _scan(root, report):
             # Responses, request headers and exception text can all contain credentials.
             line = traceback.extract_tb(exc.__traceback__)[-1].lineno
             report["errors"].append(f"GET {path}: HTTP {status}, {_case_failure(exc)} (line {line})")
+    editor_requests = 0
+    try:
+        editor_requests = await _scan_editor_roundtrip(app, token, root)
+    except Exception as exc:
+        report["errors"].append(f"Structural editor round-trip: {_case_failure(exc)}")
     actions = await _scan_configuration_actions(app, token, root, report)
     configured = await _scan_docker_success(app, token, docker_client, report)
     report["summary"] = (
         f"{len(paths)} fixed GET routes + 3 frontend probes, "
-        f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} configured Docker/update probes, {actions} configuration requests"
+        f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} configured Docker/update probes, {actions} configuration requests, {editor_requests} structural editor requests"
     )
 
 

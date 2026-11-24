@@ -188,7 +188,8 @@ const RawYamlPage = () => {
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">Raw Configuration</h1>
                     <p className="text-muted-foreground mt-1">
-                        Directly edit the AI agent configuration. Changes are saved to `ai-agent.local.yaml` (your operator overrides).
+                        Directly edit the AI agent configuration. Changes are saved to <code>ai-agent.local.yaml</code> (your operator overrides).
+                        Keep a stored URL intact or replace the entire URL. Prompts, greetings and descriptions are visible in full.
                     </p>
                 </div>
                 <div className="flex gap-2">

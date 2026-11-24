@@ -200,6 +200,12 @@ not individual tools.
 > `post_call` → `generic_webhook`); a mismatched `kind` is rejected with `422`.
 > Managed tool names may not collide with built-in tool names.
 
+Managed reads return a saved tool URL as `{"origin":"https://example.invalid","set":true}`.
+The origin is empty when the URL uses an environment-supplied authority. Echo
+the object to preserve the URL, or provide the complete replacement as a string.
+Raw YAML represents the same URL with a single signed placeholder. Enter fresh
+credentials when changing the scheme, host or port of a tool with stored credentials.
+
 Managed tool URLs must be absolute HTTP(S) URLs or start with an environment
 placeholder such as `${CRM_BASE_URL}`. Timeouts must be between 1 and 300,000 ms,
 and methods are limited to standard HTTP methods. Explicit `null` is rejected for

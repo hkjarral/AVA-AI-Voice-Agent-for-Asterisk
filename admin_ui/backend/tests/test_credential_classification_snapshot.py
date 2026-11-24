@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from api import tools
 from services.secret_keys import is_secret_key
-from services.yaml_secrets import _secret_field
+from services.yaml_secrets import field_classification
 from src.config import _parent_config
 from src.integrations import pushover
 
@@ -24,8 +24,12 @@ def classification_snapshot():
         models.update(nested for _, nested in inspect.getmembers(model, inspect.isclass)
                       if issubclass(nested, BaseModel) and nested.__qualname__.startswith(model.__qualname__ + "."))
     def add_field(path, field):
-        result[path] = "credential" if _secret_field((field,)) else "inspect value"
-        if field in {"headers", "env", "query_params"} or field.endswith("_extra_headers"):
+        model = path.rsplit(".", 1)[0]
+        location = ("tools", "*", field) if model in {
+            "ManagedToolWrite", "ManagedToolPatch", "HTTPLookupConfig", "InCallHTTPConfig", "WebhookConfig", "A2AAgentConfig",
+        } else (field,)
+        result[path] = field_classification(location)
+        if field in {"headers", "extra_headers", "env", "query_params"} or field.endswith("_extra_headers"):
             result[path + ".*"] = "credential by location"
 
     for model in models:
@@ -45,10 +49,10 @@ def classification_snapshot():
                         add_field(f"{cls.name}.{field.target.id}", field.target.id)
     for path in [("tools", "microsoft_calendar", "accounts", "*", "token_cache_path"),
                  ("tools", "leave_voicemail", "default_mailbox_key")]:
-        result[".".join(path)] = "credential" if _secret_field(path) else "inspect value"
+        result[".".join(path)] = field_classification(path)
     for match in re.finditer(r"^\s*(?:#\s*)?(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=", (repo / ".env.example").read_text(), re.M):
         key = match.group(1)
-        result[f".env.{key}"] = "credential" if is_secret_key(key) else "inspect value"
+        result[f".env.{key}"] = "credential" if is_secret_key(key) else "ordinary environment setting"
     return "".join(f"{path}\t{result[path]}\n" for path in sorted(result))
 
 

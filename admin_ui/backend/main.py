@@ -281,4 +281,6 @@ mount_frontend(app, Path(__file__).parent / "static")
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True, proxy_headers=False)
+    uvicorn.run("main:app", host="0.0.0.0", port=8000, reload=True,
+                http="services.proxy_peer:PeerAwareHTTPProtocol",
+                forwarded_allow_ips=os.getenv("AAVA_TRUSTED_PROXIES") or None)

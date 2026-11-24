@@ -218,11 +218,13 @@ def test_location_and_embedded_credentials_mask_without_hiding_destinations(api)
            "ws_extra_headers": {"Version": key, "Accept": "application/json"},
            "headers": {"apikey": key, "X-Auth": key}, "query_params": {"sig": key},
            "service_account_json": '{"opaque":"' + key + '"}'}
+    doc = {"tools": {"sample": doc}}
     for raw in (True, False):
         masked = mask_config(doc, raw=raw)
+        visible = masked["tools"]["sample"]
         assert key not in repr(masked)
-        assert "example.invalid/hooks/" in masked["url"] and "?sig=" in masked["url"]
-        assert masked["ws_extra_headers"]["Accept"] == "application/json"
+        assert "example.invalid" in str(visible["url"]) and "/hooks" not in str(visible["url"])
+        assert visible["ws_extra_headers"]["Accept"] == "application/json"
         assert restore_config(masked, doc) == doc
 
 
@@ -275,7 +277,7 @@ def test_masked_probe_handles_stored_url_query_body_and_structured_headers(api, 
     response = client.post("/tools/test-http", json={**visible, "tool_name": "fixture"})
     assert response.status_code == 200 and response.json()["success"] and secret not in response.text
     assert stub.request.await_args.kwargs["url"] == tool["url"]
-    modified = {**visible, "url": visible["url"].replace("example.invalid", "unapproved.invalid"), "tool_name": "fixture"}
+    modified = {**visible, "url": {**visible["url"], "origin": "https://unapproved.invalid"}, "tool_name": "fixture"}
     assert client.post("/tools/test-http", json=modified).status_code == 400 and stub.request.await_count == 1
 
 
@@ -290,3 +292,120 @@ def test_markers_still_resolve_if_another_edit_already_moved_the_same_value():
     current["items"][1]["api_key"] = token_hex()
     with pytest.raises(ValueError):
         restore_config(edited, current)
+
+
+@pytest.mark.parametrize("block", ["tools", "pre_call_tools", "post_call_tools", "in_call_tools"])
+def test_structural_tool_url_and_destination_bound_markers(block):
+    from services.yaml_secrets import mask_config, restore_config
+
+    secret = token_hex()
+    origin = "https://fixture.invalid:8443"
+    url = origin + "/hook/x?model=nova-3"
+    src = {block: {"old": {"url": url, "headers": {"X-Auth": secret}, "query_params": {"sig": secret}}}}
+    structured = mask_config(src)
+    assert structured[block]["old"]["url"] == {"origin": origin, "set": True}
+    assert restore_config(structured, src) == src
+    raw = mask_config(src, raw=True)
+    masked = raw[block]["old"]
+    assert origin in masked["url"] and "/hook" not in masked["url"] and "model" not in masked["url"]
+    assert restore_config({block: {"new": masked}}, src) == {block: {"new": src[block]["old"]}}
+    for dest in ("https://new.invalid:8443/hook", "http://fixture.invalid:8443/hook", "https://fixture.invalid:443/hook"):
+        for entry in (masked, structured[block]["old"]):
+            with pytest.raises(ValueError, match="destination"):
+                restore_config({block: {"old": {**entry, "url": dest}}}, src)
+    with pytest.raises(ValueError):
+        restore_config({block: {"old": {**masked, "url": masked["url"].replace(origin, origin + "/other")}}}, src)
+    same_origin = {**masked, "url": origin + "/new-hook"}
+    assert restore_config({block: {"old": same_origin}}, src)[block]["old"]["headers"]["X-Auth"] == secret
+
+
+def test_structural_credential_locations_and_public_prose_roundtrip():
+    from services.yaml_secrets import mask_config, restore_config
+
+    secret = token_hex()
+    long = "a" + secret
+    public = "Give basic information. Bearer " + long
+    src = {"prompt": public, "description": public, "greeting": public, "instructions": public,
+           "provider_url": "https://fixture.invalid/v1?model=nova-3",
+           "mcp":{"servers":{"one":{"args":["--api-key", secret, "--extra-token=" + secret,
+                                            "postgres://public:" + secret + "@db.invalid/reports",
+                                            "sk_" + secret, "Token " + secret, "ApiKey " + secret],
+                                     "command":["synthetic", "--password", secret]}}},
+           "body_template": '{"api_key":"' + secret + '","value":"ok"}',
+           "payload_template": 'ordinary=visible&auth_token=' + secret}
+    masked = mask_config(src, raw=True)
+    assert masked["prompt"] == masked["greeting"] == masked["description"] == masked["instructions"] == public
+    assert masked["provider_url"] == src["provider_url"]
+    assert secret not in str(masked["mcp"]) and secret not in masked["body_template"] and secret not in masked["payload_template"]
+    assert restore_config(masked, src) == src
+
+
+def test_managed_patch_changing_origin_requires_replacement_of_omitted_credentials(api):
+    client, _, _, _ = api
+    moved = "https://new.invalid/lookup"
+    for body in ({"url": moved}, {"url": moved, "headers":{"Authorization":{"set":True}}}):
+        response = client.patch("/tools/managed/lookup", json=body)
+        assert response.status_code == 400 and "destination" in response.text.lower()
+    response = client.patch("/tools/managed/lookup", json={"url": moved, "headers":{"Authorization": token_hex()}})
+    assert response.status_code == 200 and response.json()["config"]["url"] == {"set":True,"origin":"https://new.invalid"}
+
+def test_a2a_validation_accepts_stored_url_and_binds_retained_auth(api):
+    client, base, _, _ = api
+    tool = {"kind": "a2a_agent", "phase": "in_call", "agent_url": "https://fixture.invalid/service",
+            "description": "Delegate a request", "bearer_token_env": "AVA_A2A_SYNTHETIC"}
+    base.write_text(yaml.safe_dump({"in_call_tools": {"fixture": tool}}))
+    public = client.get("/tools/managed/fixture").json()["config"]
+    draft = {"name": "fixture", "config": public}
+    assert client.post("/tools/a2a/validate", json=draft).status_code == 200
+    public["agent_url"] = "https://elsewhere.invalid/service"
+    assert client.post("/tools/a2a/validate", json=draft).status_code in {400, 422}
+
+
+def test_saved_probe_renders_operator_environment_origin(api, monkeypatch):
+    import httpx
+
+    client, base, _, secret = api
+    tool = {"kind": "generic_http_lookup", "url": "${FIXTURE_ORIGIN}/lookup/{call_id}", "phase": "pre_call",
+            "headers": {"X-Auth": secret}, "method": "GET"}
+    base.write_text(yaml.safe_dump({"tools": {"fixture": tool}}))
+    public = client.get("/tools/managed/fixture").json()["config"]
+    assert public["url"] == {"origin": "", "set": True}
+    stub = AsyncMock()
+    stub.__aenter__.return_value = stub
+    stub.request.return_value = httpx.Response(200, text="ok")
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: stub)
+    monkeypatch.setattr(tools, "get_setting", lambda key, default="": "https://fixture.invalid" if key == "FIXTURE_ORIGIN" else default)
+    monkeypatch.setattr(tools, "_validate_http_tool_test_target", lambda _: None)
+    result = client.post("/tools/test-http", json={**public, "tool_name": "fixture", "test_values": {"call_id": "fixture"}})
+    assert result.status_code == 200 and result.json()["success"]
+    assert stub.request.await_args.kwargs["url"] == "https://fixture.invalid/lookup/fixture"
+
+
+def test_short_stored_url_component_cannot_change_probe_response_shape(api, monkeypatch):
+    import httpx
+
+    client, base, _, _ = api
+    tool = {"kind": "generic_http_lookup", "url": "https://fixture.invalid/body", "phase": "pre_call", "method": "GET"}
+    base.write_text(yaml.safe_dump({"tools": {"fixture": tool}}))
+    visible = client.get("/tools/managed/fixture").json()["config"]
+    stub = AsyncMock()
+    stub.__aenter__.return_value = stub
+    stub.request.return_value = httpx.Response(200, json={"body": "body"})
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: stub)
+    monkeypatch.setattr(tools, "_validate_http_tool_test_target", lambda _: None)
+    response = client.post("/tools/test-http", json={**visible, "tool_name": "fixture"})
+    assert response.status_code == 200
+    assert response.json()["body"] == {"***": "***"}
+
+
+def test_instance_names_are_not_credential_or_prose_fields():
+    from services.yaml_secrets import mask_config, restore_config
+
+    value = token_hex()
+    config = {"tools": {name: {"url": "https://fixture.invalid/endpoint", "description": "public",
+                               "body_template": '{"token":"' + value + '"}'}
+                        for name in ["description", "auth_token"]}}
+    masked = mask_config(config, raw=True)
+    assert value not in str(masked)
+    assert all(doc["description"] == "public" for doc in masked["tools"].values())
+    assert restore_config(masked, config) == config

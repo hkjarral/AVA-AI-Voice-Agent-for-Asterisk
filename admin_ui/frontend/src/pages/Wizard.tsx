@@ -3040,6 +3040,7 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
+                            <p className="text-xs text-muted-foreground">The role and greeting are visible in configuration. Keep credentials in dedicated credential fields.</p>
                             <textarea
                                 className="w-full p-2 rounded-md border border-input bg-background min-h-[80px]"
                                 value={config.greeting}
