@@ -778,7 +778,7 @@ const LogsPage = () => {
                             </Select>
                         </div>
                         <div>
-                            <div className="text-xs text-muted-foreground mb-1">Context</div>
+                            <div className="text-xs text-muted-foreground mb-1">Agent</div>
                             <Select
                                 className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.context_name}
@@ -840,7 +840,7 @@ const LogsPage = () => {
                             <div>Time</div>
                             <div>Duration</div>
                             <div>Provider</div>
-                            <div>Context</div>
+                            <div>Agent</div>
                             <div>Actions</div>
                         </div>
                         {callResults.map(r => (
@@ -1033,7 +1033,7 @@ const LogsPage = () => {
                             <div><span className="text-muted-foreground">Caller</span> {eventsMeta.call.caller_number || 'unknown'}{eventsMeta.call.caller_name ? ` (${eventsMeta.call.caller_name})` : ''}</div>
                             <div><span className="text-muted-foreground">Provider</span> {eventsMeta.call.provider_name}</div>
                             <div><span className="text-muted-foreground">Pipeline</span> {eventsMeta.call.pipeline_name || 'default'}</div>
-                            <div><span className="text-muted-foreground">Context</span> {eventsMeta.call.context_name || 'unknown'}</div>
+                            <div><span className="text-muted-foreground">Agent</span> {eventsMeta.call.context_name || 'unknown'}</div>
                             <div><span className="text-muted-foreground">Outcome</span> {eventsMeta.call.outcome}</div>
                             {eventsMeta.call.error_message && <div className="text-red-600"><span className="text-muted-foreground">Error</span> {eventsMeta.call.error_message}</div>}
                         </div>

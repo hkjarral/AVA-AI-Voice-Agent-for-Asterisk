@@ -16,7 +16,7 @@ interface Props {
 
 const STATUS_META: Record<ToolStatus, { text: string; Icon: typeof CheckCircle2; label: string }> = {
     context: { text: 'text-emerald-700 dark:text-emerald-400', Icon: CheckCircle2, label: 'Enabled here (in-call)' },
-    global: { text: 'text-amber-700 dark:text-amber-400', Icon: Globe, label: 'Global tool — runs for all contexts' },
+    global: { text: 'text-amber-700 dark:text-amber-400', Icon: Globe, label: 'Global tool — runs for all agents' },
     unavailable: { text: 'text-red-700 dark:text-red-400', Icon: AlertTriangle, label: "Not enabled for in-call here" },
 };
 

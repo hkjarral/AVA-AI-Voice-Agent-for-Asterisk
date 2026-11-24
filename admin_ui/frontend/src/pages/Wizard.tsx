@@ -1226,7 +1226,7 @@ const Wizard = () => {
                                                     <ul className="list-disc pl-4 mt-1 space-y-0.5">
                                                         <li>Use BCP-47 codes like <code>en-US</code></li>
                                                         <li>Multi-language models always appear regardless of selection</li>
-                                                        <li>You can change this later per-context</li>
+                                                        <li>You can change this later for each agent</li>
                                                     </ul>
                                                 </>
                                             }

@@ -319,7 +319,7 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
       </div>
 
       <div className="text-xs text-muted-foreground">
-        Tools are allowlisted per <strong>Context</strong>. Your selected model must support tool calling for actions to work.
+        Tools are allowlisted for each <strong>agent</strong>. Your selected model must support tool calling for actions to work.
       </div>
 
       {/* Tool Capable Models Info */}

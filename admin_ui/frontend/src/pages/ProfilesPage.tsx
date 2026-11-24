@@ -407,7 +407,7 @@ const ProfilesPage = () => {
             lines.push(`This profile is currently set as the default. Default will be changed to "${fallbackDefault}".`);
         }
         if (contextsUsing.length > 0) {
-            lines.push(`Used by ${contextsUsing.length} context(s): ${contextsUsing.join(', ')}. They will fall back to the default profile.`);
+            lines.push(`Used by ${contextsUsing.length} legacy YAML agent definition(s): ${contextsUsing.join(', ')}. They will fall back to the default profile.`);
         }
         lines.push('This cannot be undone.');
 

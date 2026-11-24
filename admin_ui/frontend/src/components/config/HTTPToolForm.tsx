@@ -530,11 +530,11 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
         // P2 Fix: Check if tool is global - affects ALL contexts
         if (toolData?.is_global) {
             const contextCountText = contexts
-                ? `${Object.keys(contexts).length} context(s)`
-                : 'all contexts';
+                ? `${Object.keys(contexts).length} agent(s)`
+                : 'all agents';
             confirmed = await confirm({
                 title: '⚠️ Global Tool Warning',
-                description: `HTTP tool "${key}" is marked as GLOBAL and automatically applies to ${contextCountText}.\n\nDeleting this tool will affect every context.`,
+                description: `HTTP tool "${key}" is marked as GLOBAL and automatically applies to ${contextCountText}.\n\nDeleting this tool will affect every agent.`,
                 confirmText: 'Delete',
                 variant: 'destructive',
             });
@@ -558,7 +558,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
             if (usingContexts.length > 0) {
                 confirmed = await confirm({
                     title: toolData?.kind === 'a2a_agent' ? 'Delete A2A Tool?' : 'Delete HTTP Tool?',
-                    description: `HTTP tool "${key}" is used by ${usingContexts.length} context(s): ${usingContexts.join(', ')}.\n\nDeleting will remove it from those contexts.`,
+                    description: `HTTP tool "${key}" is used by ${usingContexts.length} agent(s): ${usingContexts.join(', ')}.\n\nDeleting will remove it from those agents.`,
                     confirmText: 'Delete',
                     variant: 'destructive',
                 });
@@ -927,7 +927,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
                             onChange={e => setToolForm({ ...toolForm, enabled: e.target.checked })}
                         />
                         {toolForm.kind !== 'a2a_agent' && <FormSwitch
-                            label="Global (all contexts)"
+                            label="Global (all agents)"
                             checked={toolForm.is_global ?? false}
                             onChange={e =>
                                 setToolForm({ ...toolForm, is_global: e.target.checked })

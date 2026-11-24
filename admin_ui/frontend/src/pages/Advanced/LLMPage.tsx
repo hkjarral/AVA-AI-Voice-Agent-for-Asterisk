@@ -236,7 +236,7 @@ const LLMPage = () => {
                 actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
                     onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
             <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
-            <ConfigSection title="Default Parameters" description="Fallback settings when not specified by a context.">
+            <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
@@ -252,7 +252,7 @@ const LLMPage = () => {
                                         <>
                                             <strong>System Prompt</strong> — core instructions defining the AI's persona, role, and behavior. Sent as the <code>system</code> message at the start of every conversation.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li>Overridden by a context's <code>prompt</code> when one is matched.</li>
+                                                <li>Overridden by an agent's <code>prompt</code> when one is matched.</li>
                                                 <li>Keep it focused; long prompts eat into the LLM context window.</li>
                                             </ul>
                                         </>

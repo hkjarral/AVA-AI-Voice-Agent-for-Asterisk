@@ -430,7 +430,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                     Groq does not support function/tool calling reliably and will return errors if tools are enabled.
                                 </p>
                                 <p className="text-sm">
-                                    Tools are allowlisted per <strong>Context</strong>. If this provider is backed by Groq, keep context tools empty.
+                                    Tools are allowlisted for each <strong>agent</strong>. If this provider is backed by Groq, leave agent tools empty.
                                 </p>
                             </div>
                         </div>

@@ -234,7 +234,7 @@ const RoutingBadge = ({ method }: { method: string | null }) => {
     if (!method) return null;
     const meta: Record<string, { label: string; cls: string }> = {
         ai_agent:   { label: 'Agent',   cls: 'bg-blue-500/15 text-blue-500' },
-        ai_context: { label: 'Context', cls: 'bg-purple-500/15 text-purple-500' },
+        ai_context: { label: 'Legacy agent route', cls: 'bg-purple-500/15 text-purple-500' },
         default:    { label: 'Default', cls: 'bg-muted text-muted-foreground' },
     };
     const m = meta[method] ?? { label: method, cls: 'bg-muted text-muted-foreground' };

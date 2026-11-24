@@ -54,7 +54,7 @@ const MigrationStatusPage = () => {
     const handleReconcile = async () => {
         const confirmed = await confirm({
             title: 'Import YAML Changes?',
-            description: 'Import YAML context changes into the Agents database? This will update agent records to reflect current YAML context definitions.',
+            description: 'Import legacy YAML agent changes into the Agents database? This will update agent records to reflect current YAML agent definitions.',
             confirmText: 'Import',
         });
         if (!confirmed) return;
@@ -64,7 +64,7 @@ const MigrationStatusPage = () => {
             const skipped = res.data.skipped ?? [];
             if (skipped.length > 0) {
                 toast.warning(
-                    `Skipped: ${skipped.length} context(s) — ` +
+                    `Skipped: ${skipped.length} agent definition(s) — ` +
                         skipped.map(([name, reason]) => `${name} (${reason})`).join(', ')
                 );
             }
@@ -114,7 +114,7 @@ const MigrationStatusPage = () => {
                 </p>
             </div>
 
-            <ConfigSection title="Initial Migration" description="Result of the one-time YAML context import into agents.db.">
+            <ConfigSection title="Initial Migration" description="Result of the one-time legacy YAML agent import into agents.db.">
                 <div className="space-y-3 text-sm">
                     <div className="flex gap-3">
                         <span className="font-medium text-muted-foreground w-24 flex-shrink-0">Imported</span>
@@ -139,13 +139,13 @@ const MigrationStatusPage = () => {
                 </div>
             </ConfigSection>
 
-            <ConfigSection title="YAML Drift" description="Detects changes to ai-agent.yaml context definitions since the last migration.">
+            <ConfigSection title="YAML Drift" description="Detects changes to agent definitions in ai-agent.yaml since the last migration.">
                 {hasDrift ? (
                     <div className="space-y-4">
                         <div className="bg-orange-500/15 border border-orange-500/30 text-yellow-700 dark:text-yellow-400 p-4 rounded-md flex items-center gap-2">
                             <AlertCircle className="w-5 h-5 flex-shrink-0" />
                             <span>
-                                YAML context definitions have changed since the last migration. Choose an action below.
+                                Legacy YAML agent definitions have changed since the last migration. Choose an action below.
                             </span>
                         </div>
 

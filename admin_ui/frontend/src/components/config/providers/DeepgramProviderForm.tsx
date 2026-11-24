@@ -295,7 +295,7 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                                         </li>
                                         <li>Must be supported by the selected STT model</li>
                                     </ul>
-                                    Pipelines/contexts can override this per-call.
+                                    Pipelines and agents can override this per-call.
                                 </>
                             }
                             helpLink="https://developers.deepgram.com/docs/models-languages-overview"
@@ -310,7 +310,7 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         </Field>
                         <p className="text-xs text-muted-foreground">
                             Default language for STT in pipeline mode (can be overridden per
-                            pipeline/context).
+                            pipeline or agent).
                         </p>
                     </div>
 

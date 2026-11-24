@@ -366,9 +366,9 @@ const AgentsPage = () => {
 
             <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 <span className="font-medium text-foreground">Advanced:</span>{' '}
-                upgrading from a Context-based configuration? Review and import legacy YAML from the{' '}
+                upgrading from legacy YAML agent definitions? Review and import legacy YAML from the{' '}
                 <Link to="/agents/migration" className="font-medium text-primary hover:underline">
-                    legacy Context import report
+                    legacy YAML import report
                 </Link>.
             </div>
 

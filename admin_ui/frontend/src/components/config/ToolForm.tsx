@@ -2908,9 +2908,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                 {showSummaryEmailAdvanced && (
                                     <div className="mt-4 space-y-4">
                                         <div className="space-y-2">
-                                            <FormLabel>Per-Context Overrides</FormLabel>
+                                            <FormLabel>Per-Agent Overrides</FormLabel>
                                             <p className="text-xs text-muted-foreground">
-                                                Override recipients and sender per context (uses the call’s resolved context name).
+                                                Override recipients and sender for each agent.
                                             </p>
                                         </div>
 
@@ -2947,7 +2947,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     value={summaryAdminCtx}
                                                     onChange={(e) => setSummaryAdminCtx(e.target.value)}
                                                 >
-                                                    <option value="">Select context…</option>
+                                                    <option value="">Select agent…</option>
                                                     {contextNames.map((c) => (
                                                         <option key={`summary-admin-opt-${c}`} value={c}>{c}</option>
                                                     ))}
@@ -3006,7 +3006,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     value={summaryFromCtx}
                                                     onChange={(e) => setSummaryFromCtx(e.target.value)}
                                                 >
-                                                    <option value="">Select context…</option>
+                                                    <option value="">Select agent…</option>
                                                     {contextNames.map((c) => (
                                                         <option key={`summary-from-opt-${c}`} value={c}>{c}</option>
                                                     ))}
@@ -3057,7 +3057,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     tooltip="Prepended to the email subject. A space is automatically added if missing."
                                                 />
                                                 <FormSwitch
-                                                    label="Include Context Tag in Subject"
+                                                    label="Include Agent Tag in Subject"
                                                     checked={config.send_email_summary?.include_context_in_subject ?? true}
                                                     onChange={(e) => updateNestedConfig('send_email_summary', 'include_context_in_subject', e.target.checked)}
                                                     description="If enabled, subjects include a prefix like [support] or [demo_deepgram]."
@@ -3150,9 +3150,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                 {showTranscriptEmailAdvanced && (
                                     <div className="mt-4 space-y-4">
                                         <div className="space-y-2">
-                                            <FormLabel>Per-Context Overrides</FormLabel>
+                                            <FormLabel>Per-Agent Overrides</FormLabel>
                                             <p className="text-xs text-muted-foreground">
-                                                Override BCC (admin) and sender per context.
+                                                Override BCC (admin) and sender for each agent.
                                             </p>
                                         </div>
 
@@ -3189,7 +3189,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     value={transcriptAdminCtx}
                                                     onChange={(e) => setTranscriptAdminCtx(e.target.value)}
                                                 >
-                                                    <option value="">Select context…</option>
+                                                    <option value="">Select agent…</option>
                                                     {contextNames.map((c) => (
                                                         <option key={`transcript-admin-opt-${c}`} value={c}>{c}</option>
                                                     ))}
@@ -3248,7 +3248,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     value={transcriptFromCtx}
                                                     onChange={(e) => setTranscriptFromCtx(e.target.value)}
                                                 >
-                                                    <option value="">Select context…</option>
+                                                    <option value="">Select agent…</option>
                                                     {contextNames.map((c) => (
                                                         <option key={`transcript-from-opt-${c}`} value={c}>{c}</option>
                                                     ))}
@@ -3299,7 +3299,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     tooltip="Prepended to the email subject. A space is automatically added if missing."
                                                 />
                                                 <FormSwitch
-                                                    label="Include Context Tag in Subject"
+                                                    label="Include Agent Tag in Subject"
                                                     checked={config.request_transcript?.include_context_in_subject ?? true}
                                                     onChange={(e) => updateNestedConfig('request_transcript', 'include_context_in_subject', e.target.checked)}
                                                     description="If enabled, subjects include a prefix like [support] or [demo_openai]."
@@ -3407,7 +3407,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                             <div>
                                 <div className="text-sm font-medium mb-1">Calendars</div>
                                 <div className="text-xs text-muted-foreground mb-3">
-                                    Define one or more named calendars. Per-context selection is configured on the Contexts page.
+                                    Define one or more named calendars. Choose a calendar for each agent on the Agents page.
                                 </div>
                                 <div className="space-y-2">
                                     {Object.entries(config.google_calendar?.calendars || {}).map(([key, val]: [string, any]) => (
@@ -3420,7 +3420,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     onBlur={() => commitCalendarKeyDraft(key)}
                                                     onKeyDown={(e: any) => { if (e.key === 'Enter') { e.preventDefault(); commitCalendarKeyDraft(key); } }}
                                                     placeholder="work"
-                                                    tooltip="A short name for this calendar (e.g. 'work', 'personal'). Used to reference this calendar in contexts."
+                                                    tooltip="A short name for this calendar (e.g. 'work', 'personal'). Used to reference this calendar in agent settings."
                                                 />
                                             </div>
                                             <div className="md:col-span-4">

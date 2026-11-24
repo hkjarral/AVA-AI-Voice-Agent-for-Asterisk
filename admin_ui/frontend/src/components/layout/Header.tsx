@@ -18,7 +18,7 @@ const Header = ({onOpenNavigation, navigationOpen}: {onOpenNavigation?: () => vo
             'changes': 'Change History',
             'providers': 'Providers',
             'pipelines': 'Pipelines',
-            'contexts': 'Contexts',
+            'contexts': 'Agents',
             'tools': 'Tools',
             'vad': 'Voice Activity Detection',
             'streaming': 'Streaming',
