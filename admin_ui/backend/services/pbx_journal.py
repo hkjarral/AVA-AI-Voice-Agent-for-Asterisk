@@ -228,6 +228,7 @@ def create(run_id, actor_id, *, action):
         "state": "running",
         "started_at": datetime.now(timezone.utc).isoformat(),
         "step": "capture",
+        "stages": {kind: f".ava-{secrets.token_hex(16)}-{kind}.tmp" for kind in ("dialplan", "ari")},
         "targets": {},
         "steps": [],
         "intents": [],

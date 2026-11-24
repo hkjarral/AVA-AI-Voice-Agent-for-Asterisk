@@ -13,6 +13,9 @@ def digest(raw):
 
 
 class SyntheticRuntime:
+    async def writer_barrier(self, *, kill_run=None):
+        pass  # This in-process helper double cannot outlive its caller.
+
     def __init__(self):
         self.raw = {"dialplan": b"; operator\n", "ari": b"; other user private\n"}
         self.original = self.raw.copy()
@@ -109,6 +112,8 @@ class SyntheticRuntime:
         return len(self.revisions)
 
     async def helper(self, detection, req, *, write=False):
+        if req["op"] == "cleanup_stage":
+            return {"clean": True}
         op = req["op"]
         if op == "detect":
             return {"channels": 0, "ari_users": self.users(), "config_dir": detection.config_dir}

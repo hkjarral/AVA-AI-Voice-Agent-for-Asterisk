@@ -6,7 +6,6 @@ import hashlib
 import os
 from pathlib import Path
 import re
-import secrets
 import stat
 
 BEGIN = b"; BEGIN AVA (managed by AVA; edit in AVA, not here)"
@@ -125,7 +124,42 @@ def _open_parent(root_fd, parent_parts, stack):
     return directory
 
 
-def write_target(path, expected_sha256: str, new_bytes: bytes) -> None:
+def valid_stage(name, kind):
+    return (kind in ("ari", "dialplan") and isinstance(name, str)
+            and re.fullmatch(r"\.ava-[0-9a-f]{32}-" + kind + r"\.tmp", name) is not None)
+
+
+def _remove_stage(parent_fd, name, target_info, kind):
+    if not valid_stage(name, kind):
+        raise BlockError("unsafe_stage")
+    try:
+        info = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+    except FileNotFoundError:
+        return
+    if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1
+            or info.st_uid not in {os.geteuid(), target_info.st_uid}):
+        raise BlockError("unsafe_stage")
+    os.unlink(name, dir_fd=parent_fd)
+    os.fsync(parent_fd)
+
+
+def cleanup_stage(path, name, kind):
+    """Remove only this journal's private stage, under the publication lock."""
+    if not valid_stage(name, kind):
+        raise BlockError("unsafe_stage")
+    path = Path(path)
+    with ExitStack() as stack:
+        directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        stack.callback(os.close, directory)
+        fcntl.flock(directory, fcntl.LOCK_EX)
+        target = _confined_target(path, path.parent.resolve(strict=True))
+        info = os.stat(target.name, dir_fd=directory, follow_symlinks=False)
+        if not stat.S_ISREG(info.st_mode):
+            raise BlockError("unsafe_target")
+        _remove_stage(directory, name, info, kind)
+
+
+def write_target(path, expected_sha256: str, new_bytes: bytes, *, stage_name, kind) -> None:
     path = Path(path)
     renamed = False
     try:
@@ -144,7 +178,7 @@ def write_target(path, expected_sha256: str, new_bytes: bytes) -> None:
             if _digest(original.read()) != expected_sha256:
                 raise BlockError("stale")
 
-            stage_name = ".ava-" + secrets.token_hex(16) + ".tmp"
+            _remove_stage(parent_fd, stage_name, info, kind)
             stage_fd = os.open(stage_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
                                0o600, dir_fd=parent_fd)
             try:

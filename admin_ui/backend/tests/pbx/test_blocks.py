@@ -72,7 +72,7 @@ def test_matching_preimage_replaces_atomically_and_preserves_metadata(tmp_path):
     target.chmod(0o640)
     before = target.stat()
     with target.open('rb') as previous_inode:
-        write_target(target, digest(b'; original\n'), b'; replacement\n')
+        write_target(target, digest(b'; original\n'), b'; replacement\n', stage_name='.ava-' + 'a'*32 + '-dialplan.tmp', kind='dialplan')
         assert previous_inode.read() == b'; original\n'
     after = target.stat()
     assert target.read_bytes() == b'; replacement\n'
@@ -85,7 +85,7 @@ def test_stale_preimage_preserves_operator_bytes_and_inode(tmp_path):
     target.write_bytes(b'; newer operator edit\n')
     inode = target.stat().st_ino
     with pytest.raises(BlockError, match='stale'):
-        write_target(target, digest(b'; old content\n'), b'; unwanted replacement\n')
+        write_target(target, digest(b'; old content\n'), b'; unwanted replacement\n', stage_name='.ava-' + 'a'*32 + '-dialplan.tmp', kind='dialplan')
     assert target.read_bytes() == b'; newer operator edit\n' and target.stat().st_ino == inode
 
 
@@ -97,7 +97,7 @@ def test_out_of_directory_symlink_writes_nothing(tmp_path):
     link = config / 'extensions_custom.conf'
     link.symlink_to(outside)
     with pytest.raises(BlockError):
-        write_target(link, digest(outside.read_bytes()), b'; unexpected\n')
+        write_target(link, digest(outside.read_bytes()), b'; unexpected\n', stage_name='.ava-' + 'a'*32 + '-dialplan.tmp', kind='dialplan')
     assert link.is_symlink() and outside.read_bytes() == b'; keep\n'
 
 
@@ -138,7 +138,7 @@ def test_fails_closed_on_change_during_staging(tmp_path, monkeypatch):
             target.write_bytes(b'; newer operator edit\n')
     monkeypatch.setattr(os, 'fsync', edit_on_stage_sync)
     with pytest.raises(BlockError, match='stale'):
-        write_target(target, digest(b'; old\n'), b'; replacement\n')
+        write_target(target, digest(b'; old\n'), b'; replacement\n', stage_name='.ava-' + 'a'*32 + '-dialplan.tmp', kind='dialplan')
     assert target.read_bytes() == b'; newer operator edit\n'
     assert set(os.listdir(tmp_path)) == {target.name}
 
@@ -149,5 +149,5 @@ def test_confined_target_symlink_is_refused(tmp_path):
     target = tmp_path / 'extensions_custom.conf'
     target.symlink_to(real.name)
     with pytest.raises(BlockError, match='unsafe_target'):
-        write_target(target, digest(b'old'), b'new')
+        write_target(target, digest(b'old'), b'new', stage_name='.ava-' + 'a'*32 + '-dialplan.tmp', kind='dialplan')
     assert target.is_symlink() and real.read_bytes() == b'old'

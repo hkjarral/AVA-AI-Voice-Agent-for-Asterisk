@@ -36,6 +36,9 @@ class FixtureRuntime(Runtime):
         from api import system
         from services import pbx_engine_probe, pbx_launcher
 
+        monkeypatch.setenv("DOCKER_HOST", command.verified_socket)
+        monkeypatch.delenv("DOCKER_TLS_VERIFY", raising=False)
+        monkeypatch.delenv("DOCKER_CERT_PATH", raising=False)
         self.command = command
         self.path = tmp / ".env"
         self.path.write_bytes(b"OTHER=fixture\n")
@@ -65,7 +68,7 @@ class FixtureRuntime(Runtime):
             assert paths.config == (None if socket_only else "/etc/asterisk")
             assert (ids.uid, ids.gid) == ((65534, 65534) if op == "probe_socket" else (999, 996))
             assert read_only == (
-                op not in {"check_access", "write_dialplan", "write_ari_user", "restore"}
+                op not in {"check_access", "write_dialplan", "write_ari_user", "restore", "cleanup_stage"}
             )
             return await asyncio.to_thread(command.helper_reply, request, write=not read_only)
 

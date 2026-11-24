@@ -8,7 +8,7 @@ import re
 import socket
 import struct
 from threading import Event, Timer
-from time import monotonic
+from time import monotonic, sleep
 
 import docker
 from docker.errors import DockerException, NotFound
@@ -19,7 +19,10 @@ TIME_LIMIT = 60
 WIRE_LIMIT = 4 * 1024 * 1024
 SOCKET_ONLY = frozenset({"probe_socket", "socket_settings"})
 READ_OPS = SOCKET_ONLY | {"detect", "read_target", "read_state", "apps"}
-WRITE_OPS = frozenset({"write_dialplan", "write_ari_user", "restore", "check_access"})
+MUTATIONS = frozenset({"write_dialplan", "write_ari_user", "restore", "cleanup_stage"})
+WRITE_OPS = MUTATIONS | {"check_access"}
+WRITER_LABEL = "org.ava.pbx-writer.run"
+FENCE_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -73,6 +76,51 @@ def _image_id(client, paths):
     raise Unavailable("admin_image_unavailable")
 
 
+def _writer_barrier(kill_run):
+    if kill_run is not None and (not isinstance(kill_run, str) or not re.fullmatch("[0-9a-f]{32}", kill_run)):
+        raise Unavailable("invalid_request")
+    try:
+        client = docker.from_env(timeout=3)
+    except DockerException:
+        raise Unavailable("writing_helper_unverified") from None
+    try:
+        deadline = monotonic() + FENCE_SECONDS
+        while True:
+            # all=True also finds a created, paused, restarting or just-exited helper.
+            try:
+                rows = client.containers.list(all=True, filters={"label": WRITER_LABEL})
+            except NotFound:  # auto-remove raced the SDK's detailed inspect
+                rows = None
+            if rows == []:
+                return
+            if rows and kill_run is not None:
+                for row in rows:
+                    cfg = row.attrs.get("Config", {})
+                    host = row.attrs.get("HostConfig", {})
+                    if ((cfg.get("Labels") or {}).get(WRITER_LABEL) != kill_run
+                            or cfg.get("Entrypoint") != ["python", "-I", "-m", "pbx_helper"]
+                            or host.get("ReadonlyRootfs") is not True or host.get("NetworkMode") != "none"
+                            or "ALL" not in (host.get("CapDrop") or [])):
+                        raise Unavailable("other_writing_helper")
+                for row in rows:
+                    try:
+                        row.remove(force=True)
+                    except NotFound:
+                        pass
+                # Removal's response alone is not proof. Re-enumerate below.
+            if monotonic() >= deadline:
+                raise Unavailable("writing_helper_present")
+            sleep(min(0.05, max(0, deadline - monotonic())))
+    except DockerException:
+        raise Unavailable("writing_helper_unverified") from None
+    finally:
+        client.close()
+
+
+async def writer_barrier(*, kill_run=None):
+    await asyncio.to_thread(_writer_barrier, kill_run)
+
+
 def _read_frames(wire, deadline):
     def exact(count, *, eof=False):
         result = bytearray()
@@ -116,6 +164,12 @@ def _run(request, paths, ids, read_only):
             or not _safe_source(paths.socket) or (not discovery and not _safe_source(paths.config))
             or any(type(n) is not int or not 0 < n < 2**32 - 1 for n in (ids.uid, ids.gid))):
         raise Unavailable("invalid_request")
+    labels = {}
+    if op in MUTATIONS:
+        run_id = request.get("run_id")
+        if not isinstance(run_id, str) or not re.fullmatch("[0-9a-f]{32}", run_id):
+            raise Unavailable("invalid_request")
+        labels = {WRITER_LABEL: run_id}
     raw = json.dumps(request, separators=(",", ":"), allow_nan=False).encode()
     if len(raw) > WIRE_LIMIT:
         raise Unavailable("invalid_request")
@@ -130,7 +184,7 @@ def _run(request, paths, ids, read_only):
         client = docker.from_env(timeout=TIME_LIMIT)
         container = client.containers.create(
             image=_image_id(client, paths), entrypoint=["python", "-I", "-m", "pbx_helper"], command=[],
-            stdin_open=True, tty=False, network_mode="none", read_only=True, cap_drop=["ALL"],
+            labels=labels, stdin_open=True, tty=False, network_mode="none", read_only=True, cap_drop=["ALL"],
             user=f"{ids.uid}:{ids.gid}", security_opt=["no-new-privileges"], mounts=mounts,
             tmpfs={"/var/lib/ava-pbx-run": f"rw,nosuid,nodev,noexec,size=8m,mode=0700,uid={ids.uid},gid={ids.gid}"},
             mem_limit="96m", pids_limit=16, auto_remove=True, log_config=LogConfig(type="none"))
@@ -191,7 +245,24 @@ def _run(request, paths, ids, read_only):
 
 async def run_helper(request: dict, *, paths: HostPaths, ids: HostIds, read_only: bool) -> dict:
     try:
-        return await asyncio.to_thread(_run, request, paths, ids, read_only)
+        if not isinstance(request, dict) or not isinstance(request.get("op"), str) or request["op"] not in MUTATIONS:
+            return await asyncio.to_thread(_run, request, paths, ids, read_only)
+        # Cancelling an awaiting request does not stop to_thread. Keep the
+        # caller's journal lock until its launcher thread can no longer send stdin.
+        work = asyncio.create_task(asyncio.to_thread(_run, request, paths, ids, read_only))
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            if not work.cancelled():
+                work.exception()
+            raise
     except Unavailable as exc:
         return {"ok": False, "error": str(exc)}
     except (OSError, DockerException, TypeError, ValueError):

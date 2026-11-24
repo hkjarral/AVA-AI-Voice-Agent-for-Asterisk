@@ -19,6 +19,18 @@ PASSWORD = '0123456789abcdefghijklmnopqrstuv'
 A_BODY = f'[fixture_user]\ntype=user\nread_only=no\npassword={PASSWORD}\n'
 KEY = 'b' * 64
 
+def journal_request(request):
+    op = request.get("op")
+    if op in {"restore", "write_dialplan", "write_ari_user", "cleanup_stage"}:
+        kind = request.get("target", "dialplan" if op == "write_dialplan" else "ari")
+        return {"run_id": "a" * 32, "stage": ".ava-" + "b" * 32 + "-" + str(kind) + ".tmp", **request}
+    return request
+
+
+def dispatch(request):
+    return ops.dispatch(journal_request(request))
+
+
 def digest(data):
     return hashlib.sha256(data).hexdigest()
 
@@ -102,7 +114,7 @@ def write(dial):
 
 def test_read_only_detection_discovers_actual_include_chain_and_hides_private_data(site):
     root,output,dial,ari,state=site
-    result=ops.dispatch({'op':'detect'})
+    result=dispatch({'op':'detect'})
     assert result['flavour']=='freepbx' and result['version']=='20.20.1'
     assert result['channels']==0 and result['http']=={'enabled':True,'ari_enabled':True}
     assert result['ari_users']==['existing']
@@ -110,19 +122,19 @@ def test_read_only_detection_discovers_actual_include_chain_and_hides_private_da
     assert target['include_chain']==['extensions.conf','layer.conf','extensions_custom.conf']
     assert target['block_state']=='absent' and target['sha256']==digest(dial.read_bytes())
     assert 'fixture-prior-private' not in json.dumps(result) and not list(output.iterdir())
-    assert ops.dispatch(dict(op='apps')) == {'apps':['fixture']}
-    assert ops.dispatch(dict(op='read_state',contexts=['fixture'],username='fixture_user',proof_key=KEY)) == {
+    assert dispatch(dict(op='apps')) == {'apps':['fixture']}
+    assert dispatch(dict(op='read_state',contexts=['fixture'],username='fixture_user',proof_key=KEY)) == {
         'contexts':{'fixture':None},'user_listed':False,'read_only':None}
 
 
 def test_write_readback_restore_and_later_operator_edit(site):
     root,output,dial,ari,state=site
     before=dial.read_bytes()
-    result=ops.dispatch(write(dial))
+    result=dispatch(write(dial))
     assert result['contexts']['fixture'] and result['written_sha256']==digest(dial.read_bytes())
     assert not list(output.iterdir())
     dial.write_bytes(dial.read_bytes()+b'; later operator edit\n')
-    restored=ops.dispatch(dict(op='restore',target='dialplan',written_sha256=result['written_sha256'],written_body_sha256=digest(BODY.encode()),contexts=['fixture'],proof_key=KEY))
+    restored=dispatch(dict(op='restore',target='dialplan',written_sha256=result['written_sha256'],written_body_sha256=digest(BODY.encode()),contexts=['fixture'],proof_key=KEY))
     assert restored['mode']=='surgical' and restored['contexts']=={'fixture':None}
     assert dial.read_bytes()==before+b'; later operator edit\n'
 
@@ -130,14 +142,14 @@ def test_write_readback_restore_and_later_operator_edit(site):
 def test_ari_preimage_secret_is_private_and_readback_confirms_access(site):
     root,output,dial,ari,state=site
     before=ari.read_bytes()
-    journal=ops.dispatch({'op':'read_target','target':'ari'})
+    journal=dispatch({'op':'read_target','target':'ari'})
     import base64
     assert base64.b64decode(journal['bytes_b64'])==before and journal['sha256']==digest(before)
-    result=ops.dispatch(dict(op='write_ari_user',expected_sha256=digest(before),body=A_BODY,username='fixture_user'))
+    result=dispatch(dict(op='write_ari_user',expected_sha256=digest(before),body=A_BODY,username='fixture_user'))
     assert result['user_listed'] and result['read_only'] is False
     assert all(v not in json.dumps(result) for v in (PASSWORD,'fixture-prior-private'))
     assert not list(output.iterdir())
-    restored=ops.dispatch(dict(op='restore',target='ari',written_sha256=result['written_sha256'],written_body_sha256=digest(A_BODY.encode()),
+    restored=dispatch(dict(op='restore',target='ari',written_sha256=result['written_sha256'],written_body_sha256=digest(A_BODY.encode()),
                                bytes_b64=journal['bytes_b64'],preimage_sha256=journal['sha256'],username='fixture_user'))
     assert restored['mode']=='pre_image' and restored['user_listed'] is False and ari.read_bytes()==before
 
@@ -145,7 +157,7 @@ def test_ari_preimage_secret_is_private_and_readback_confirms_access(site):
 def test_reload_alone_cannot_prove_resource_loaded(site):
     root,output,dial,ari,state=site
     state['quiet']=True
-    result=ops.dispatch(write(dial))
+    result=dispatch(write(dial))
     assert result['contexts']=={'fixture':None} and BODY.encode() in dial.read_bytes()
 
 
@@ -155,7 +167,7 @@ def test_stale_or_busy_refusal_precedes_file_and_journal_write(site):
         if not conditions:
             state['channels']=2
         with pytest.raises(ops.OperationError,match=code):
-            ops.dispatch({**write(dial),**conditions})
+            dispatch({**write(dial),**conditions})
         assert dial.read_bytes()==b'; operator\n' and not list(output.iterdir())
 
 
@@ -172,7 +184,7 @@ def test_unknown_flavour_or_disconnected_target_refuses_automatic_write(site,mod
         outside.write_text('#include extensions_custom.conf\n')
         (root/'layer.conf').symlink_to(outside)
     with pytest.raises(ops.OperationError):
-        ops.dispatch(write(dial))
+        dispatch(write(dial))
     assert dial.read_bytes()==b'; operator\n' and not list(output.iterdir())
 
 
@@ -189,7 +201,7 @@ def test_discovery_does_not_follow_an_include_in_an_asterisk_block_comment(site)
     root,output,dial,ari,state=site
     (root/'layer.conf').write_text(';-- comments can span lines\n#include extensions_custom.conf\n--;\n')
     with pytest.raises(ops.OperationError):
-        ops.dispatch(write(dial))
+        dispatch(write(dial))
     assert not list(output.iterdir())
 
 
@@ -198,7 +210,7 @@ def test_custom_link_to_generated_file_inside_mount_is_ineligible(site):
     dial.unlink()
     dial.symlink_to(root/'extensions_additional.conf')
     with pytest.raises(ops.OperationError):
-        ops.dispatch(write(dial))
+        dispatch(write(dial))
     assert (root/'extensions_additional.conf').read_bytes()==b'; generated\n'
 
 
@@ -207,7 +219,7 @@ def test_dialplan_body_is_confined_to_the_reviewed_generator(site):
     req=write(dial)
     req['body']='[fixture]\nexten => s,1,SomethingUnreviewed()\n'
     with pytest.raises(ops.OperationError):
-        ops.dispatch(req)
+        dispatch(req)
     assert state['calls']==[] and not list(output.iterdir())
 
 
@@ -220,7 +232,7 @@ def test_unknown_reload_response_cannot_be_treated_as_success(site, monkeypatch)
         return real(cmd,*args,**kwargs)
     monkeypatch.setattr(ctl,'run',control)
     with pytest.raises(ops.OperationError,match='reload_failed') as error:
-        ops.dispatch(write(dial))
+        dispatch(write(dial))
     assert error.value.written_sha256==digest(dial.read_bytes())
     assert not list(output.iterdir())
 
@@ -228,10 +240,10 @@ def test_unknown_reload_response_cannot_be_treated_as_success(site, monkeypatch)
 def test_restore_can_recover_dialplan_when_unrelated_ari_target_is_damaged(site):
     root,output,dial,ari,state=site
     req=write(dial)
-    old=ops.dispatch({'op':'read_target','target':'dialplan'})
-    result=ops.dispatch(req)
+    old=dispatch({'op':'read_target','target':'dialplan'})
+    result=dispatch(req)
     ari.write_text('; END AVA\n')
-    restored=ops.dispatch(dict(op='restore',target='dialplan',contexts=['fixture'],proof_key=KEY,bytes_b64=old['bytes_b64'],
+    restored=dispatch(dict(op='restore',target='dialplan',contexts=['fixture'],proof_key=KEY,bytes_b64=old['bytes_b64'],
         preimage_sha256=old['sha256'],written_sha256=result['written_sha256'],written_body_sha256=digest(BODY.encode())))
     assert restored['mode']=='pre_image' and dial.read_bytes()==b'; operator\n'
 
@@ -245,17 +257,17 @@ def test_opaque_operator_entries_have_per_run_keys_and_do_not_leak(site,monkeypa
         return real(cmd,*args,**kwargs)
     monkeypatch.setattr(ctl,'run',control)
     req=dict(op='read_state',contexts=['fixture'],username='fixture_user',proof_key=KEY)
-    a=ops.dispatch(req)
-    assert a==ops.dispatch(req) and a!=ops.dispatch({**req,'proof_key':'c'*64})
+    a=dispatch(req)
+    assert a==dispatch(req) and a!=dispatch({**req,'proof_key':'c'*64})
     assert a['contexts']['fixture'][0].startswith('hmac:') and 'fixture-private-data' not in json.dumps(a)
 
 
 def test_corrupted_journal_preimage_refuses_restore(site):
     root,output,dial,ari,state=site
-    original=ops.dispatch({'op':'read_target','target':'dialplan'})
-    result=ops.dispatch(write(dial))
+    original=dispatch({'op':'read_target','target':'dialplan'})
+    result=dispatch(write(dial))
     with pytest.raises(ops.OperationError,match='invalid_preimage'):
-        ops.dispatch(dict(op='restore',target='dialplan',written_sha256=result['written_sha256'],written_body_sha256=digest(BODY.encode()),
+        dispatch(dict(op='restore',target='dialplan',written_sha256=result['written_sha256'],written_body_sha256=digest(BODY.encode()),
             preimage_sha256=original['sha256'],bytes_b64="YWJj",contexts=['fixture'],proof_key=KEY))
     assert digest(dial.read_bytes())==result['written_sha256']
 
@@ -270,7 +282,7 @@ def test_detection_still_reports_disabled_http_when_ari_cli_unavailable(site,mon
             return "HTTP Server Status:\nPrefix: \nServer: Asterisk\nServer Disabled\n\nEnabled URI's:\n  None.\nEnabled Redirects:\n  None."
         return real(cmd,*args,**kwargs)
     monkeypatch.setattr(ctl,'run',control)
-    result=ops.dispatch({'op':'detect'})
+    result=dispatch({'op':'detect'})
     assert result['http']=={'enabled':False,'ari_enabled':False}
     assert result['ari_users'] is None and result['errors']['ari_users']=='unrecognised_asterisk_output'
 
@@ -279,9 +291,9 @@ def test_two_socket_only_probes_work_without_any_config_mount(site,monkeypatch):
     root,output,dial,ari,state=site
     monkeypatch.setattr(ops,'CONFIG_DIR',root/'not-mounted')
     info=Path(ctl.SOCKET_PATH).stat()
-    assert ops.dispatch({'op':'probe_socket'})=={'socket_uid':info.st_uid,'socket_gid':info.st_gid,'socket_mode':info.st_mode & 0o7777}
+    assert dispatch({'op':'probe_socket'})=={'socket_uid':info.st_uid,'socket_gid':info.st_gid,'socket_mode':info.st_mode & 0o7777}
     assert not state['calls']
-    assert ops.dispatch({'op':'socket_settings'})=={'version':'20.20.1','config_dir':'/srv/pbx-config'}
+    assert dispatch({'op':'socket_settings'})=={'version':'20.20.1','config_dir':'/srv/pbx-config'}
     assert state['calls']==['core show version','core show settings']
 
 
@@ -290,13 +302,13 @@ def test_probe_refuses_regular_file_as_socket(tmp_path,monkeypatch):
     wrong.write_text('not a socket')
     monkeypatch.setattr(ctl,'SOCKET_PATH',str(wrong))
     with pytest.raises(ops.OperationError,match='not_control_socket'):
-        ops.dispatch({'op':'probe_socket'})
+        dispatch({'op':'probe_socket'})
 
 
 def test_custom_directory_absolute_includes_follow_socket_report(site):
     root,output,dial,ari,state=site
     (root/'layer.conf').write_text('#include "/srv/pbx-config/extensions_custom.conf"\n')
-    result = ops.dispatch({'op':'detect'})
+    result = dispatch({'op':'detect'})
     assert result['flavour']=='freepbx'
     assert result['directory_uid']==root.stat().st_uid
     target=next(t for t in result['targets'] if t['target']=='dialplan')
@@ -308,7 +320,7 @@ def test_reserved_route_and_dialplan_metacomment_are_rejected_before_any_observa
     for req in ({**write(dial),'body':';-- open metacomment\n'+BODY},
                 {**write(dial),'body':BODY.replace('[fixture]','[from-internal-custom]'),'contexts':['from-internal-custom']}):
         with pytest.raises(ops.OperationError):
-            ops.dispatch(req)
+            dispatch(req)
     assert state['calls']==[] and dial.read_bytes()==b'; operator\n'
 
 
@@ -316,28 +328,28 @@ def test_existing_user_outside_managed_block_is_never_shadowed(site):
     root,output,dial,ari,state=site
     before=ari.read_bytes()
     with pytest.raises(ops.OperationError, match='existing_resource'):
-        ops.dispatch(dict(op='write_ari_user',expected_sha256=digest(before),body=A_BODY.replace('fixture_user','existing'),username='existing'))
+        dispatch(dict(op='write_ari_user',expected_sha256=digest(before),body=A_BODY.replace('fixture_user','existing'),username='existing'))
     assert ari.read_bytes()==before
 
 
 def test_preimage_operation_is_internal_to_verified_custom_targets_and_size_bound(site):
     root,output,dial,ari,state=site
     with pytest.raises(ops.OperationError, match='invalid_request'):
-        ops.dispatch({'op':'read_target','target':'/etc/anything'})
+        dispatch({'op':'read_target','target':'/etc/anything'})
     ari.write_bytes(b'x'*(ops.FILE_LIMIT+1))
     with pytest.raises(ops.OperationError,match='file_too_large'):
-        ops.dispatch({'op':'read_target','target':'ari'})
+        dispatch({'op':'read_target','target':'ari'})
     assert not list(output.iterdir())
 
 
 def test_unknown_private_edit_within_block_survives_rollback(site):
     root,output,dial,ari,state=site
-    old=ops.dispatch({'op':'read_target','target':'dialplan'})
-    result=ops.dispatch(write(dial))
+    old=dispatch({'op':'read_target','target':'dialplan'})
+    result=dispatch(write(dial))
     dial.write_bytes(dial.read_bytes().replace(b'AVA agent fixture',b'operator edit'))
     now=dial.read_bytes()
     with pytest.raises(ops.OperationError,match='managed_body_changed'):
-        ops.dispatch(dict(op='restore',target='dialplan',bytes_b64=old['bytes_b64'],preimage_sha256=old['sha256'],
+        dispatch(dict(op='restore',target='dialplan',bytes_b64=old['bytes_b64'],preimage_sha256=old['sha256'],
                           written_sha256=result['written_sha256'],written_body_sha256=digest(BODY.encode()),contexts=['fixture'],proof_key=KEY))
     assert dial.read_bytes()==now
 
@@ -346,7 +358,7 @@ def test_readonly_detect_distinguishes_mode_bit_evidence_from_kernel_writability
     root,output,dial,ari,state=site
     dial.chmod(0o444)
     monkeypatch.setattr(os,'access',lambda *args,**kwargs:pytest.fail('read-only detection requested effective access'))
-    result=ops.dispatch({'op':'detect'})
+    result=dispatch({'op':'detect'})
     assert all(t['mode_allows_write'] is True for t in result['targets'])
 
 
@@ -358,7 +370,7 @@ def test_consented_effective_check_reports_both_targets_without_writing(site,mon
         seen.append((path,mode))
         return path != ari
     monkeypatch.setattr(os,'access',access)
-    result=ops.dispatch({'op':'check_access'})
+    result=dispatch({'op':'check_access'})
     by={row['target']:row for row in result['targets']}
     assert by['dialplan']['writable'] and not by['ari']['writable']
     assert by['ari']['reason'] and not by['dialplan']['reason']
@@ -371,7 +383,7 @@ def _stdio(req, monkeypatch, capsys):
     import io
     from types import SimpleNamespace
     from pbx_helper.__main__ import main
-    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(req).encode())))
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(journal_request(req)).encode())))
     assert main() == 0
     streams = capsys.readouterr()
     assert not streams.err
@@ -382,9 +394,9 @@ def test_directory_sync_failure_reports_published_bytes_for_reverse_order_recove
     import stat
     from pbx_helper.blocks import apply_block
     root, output, dial, ari, state = site
-    first = ops.dispatch({'op':'read_target','target':'dialplan'})
-    second = ops.dispatch({'op':'read_target','target':'ari'})
-    dial_result = ops.dispatch(write(dial))
+    first = dispatch({'op':'read_target','target':'dialplan'})
+    second = dispatch({'op':'read_target','target':'ari'})
+    dial_result = dispatch(write(dial))
     expected_ari = apply_block(ari.read_bytes(), A_BODY.encode())
     real_sync = os.fsync
 
@@ -406,7 +418,7 @@ def test_directory_sync_failure_reports_published_bytes_for_reverse_order_recove
         ('ari', second, failed['written_sha256'], A_BODY, {'username':'fixture_user'}),
         ('dialplan', first, dial_result['written_sha256'], BODY, {'contexts':['fixture'],'proof_key':KEY}),
     ):
-        result = ops.dispatch(dict(op='restore', target=target, bytes_b64=saved['bytes_b64'],
+        result = dispatch(dict(op='restore', target=target, bytes_b64=saved['bytes_b64'],
                                    preimage_sha256=saved['sha256'], written_sha256=written,
                                    written_body_sha256=digest(body.encode()), **selectors))
         assert result['mode'] == 'pre_image'
@@ -458,6 +470,7 @@ def test_exact_fixed_far_end_is_allowed_but_extra_or_moved_statements_are_refuse
     from services.pbx_plan import _SELFTEST
     good = {"op":"write_dialplan", "expected_sha256":"a"*64, "contexts":["ava-selftest"],
             "proof_key":"b"*64, "body":_SELFTEST}
+    good = journal_request(good)
     assert ops._validate(good) == "write_dialplan"
     for body in (_SELFTEST.replace("Echo()", "Hangup()"), _SELFTEST + " same => n,Echo()\n",
                  _SELFTEST.replace("Answer()", "Echo()"), _SELFTEST.replace("[ava-selftest]", "[from-internal-custom]")):
@@ -474,14 +487,14 @@ def test_unknown_header_prevents_fixture_automatic_mode():
 def test_surgical_rollback_reinstates_previous_managed_block_and_preserves_outside_edit(site):
     import base64
     root,_,dial,_,_=site
-    first=ops.dispatch(write(dial))
+    first=dispatch(write(dial))
     previous=dial.read_bytes()
     req=write(dial)
     req["body"]=BODY.replace("NoOp(AVA agent fixture)", "NoOp(AVA agent changed)")
     assert req["body"]!=BODY
-    second=ops.dispatch(req)
+    second=dispatch(req)
     dial.write_bytes(dial.read_bytes()+b"; independent\n")
-    restored=ops.dispatch(dict(op="restore",target="dialplan",contexts=["fixture"],proof_key=KEY,
+    restored=dispatch(dict(op="restore",target="dialplan",contexts=["fixture"],proof_key=KEY,
             bytes_b64=base64.b64encode(previous).decode(),preimage_sha256=digest(previous),
             written_sha256=second["written_sha256"],written_body_sha256=digest(req["body"].encode())))
     assert restored["mode"]=="surgical" and dial.read_bytes()==previous+b"; independent\n"

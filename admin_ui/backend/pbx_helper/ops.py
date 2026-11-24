@@ -26,7 +26,7 @@ _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
     r"Stasis\([a-zA-Z0-9_.-]{1,64}\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
-_KEYS = {"read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
+_KEYS = {"cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
 
@@ -56,6 +56,12 @@ def _validate(req):
         keys = _KEYS[op]
     else:
         raise OperationError("invalid_request")
+    if op in {"restore", "cleanup_stage", "write_dialplan", "write_ari_user"}:
+        keys = keys | {"run_id", "stage"}
+        kind = req.get("target") or ("dialplan" if op == "write_dialplan" else "ari")
+        if (not isinstance(req.get("run_id"), str) or not re.fullmatch(r"[0-9a-f]{32}", req["run_id"])
+                or not blocks.valid_stage(req.get("stage"), kind)):
+            raise OperationError("invalid_request")
     if set(req) != keys | {"op"}:
         raise OperationError("invalid_request")
     if "target" in keys and req["target"] not in ("ari", "dialplan"):
@@ -303,6 +309,11 @@ def _mutate(rx, kind, req):
     if not _freepbx_header():
         raise OperationError("automatic_unavailable")
     _, target, path, current = _target(kind, reported_dir)
+    if req["op"] == "cleanup_stage":
+        if ctl.parse_channel_count(rx(ctl.Command.CHANNELS)) != 0:
+            raise OperationError("calls_in_progress")
+        blocks.cleanup_stage(path, req["stage"], kind)
+        return {"clean": True}
     if target["block_state"] == "damaged" or not _access_result(kind, reported_dir)["writable"]:
         raise OperationError("automatic_unavailable")
     if req["op"] != "restore":
@@ -312,6 +323,7 @@ def _mutate(rx, kind, req):
             raise OperationError("automatic_unavailable")
     if ctl.parse_channel_count(rx(ctl.Command.CHANNELS)) != 0:
         raise OperationError("calls_in_progress")
+    blocks.cleanup_stage(path, req["stage"], kind)
     if req["op"] == "restore":
         before = _preimage(req) if "bytes_b64" in req else None
         if before is not None and target["sha256"] in (req["written_sha256"], req["preimage_sha256"]):
@@ -344,7 +356,7 @@ def _mutate(rx, kind, req):
         new = blocks.apply_block(current, req["body"].encode())
         mode = None
     if current != new:
-        blocks.write_target(path, target["sha256"], new)
+        blocks.write_target(path, target["sha256"], new, stage_name=req["stage"], kind=kind)
     written = _hash(new)
     try:
         answer = rx(ctl.Command.DIALPLAN_RELOAD if kind == "dialplan" else ctl.Command.ARI_RELOAD)
@@ -430,7 +442,7 @@ def dispatch(req):
                     result[key] = None
                     errors[key] = "unrecognised_asterisk_output" if isinstance(exc, ctl.UnrecognisedOutput) else "control_unavailable"
             return result
-        kind = req["target"] if op == "restore" else "dialplan" if op == "write_dialplan" else "ari"
+        kind = req["target"] if op in {"restore", "cleanup_stage"} else "dialplan" if op == "write_dialplan" else "ari"
         return _mutate(rx, kind, req)
     except OperationError:
         raise

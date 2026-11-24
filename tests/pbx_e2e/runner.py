@@ -48,6 +48,9 @@ def fixture(includes):
         def command(*args):
             return invoke(compose + ["exec", "-T", "pbx", *args])
 
+        command.verified_socket = socket
+        command.fixture_project = project
+
         def helper_reply(request, *, write=False):
             # Fixture volumes contain no host paths or operator state. The
             # release launcher mounts the socket file; here the run volume is
@@ -74,6 +77,8 @@ def fixture(includes):
                 "--mount",
                 f"type=volume,src={project}_run,dst=/run/asterisk,readonly",
             ]
+            if op in {"write_dialplan", "write_ari_user", "restore", "cleanup_stage"}:
+                flags += ["--label", "org.ava.pbx-writer.run=" + request["run_id"]]
             if op not in {"probe_socket", "socket_settings"}:
                 flags += [
                     "--mount",

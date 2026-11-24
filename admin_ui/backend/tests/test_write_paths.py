@@ -47,6 +47,14 @@ def test_pbx_helper_cannot_publish_through_another_directory_descriptor(tmp_path
     assert inspect_writes(path, tmp_path)
 
 
+def test_pbx_cleanup_cannot_unlink_a_different_name_or_directory(tmp_path):
+    path = tmp_path / "pbx_helper" / "blocks.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef _remove_stage():\n os.unlink(target, dir_fd=parent_fd)\n"
+                    " os.unlink(name, dir_fd=other)\n")
+    assert len(inspect_writes(path, tmp_path)) == 2
+
+
 def test_public_writer_and_read_only_handle_are_allowed(tmp_path):
     path = tmp_path / 'reader.py'
     path.write_text("from services.env_writes import upsert_env_vars as write\n"
@@ -384,7 +392,9 @@ class WriteVisitor(ast.NodeVisitor):
                 if ast.unparse(node) not in _PBX_JOURNAL_OPS.get(scope, ()):
                     problem = 'unreviewed PBX journal operation'
             elif destinations and self.file == 'pbx_helper/blocks.py':
-                if scope != 'write_target' or ast.unparse(node) not in _PBX_WRITE_OPS:
+                approved = (_PBX_WRITE_OPS if scope == 'write_target' else
+                            {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())
+                if ast.unparse(node) not in approved:
                     problem = 'unreviewed PBX target write'
             elif destinations and self.file == "services/engine_pairing.py":
                 if ast.unparse(node) not in _PAIRING_WRITES.get(scope, ()):

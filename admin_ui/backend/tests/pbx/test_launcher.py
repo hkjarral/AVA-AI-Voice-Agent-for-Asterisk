@@ -75,7 +75,10 @@ def daemon(monkeypatch):
 
 
 def launch(op="detect", *, read_only=True):
-    return launcher.run_helper({"op": op, "proof_key": SAMPLE},
+    request = {"op": op, "proof_key": SAMPLE}
+    if op in launcher.MUTATIONS:
+        request["run_id"] = "a" * 32
+    return launcher.run_helper(request,
                               paths=launcher.HostPaths("/etc/asterisk", "/run/asterisk/asterisk.ctl"),
                               ids=launcher.HostIds(991, 990), read_only=read_only)
 
@@ -89,14 +92,18 @@ def test_fixed_image_argv_mounts_and_private_stdin(daemon, op, ro):
     assert spec["network_mode"] == "none" and spec["read_only"] and spec["cap_drop"] == ["ALL"]
     assert spec["security_opt"] == ["no-new-privileges"] and spec["auto_remove"]
     assert spec["user"] == "991:990" and spec["mem_limit"] and spec["pids_limit"] > 0
-    assert not spec.get("volumes") and not spec.get("environment") and not spec.get("labels")
+    assert not spec.get("volumes") and not spec.get("environment")
+    assert spec["labels"] == ({launcher.WRITER_LABEL: "a" * 32} if op in launcher.MUTATIONS else {})
     assert spec["log_config"]["Type"] == "none" and SAMPLE not in str(spec)
     assert [(m["Type"], m["Source"], m["Target"], m["ReadOnly"]) for m in spec["mounts"]] == [
         ("bind", "/etc/asterisk", "/etc/asterisk", ro),
         ("bind", "/run/asterisk/asterisk.ctl", "/run/asterisk/asterisk.ctl", True),
     ]
     assert "noexec" in spec["tmpfs"]["/var/lib/ava-pbx-run"]
-    assert json.loads(daemon.payload) == {"op": op, "proof_key": SAMPLE}
+    expected_request = {"op": op, "proof_key": SAMPLE}
+    if op in launcher.MUTATIONS:
+        expected_request["run_id"] = "a" * 32
+    assert json.loads(daemon.payload) == expected_request
 
 
 def test_missing_bind_source_is_reported_without_creation(daemon, tmp_path):

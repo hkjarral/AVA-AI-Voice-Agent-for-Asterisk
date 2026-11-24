@@ -447,7 +447,8 @@ async def _capture(runtime, d, row, candidate):
 
 
 def _target_req(row, kind):
-    return (
+    identity = {"run_id": row["run_id"], "stage": row["stages"][kind]}
+    return identity | (
         {"contexts": row["contexts"], "proof_key": row["proof_key"]}
         if kind == "dialplan"
         else {"username": row["username"]}
@@ -509,6 +510,15 @@ def _entries(row, *, reverse=False):
     ]
 
 
+async def _fence(runtime, *, kill_run=None):
+    try:
+        await runtime.writer_barrier(kill_run=kill_run)
+    except Exception:
+        raise Refused(
+            "A writing helper could not be confirmed stopped. Retry when the helper has exited."
+        ) from None
+
+
 async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtime=None):
     runtime = _runtime(runtime)
     try:
@@ -520,6 +530,7 @@ async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtim
         ):
             raise Refused("explicit_consent_required")
         with journal.lock():
+            await _fence(runtime)
             if journal.open_run():
                 raise Refused("open_run")
             try:
@@ -599,6 +610,7 @@ async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtim
                     if outcome == "applied"
                     else "The loaded PBX setup is already up to date."
                 )
+                await _fence(runtime)
                 journal.finish(row, outcome)
                 return _result(row, outcome, row["message"])
             except Exception:
@@ -766,6 +778,13 @@ def _recovery(row):
 
 
 async def _rollback(runtime, d, row, actor, failed):
+    try:
+        await _fence(runtime, kill_run=row["run_id"])
+    except Refused as exc:
+        row.update(state="rollback_failed", message=str(exc))
+        row.pop("recovery", None)  # Manual restoration must also wait for writer removal.
+        journal.save(row)
+        return _result(row, "rollback_failed", row["message"])
     if not row["intents"]:
         row["message"] = f"Setup stopped at {failed} before any change."
         journal.finish(row, "refused")
@@ -782,9 +801,21 @@ async def _rollback(runtime, d, row, actor, failed):
             raise Refused("target_changed")
         await _idle(runtime, fresh)
         await _access(runtime, fresh)
+        for kind in ("ari", "dialplan"):
+            if kind in row["intents"]:
+                if not row.get("stages", {}).get(kind):
+                    raise Refused("unknown_staging_name")
+                cleaned = await runtime.helper(
+                    fresh, {"op": "cleanup_stage", "target": kind, "run_id": row["run_id"],
+                            "stage": row["stages"][kind]}, write=True,
+                )
+                if cleaned.get("clean") is not True:
+                    raise Refused("stage_cleanup_failed")
     except Refused as exc:
         errors.append({
             "target_changed": "the detected Asterisk files or control socket changed",
+            "unknown_staging_name": "the private journal lacks the name of the staged PBX file",
+            "stage_cleanup_failed": "the staged PBX file could not be removed",
             "calls_in_progress": "calls in progress, try again when idle",
             "pbx_idle_unverified": "Asterisk did not confirm its active channel count",
             "idle_not_verified": "engine or diagnostic activity could not be verified; retry when idle",
@@ -814,7 +845,14 @@ async def _rollback(runtime, d, row, actor, failed):
                 if kind != "engine":
                     row.setdefault("file_states", {})[kind] = "unverified"
                 _step(row, name, "fail")
+                if kind in {"ari", "dialplan"}:
+                    try:
+                        await _fence(runtime, kill_run=row["run_id"])
+                    except Refused:
+                        errors.append("writing helper still unverified")
+                        break
         try:
+            await _fence(runtime, kill_run=row["run_id"])
             observed = _checked_state(await runtime.helper(fresh, _state_req(row)), row)
             if observed != row["before_state"] or (
                 "engine" in row["intents"] and await runtime.engine_matches_env() is not True
@@ -889,6 +927,7 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
         actor = _actor(principal, write=True)
         runtime = _runtime(runtime)
         with journal.lock():
+            await _fence(runtime)
             if journal.open_run():
                 raise Refused("open_run")
             owned = _ownership()
@@ -1022,6 +1061,7 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
                     row["message"] += (
                         " Preserved operator environment bindings: " + ", ".join(left) + "."
                     )
+                await _fence(runtime)
                 journal.finish(row, "applied")
                 return _result(row, "applied", row["message"])
             except Exception:

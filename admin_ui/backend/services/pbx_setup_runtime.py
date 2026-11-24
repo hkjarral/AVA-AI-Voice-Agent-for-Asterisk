@@ -72,6 +72,9 @@ def _running_bindings_match():
 
 
 class Runtime:
+    async def writer_barrier(self, *, kill_run=None):
+        await pbx_launcher.writer_barrier(kill_run=kill_run)
+
     async def detect(self):
         return await pbx_detect.detect()
 
