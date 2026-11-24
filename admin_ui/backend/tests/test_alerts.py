@@ -299,3 +299,14 @@ def test_missing_roster_or_call_store_is_an_unknown_alert_source_until_it_return
     with closing(sqlite3.connect(roster)) as db,db:
         db.execute("DELETE FROM agents")
     assert home_health.agent_health(require_observed_sources=True)=={}
+
+
+def test_admin_tests_isolate_home_state_and_explicit_installations_select_the_private_volume(tmp_path,monkeypatch):
+    import auth
+    from services import alerts
+    monkeypatch.delenv("AAVA_ADMIN_STATE_DIR",raising=False)
+    assert alerts._path()==tmp_path/"alerts.db"
+    monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path/"direct"/"users.json"))
+    assert alerts._path()==tmp_path/"direct"/"alerts.db"
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR",str(tmp_path/"mounted"))
+    assert alerts._path()==tmp_path/"mounted"/"alerts.db"
