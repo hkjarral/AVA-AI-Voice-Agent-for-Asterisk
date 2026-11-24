@@ -969,8 +969,8 @@ const ModelsPage = () => {
 
                 {/* Local AI Server Section - Compact Header */}
                 <div className="rounded-lg border border-border bg-card">
-                    <div className="flex justify-between items-center px-4 py-3 border-b border-border">
-                        <div className="flex items-center gap-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border">
+                        <div className="flex flex-wrap items-center gap-3">
                             <Cpu className="w-5 h-5 text-blue-500" />
                             <h3 className="font-semibold">Local AI Server</h3>
                             <span className={`px-2 py-0.5 rounded-full text-xs font-medium flex items-center gap-1 ${serverStatus === 'connected' ? 'bg-green-500/10 text-green-500' :
@@ -1776,7 +1776,7 @@ const ModelsPage = () => {
 
                 {/* Model Library Section - Full Width */}
                 <div className="rounded-lg border border-border bg-card">
-                    <div className="flex justify-between items-center px-4 py-3 border-b border-border">
+                    <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3 border-b border-border">
                         <div>
                             <h3 className="font-semibold">Model Library</h3>
                             <p className="text-sm text-muted-foreground">Download and manage STT, TTS, and LLM models</p>
@@ -1903,7 +1903,7 @@ const ModelsPage = () => {
                                                 {installedModels.map(model => (
                                                     <ConfigCard key={model.path}>
                                                         <div className="flex justify-between items-center">
-                                                            <div className="flex items-center gap-3">
+                                                            <div className="flex flex-wrap items-center gap-3">
                                                                 <div className={`p-2 rounded-lg ${model.type === 'stt' ? 'bg-blue-100 dark:bg-blue-900/30 text-blue-600' :
                                                                     model.type === 'tts' ? 'bg-green-100 dark:bg-green-900/30 text-green-600' :
                                                                         'bg-purple-100 dark:bg-purple-900/30 text-purple-600'
@@ -1944,7 +1944,7 @@ const ModelsPage = () => {
                                         {filterByRegion(catalog.stt).map(model => (
                                             <ConfigCard key={model.id}>
                                                 <div className="flex justify-between items-center">
-                                                    <div className="flex items-center gap-3">
+                                                    <div className="flex flex-wrap items-center gap-3">
                                                         <div className="p-2 rounded-lg bg-blue-100 dark:bg-blue-900/30 text-blue-600">
                                                             <Mic className="w-4 h-4" />
                                                         </div>
@@ -2033,7 +2033,7 @@ const ModelsPage = () => {
                                         {filterByRegion(catalog.tts).map(model => (
                                             <ConfigCard key={model.id}>
                                                 <div className="flex justify-between items-center">
-                                                    <div className="flex items-center gap-3">
+                                                    <div className="flex flex-wrap items-center gap-3">
                                                         <div className="p-2 rounded-lg bg-green-100 dark:bg-green-900/30 text-green-600">
                                                             <Volume2 className="w-4 h-4" />
                                                         </div>
@@ -2107,7 +2107,7 @@ const ModelsPage = () => {
                                         {catalog.llm.map(model => (
                                             <ConfigCard key={model.id}>
                                                 <div className="flex justify-between items-center">
-                                                    <div className="flex items-center gap-3">
+                                                    <div className="flex flex-wrap items-center gap-3">
                                                         <div className="p-2 rounded-lg bg-purple-100 dark:bg-purple-900/30 text-purple-600">
                                                             <Brain className="w-4 h-4" />
                                                         </div>

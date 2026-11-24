@@ -1227,7 +1227,7 @@ const CallSchedulingPage = () => {
                 ))}
             </datalist>
 
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
                 <div>
                     <h1 className="text-3xl font-bold flex items-center gap-2">
                         <CalendarClock className="w-7 h-7" />
@@ -1237,7 +1237,7 @@ const CallSchedulingPage = () => {
                         Campaign scheduler (MVP): lead list + optional voicemail drop + optional consent gate.
                     </p>
                 </div>
-                <div className="flex flex-col items-end gap-2">
+                <div className="flex flex-col items-start gap-2 sm:items-end">
                     <div className="flex items-center gap-2">
                         <button
                             onClick={async () => {
@@ -1257,7 +1257,7 @@ const CallSchedulingPage = () => {
                             New Campaign
                         </button>
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                         <span className="inline-flex items-center gap-1">
                             <Clock className="w-3 h-3" />
                             Server: <span className="font-mono text-foreground">{formatClock(serverNow, serverTz)}</span>{' '}
@@ -1362,7 +1362,7 @@ const CallSchedulingPage = () => {
 
             {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-600">{error}</div>}
 
-            <div className="grid grid-cols-[320px_1fr] gap-6">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
                 <div className="border rounded-lg p-3 bg-card">
                     <div className="flex items-center justify-between mb-2">
                         <div className="font-semibold">Campaigns</div>
@@ -1405,7 +1405,7 @@ const CallSchedulingPage = () => {
                         <div className="text-sm text-muted-foreground py-10 text-center">Select a campaign to view details.</div>
                     ) : (
                         <>
-                            <div className="flex items-start justify-between gap-4">
+                            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
                                 <div>
                                     <div className="flex items-center gap-2">
                                         <div className="text-xl font-semibold">{selectedCampaign.name}</div>
@@ -1557,8 +1557,8 @@ const CallSchedulingPage = () => {
                     )}
                 </div>
 
-                <div className="col-span-2 border rounded-lg bg-card">
-                    <div className="flex items-center justify-between gap-3 p-3 border-b">
+                <div className="min-w-0 border rounded-lg bg-card lg:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 border-b">
                         <div className="flex items-center gap-2">
                             <div className="font-semibold">Leads</div>
                             {selectedCampaign && leads.length === 0 && (

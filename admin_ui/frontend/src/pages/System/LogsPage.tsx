@@ -572,14 +572,14 @@ const LogsPage = () => {
 
     return (
         <div className="space-y-6 h-[calc(100vh-140px)] flex flex-col">
-            <div className="flex justify-between items-center flex-shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">System Logs</h1>
                     <p className="text-muted-foreground mt-1">
                         Raw container logs (quick level filter) and a call-centric Troubleshoot view.
                     </p>
                 </div>
-                <div className="flex space-x-2 items-center">
+                <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
                         <button
                             onClick={() => setShowExportMenu(open => !open)}
