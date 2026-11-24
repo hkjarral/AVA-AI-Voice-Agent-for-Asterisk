@@ -26,7 +26,7 @@ from assistant.registry import Principal, direct_admin, tool
 from services import contact_candidates
 from services.viewer_projection import call_reference, display_id
 from services.revisions import JournalNotReady, RevisionStore
-from src.core.call_history import get_call_history_store_async
+from src.core.call_history import get_call_history_store_async, ordinary_call_predicate
 from src.core.call_stages import Stage, compute_stages, explain
 
 
@@ -303,7 +303,10 @@ def _contact_rows(name, limit):
             raise ToolError("unavailable")
         sources = []
         if "call_records" in tables and os.getenv("CALL_HISTORY_ENABLED", "true").lower() in ("true", "1", "yes"):
-            sources.append("SELECT caller_name AS name, caller_number AS phone, start_time AS at, 'call_history' AS src FROM call_records")
+            sources.append(
+                "SELECT caller_name AS name, caller_number AS phone, start_time AS at, "
+                f"'call_history' AS src FROM call_records WHERE {ordinary_call_predicate(db)}"
+            )
         if "outbound_leads" in tables:
             sources.append("SELECT name, phone_number AS phone, created_at_utc AS at, 'outbound_lead' AS src FROM outbound_leads")
         if not sources:

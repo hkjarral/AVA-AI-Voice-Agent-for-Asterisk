@@ -91,3 +91,22 @@ async def test_expired_replaced_and_unselected_handles_never_resolve(contacts,mo
             now[0] += candidates.TTL + 1
             assert choice.resolve_selected(handle) is None
             assert choice.pick('pick ' + handle) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("account", [CONTENT, MASKED])
+async def test_contact_candidates_exclude_internal_phone_history(contacts, account):
+    with sqlite3.connect(contacts) as db:
+        db.execute("ALTER TABLE call_records ADD COLUMN routing_method TEXT")
+        db.execute(
+            "INSERT INTO call_records VALUES (?,?,?,?,?)",
+            ("Jean Operator", "7001", "2026-11-02T12:00:00Z", "Synthetic private note", "system_phone"),
+        )
+    principal = sender(account)
+    with candidates.conversation(principal, "contact-room", "Find Jean") as lookup:
+        result = await call_tool(principal, "find_contact", {"name": "Jean"})
+        # The ordinary caller and the outbound lead remain eligible.
+        assert result["count"] == 2
+        fields = lookup.card()["card"]["fields"]
+        assert len(fields) == 2
+        assert not any("Operator" in value or "7001" in value for _, value in fields)

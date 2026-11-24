@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Chat contact searches exclude records from the reserved Call AVA route.
+
 - Administrators can manage Telegram group audiences, reconnect a configured channel, and retry installation of the optional bot package when it is offline.
 
 - After a verified first call, administrators can link Telegram in the wizard and confirm a delivered test reply. Home includes a separately dismissible chat setup card and an optional checklist item.
