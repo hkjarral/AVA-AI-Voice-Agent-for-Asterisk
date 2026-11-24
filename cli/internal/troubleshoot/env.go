@@ -31,6 +31,11 @@ func LoadEnvFile() {
 		parts := strings.SplitN(line, "=", 2)
 		if len(parts) == 2 {
 			key := strings.TrimSpace(parts[0])
+			// A project file must not select the destination of an operator's
+			// interactive bearer token or nominate a file to send as that token.
+			if key == "AAVA_ADMIN_URL" || key == "AAVA_ADMIN_TOKEN" || key == "AAVA_ADMIN_TOKEN_FILE" {
+				continue
+			}
 			value := strings.TrimSpace(parts[1])
 			value = strings.Trim(value, "\"'")
 

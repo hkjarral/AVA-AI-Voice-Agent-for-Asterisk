@@ -61,6 +61,17 @@ python3 -m py_compile ../scripts/check_local_server.py ../scripts/local_test_rep
 
 For a live development-server check, build a Linux binary and run it from the repository root so it can find `.env`, configuration, Compose files, and helper scripts.
 
+## Call stages from the Admin API
+
+`agent rca` and `agent troubleshoot` can display recorded call stages before their log analysis. Give the CLI a current Admin UI bearer session using `AAVA_ADMIN_TOKEN_FILE` (a regular file readable only by its owner on Unix), or `AAVA_ADMIN_TOKEN`. Set these in the operator's shell. The project `.env` is reserved for application settings.
+
+```sh
+export AAVA_ADMIN_TOKEN_FILE="$HOME/.config/ava/admin-session"
+agent rca --call "$CALL_ID"
+```
+
+The default Admin origin is `http://127.0.0.1:3003`. Set `AAVA_ADMIN_URL` to an HTTPS origin for a remote Admin UI. The optional JSON field `call_stages` contains the stage rows and the server's explanation. Without a current session or a reachable stages endpoint, the CLI continues with its existing log report.
+
 ## Structure
 
 ```text

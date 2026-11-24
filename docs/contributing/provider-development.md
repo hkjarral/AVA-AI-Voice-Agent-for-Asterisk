@@ -120,6 +120,38 @@ Create `docs/Provider-MyProvider-Setup.md` following the pattern of existing set
 2. Test with a real call using your provider
 3. Verify `agent check` still passes
 
+## Reporting call stages
+
+Call History, the support bundle and `agent rca` use the same first-observation marks. Each call has a `session.stage_events` recorder. The first successful `mark(event, source=...)` stores its source and elapsed milliseconds. Later marks leave that observation intact.
+
+| Event | Where to record it |
+| --- | --- |
+| `session_registered` | The engine has registered the session. |
+| `greeting_audio_first_sent` | The media writer has successfully sent the first non-silent greeting payload. |
+| `caller_frame_first_received` | The inbound transport accepts the first frame for the active call and connection. |
+| `user_transcript_first_final` | Speech recognition yields a nonempty final caller transcript. |
+| `model_output_first` | The model produces its first reply text/token or audio identified as the reply to a user turn. |
+| `reply_audio_first_sent` | The media writer has successfully sent the first non-silent model-reply payload. |
+
+A full-agent adapter emits a normalized event through its existing `on_event` callback. For example, this method translates the speech service's finality flag. The engine looks up the registered call, checks the role, text and flag, and calls `session.stage_events.mark("user_transcript_first_final", source="provider")`.
+
+```python
+async def on_recognition(self, call_id, text, *, final):
+    await self.on_event({
+        "type": "Transcript",
+        "role": "user",
+        "call_id": call_id,
+        "text": text,
+        "is_final": final,
+    })
+```
+
+For reply text, a full-agent adapter can send `agent_transcript` with `stage_purpose="model_reply"` when the provider identifies that response as the model's reply. Leave the purpose unset when correlation is unavailable. An integrated pipeline can call the recorder directly when its STT or LLM adapter returns the corresponding result. Use `source="provider"` for these results, `"engine"` for local media/session observations, and `"asterisk"` for PBX observations.
+
+On frame paths, check the recorder's first-observation flag before checking or marking a frame. The playback manager already correlates greeting and reply audio, excludes silence and filler, and marks successful writes. Failed writes leave the flag clear for the next frame. Keep frame callbacks free of per-frame logging, database writes, and remote calls. Leave transcript text, provider payloads and credentials out of the diagnostic detail.
+
+Run the callback example against a registered test session with `python -m pytest -q tests/test_provider_stage_example.py`.
+
 ## Expectations for Contributions
 
 - Add or update setup docs (user-facing): `docs/Provider-*-Setup.md`
