@@ -1,3 +1,4 @@
+import { Select, TextInput, Toggle } from '@/components/ui';
 import axios from 'axios';
 import {newRequestId} from '../../utils/newRequestId';
 import ApiTokensCard from './ApiTokensCard';
@@ -64,20 +65,20 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
     return <form aria-label={title} onChange={()=>{editRequestId.current=null;}} onSubmit={submit} className="space-y-4 rounded-lg border bg-card p-5">
         <h2 className="font-semibold">{title}{user && <span className="ml-2 font-normal text-muted-foreground">{user.username}</span>}</h2>
         <fieldset disabled={busy} className="grid max-w-2xl gap-4 sm:grid-cols-2">
-            {editor.mode==='create' && <label>Username<input required maxLength={128} autoComplete="off" className={field}
+            {editor.mode==='create' && <label>Username<TextInput required maxLength={128} autoComplete="off" className={field}
                 value={name} onChange={event=>setName(event.target.value)}/></label>}
             {editor.mode!=='access' && <label>{editor.mode==='create'?'Password':'New password'}
-                <input required type="password" maxLength={1024} autoComplete="new-password" className={field}
+                <TextInput required type="password" maxLength={1024} autoComplete="new-password" className={field}
                     value={password} onChange={event=>setPassword(event.target.value)}/></label>}
             {editor.mode!=='password' && <>
-                <label>Role<select className={field} value={role} onChange={event=>setRole(event.target.value as Role)}>
+                <label>Role<Select className={field} value={role} onChange={event=>setRole(event.target.value as Role)}>
                     <option value="viewer">Viewer</option><option value="admin">Administrator</option>
-                </select></label>
+                </Select></label>
                 <fieldset className="space-y-2 sm:col-span-2"><legend className="mb-2 font-medium">Capabilities</legend>
                     {directory.capabilities.map(cap=>{
                         const inherited=directory.roles[role].includes(cap);
                         return <label key={cap} className="flex items-center gap-2">
-                            <input type="checkbox" checked={inherited || extras.includes(cap)} disabled={inherited}
+                            <Toggle role="checkbox" checked={inherited || extras.includes(cap)} disabled={inherited}
                                 onChange={event=>setExtras(event.target.checked?[...extras,cap]:extras.filter(item=>item!==cap))}/>
                             {labels[cap] ?? cap}
                             {inherited && <span className="text-xs text-muted-foreground" aria-hidden="true">Included with role</span>}

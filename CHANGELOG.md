@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors and endpoint discovery.
+- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery and operator access forms.
 
 - Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
 
