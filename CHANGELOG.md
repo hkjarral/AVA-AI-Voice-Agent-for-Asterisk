@@ -403,6 +403,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
 - Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
+- Local AI connection checks report model readiness without returning the WebSocket URL or provider-supplied text.
 
 - Preserve stored Agent credentials when a malformed JSON edit contains an escaped placeholder. Keep existing call metadata names compatible, mask sensitive names on reads, and record the call even when an enrichment field is rejected.
 
@@ -545,6 +546,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
 
 ### Fixed
+
+- The setup wizard resolves environment references in the ARI port and preserves credential edits made while saving. SMTP verification accepts equivalent numeric ports.
 
 - Open call history off the async event loop. If an optional upgrade fails, continue recording in the existing schema while retaining required erasure protections.
 
