@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { TextArea } from '@/components/ui';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -10,7 +11,7 @@ vi.mock('axios', () => ({ default: { post: vi.fn() } }));
 vi.mock('sonner', () => ({toast: {success: vi.fn(), error: vi.fn()}}));
 vi.mock('@monaco-editor/react', () => ({
     default: ({value, onChange}: {value: string; onChange: (value: string) => void}) =>
-        <textarea aria-label="YAML editor" value={value} onChange={event => onChange(event.target.value)} />,
+        <TextArea aria-label="YAML editor" value={value} onChange={event => onChange(event.target.value)} />,
 }));
 vi.mock('../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: async () => true})}));
 vi.mock('../../utils/configCache', () => ({
