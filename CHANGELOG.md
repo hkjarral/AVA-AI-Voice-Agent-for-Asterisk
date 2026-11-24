@@ -28,6 +28,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Limit repeated failed Admin UI logins by username and client address. Locked attempts return a retry time.
+
 - Classify credential settings consistently, including webhook URLs and the VICIdial API password alias.
 
 - Check OpenAI Realtime TTS model access during pipeline readiness. Buffer

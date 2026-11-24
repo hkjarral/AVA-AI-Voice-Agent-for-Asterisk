@@ -8,6 +8,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from passlib.context import CryptContext
 from jose import JWTError, jwt
+from services.login_throttle import LoginThrottle
 from settings import USERS_PATH
 
 # Paths exempt from the must_change_password 403 gate (router mounted at prefix="/api/auth" in main.py)
@@ -33,6 +34,8 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 router = APIRouter()
+_username_throttle = LoginThrottle()
+_address_throttle = LoginThrottle(max_failures=30)
 
 class Token(BaseModel):
     access_token: str
@@ -223,15 +226,34 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
 # --- Routes ---
 
 @router.post("/login", response_model=Token)
-async def login_for_access_token(form_data: OAuth2PasswordRequestForm = Depends()):
+async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
+    # This async handler checks credentials and updates both counters in one event-loop turn.
+    username_key = form_data.username.lower()
+    address_key = request.client.host if request.client else ""
+    retry_after = max(
+        _username_throttle.retry_after(username_key),
+        _address_throttle.retry_after(address_key),
+    )
+    if retry_after:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many failed login attempts",
+            headers={"Retry-After": str(retry_after)},
+        )
+
     user = get_user(form_data.username)
     if not user or not verify_password(form_data.password, user.hashed_password):
+        _username_throttle.record_failure(username_key)
+        _address_throttle.record_failure(address_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
             headers={"WWW-Authenticate": "Bearer"},
         )
-    
+
+    # Preserve the shared client failure budget across successful account logins.
+    _username_throttle.record_success(username_key)
+
     # Check if user needs to change password
     users = load_users()
     user_dict = users.get(user.username, {})
