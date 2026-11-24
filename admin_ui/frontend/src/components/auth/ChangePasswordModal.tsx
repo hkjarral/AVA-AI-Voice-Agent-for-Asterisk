@@ -37,7 +37,7 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClo
 
         setLoading(true);
         try {
-            await changePassword(oldPassword, newPassword);
+            if (await changePassword(oldPassword, newPassword) === 'sign-in') return;
             setSuccess('Password updated successfully');
             setOldPassword('');
             setNewPassword('');

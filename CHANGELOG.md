@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- After the recovery password changes, the UI clears the revoked session, explains the next sign-in and returns to the login screen. Named accounts retain their renewed session.
+
 - Failed logins now share a response and throttle behavior when the host recovery store is unreadable. Valid named accounts retain access.
 
 - Admin tests isolate generated first-run passwords and local account state in a disposable directory.
