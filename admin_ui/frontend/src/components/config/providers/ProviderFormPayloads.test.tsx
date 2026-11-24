@@ -6,6 +6,7 @@ import Azure from './AzureProviderForm';
 import Deepgram from './DeepgramProviderForm';
 import ElevenLabs from './ElevenLabsProviderForm';
 import Generic from './GenericProviderForm';
+import GoogleLive from './GoogleLiveProviderForm';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
 vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
@@ -21,6 +22,7 @@ const cases = [
     { name:'Deepgram', Form:Deepgram, field:'base_url' },
     { name:'ElevenLabs', Form:ElevenLabs, field:'voice_id' },
     { name:'Generic', Form:Generic, field:'extra_option' },
+    { name:'Google Live', Form:GoogleLive, field:'websocket_endpoint' },
 ];
 
 describe.each(cases)('$name editor', ({ name, Form, field }) => {
