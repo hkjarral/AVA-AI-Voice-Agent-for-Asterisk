@@ -481,7 +481,8 @@ def _source_recommendations(call: Any) -> Dict[str, Any]:
 
 
 async def _call_evidence(call_id: str):
-    call = await _call_store().get_by_call_id(call_id)
+    history = await asyncio.to_thread(_call_store)
+    call = await history.get_by_call_id(call_id)
     if not call:
         raise HTTPException(status_code=404, detail="Call record not found")
     start = call.start_time or datetime.now(timezone.utc)

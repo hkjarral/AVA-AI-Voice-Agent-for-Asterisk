@@ -1,4 +1,6 @@
+import asyncio
 import sqlite3
+import threading
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import datetime, timezone
@@ -76,7 +78,7 @@ def test_failed_migration_rolls_back_ddl_and_retries(db_path, monkeypatch):
         raise sqlite3.OperationalError("generated migration failure")
 
     monkeypatch.setattr(history, "MIGRATIONS", [*original, (next_version, fail)])
-    assert not history.CallHistoryStore(db_path)._enabled
+    assert history.CallHistoryStore(db_path)._enabled
     with closing(sqlite3.connect(db_path)) as conn:
         assert history.current_schema_version(conn) == original[-1][0]
         assert "upgrade_probe" not in {row[1] for row in conn.execute("PRAGMA table_info(call_records)")}
@@ -146,3 +148,80 @@ def test_startup_retries_transient_wal_contention(db_path, monkeypatch):
     monkeypatch.setattr(history.CallHistoryStore, "_get_connection", contended_open)
     assert history.CallHistoryStore(db_path)._initialized
     assert attempts == 2
+
+
+async def test_failed_optional_upgrade_keeps_recording_legacy_columns(db_path, monkeypatch, caplog):
+    now = datetime.now(timezone.utc)
+    assert history.CallHistoryStore(db_path)._initialized
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("DELETE FROM schema_migrations")
+        db.execute("DROP INDEX idx_call_records_external_platform_start")
+        for col in ("voice", "external_platform", "external_metadata", "call_metadata", "pre_call_tool_calls", "post_call_tool_calls"):
+            db.execute(f"ALTER TABLE call_records DROP COLUMN {col}")
+
+    def refused(db):
+        db.execute("ALTER TABLE call_records ADD COLUMN voice TEXT")
+        raise sqlite3.OperationalError("generated failure")
+
+    original = history.MIGRATIONS
+    monkeypatch.setattr(history, "MIGRATIONS", [(1, refused)])
+    first = history.CallRecord(call_id=uuid4().hex, start_time=now, end_time=now, outcome="completed",
+                               conversation_history=[{"role": "user", "content": "generated"}])
+    for _ in range(2):
+        store = history.CallHistoryStore(db_path)
+        assert store._enabled and await store.save(first)
+    assert sum("migration" in row.message.lower() and row.levelname == "WARNING" for row in caplog.records) == 1
+    persisted = await store.get_by_call_id(first.call_id)
+    assert persisted.conversation_history == first.conversation_history and persisted.voice is None
+    assert [item.call_id for item in await store.list(include_details=False)] == [first.call_id]
+    assert await store.count(call_metadata_key="generated", call_metadata_value="absent") == 0
+    assert await store.list_external_activity("generated", now) == []
+    assert not await store.append_phase_tool(first.call_id, "post_call", {"name": "generated"})
+    assert not await store.update_external_lifecycle(first.call_id, external_disposition="done", external_metadata={})
+    assert not any(row.levelname == "ERROR" for row in caplog.records)
+    with closing(sqlite3.connect(db_path)) as db:
+        assert history.current_schema_version(db) == 0
+        assert db.execute("SELECT calendly_erasure_required FROM call_records").fetchone() == (0,)
+    monkeypatch.setattr(history, "MIGRATIONS", original)
+    restored = history.CallHistoryStore(db_path)
+    assert restored._enabled
+    with closing(sqlite3.connect(db_path)) as db:
+        assert history.current_schema_version(db) == original[-1][0]
+        assert "voice" in {row[1] for row in db.execute("PRAGMA table_info(call_records)")}
+
+
+async def test_concurrent_async_first_open_runs_once_off_the_event_loop(db_path, monkeypatch):
+    monkeypatch.setattr(history, "_call_history_store", None)
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", db_path)
+    original = history.CallHistoryStore._init_db
+    loop_thread = threading.get_ident()
+    init_threads = []
+
+    def init(store):
+        init_threads.append(threading.get_ident())
+        assert init_threads[-1] != loop_thread
+        return original(store)
+
+    monkeypatch.setattr(history.CallHistoryStore, "_init_db", init)
+    stores = await asyncio.gather(*(history.get_call_history_store_async() for _ in range(8)))
+    assert len(init_threads) == 1
+    assert all(store is stores[0] and store._initialized for store in stores)
+
+
+async def test_abandoned_call_can_open_history_before_engine_warmup(db_path, monkeypatch):
+    from src.engine import Engine
+
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", db_path)
+    monkeypatch.setattr(history, "_call_history_store", None)
+    threads = []
+    original = history.CallHistoryStore._init_db
+
+    def init(store):
+        threads.append(threading.get_ident())
+        original(store)
+
+    monkeypatch.setattr(history.CallHistoryStore, "_init_db", init)
+    call_id = uuid4().hex
+    await Engine.__new__(Engine)._persist_abandoned_call_history(call_id)
+    assert len(threads) == 1 and threads[0] != threading.get_ident()
+    assert (await history.get_call_history_store().get_by_call_id(call_id)).outcome == "abandoned"

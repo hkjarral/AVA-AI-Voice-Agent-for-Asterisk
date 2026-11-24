@@ -74,6 +74,14 @@ def _warn_newer_schema(db_path: str, version: int, latest: int) -> None:
     )
 
 
+@lru_cache(maxsize=128)
+def _warn_optional_migration(db_path: str, error_type: str) -> None:
+    logger.warning(
+        "Call history migration failed (%s) for %s. Recording with available columns until restart.",
+        error_type, db_path,
+    )
+
+
 def _calendly_path_present_or_unknown(path: Path) -> bool:
     """Treat an unreadable footprint path as requiring conservative tracking."""
     try:
@@ -244,9 +252,8 @@ class CallHistoryStore:
                 values.append(item)
         return values
 
-    @classmethod
     def _build_filter_conditions(
-        cls,
+        self,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
         caller_number: Optional[str] = None,
@@ -295,11 +302,11 @@ class CallHistoryStore:
         if context_name:
             conditions.append("context_name = ?")
             params.append(context_name)
-        outcomes = cls._split_values(outcome)
+        outcomes = self._split_values(outcome)
         if outcomes:
             conditions.append(f"outcome IN ({', '.join('?' for _ in outcomes)})")
             params.extend(outcomes)
-        excluded = cls._split_values(exclude_outcome)
+        excluded = self._split_values(exclude_outcome)
         if excluded:
             conditions.append(f"(outcome IS NULL OR outcome NOT IN ({', '.join('?' for _ in excluded)}))")
             params.extend(excluded)
@@ -315,10 +322,12 @@ class CallHistoryStore:
             conditions.append("duration_seconds <= ?")
             params.append(max_duration)
         if transcript_search:
-            escaped = cls._escape_like(transcript_search)
+            escaped = self._escape_like(transcript_search)
             conditions.append("LOWER(conversation_history) LIKE LOWER(?) ESCAPE '\\'")
             params.append(f"%{escaped}%")
         if call_metadata_key is not None and call_metadata_value is not None:
+            if "call_metadata" not in self._columns:
+                return ["0"], []
             from src.core.call_metadata import call_metadata_json_path
 
             conditions.append("CAST(json_extract(call_metadata, ?) AS TEXT) = ?")
@@ -426,10 +435,28 @@ class CallHistoryStore:
                         cursor.execute("ALTER TABLE call_records ADD COLUMN calendly_erasure_required INTEGER NOT NULL DEFAULT 1")
                     conn.commit()
 
-                    self._ensure_schema_sync(conn)
+                    # The privacy guard above is mandatory. Optional migrations can
+                    # retry at the next open after their DDL and version row roll back.
+                    try:
+                        self._ensure_schema_sync(conn)
+                    except Exception as exc:
+                        _warn_optional_migration(self._db_path, type(exc).__name__)
+                    self._columns = {row[1] for row in cursor.execute("PRAGMA table_info(call_records)")}
+                    # Only application-owned identifiers are interpolated. Newer schemas
+                    # may have additional columns that must retain their own defaults.
+                    writable = [name for name in CallRecord.__dataclass_fields__ if name in self._columns]
+                    writable.append("calendly_erasure_required")
+                    placeholders = ", ".join(":" + name for name in writable)
+                    self._insert_record_sql = (
+                        f"INSERT OR REPLACE INTO call_records ({', '.join(writable)}) VALUES ({placeholders})"
+                    )
                     cursor.execute("BEGIN IMMEDIATE")
                     for idx_sql in self._CREATE_INDEXES_SQL:
-                        cursor.execute(idx_sql)
+                        try:
+                            cursor.execute(idx_sql)
+                        except sqlite3.OperationalError as exc:
+                            if "no such column:" not in str(exc):
+                                raise
                     conn.commit()
                     self._initialized = True
                     logger.info(f"Call history database initialized: {self._db_path}")
@@ -524,62 +551,23 @@ class CallHistoryStore:
                     # Current writers explicitly opt into footprint-based
                     # tracking (literal 0). Older INSERTs omit this column and
                     # retain DEFAULT 1, including during an application rollback.
-                    cursor.execute("""
-                        INSERT OR REPLACE INTO call_records (
-                            id, call_id, caller_number, caller_name, called_number,
-                            start_time, end_time, duration_seconds,
-                            provider_name, pipeline_name, pipeline_components, context_name,
-                            routing_method, voice, voice_source,
-                            conversation_history, outcome, transfer_destination, error_message,
-                            external_platform, external_call_id, external_direction,
-                            external_disposition, external_metadata,
-                            call_metadata, call_metadata_updates,
-                            tool_calls, pre_call_tool_calls, post_call_tool_calls,
-                            avg_turn_latency_ms, max_turn_latency_ms, total_turns,
-                            caller_audio_format, codec_alignment_ok, barge_in_count,
-                            diagnostics_snapshot, created_at, calendly_erasure_required
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
-                    """, (
-                        record.id,
-                        record.call_id,
-                        record.caller_number,
-                        record.caller_name,
-                        record.called_number,
-                        record.start_time.isoformat() if record.start_time else None,
-                        record.end_time.isoformat() if record.end_time else None,
-                        record.duration_seconds,
-                        # LOW-CH3: normalize provider casing at write so stored values
-                        # match the case-insensitive filter / provider-health buckets.
-                        (record.provider_name or "unknown").lower(),
-                        record.pipeline_name,
-                        json.dumps(record.pipeline_components),
-                        record.context_name,
-                        record.routing_method,
-                        record.voice,
-                        record.voice_source,
-                        json.dumps(record.conversation_history),
-                        record.outcome,
-                        record.transfer_destination,
-                        record.error_message,
-                        record.external_platform,
-                        record.external_call_id,
-                        record.external_direction,
-                        record.external_disposition,
-                        json.dumps(record.external_metadata),
-                        json.dumps(call_metadata),
-                        json.dumps(call_metadata_updates),
-                        json.dumps(record.tool_calls),
-                        json.dumps(record.pre_call_tool_calls),
-                        json.dumps(record.post_call_tool_calls),
-                        record.avg_turn_latency_ms,
-                        record.max_turn_latency_ms,
-                        record.total_turns,
-                        record.caller_audio_format,
-                        1 if record.codec_alignment_ok else 0,
-                        record.barge_in_count,
-                        json.dumps(record.diagnostics_snapshot or {}),
-                        record.created_at.isoformat() if record.created_at else None,
-                    ))
+                    values = vars(record).copy()
+                    values.update(
+                        provider_name=(record.provider_name or "unknown").lower(),
+                        call_metadata=call_metadata,
+                        call_metadata_updates=call_metadata_updates,
+                        diagnostics_snapshot=record.diagnostics_snapshot or {},
+                        calendly_erasure_required=0,
+                    )
+                    for key in ("start_time", "end_time", "created_at"):
+                        values[key] = values[key].isoformat() if values[key] else None
+                    for key in (
+                        "pipeline_components", "conversation_history", "external_metadata",
+                        "call_metadata", "call_metadata_updates", "tool_calls", "pre_call_tool_calls",
+                        "post_call_tool_calls", "diagnostics_snapshot",
+                    ):
+                        values[key] = json.dumps(values[key])
+                    cursor.execute(self._insert_record_sql, values)
                     conn.commit()
                     return True
                 except Exception as e:
@@ -616,7 +604,7 @@ class CallHistoryStore:
         persist runs first.
         """
         column = self._PHASE_COLUMN.get(phase)
-        if not self._enabled or column is None:
+        if not self._enabled or column not in self._columns:
             return False
 
         def _sync():
@@ -670,7 +658,7 @@ class CallHistoryStore:
         placeholder).
         """
         column = self._PHASE_COLUMN.get(phase)
-        if not self._enabled or column is None:
+        if not self._enabled or column not in self._columns:
             return False
 
         def _sync():
@@ -801,6 +789,10 @@ class CallHistoryStore:
         """
         if not self._enabled:
             return True
+
+        # Keep a durable external action retryable until both fields can be saved.
+        if not {"external_metadata", "external_disposition"} <= self._columns:
+            return False
 
         def _update_sync():
             with self._lock:
@@ -947,7 +939,7 @@ class CallHistoryStore:
                     select_cols = "*"
                     if not include_details:
                         # Exclude transcript/tool payloads to keep list views fast and reduce exposure.
-                        select_cols = ", ".join([
+                        select_cols = ", ".join(col for col in (
                             "id",
                             "call_id",
                             "caller_number",
@@ -975,7 +967,7 @@ class CallHistoryStore:
                             "codec_alignment_ok",
                             "barge_in_count",
                             "created_at",
-                        ])
+                        ) if col in self._columns)
 
                     query = f"""
                         SELECT {select_cols} FROM call_records 
@@ -1014,9 +1006,11 @@ class CallHistoryStore:
             return []
 
         normalized_platform = str(platform or "").strip().lower()
-        if not normalized_platform:
+        if not normalized_platform or "external_platform" not in self._columns:
             return []
         normalized_mapping_id = str(mapping_id or "").strip()
+        if normalized_mapping_id and "external_metadata" not in self._columns:
+            return []
         bounded_max_rows = max(1, min(int(max_rows), 50000))
 
         def _list_sync():
@@ -1040,16 +1034,15 @@ class CallHistoryStore:
                         )
                         params.append(normalized_mapping_id)
 
+                    projection = ", ".join(col for col in (
+                        'id', 'call_id', 'caller_number', 'called_number',
+                        'start_time', 'end_time', 'duration_seconds', 'context_name', 'outcome', 'error_message',
+                        'external_platform', 'external_call_id', 'external_direction', 'external_disposition', 'external_metadata'
+                    ) if col in self._columns)
                     cursor = conn.cursor()
                     cursor.execute(
                         f"""
-                        SELECT
-                            id, call_id, caller_number, called_number,
-                            start_time, end_time, duration_seconds,
-                            context_name, outcome, error_message,
-                            external_platform, external_call_id,
-                            external_direction, external_disposition,
-                            external_metadata
+                        SELECT {projection}
                         FROM call_records
                         WHERE {' AND '.join(conditions)}
                         ORDER BY start_time DESC
@@ -1410,11 +1403,21 @@ class CallHistoryStore:
 
 # Global instance (lazy initialization)
 _call_history_store: Optional[CallHistoryStore] = None
+_call_history_init_lock = threading.Lock()
 
 
 def get_call_history_store() -> CallHistoryStore:
     """Get the global call history store instance."""
     global _call_history_store
     if _call_history_store is None:
-        _call_history_store = CallHistoryStore()
+        with _call_history_init_lock:
+            if _call_history_store is None:
+                _call_history_store = CallHistoryStore()
     return _call_history_store
+
+
+async def get_call_history_store_async() -> CallHistoryStore:
+    """Acquire the process singleton without blocking an event loop on first open."""
+    if _call_history_store is None:
+        return await asyncio.to_thread(get_call_history_store)
+    return get_call_history_store()

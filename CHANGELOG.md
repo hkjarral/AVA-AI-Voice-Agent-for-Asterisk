@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Open call history off the async event loop. If an optional upgrade fails, continue recording in the existing schema while retaining required erasure protections.
+
 - The raw YAML editor reports the location of malformed configuration and reloads after on-disk repairs. A failed read cannot overwrite the file with a blank editor.
 
 - Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
