@@ -43,3 +43,8 @@ def existing_folders(names, *, data_dir=None) -> list[str]:
     except (OSError, VaultPathError):
         return []
     return allowed
+
+
+
+def needs_hosted_prompt(kind, prompt):
+    return kind == "elevenlabs_agent" and not (isinstance(prompt, str) and prompt.strip())

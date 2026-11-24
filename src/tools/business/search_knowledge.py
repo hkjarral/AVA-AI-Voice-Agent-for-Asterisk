@@ -59,9 +59,8 @@ def without_knowledge(registry, *, hosted_prompt_unavailable=False):
 
 def provider_registry(registry, kind, local_prompt):
     """A dashboard-owned ElevenLabs persona cannot receive an additive instruction."""
-    if kind != "elevenlabs_agent" or (
-        isinstance(local_prompt, str) and local_prompt.strip()
-    ):
+    from src.knowledge.grants import needs_hosted_prompt
+    if not needs_hosted_prompt(kind, local_prompt):
         return registry
     tool = knowledge_tool_for(registry)
     if not tool or not tool.is_enabled:

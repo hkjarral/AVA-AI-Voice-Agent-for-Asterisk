@@ -14,6 +14,7 @@ type Hit = {
 };
 type Result = {
     status: string;
+    reason?: string;
     passages: Hit[];
     considered: { hit: Hit; reason: string; passed: boolean }[];
     match_threshold: number;
@@ -97,7 +98,18 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
                 Test question
             </Button>
             {error && <p role="alert">{error}</p>}
-            {result && (
+            {result?.status === 'inactive' && (
+                <div role="status">
+                    <strong>Knowledge is not active for this Agent.</strong>
+                    <p>{({
+                        hosted_prompt_required: 'Set a local prompt on the Agent and declare the search_knowledge client tool in the ElevenLabs dashboard.',
+                        no_folders: 'Assign at least one knowledge folder to the Agent.',
+                        missing_folders: 'The assigned folders are unavailable. Review the Agent’s Knowledge settings.',
+                        invalid_grant: 'Review the folder configuration in the Agent’s Knowledge settings.',
+                    } as Record<string, string>)[result.reason ?? ''] || 'Review the Agent’s Knowledge settings.'}</p>
+                </div>
+            )}
+            {result && result.status !== 'inactive' && (
                 <div aria-live="polite" className="space-y-3">
                     <p>
                         At least one passage must score {result.match_threshold} to match. Companion passages

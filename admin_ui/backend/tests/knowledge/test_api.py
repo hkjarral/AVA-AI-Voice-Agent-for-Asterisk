@@ -221,3 +221,51 @@ def test_edited_original_receipt_cannot_supply_a_committed_result(editor, monkey
     file.write_text(json.dumps(receipt))
     result = client.post(f"uploads/{ident}/accept", json=request)
     assert result.status_code == 409 and "altered original receipt" not in result.text
+
+
+def test_agent_inspector_enforces_hosted_prompt_for_named_instance(editor, monkeypatch):
+    from api import config
+    client, _, _, _ = editor
+    client.post("notes", json={"path":"Hours.md","text":"Synthetic kitchen opens at dawn."}).raise_for_status()
+    agent = {"provider":"fixture-instance", "prompt":"  ", "tool_configs_json":'{"search_knowledge":{"folders":["General"]}}'}
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers":{"fixture-instance":{"type":"elevenlabs_agent"}}})
+    monkeypatch.setattr(knowledge, "agent_snapshot", lambda slug: agent)
+    query = {"question":"synthetic kitchen opens", "agent":"fixture"}
+    result = client.post("test-question", json=query).json()
+    assert result["status"] == "inactive" and result["reason"] == "hosted_prompt_required"
+    assert not result["considered"] and not result["passages"]
+    agent["prompt"] = "Local fixture persona"
+    result = client.post("test-question", json=query).json()
+    assert result["status"] == "ok" and result["passages"][0]["note"] == "Hours.md"
+    agent["tool_configs_json"] = {"search_knowledge":{"folders":["General"],"invalid":True}}
+    result = client.post("test-question", json=query).json()
+    assert result["status"] == "inactive" and result["reason"] == "invalid_grant"
+
+
+@pytest.mark.asyncio
+async def test_connection_report_discloses_only_hosted_knowledge_count(monkeypatch):
+    from api import config
+    from services import connection_check
+    from contextlib import contextmanager, closing
+    from unittest.mock import AsyncMock
+    import sqlite3
+    import services.agent_writes
+    @contextmanager
+    def reader():
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.row_factory = sqlite3.Row
+            db.execute("CREATE TABLE agents(provider,prompt,tool_configs_json,is_active)")
+            db.executemany("INSERT INTO agents VALUES(?,?,?,?)", [
+                ("fixture-instance","", '{"search_knowledge":{"folders":["Private"]}}',1),
+                ("fixture-instance","", '{}',1),
+                ("fixture-instance","", '{"search_knowledge":{"folders":["Private"]}}',0),
+            ])
+            yield db
+    monkeypatch.setattr(services.agent_writes, "_agent_reader", reader)
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"providers":{"fixture-instance":{"type":"elevenlabs_agent"}}})
+    for name in ("_ari","_engine","_local_listener","_setup","_ports","_host"):
+        monkeypatch.setattr(connection_check, name, AsyncMock(return_value={}))
+    report = await connection_check.report()
+    row = next(r for r in report.checks if r.id == "hosted_agent_knowledge")
+    assert row.status == "warn" and "1 active Agent" in row.detail and "local prompt" in row.fix
+    assert "Private" not in report.model_dump_json()

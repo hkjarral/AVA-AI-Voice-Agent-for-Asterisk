@@ -271,9 +271,14 @@ def _check(key, title, status, detail, fix, source):
     return Check(id=key, title=title, status=status, detail=detail, fix=fix, source=source)
 
 
+async def _hosted_knowledge():
+    from services.knowledge_agents import hosted_knowledge_counts
+    return await asyncio.to_thread(hosted_knowledge_counts)
+
+
 async def report() -> Report:
-    host, ari, engine, setup, port_values, local = await asyncio.gather(*(
-        _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener)
+    host, ari, engine, setup, port_values, local, knowledge = await asyncio.gather(*(
+        _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener, _hosted_knowledge)
     ))
     facts = {**host, **ari, **(asdict(setup) if isinstance(setup, SetupFacts) else {})}
     # Only the running engine may report its transport, owned listeners and bound interfaces.
@@ -348,6 +353,15 @@ async def report() -> Report:
         checks.append(_check("bind_" + key, purpose + " interface", level, detail,
                              "Review the bind address in Transport or Environment and restrict exposure to the required peers." if level == "warn" else "",
                              "Service socket"))
+    if knowledge.get("assigned"):
+        missing = knowledge["missing"]
+        agent_label = "Agent" if missing == 1 else "Agents"
+        checks.append(_check("hosted_agent_knowledge", "ElevenLabs Agent knowledge",
+                             "warn" if missing else "unknown",
+                             (f"Knowledge is inactive for {missing} active {agent_label} without a local prompt."
+                              if missing else "The dashboard client tool cannot be verified from AVA."),
+                             "Set a local prompt and declare the search_knowledge client tool with a question parameter in ElevenLabs.",
+                             "Agent settings"))
     return Report(checks=checks, ports=ports)
 
 

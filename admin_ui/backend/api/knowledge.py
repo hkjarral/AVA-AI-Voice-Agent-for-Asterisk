@@ -14,10 +14,12 @@ from services import knowledge_adoption as adoption, knowledge_uploads as upload
 from services.knowledge_convert import MAX_UPLOAD
 from services import knowledge_identity as identity
 from services import knowledge_recovery as recovery
-from services import knowledge_scan, knowledge_writes as writes
+from services import knowledge_agents, knowledge_scan, knowledge_writes as writes
 from services.agent_writes import agent_snapshot
 from services.config_actor import actor_from_principal
 from services.route_policy import ADMIN, cap, get_principal, policy
+from src.knowledge.grants import agent_folders, existing_folders
+from src.knowledge.projection import model_passage
 from src.knowledge import vault
 from src.knowledge.fts import FTSBackend
 from src.knowledge.passages import split
@@ -233,9 +235,14 @@ class Question(BaseModel):
 
 
 def _inspector_hit(hit):
-    return {"text": hit.text, "source": hit.source_label, "note": hit.note_path, "section": hit.section,
-            "effective": hit.effective, "folder": hit.folder, "score": hit.score,
-            "ordinal": hit.ordinal, "warnings": hit.warnings, "linked_from": hit.linked_from}
+    return {**model_passage(hit), "folder": hit.folder, "score": hit.score, "ordinal": hit.ordinal,
+            "warnings": hit.warnings, "linked_from": hit.linked_from}
+
+
+def _inactive(reason):
+    return {"status": "inactive", "reason": reason, "passages": [], "considered": [],
+            "match_threshold": MATCH_THRESHOLD, "companion_floor": COMPANION_FLOOR}
+
 
 
 @router.post("/test-question")
@@ -243,21 +250,24 @@ def _inspector_hit(hit):
 def test_question(request: Question):
     if (request.agent is None) == (request.folders is None):
         raise HTTPException(422, "Choose one Agent or a list of folders.")
-    with errors(), verified_directory() as directory:
+    with errors(), verified_directory():
+        location = writes._layout()
         folders = request.folders
         if request.agent is not None:
             agent = agent_snapshot(request.agent)
             if not agent:
                 raise HTTPException(404, "The selected Agent was not found.")
-            settings = agent.get("tool_configs_json") or {}
-            grant = settings.get("search_knowledge") if isinstance(settings, dict) else None
-            folders = grant.get("folders") if isinstance(grant, dict) else []
-        if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
-            folders = []
-        available = {vault.GENERAL, *(name for name, info in vault._entries(directory, strict=True)
-                                     if stat.S_ISDIR(info.st_mode))}
-        grant = [f for f in folders if vault.validate_name(f) in available]
-        location = writes._layout()
+            try:
+                folders = agent_folders(agent.get("tool_configs_json"))
+            except ValueError:
+                return _inactive("invalid_grant")
+            if not folders:
+                return _inactive("no_folders")
+            if knowledge_agents.hosted_prompt_missing(agent, knowledge_agents.provider_blocks()):
+                return _inactive("hosted_prompt_required")
+        grant = existing_folders(folders, data_dir=location.root.parent)
+        if request.agent is not None and not grant:
+            return _inactive("missing_folders")
         result = search(request.question, grant, backend=FTSBackend(location.index),
                         folder_order_path=location.folder_order)
         return {"status": result.status, "reason": result.reason,

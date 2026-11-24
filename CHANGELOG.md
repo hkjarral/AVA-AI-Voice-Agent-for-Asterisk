@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The knowledge inspector now respects the same folder grants and hosted prompt requirement as live calls. Connection Check identifies active ElevenLabs Agents missing a local prompt.
+
 - Let in-call agents search their assigned Knowledge folders. Search results include quoted passages and sources. Calls keep their existing persona and receive guidance for answering when a source is missing or conflicts.
 
 - Backup export shows knowledge file count and uncompressed size before download. Operators can omit an oversized vault. Configuration import preserves installed notes and links to offline recovery steps.

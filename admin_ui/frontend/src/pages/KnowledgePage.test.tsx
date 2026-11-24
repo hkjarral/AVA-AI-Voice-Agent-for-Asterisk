@@ -262,3 +262,17 @@ it('opens the bundled recovery instructions from the import result link',async()
     expect(document.getElementById('restore')).toHaveProperty('open',true);
   } finally { window.location.hash=''; }
 });
+
+it('explains why a hosted Agent cannot answer from assigned notes', async () => {
+    vi.mocked(axios.post).mockResolvedValue({data: {
+        status: 'inactive', reason: 'hosted_prompt_required', passages: [], considered: [],
+    }});
+    mount(false);
+    await screen.findByRole('option', {name: 'Desk agent'});
+    fireEvent.change(screen.getByLabelText('Search as'), {target: {value: 'desk'}});
+    fireEvent.change(screen.getByLabelText('Question'), {target: {value: 'Policy?'}});
+    fireEvent.click(screen.getByRole('button', {name: 'Test question'}));
+    expect(await screen.findByText(/Knowledge is not active for this Agent/i)).toBeTruthy();
+    expect(screen.getByText(/local prompt/i)).toBeTruthy();
+    expect(screen.queryByText('No matching passages.')).toBeNull();
+});
