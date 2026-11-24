@@ -65,8 +65,8 @@ it('does not send a general Home or palette question when model use is off',asyn
     expect(screen.getByRole('textbox',{name:'Question'})).toHaveValue('Review activity');
     expect(axios.post).not.toHaveBeenCalled();
 });
-it('returns the selected-call local finding and actual disclosure while model use is off',async()=>{
-    vi.mocked(axios.get).mockResolvedValue({data:{enabled:false}});
+it.each([{enabled:false},{enabled:true,model_unavailable:'loopback_required'}])('returns the selected-call local finding when model use is unavailable',async(status)=>{
+    vi.mocked(axios.get).mockResolvedValue({data:status});
     vi.mocked(axios.post).mockResolvedValue({data:{text:'No failure was recorded.',model:null,evidence:[],not_observed:[],disclosure:'No model was used.'}});
     render(<AskAvaDrawer/>);act(()=>openAskAva('fixture-call'));
     expect(await screen.findByText('No failure was recorded.')).toBeVisible();
@@ -144,4 +144,12 @@ it('opens a fresh setting review using only the call identifier and fixed intent
     expect(vi.mocked(axios.post).mock.calls[1][1]).toEqual({
         question:'Review this setting',call_id:'record-one',intent:'review_setting',
     });
+});
+
+it('explains the loopback requirement before sending a question on a split-host install', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{enabled:true,model_unavailable:'loopback_required'}});
+    render(<AskAvaDrawer/>);
+    act(()=>openAskAva({question:'Describe the system',submit:true}));
+    expect(await screen.findByText(/same host.*loopback/i)).toBeVisible();
+    expect(axios.post).not.toHaveBeenCalled();
 });

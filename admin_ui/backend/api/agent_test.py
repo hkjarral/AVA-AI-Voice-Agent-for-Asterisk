@@ -36,19 +36,17 @@ async def _json(stream):
 
 
 async def forward_turn(body):
-    from api.system import _ai_engine_health_urls
-    from services.engine_pairing import PairingUnavailable, loopback_url, signed_json_request
+    from services.pairing_checks import model_loopback_targets
+    from services.engine_pairing import PairingUnavailable, signed_json_request
 
-    path = "/agents/test/turn"
+    targets = await asyncio.to_thread(model_loopback_targets, "/agents/test/turn")
+    if not targets:
+        raise TurnError("loopback_required")
     try:
         async with asyncio.timeout(32), httpx.AsyncClient(
             timeout=httpx.Timeout(31, connect=1), trust_env=False, follow_redirects=False
         ) as client:
-            for url in await asyncio.to_thread(_ai_engine_health_urls, path):
-                try:
-                    target = loopback_url(url, path)
-                except PairingUnavailable:
-                    continue
+            for target in targets:
                 try:
                     raw, headers = await asyncio.to_thread(signed_json_request, "POST", target, body)
                 except PairingUnavailable:

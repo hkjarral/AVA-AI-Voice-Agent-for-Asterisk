@@ -87,7 +87,9 @@ function Conversation({subject,route}:{subject:TestSubject;route:Route|null}) {
             const response=(err as {response?:{status:number;data?:{detail?:{error?:string;reason?:string};error?:string;reason?:string}}}).response;
             const problem=response?.data?.detail ?? response?.data;
             const noPath=response?.status===503 && problem?.error==='no_text_path';
-            const reason = noPath && typeof problem.reason==='string' ? problem.reason :
+            const splitHost=response?.status===503 && problem?.error==='loopback_required';
+            const reason = splitHost ? 'Typed Agent tests require Admin and engine on the same host with a loopback engine URL.' :
+                noPath && typeof problem.reason==='string' ? problem.reason :
                 response?.status===429 ? 'Too many test turns. Wait a moment and try again.' :
                 'The test turn could not finish. Try again.';
             setError({reason,providers:noPath});

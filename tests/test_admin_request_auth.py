@@ -28,7 +28,7 @@ def signed(key, *, path=PATH, method="POST", body=BODY, timestamp=NOW, nonce=Non
         yield body
     return SimpleNamespace(method=method, raw_path=path, content_length=len(body),
         content=SimpleNamespace(iter_chunked=chunks),
-        headers={"X-AVA-Nonce": nonce, "X-AVA-Timestamp": str(timestamp), "X-AVA-Signature": signature.hex()},
+        headers={"X-AVA-Content-SHA256":hashlib.sha256(body).hexdigest(), "X-AVA-Nonce": nonce, "X-AVA-Timestamp": str(timestamp), "X-AVA-Signature": signature.hex()},
         transport=Mock(get_extra_info=Mock(return_value=(peer, 12345))))
 
 
@@ -182,3 +182,96 @@ async def test_writable_by_other_identity_key_is_not_an_authority(pair):
     with pytest.raises(Refused) as caught:
         await check.read(signed(key))
     assert (caught.value.status, caught.value.code) == (503, "not_paired")
+
+
+@pytest.mark.asyncio
+async def test_restart_refuses_previously_signed_control_request(pair):
+    key, path, old = pair
+    req = signed(key)
+    assert await old.read(req) == BODY
+    new = AdminRequestVerifier(path, clock=lambda: NOW + .2)
+    with pytest.raises(Refused) as caught:
+        await new.read(req)
+    assert caught.value.status == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("peer","allowed"), [("::ffff:127.0.0.1",True),("::ffff:192.0.2.1",False)])
+async def test_dual_stack_peer_uses_its_mapped_address(pair,peer,allowed):
+    key, _, check = pair
+    if allowed:
+        assert await check.read(signed(key,peer=peer)) == BODY
+    else:
+        with pytest.raises(Refused):
+            await check.read(signed(key,peer=peer))
+
+
+@pytest.mark.asyncio
+async def test_invalid_signature_is_checked_before_body_or_work_admission(pair):
+    key, _, check = pair
+    from unittest.mock import Mock
+    req = signed(Ed25519PrivateKey.generate())
+    req.content.iter_chunked = Mock(side_effect=AssertionError("Untrusted body was consumed"))
+    with pytest.raises(Refused) as caught:
+        await check.read(req)
+    assert caught.value.status == 401
+    req.content.iter_chunked.assert_not_called()
+    assert await check.read(signed(key)) == BODY
+
+
+@pytest.mark.asyncio
+async def test_same_second_request_after_verifier_start_and_body_mismatch_retry(pair):
+    key, path, _ = pair
+    check=AdminRequestVerifier(path,clock=lambda: NOW+.25)
+    request=signed(key,timestamp=f"{NOW}.250000001")
+    original=request.content
+    request.content=signed(key,body=b"incorrect").content
+    with pytest.raises(Refused):
+        await check.read(request)
+    request.content=original
+    assert await check.read(request)==BODY
+
+
+@pytest.mark.asyncio
+async def test_valid_header_requires_claimed_digest_and_does_not_read_on_mismatch(pair):
+    key, _, check=pair
+    for altered in (None, hashlib.sha256(b"other").hexdigest()):
+        request=signed(key)
+        if altered is None:
+            request.headers.pop("X-AVA-Content-SHA256",None)
+        else:
+            request.headers["X-AVA-Content-SHA256"]=altered
+        request.content.iter_chunked=Mock(side_effect=AssertionError("unverified content read"))
+        with pytest.raises(Refused):
+            await check.read(request)
+        request.content.iter_chunked.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_authenticated_body_slots_do_not_change_authentication_refusals(pair):
+    key, _, check = pair
+    finish = asyncio.Event()
+    jobs = []
+    try:
+        for _ in range(8):
+            started = asyncio.Event()
+            req = signed(key)
+            async def slow_body(_, entered=started):
+                entered.set()
+                await finish.wait()
+                yield BODY
+            req.content.iter_chunked = slow_body
+            jobs.append(asyncio.create_task(check.read(req)))
+            await asyncio.wait_for(started.wait(), 1)
+        bad = signed(Ed25519PrivateKey.generate())
+        bad.content_length = 1_000_000
+        with pytest.raises(Refused) as refused:
+            await check.read(bad)
+        assert refused.value.status == 401
+        with pytest.raises(Refused) as admitted:
+            await check.read(signed(key))
+        assert admitted.value.status == 429
+    finally:
+        finish.set()
+        await asyncio.gather(*jobs)
+    assert await check.read(signed(key)) == BODY

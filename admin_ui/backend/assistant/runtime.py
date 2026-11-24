@@ -83,17 +83,12 @@ class CompletionUnavailable(Exception):
 
 
 async def _complete(body):
-    from api.system import _ai_engine_health_urls
-    from services.engine_pairing import PairingUnavailable, loopback_url, signed_json_request
+    from services.pairing_checks import model_loopback_targets
+    from services.engine_pairing import PairingUnavailable, signed_json_request
 
-    path = "/assistant/complete"
-    urls = await asyncio.to_thread(_ai_engine_health_urls, path)
+    targets = await asyncio.to_thread(model_loopback_targets, "/assistant/complete")
     async with httpx.AsyncClient(timeout=httpx.Timeout(35, connect=2), follow_redirects=False, trust_env=False) as client:
-        for url in urls:
-            try:
-                target = loopback_url(url, path)
-            except PairingUnavailable:
-                continue
+        for target in targets:
             try:
                 raw, headers = await asyncio.to_thread(signed_json_request, "POST", target, body)
             except PairingUnavailable:
