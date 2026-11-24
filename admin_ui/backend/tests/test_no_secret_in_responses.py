@@ -833,12 +833,18 @@ async def _scan(root, report):
     from fastapi.routing import iter_route_contexts
     from services import frontend_static
 
+    private = root / "private-admin"
+    private.mkdir(mode=0o700)
+    os.environ["AAVA_ADMIN_STATE_DIR"] = str(private)
     names = _fixture(root)
     _isolate(root)
     from dotenv import load_dotenv
     load_dotenv(root / ".env")
     import auth
 
+    from services import call_ava
+    with patch.object(call_ava, "_new_pin", return_value="038594"):
+        SHAPES["phone-pin"] = call_ava.read(reveal=True)["pin"]
     password = secrets.token_urlsafe(32)
     auth.save_users({"scanner": {"username": "scanner", "hashed_password": auth.get_password_hash(password)}})
     mount = frontend_static.mount_frontend
@@ -925,7 +931,12 @@ async def _scan(root, report):
                 boundary = patch("migrations.m4_agent_text._worker", scan_ownership)
             with boundary:
                 status, body = await _request(app, path, credential, query=query)
-            _assert_clean(body)
+            if path == "/api/call-ava":
+                projection = json.loads(body)
+                assert projection.pop("pin") == SHAPES["phone-pin"]
+                _assert_clean(json.dumps(projection).encode())
+            else:
+                _assert_clean(body)
             assert status == OFFLINE_STATUS.get(path, 200)
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"

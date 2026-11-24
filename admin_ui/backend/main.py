@@ -136,6 +136,8 @@ async def _lifespan(_app):
     if directory is not None:
         from services.admin_state_migration import migrate_admin_state
         await asyncio.to_thread(migrate_admin_state, directory)
+        from services.call_ava import initialize as initialize_call_ava
+        await asyncio.to_thread(initialize_call_ava)
     from services.engine_pairing import ensure_pairing
     pairing = await asyncio.to_thread(ensure_pairing)
     if pairing != "paired":
@@ -322,7 +324,7 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, engine_pairing, proposals, users, v1
+from api import assistant, call_ava, engine_pairing, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
@@ -331,6 +333,7 @@ include_admin_router(assistant.create_tool_router(get_principal), tags=["assista
 include_admin_router(assistant.ask_router, tags=["assistant"])
 include_admin_router(proposals.router, prefix="/api", tags=["assistant"])
 include_admin_router(mcp_server.router, tags=["mcp"])
+include_admin_router(call_ava.router, prefix="/api/call-ava", tags=["system"])
 include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
 include_admin_router(speech.router)
 
