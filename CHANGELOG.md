@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Signed Admin requests now authenticate the body fingerprint before accepting uploads. The engine rejects pre-start timestamps and verifies IPv4-mapped loopback connections.
+
 - Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
 
 - The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.

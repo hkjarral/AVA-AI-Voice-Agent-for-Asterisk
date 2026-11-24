@@ -33,7 +33,9 @@ def verify(public, path, body, headers, method="POST"):
     nonce = headers["X-AVA-Nonce"]
     ts = headers["X-AVA-Timestamp"]
     assert len(sig) == 64 and len(bytes.fromhex(nonce)) == 16
-    assert abs(int(ts) - time.time()) < 30
+    assert abs(float(ts) - time.time()) < 30
+    import hashlib
+    assert headers["X-AVA-Content-SHA256"] == hashlib.sha256(body).hexdigest()
     public.verify(sig, signature_input(method, path, body, ts, nonce))
 
 
