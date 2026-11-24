@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call History labels built-in phone assistant calls in both the list and the call detail.
+
 - Call AVA requires a local PIN grant before connecting a voice model. The built-in phone assistant can read system health and call counts, and records its calls separately from managed Agents.
 
 - System → Asterisk now shows Call AVA reachability, voice route, PIN, allowed extensions, pairing and lockout controls, including the restriction on hosted Agents that run their own tools.

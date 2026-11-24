@@ -228,6 +228,11 @@ const buildFilterParams = (filters: CallHistoryFilters, transcriptSearch: string
 const CALL_DETAILS_FOCUSABLE_SELECTOR =
     'a[href], summary, button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
+const isSystemPhoneCall = (call: Pick<CallRecordSummary, 'context_name' | 'routing_method' | 'provider_name'>) =>
+    !call.context_name && call.routing_method === 'system_phone' && call.provider_name === 'call_ava';
+
+const systemPhoneLabel = 'Call AVA · System call';
+
 // How a call was routed to its agent (engine writes call_records.routing_method).
 // Older calls predating the column have method === null and render nothing.
 const RoutingBadge = ({ method }: { method: string | null }) => {
@@ -1040,7 +1045,7 @@ return (
                                                     </div>
                                                 </div>
                                             ) : (
-                                                <span className="text-sm">-</span>
+                                                <span className="text-sm">{isSystemPhoneCall(call) ? systemPhoneLabel : '-'}</span>
                                             )}
                                         </td>
                                         <td className="px-4 py-3">
@@ -1226,12 +1231,12 @@ return (
                                         <span className="font-medium">
                                             {modalCall.context_name
                                                 ? (agentNames[modalCall.context_name] || modalCall.context_name)
-                                                : '-'}
+                                                : (isSystemPhoneCall(modalCall) ? systemPhoneLabel : '-')}
                                         </span>
                                         {modalCall.context_name && agentNames[modalCall.context_name] && (
                                             <span className="text-xs text-muted-foreground"> ({modalCall.context_name})</span>
                                         )}
-                                        {modalCall.routing_method && (
+                                        {modalCall.routing_method && !isSystemPhoneCall(modalCall) && (
                                             <span className="ml-2"><RoutingBadge method={modalCall.routing_method} /></span>
                                         )}
                                     </div>
