@@ -31,6 +31,10 @@
     "GET /api/v1/calls/{id}/stages",
     "POST /api/assistant/ask"
   ],
+  "cap(config.approve)": [
+    "POST /api/agents/test/turn",
+    "POST /api/agents/{slug}/test/turn"
+  ],
   "cap(config.read)": [
     "GET /api/agents",
     "GET /api/agents/{slug}",

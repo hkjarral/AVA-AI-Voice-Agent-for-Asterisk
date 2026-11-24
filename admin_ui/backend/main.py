@@ -117,7 +117,7 @@ if _is_remote_bind and _raw_jwt_secret in _placeholder_secrets:
         _uvicorn_host,
     )
 
-from api import changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
+from api import agent_test, changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
 import auth  # noqa: E402
 from agents_store import AgentsStore  # noqa: E402
 from src import __version__  # noqa: E402
@@ -343,6 +343,7 @@ include_admin_router(calendly.router, prefix="/api/calendly", tags=["calendly"],
 include_admin_router(tools.router, prefix="/api/tools", tags=["tools"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(docs.router, tags=["documentation"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(custom_models.router, prefix="/api/custom-models", tags=["custom-models"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(agent_test.router, prefix="/api", tags=["agents"])
 include_admin_router(agents.router, prefix="/api", tags=["agents"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(support.router, prefix="/api", tags=["support"], dependencies=[Depends(auth.config_actor_dependency)])
 

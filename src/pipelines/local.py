@@ -187,7 +187,7 @@ class _LocalAdapterBase:
                     ws_url,
                     ping_interval=None,
                     ping_timeout=None,
-                    max_size=None,
+                    max_size=128 * 1024 if getattr(self, "_typed_test", False) else None,
                 ),
                 timeout=connect_timeout,
             )
@@ -218,7 +218,7 @@ class _LocalAdapterBase:
                     raise RuntimeError("Unexpected binary auth response")
                 resp = json.loads(raw)
                 if resp.get("type") != "auth_response" or resp.get("status") != "ok":
-                    raise RuntimeError(f"Auth rejected: {resp}")
+                    raise RuntimeError("Local adapter authentication rejected")
                 logger.info(
                     "Local adapter authenticated",
                     component=self.component_key,

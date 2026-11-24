@@ -22744,6 +22744,14 @@ class Engine:
         
         return False
 
+    async def _agent_test_turn_handler(self, request):
+        if not self._is_request_authorized(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        if not hasattr(self, "_agent_test_turns"):
+            from .core.agent_test_turn import AgentTestTurns
+            self._agent_test_turns = AgentTestTurns()
+        return await self._agent_test_turns.handle(self, request)
+
     async def _assistant_complete_handler(self, request):
         if not self._is_request_authorized(request):
             return web.json_response({"error": "forbidden"}, status=403)
@@ -22762,6 +22770,7 @@ class Engine:
             app.router.add_get('/metrics', self._metrics_handler)
             app.router.add_post('/reload', self._reload_handler)
             app.router.add_post('/assistant/complete', self._assistant_complete_handler)
+            app.router.add_post('/agents/test/turn', self._agent_test_turn_handler)
             app.router.add_get('/mcp/status', self._mcp_status_handler)
             app.router.add_post('/mcp/test/{server_id}', self._mcp_test_handler)
             # Read-only tool catalog for Admin UI: includes built-in, HTTP, and MCP tool wrappers

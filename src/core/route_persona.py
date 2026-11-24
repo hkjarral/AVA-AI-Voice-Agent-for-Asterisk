@@ -149,8 +149,8 @@ def _legacy_selection(config, context, provider_name, pipeline_name, render: Cal
         # The vendor's hosted values are unavailable. Its initiation payload
         # takes optional agent overrides; provider config defaults are not sent.
         if hosted_render:
-            agent_greeting = hosted_override(agent_greeting, "there", "")
-            agent_prompt = hosted_override(agent_prompt, "there", "")
+            agent_greeting = hosted_override(agent_greeting, *hosted_render)
+            agent_prompt = hosted_override(agent_prompt, *hosted_render)
         return Persona(agent_greeting, agent_prompt,
                        "agent" if agent_greeting else origin, "agent" if agent_prompt else origin)
     elif kind in {"local", "google_live"}:
@@ -191,18 +191,22 @@ def resolve_persona(config, context, provider_name, pipeline_name) -> Persona:
     return _resolve(config, context, provider_name, pipeline_name, _identity)
 
 
+def render_persona(config, context, provider_name, pipeline_name, session, *, instant=None):
+    """Render the same selected templates as a call, using its caller and instant."""
+    from src.core.prompt_template import render_call_template
+    def render(text):
+        return render_call_template(text, session, instant=instant)
+    return _resolve(config, context, provider_name, pipeline_name, render, hosted_render=(
+        getattr(session, "caller_name", None) or "there", getattr(session, "caller_number", None) or ""))
+
+
 def observe_text(config, context, provider_name, pipeline_name, *, context_name=None, instant=None):
     """Render an anonymous inbound call with a reproducible instant and hash the resulting prompt."""
-    from src.core.prompt_template import render_call_template
-
     session = SimpleNamespace(call_id="snapshot-call", context_name=context_name)
     current = instant or datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
     if current.utcoffset() is None:
         raise ValueError("A snapshot instant must include a time zone")
-    def render(text):
-        return render_call_template(text, session, instant=current)
-
-    selection = _resolve(config, context, provider_name, pipeline_name, render, hosted_render=True)
+    selection = render_persona(config, context, provider_name, pipeline_name, session, instant=current)
     return {"greeting": selection.greeting, "greeting_source": selection.greeting_source,
             "prompt_sha256": sha256(selection.prompt.encode()).hexdigest() if selection.prompt is not None else None,
             "prompt_source": selection.prompt_source}

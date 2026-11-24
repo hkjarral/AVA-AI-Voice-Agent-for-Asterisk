@@ -4,6 +4,8 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("POST", "/api/agents/test/turn"): "Test a draft with a bounded model turn and no call or tool execution.",
+    ("POST", "/api/agents/{slug}/test/turn"): "Test a saved agent with a bounded model turn and no call or tool execution.",
     ("POST", "/api/assistant/ask"): "Answer a read-only operator question supplied in the request body.",
     ("POST", "/api/assistant/tools/{name}"): "Invoke a scoped read tool with structured arguments.",
     ("POST", "/api/support/call-bundle"): "Download the diagnostics selected for a call.",
