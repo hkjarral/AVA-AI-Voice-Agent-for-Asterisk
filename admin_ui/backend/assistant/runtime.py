@@ -37,6 +37,7 @@ class _Message(BaseModel):
 
 class _Completion(ModelInfo):
     message: _Message
+    model_binding: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class Answer(BaseModel):
@@ -84,15 +85,16 @@ def _tool_message(value):
     return content
 
 
-async def _fallback(principal, call_id, trace):
+async def _fallback(principal, call_id, trace, details=None):
     if not call_id:
         return Answer(text="No model was used. No assistant model is available. Configure a tool-capable text model in Providers and check its connection.", tool_trace=trace)
-    try:
-        result = await call_tool(principal, "get_call_stages", {"call_id": call_id})
-    except ToolError:
-        result = {}
-    details = result.get("explain") or {}
-    trace.append(ToolTrace(name="get_call_stages", ok=bool(details)))
+    if details is None:
+        try:
+            result = await call_tool(principal, "get_call_stages", {"call_id": call_id})
+        except ToolError:
+            result = {}
+        details = result.get("explain") or {}
+        trace.append(ToolTrace(name="get_call_stages", ok=bool(details)))
     if not details:
         return Answer(text="No model was used. The recorded stages for this call are unavailable.", tool_trace=trace)
     stage = details["failing_stage"]
@@ -118,11 +120,16 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
     trace, evidence, missing = [], [], []
     identifiers = set()
     model = None
+    binding = "auto"
+    selected_stages = None
     for _ in range(6):
         try:
-            body = await _complete({"messages": messages, "tools": schemas, "max_tokens": 1200})
+            body = await _complete({"messages": messages, "tools": schemas, "max_tokens": 1200, "model_binding": binding})
             completion = _Completion.model_validate(body)
-            model = ModelInfo.model_validate(redact_for(principal, {"provider": completion.provider, "model": completion.model}))
+            identity = ModelInfo.model_validate(redact_for(principal, {"provider": completion.provider, "model": completion.model}))
+            if binding != "auto" and (completion.model_binding != binding or model != identity):
+                raise CompletionUnavailable
+            model = identity
             requested = completion.message.tool_calls
             ids = {call.id for call in requested}
             if len(ids) != len(requested) or ids & identifiers:
@@ -130,14 +137,19 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
             identifiers.update(ids)
             if not requested:
                 text = completion.message.content
-                if not text or not text.strip():
+                if not text or not text.strip() or (call_id and not selected_stages):
                     raise CompletionUnavailable
                 return Answer(text=redact_for(principal, text), model=model, tool_trace=trace,
                               evidence=evidence, not_observed=missing)
+            if completion.model_binding is None:
+                # A legacy engine can answer one turn, but cannot safely receive
+                # tool results without binding their destination.
+                raise CompletionUnavailable
+            binding = completion.model_binding
         except Exception:
             # Transport, engine and malformed model responses all use the same
             # local evidence. Never expose provider diagnostics or headers.
-            return await _fallback(principal, call_id, trace)
+            return await _fallback(principal, call_id, trace, selected_stages)
         if len(trace) + len(requested) > 12:
             break
         accepted = [call for call in requested if call.name in allowed]
@@ -157,6 +169,7 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
             trace.append(ToolTrace(name=call.name, ok=ok))
             messages.append({"role": "tool", "tool_call_id": call.id, "content": _tool_message(value)})
             if call.name == "get_call_stages" and ok and value.get("explain"):
+                selected_stages = value["explain"]
                 evidence = value["explain"]["evidence"]
                 missing = value["explain"]["not_observed"]
             elif ok and not call_id and call.name not in evidence:

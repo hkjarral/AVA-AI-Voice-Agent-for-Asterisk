@@ -18,7 +18,7 @@ FIXTURES = Path(__file__).resolve().parents[4] / "tests/fixtures/call_stage_case
 
 
 def reply(text=None, calls=()):
-    return {"provider": "fixture_llm", "model": "fixture-text",
+    return {"provider": "fixture_llm", "model": "fixture-text", "model_binding": "1" * 64,
             "message": {"role": "assistant", "content": text, "tool_calls": list(calls)}}
 
 
@@ -190,3 +190,101 @@ async def test_eval_rejects_a_provider_change_inside_a_fixture(monkeypatch, tmp_
     monkeypatch.setattr(runtime, "_complete", Script(reply(calls=[invoke("get_call_stages", {"call_id":"fixture-1"}, "stage")]), other))
     assert not await evaluation.evaluate(tmp_path)
     assert "model changed" in capsys.readouterr().out.lower()
+
+
+@pytest.mark.asyncio
+async def test_call_context_requires_selected_stage_evidence_but_general_question_does_not(fixture_call, monkeypatch):
+    from assistant import runtime
+    monkeypatch.setattr(runtime, "_complete", AsyncMock(return_value=reply("The greeting succeeded.")))
+    answer = await runtime.ask(READER,"Explain this call",call_id="synthetic")
+    assert answer.model is None and answer.evidence == explain(fixture_call)["evidence"]
+    assert answer.tool_trace[0].name == "get_call_stages"
+    general = await runtime.ask(READER,"What can you help with?")
+    assert general.model is not None and not general.tool_trace
+
+
+@pytest.mark.asyncio
+async def test_every_tool_handoff_uses_first_engine_binding_and_rejects_an_unbound_engine(monkeypatch):
+    from assistant import runtime
+    first = reply(calls=[invoke("call_stats", {}, "read")])
+    first["model_binding"] = "1" * 64
+    final = reply("Observed.")
+    final["model_binding"] = first["model_binding"]
+    script = Script(first, final)
+    monkeypatch.setattr(runtime, "_complete", script)
+    tool = AsyncMock(return_value={"total":2})
+    monkeypatch.setattr(runtime, "call_tool", tool)
+    result = await runtime.ask(READER,"How many calls?")
+    assert result.text == "Observed."
+    assert [request["model_binding"] for request in script.requests] == ["auto", "1" * 64]
+    tool.reset_mock()
+    del first["model_binding"]
+    script = Script(first,final)
+    monkeypatch.setattr(runtime, "_complete", script)
+    result = await runtime.ask(READER,"How many calls?")
+    assert result.model is None and len(script.requests) == 1
+    tool.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_ask_route_disconnect_stops_current_completion_or_tool(monkeypatch):
+    import asyncio
+    from fastapi import FastAPI
+    from api.assistant import ask_router
+    from assistant import runtime
+    from services.principal import get_principal
+
+    app = FastAPI()
+    app.include_router(ask_router)
+    app.dependency_overrides[get_principal] = lambda: READER
+    for phase in ("model","tool"):
+        started, stopped = asyncio.Event(), asyncio.Event()
+        calls_made=[]
+        async def wait():
+            started.set()
+            try:
+                await asyncio.Future()
+            finally:
+                stopped.set()
+        async def complete(*_):
+            calls_made.append("model")
+            if phase == "model": return await wait()
+            return {**reply(calls=[invoke("call_stats", {}, "r")]), "model_binding":"2"*64}
+        async def tool(*_):
+            calls_made.append("tool")
+            return await wait()
+        monkeypatch.setattr(runtime,"_complete",complete)
+        monkeypatch.setattr(runtime,"call_tool",tool)
+        messages = asyncio.Queue()
+        await messages.put({"type":"http.request","body":b'{"question":"How many calls?"}',"more_body":False})
+        path = "/api/assistant/ask"
+        scope = {"type":"http","asgi":{"version":"3.0"},"method":"POST","scheme":"http","path":path,
+                 "root_path":"","raw_path":path.encode(),"query_string":b"","headers":[(b"content-type",b"application/json")],
+                 "server":("test",80),"client":("test",1),"http_version":"1.1"}
+        task = asyncio.create_task(app(scope,messages.get,AsyncMock()))
+        try:
+            await asyncio.wait_for(started.wait(),1)
+            await messages.put({"type":"http.disconnect"})
+            await asyncio.wait_for(stopped.wait(),1)
+            await asyncio.wait_for(task,1)
+            assert calls_made == (["model"] if phase == "model" else ["model","tool"])
+        finally:
+            task.cancel()
+            await asyncio.gather(task,return_exceptions=True)
+
+
+def test_ask_route_rejects_whitespace_and_strips_valid_input(monkeypatch):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api import assistant
+    from services.principal import get_principal
+    app=FastAPI()
+    app.include_router(assistant.ask_router)
+    app.dependency_overrides[get_principal]=lambda: READER
+    ask=AsyncMock(return_value=assistant.Answer(text="Observed"))
+    monkeypatch.setattr(assistant,"ask",ask)
+    with TestClient(app) as client:
+        assert client.post("/api/assistant/ask",json={"question":"  "}).status_code == 422
+        ask.assert_not_awaited()
+        assert client.post("/api/assistant/ask",json={"question":"  Hello?  "}).status_code == 200
+    ask.assert_awaited_once_with(READER, "Hello?",call_id=None)

@@ -36,13 +36,13 @@ async def test_tool_data_cannot_expand_grants_or_selected_call(monkeypatch):
         else:
             assert visible.count("forbidden") >= 2
             wanted, text = [], "The requested evidence was unavailable."
-        return {"provider": "fixture", "model":"fixture", "message":{"role":"assistant","content":text,"tool_calls":wanted}}
+        return {"provider": "fixture", "model":"fixture","model_binding":"1"*64, "message":{"role":"assistant","content":text,"tool_calls":wanted}}
     monkeypatch.setattr(runtime, "_complete", gullible)
     answer = await runtime.ask(FakePrincipal("calls.read","calls.content"), "Explain", call_id="selected")
-    store.get_by_call_id.assert_awaited_once_with("selected")
+    assert [args.args for args in store.get_by_call_id.await_args_list] == [("selected",), ("selected",)]
     assert [(entry.name, entry.ok) for entry in answer.tool_trace] == [
-        ("get_call", True), ("unavailable", False), ("get_call_logs", False)]
-    assert answer.text == "The requested evidence was unavailable."
+        ("get_call", True), ("unavailable", False), ("get_call_logs", False), ("get_call_stages", True)]
+    assert answer.model is None and answer.text.startswith("No model was used.")
 
 
 @pytest.mark.asyncio
@@ -88,10 +88,10 @@ async def test_all_fifteen_tool_results_are_scanned_before_the_next_completion(m
             messages = body["messages"]
             if messages[-1]["role"] == "user":
                 wanted = [{"name":name, "arguments":inputs[name], "id":f"call-{n}"} for n,name in enumerate(batch)]
-                return {"provider":"fixture","model":"fixture","message":{"role":"assistant","tool_calls":wanted}}
+                return {"provider":"fixture","model":"fixture","model_binding":"1"*64,"message":{"role":"assistant","tool_calls":wanted}}
             results = [m["content"] for m in messages if m["role"] == "tool"]
             assert len(results) == len(batch) and all(secret not in item for item in results)
-            return {"provider":"fixture","model":"fixture","message":{"role":"assistant","content":"Checked."}}
+            return {"provider":"fixture","model":"fixture","model_binding":"1"*64,"message":{"role":"assistant","content":"Checked."}}
         monkeypatch.setattr(runtime, "_complete", scripted)
         answer = await runtime.ask(principal, "Check the synthetic fixture.")
         assert [(entry.name, entry.ok) for entry in answer.tool_trace] == [(name, True) for name in batch]

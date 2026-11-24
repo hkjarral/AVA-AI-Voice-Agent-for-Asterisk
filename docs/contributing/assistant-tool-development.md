@@ -35,3 +35,9 @@ Supply `inventory` from the same service used by the operator UI. Put the handle
 Use `assistant.testing.FakePrincipal` with exactly the grants under test. Replace the inventory with an in-memory fake returning a known count. Exercise discovery and dispatch through `tool_schemas` and `call_tool`. Check that the permitted caller sees the schema and gets the expected result, a caller without the grant cannot invoke it, unknown arguments fail, and confidential fixture values never appear in the returned object or error. Add the name to the exact registry contents test when the tool is intended to ship.
 
 Run `python -m pytest -q tests/assistant` from the Admin backend with the repository root on PYTHONPATH. The HTTP adapter takes its effective principal from the application's service policy. A request body supplies only tool arguments.
+
+## Model round trips
+
+Ask starts a conversation with `model_binding: "auto"` on the internal engine completion request. The engine returns an opaque binding for its selected provider, model and endpoint. Ask echoes that binding on each subsequent round before sending tool results. A binding expires when the engine restarts or that destination changes. If the selected model becomes unavailable, the operator sees the deterministic call explanation or the general model-availability message.
+
+A model-backed call explanation requires a successful `get_call_stages` read for the selected call. An ordinary question without a selected call can finish without that read. Closing the drawer cancels its request. A browser or proxy disconnect stops the Admin tool loop, and the engine releases the completion slot when its client disconnects.

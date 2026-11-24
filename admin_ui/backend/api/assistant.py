@@ -1,7 +1,10 @@
 """Tool routes for callers authenticated by the application's service policy."""
+import asyncio
+from typing import Annotated
+
 from fastapi import APIRouter, Depends, HTTPException, Request
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from assistant.dispatcher import ToolError, call_tool, tool_schemas
 from assistant.runtime import Answer, ask
 from services.principal import get_principal
@@ -12,14 +15,30 @@ ask_router = APIRouter(prefix="/api/assistant")
 
 class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    question: str = Field(min_length=1, max_length=4000)
+    question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     call_id: str | None = Field(default=None, min_length=1, max_length=160)
 
 
 @ask_router.post("/ask", response_model=Answer)
 @policy(cap("calls.read"))
-async def ask_question(body: Question, principal=Depends(get_principal)):
-    return await ask(principal, body.question, call_id=body.call_id)
+async def ask_question(body: Question, request: Request, principal=Depends(get_principal)):
+    # FastAPI has consumed the JSON body. Watch the remaining ASGI receive channel
+    # so a closed browser/proxy connection cancels both the current round and later work.
+    async def disconnect():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    operation = asyncio.create_task(ask(principal, body.question, call_id=body.call_id))
+    closed = asyncio.create_task(disconnect())
+    try:
+        done, _ = await asyncio.wait((operation, closed), return_when=asyncio.FIRST_COMPLETED)
+        if closed in done:
+            raise HTTPException(499, "Client disconnected")
+        return operation.result()
+    finally:
+        for task in (operation, closed):
+            task.cancel()
+        await asyncio.gather(operation, closed, return_exceptions=True)
 
 
 def create_tool_router(authorize_service):

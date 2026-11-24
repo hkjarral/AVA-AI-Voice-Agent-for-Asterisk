@@ -11,9 +11,11 @@ structured tool calls. Realtime voice configurations are never text-model candid
 """
 
 import asyncio
+import hmac
 import ipaddress
 import json
 import re
+import secrets
 from dataclasses import dataclass
 from urllib.parse import urlsplit
 from uuid import uuid4
@@ -36,6 +38,10 @@ class InvalidRequest(ValueError):
 
 
 class ProviderError(Exception):
+    pass
+
+
+class PeerDisconnected(Exception):
     pass
 
 
@@ -138,7 +144,12 @@ def _call(call, offered, *, incoming):
 
 
 def _validate(body):
-    if not isinstance(body, dict) or body.keys() - {"messages", "tools", "max_tokens"}:
+    if not isinstance(body, dict) or body.keys() - {"messages", "tools", "max_tokens", "model_binding"}:
+        raise InvalidRequest()
+    binding = body.get("model_binding")
+    if "model_binding" in body and (
+        not isinstance(binding, str) or (binding != "auto" and not re.fullmatch(r"[0-9a-f]{64}", binding))
+    ):
         raise InvalidRequest()
     limit = body.get("max_tokens", 1024)
     tools = body.get("tools", [])
@@ -183,16 +194,17 @@ def _validate(body):
                 raise InvalidRequest()
             item["tool_call_id"] = identifier
         wire.append(item)
-    return AssistantTurn(wire, schemas, limit)
+    return AssistantTurn(wire, schemas, limit, binding)
 
 
 class AssistantTurn(dict):
     """A typed context created by the health endpoint, never by live call routing."""
 
-    def __init__(self, messages, schemas, limit):
+    def __init__(self, messages, schemas, limit, binding=None):
         super().__init__(messages=messages)
         self.schemas = schemas
         self.limit = limit
+        self.binding = binding
 
     def ollama_messages(self):
         result, ids = [], {}
@@ -241,8 +253,35 @@ class AssistantTurn(dict):
 
 class AssistantModel:
     def __init__(self):
+        self._binding_key = secrets.token_bytes(32)
         self.timeout = 30
         self.in_flight = 0
+
+    def _binding(self, choice):
+        # Stateless across requests. A restart, reload to another endpoint, or model
+        # change invalidates the binding without retaining prompts or credentials.
+        identity = json.dumps([choice.provider, choice.model, choice.kind, choice.endpoint],
+                              ensure_ascii=False, separators=(",", ":")).encode()
+        return hmac.digest(self._binding_key, identity, "sha256").hex()
+
+    async def _while_connected(self, engine, request, turn):
+        # Other health routes may perform durable writes. Only observe disconnects
+        # for this cancellable completion instead of changing the shared AppRunner.
+        async def disconnect():
+            while request.transport is not None and not request.transport.is_closing():
+                await asyncio.sleep(0.1)
+
+        operation = asyncio.create_task(self.complete(engine, turn))
+        closed = asyncio.create_task(disconnect())
+        try:
+            done, _ = await asyncio.wait((operation, closed), return_when=asyncio.FIRST_COMPLETED)
+            if closed in done:
+                raise PeerDisconnected()
+            return operation.result()
+        finally:
+            for task in (operation, closed):
+                task.cancel()
+            await asyncio.gather(operation, closed, return_exceptions=True)
 
     async def handle(self, engine, request):
         if self.in_flight >= 2:
@@ -259,12 +298,17 @@ class AssistantModel:
                     turn = _validate(body)
                 except (ValueError, RecursionError, TypeError):
                     raise InvalidRequest() from None
-                result = await self.complete(engine, turn)
+                result = await self._while_connected(engine, request, turn)
                 if result is None:
                     return web.json_response({"error":"no_capable_provider"}, status=503)
                 choice, reply = result
-                return web.json_response({"provider":choice.provider,"model":choice.model,
-                    "message":{"role":"assistant","content":reply.text or None,"tool_calls":reply.tool_calls}})
+                response = {"provider": choice.provider, "model": choice.model,
+                            "message": {"role": "assistant", "content": reply.text or None, "tool_calls": reply.tool_calls}}
+                if turn.binding is not None:
+                    response["model_binding"] = self._binding(choice)
+                return web.json_response(response)
+        except PeerDisconnected:
+            return web.json_response({"error": "client_disconnected"}, status=499)
         except InvalidRequest:
             return web.json_response({"error":"invalid_request"}, status=400)
         except asyncio.TimeoutError:
@@ -281,6 +325,8 @@ class AssistantModel:
 
         expected = {"openai":OpenAILLMAdapter, "minimax":MiniMaxLLMAdapter, "ollama":OllamaLLMAdapter}
         for choice in _choices(engine.config):
+            if turn.binding not in (None, "auto") and not hmac.compare_digest(turn.binding, self._binding(choice)):
+                continue
             options = {"chat_model":choice.model, "model":choice.model, "max_tokens":turn.limit,
                        "max_completion_tokens":turn.limit, "tools":list(turn.schemas), "use_realtime":False}
             endpoint_option = "base_url" if choice.kind == "ollama" else "chat_base_url"

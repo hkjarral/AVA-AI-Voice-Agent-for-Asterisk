@@ -24,7 +24,7 @@ def request(payload=BODY, peer="127.0.0.1", token=None):
         yield data
     return SimpleNamespace(content_type='application/json', content_length=len(data),
                            content=SimpleNamespace(iter_chunked=chunks),
-                           transport=Mock(get_extra_info=Mock(return_value=(peer, 123))),
+                           transport=Mock(get_extra_info=Mock(return_value=(peer, 123)), is_closing=Mock(return_value=False)),
                            headers={"Authorization": "Bearer " + token} if token else {})
 
 
@@ -218,3 +218,134 @@ async def test_minimax_uses_supplied_schema_and_strips_thinking(monkeypatch):
     assert result.status == 200 and json.loads(result.text)['message']['content'] == 'Observed.'
     assert remote.post.call_args.kwargs['json']['tools'] == [SCHEMA]
     assert remote.post.call_args.kwargs['json']['max_tokens'] == 42
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["unchanged", "disabled", "model", "endpoint", "unavailable", "restart"])
+async def test_pinned_conversation_never_probes_or_exports_to_a_different_target(change):
+    from src.core.assistant_model import AssistantModel
+
+    settings = provider("http://127.0.0.1:9999/v1")
+    app = engine({"local_llm": settings, "hosted_llm": provider("https://synthetic.invalid/v1")})
+    constructed, sent = [], []
+    status = 200
+
+    def response(data, http_status):
+        reply = AsyncMock(status=http_status)
+        reply.content = request(data).content
+        reply.__aenter__.return_value = reply
+        return reply
+
+    def build(name, options):
+        constructed.append(name)
+        adapter = OpenAILLMAdapter(name, app.config, OpenAIProviderConfig(**settings), options)
+        session = Mock(closed=False)
+        session.close = AsyncMock()
+        session.get.side_effect = lambda *_a, **_kw: response({"data": [{"id":"local-model"}]}, status)
+        def send(url, **kwargs):
+            sent.append((name,url,kwargs["json"]["messages"]))
+            return response({"choices":[{"message":{"content":"Observed"}}]}, 200)
+        session.post.side_effect = send
+        adapter._session = session
+        return adapter
+
+    app.pipeline_orchestrator._build_component.side_effect = build
+    first = await app._assistant_complete_handler(request({**BODY, "model_binding":"auto"}))
+    assert first.status == 200
+    binding = json.loads(first.text)["model_binding"]
+    assert len(binding) == 64 and "9999" not in binding
+    constructed.clear()
+    sent.clear()
+    if change == "disabled":
+        settings["enabled"] = False
+    elif change == "model":
+        settings["chat_model"] = "new-model"
+    elif change == "endpoint":
+        settings["chat_base_url"] = "https://replacement.invalid/v1"
+    elif change == "unavailable":
+        status = 503
+    elif change == "restart":
+        app._assistant_model = AssistantModel()
+    second = await app._assistant_complete_handler(request({
+        **BODY, "model_binding": binding, "messages":[{"role":"user","content":"Synthetic private tool result"}],
+    }))
+    if change == "unchanged":
+        assert second.status == 200
+        assert json.loads(second.text)["model_binding"] == binding
+        assert len(sent) == 1 and sent[0][0] == "local_llm"
+    else:
+        assert second.status == 503
+        assert not sent
+        assert constructed == (["local_llm"] if change == "unavailable" else [])
+
+
+@pytest.mark.asyncio
+async def test_peer_disconnect_releases_engine_capacity_and_cancels_provider():
+    started, stopped = asyncio.Event(), asyncio.Event()
+    app = engine()
+    async def complete(*_):
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+    app._assistant_model.complete = complete
+    req = request()
+    req.transport.is_closing.return_value = False
+    task = asyncio.create_task(app._assistant_complete_handler(req))
+    try:
+        await asyncio.wait_for(started.wait(), 1)
+        req.transport.is_closing.return_value = True
+        await asyncio.wait_for(stopped.wait(), 1)
+        response = await task
+        assert response.status == 499
+        assert app._assistant_model.in_flight == 0
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_real_loopback_disconnect_cancels_only_its_request(monkeypatch):
+    from src.core.assistant_model import ProviderChoice
+    from src.pipelines.base import LLMResponse
+
+    app = engine()
+    started = [asyncio.Event(), asyncio.Event()]
+    finished = [asyncio.Event(), asyncio.Event()]
+    release = asyncio.Event()
+    sequence = iter((0, 1))
+    async def complete(*_):
+        index = next(sequence)
+        started[index].set()
+        try:
+            await release.wait()
+            return ProviderChoice("fixture", "local", "ollama", "http://localhost"), LLMResponse(text="done")
+        finally:
+            finished[index].set()
+    app._assistant_model.complete = complete
+    monkeypatch.setenv("HEALTH_BIND_HOST","127.0.0.1")
+    monkeypatch.setenv("HEALTH_BIND_PORT","0")
+    await app._start_health_server()
+    url = f"http://127.0.0.1:{app._health_runner.addresses[0][1]}/assistant/complete"
+    jobs = []
+    try:
+        async with ClientSession() as client:
+            for event in started:
+                jobs.append(asyncio.create_task(client.post(url,json=BODY)))
+                await asyncio.wait_for(event.wait(),2)
+            jobs[0].cancel()
+            await asyncio.gather(jobs[0],return_exceptions=True)
+            await asyncio.wait_for(finished[0].wait(),2)
+            assert not finished[1].is_set()
+            release.set()
+            async with await jobs[1] as response:
+                assert response.status == 200
+                assert (await response.json())["message"]["content"] == "done"
+            assert app._assistant_model.in_flight == 0
+    finally:
+        release.set()
+        for job in jobs:
+            job.cancel()
+        await asyncio.gather(*jobs,return_exceptions=True)
+        await app._health_runner.cleanup()
