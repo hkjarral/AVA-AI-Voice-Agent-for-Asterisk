@@ -2,22 +2,35 @@
 
 from copy import copy
 from io import StringIO
+import hashlib
+import hmac
+import json
+import os
+import secrets
 import re
 from urllib.parse import quote
 
 from ruamel.yaml import YAML
 
+from services.credential_spans import credential_spans, is_reference
 from services.secret_keys import is_secret_key
 
 
 _PREFIX = "«secret:"
 _MISSING = object()
-_REFERENCE = re.compile(r"(?:Bearer |Basic )?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::[-=])?\})\Z")
+# A configured deployment key survives worker restarts. In an unconfigured
+# process, a restart invalidates open editor markers and requires a reload.
+_configured_key = os.getenv("JWT_SECRET", "").strip()
+_SIGNING_KEY = (hmac.digest(_configured_key.encode(), b"admin-yaml-markers-v1", "sha256")
+                if _configured_key and _configured_key not in {"changeme", "change-me-please", "dev-secret-key-change-in-prod"}
+                else secrets.token_bytes(32))
+_MARKER = re.compile(r"«secret:([^«»~]*)~(-?\d+)~([0-9a-f]{24})~([0-9a-f]{24})~([0-9a-f]{24})»")
+_PUBLIC_HEADERS = {"accept", "content-type", "accept-encoding", "accept-language", "user-agent"}
 # These schema fields identify credentials, destinations, or other resources.
 _SELECTORS = {
     "api_key_file", "api_key_env", "api_key_ref", "password_env", "credentials_path",
     "key_file", "token_file", "bearer_token_env", "bearer_token_file",
-    "destination_key", "live_agent_destination_key", "appointment_key",
+    "destination_key", "live_agent_destination_key", "appointment_key", "default_mailbox_key", "token_cache_path",
 }
 _AUTH_HEADERS = {"authorization", "proxy_authorization", "cookie", "set_cookie"}
 
@@ -25,12 +38,14 @@ _AUTH_HEADERS = {"authorization", "proxy_authorization", "cookie", "set_cookie"}
 def _secret_field(path):
     if not path or not isinstance(path[-1], str):
         return False
-    name = path[-1].lower().replace("-", "_")
-    return name not in _SELECTORS and (is_secret_key(name) or name in _AUTH_HEADERS)
-
-
-def _inline(value):
-    return not (isinstance(value, str) and _REFERENCE.fullmatch(value))
+    field = path[-1].lower()
+    parent = str(path[-2]).lower() if len(path) > 1 else ""
+    if parent == "headers" or parent.endswith("_extra_headers"):
+        return field not in _PUBLIC_HEADERS
+    if parent in {"env", "query_params"}:
+        return True
+    name = field.replace("-", "_")
+    return name not in _SELECTORS and (is_secret_key(name) or name in _AUTH_HEADERS or name == "service_account_json")
 
 
 def _name(path):
@@ -40,12 +55,21 @@ def _name(path):
         if isinstance(key, int):
             parts.append(f"[{key}]")
         else:
-            parts.append(("." if parts else "") + quote(str(key), safe="").replace(".", "%2E"))
+            parts.append(("." if parts else "") + quote(str(key), safe="").replace(".", "%2E").replace("~", "%7E"))
     return "".join(parts)
 
 
-def _marker(path):
-    return f"{_PREFIX}{_name(path)}»"
+def _mac(data):
+    return hmac.new(_SIGNING_KEY, data.encode(), hashlib.sha256).hexdigest()[:24]
+
+
+def _fingerprint(value):
+    return _mac("value:" + json.dumps(value, sort_keys=True, default=str, ensure_ascii=False))
+
+
+def _marker(path, index, value, destination):
+    payload = f"{_name(path)}~{index}~{_fingerprint(value)}~{destination}"
+    return f"{_PREFIX}{payload}~{_mac('marker:' + payload)}»"
 
 
 def _walk(value, visit, path=(), active=None):
@@ -73,30 +97,59 @@ def _walk(value, visit, path=(), active=None):
 
 
 def _stored_paths(config):
-    secrets = {}
-    def collect(path, value):
-        if path[:-1] in secrets or (_secret_field(path) and _inline(value)):
-            secrets[path] = value
-        return _MISSING
-    _walk(config, collect)
+    whole = {}
+    parts = {}
 
-    # A scalar or submapping introduced with a YAML anchor can have a second
-    # name. Mask each occurrence at its own path, including a plain alias.
-    aliased = {id(value) for value in secrets.values() if isinstance(value, (str, dict, list)) and value}
+    def collect(path, value):
+        if path[:-1] in whole or (_secret_field(path) and not is_reference(value)):
+            whole[path] = value
+        elif ranges := credential_spans(value):
+            parts[path] = [(a, b, value[a:b]) for a, b in ranges]
+        return _MISSING
+
+    _walk(config, collect)
+    # An anchor can expose the same credential under an ordinary field name.
+    aliased = {id(value) for value in whole.values() if isinstance(value, (str, dict, list)) and value}
     def aliases(path, value):
         if id(value) in aliased:
-            secrets[path] = value
+            whole[path] = value
         return _MISSING
     _walk(config, aliases)
-    return secrets
+    return whole, parts
 
 
-def mask_config(config, *, raw=False):
-    secrets = _stored_paths(config)
+def credential_literals(config):
+    """Values a probe receiver or diagnostic can reflect at an unrelated path."""
+    whole, parts = _stored_paths(config)
+    values = {value for value in whole.values() if isinstance(value, str) and value}
+    for spans in parts.values():
+        values.update(secret for _, _, secret in spans)
+    for value in tuple(values):
+        values.update(value[a:b] for a, b in credential_spans(value))
+    return values
+
+
+def mask_config(config, *, raw=False, display_only=False):
+    whole, parts = _stored_paths(config)
+    destinations = {}
+    def marker(path, index, secret):
+        owner = _owner(path)
+        if owner not in destinations:
+            destinations[owner] = _fingerprint(_destination(config, owner))
+        return _marker(path, index, secret, destinations[owner])
+
     def mask(path, value):
-        if path not in secrets:
-            return _MISSING
-        return _marker(path) if raw else {"set": value is not None and value != ""}
+        if path in whole:
+            if display_only:
+                return "<redacted>"
+            return marker(path, -1, value) if raw else {"set": value is not None and value != ""}
+        if path in parts:
+            for index in reversed(range(len(parts[path]))):
+                start, end, secret = parts[path][index]
+                replacement = "<redacted>" if display_only else marker(path, index, secret)
+                value = value[:start] + replacement + value[end:]
+            return value
+        return _MISSING
     return _walk(config, mask)
 
 
@@ -110,20 +163,104 @@ def has_markers(value):
     return False
 
 
+def _owner(path):
+    if len(path) >= 3 and path[0] in {"tools", "in_call_tools", "providers"}:
+        return path[:2]
+    if len(path) >= 4 and path[:2] == ("mcp", "servers"):
+        return path[:3]
+    return ()
+
+
+def _destination(document, owner):
+    if not owner:
+        return {}
+    for key in owner:
+        document = document.get(key, {}) if isinstance(document, dict) else {}
+    if not isinstance(document, dict):
+        return {}
+    settings = {key: value for key, value in document.items()
+                if isinstance(key, str) and (key in {"url", "host", "port", "command", "args", "cwd",
+                                                      "transport", "kind", "proxy", "endpoint", "region"}
+                                             or key.endswith(("_url", "_host", "_endpoint", "_region")))}
+    if owner[0] == "providers":
+        from src.config.provider_instances import credential_provider_kind
+        settings["provider_type"] = credential_provider_kind(str(owner[1]), document)
+    host = next((v for k, v in (document.get("headers") or {}).items() if str(k).lower() == "host"), None) if isinstance(document.get("headers"), dict) else None
+    if host is not None:
+        settings["host_header"] = host
+    return settings
+
+
+def _field_shape(name):
+    # Only collection indexes and instance IDs may move. Escaped dots are
+    # literal key characters and therefore never match the delimiters below.
+    name = re.sub(r"^((?:providers|tools|in_call_tools|mcp\.servers)\.)[^.]+", r"\1*", name)
+    return re.sub(r"\[\d+\]", "[]", name)
+
+
 def restore_config(edited, current):
-    """A marker only identifies the existing credential at the same location."""
-    secrets = _stored_paths(current)
+    """Resolve authenticated markers, accepting a move only for the same live value."""
+    whole, parts = _stored_paths(current)
+    entries = {(_name(path), -1): (path, value) for path, value in whole.items()}
+    entries.update({(_name(path), index): (path, part[2])
+                    for path, values in parts.items() for index, part in enumerate(values)})
+    moved = set()
+    by_fingerprint = {}
+
     def restore(path, value):
-        if isinstance(value, str) and _PREFIX in value:
-            if value == _marker(path) and path in secrets:
-                return secrets[path]
-            raise ValueError(f"Invalid secret placeholder at {_name(path)}")
-        if isinstance(value, dict) and set(value) == {"set"} and (_secret_field(path) or path in secrets):
-            if type(value["set"]) is bool and path in secrets:
-                return secrets[path]
-            raise ValueError(f"No stored credential for the marker at {_name(path)}")
-        return _MISSING
-    return _walk(edited, restore)
+        if isinstance(value, dict) and set(value) == {"set"}:
+            if type(value["set"]) is bool and path in whole:
+                return whole[path]
+            raise ValueError("No stored credential for the presence marker")
+        if not isinstance(value, str) or _PREFIX not in value:
+            return _MISSING
+        offsets = []
+        result = []
+        cursor = 0
+        for match in _MARKER.finditer(value):
+            origin, number, fingerprint, destination, tag = match.groups()
+            index = int(number)
+            payload = f"{origin}~{number}~{fingerprint}~{destination}"
+            entry = entries.get((origin, index))
+            if not hmac.compare_digest(tag, _mac("marker:" + payload)) or _PREFIX in value[cursor:match.start()]:
+                raise ValueError("Invalid secret placeholder. Reload the configuration.")
+            if origin != _name(path):
+                if _field_shape(origin) != _field_shape(_name(path)):
+                    raise ValueError("A moved credential belongs to a different field.")
+                if entry is None or _fingerprint(entry[1]) != fingerprint:
+                    if not by_fingerprint:
+                        for (name, slot), candidate in entries.items():
+                            by_fingerprint[(_field_shape(name), slot, _fingerprint(candidate[1]))] = candidate
+                    entry = by_fingerprint.get((_field_shape(origin), index, fingerprint))
+                if index == -1 and not _secret_field(path):
+                    raise ValueError("A stored credential requires a secret destination field.")
+                moved.add((destination, _owner(path)))
+            if entry is None:
+                raise ValueError("The stored credential changed. Reload the configuration.")
+            _, secret = entry
+            if index == -1:
+                if match.span() != (0, len(value)):
+                    raise ValueError("A whole credential placeholder must occupy its original field.")
+                return secret
+            result.append(value[cursor:match.start()])
+            offsets.append((sum(map(len, result)), len(secret)))
+            result.append(secret)
+            cursor = match.end()
+        if _PREFIX in value[cursor:]:
+            raise ValueError("Invalid secret placeholder. Reload the configuration.")
+        result.append(value[cursor:])
+        rebuilt = "".join(result)
+        secure = credential_spans(rebuilt)
+        if not _secret_field(path) and any(not any(a <= start and start + size <= b for a, b in secure)
+                                           for start, size in offsets):
+            raise ValueError("The pasted credential would be visible in this field.")
+        return rebuilt
+
+    result = _walk(edited, restore)
+    for destination, target in moved:
+        if destination != _fingerprint(_destination(result, target)):
+            raise ValueError("A moved credential requires its saved destination. Enter a replacement for the new destination.")
+    return result
 
 
 def _yaml():
@@ -153,3 +290,50 @@ def restore_yaml_secrets(new_text: str, current_text: str) -> str:
     edited = editor.load(new_text)
     restored = restore_config(edited, editor.load(current_text))
     return new_text if edited == restored else _render(editor, restored)
+
+
+def repair_revision(base: bytes, local: bytes) -> str:
+    """A repair applies to precisely the two files that produced its preview."""
+    digest = hmac.new(_SIGNING_KEY, b"yaml-override-repair-v1", hashlib.sha256)
+    for document in (base, local):
+        digest.update(len(document).to_bytes(8, "big"))
+        digest.update(document)
+    return digest.hexdigest()
+
+
+def recover_flat_override(text, parse, allowed_keys):
+    """Keep independent scalar lines only when exactly one flat entry is broken.
+
+    Nested/multiline constructs, unknown keys, aliases and duplicate keys can
+    change scope across lines. In those cases the editor starts a fresh override.
+    Original comments and the malformed line are never included in the preview.
+    """
+    recovered = {}
+    seen = set()
+    broken = 0
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        field = re.match(r"^([a-z][a-z0-9_]*):(?: |$)", line)
+        if not field or field[1] not in allowed_keys or field[1] in seen:
+            return {}
+        key = field[1]
+        seen.add(key)
+        try:
+            entry = parse(line)
+        except ValueError:
+            broken += 1
+            continue
+        if not isinstance(entry, dict) or set(entry) != {key}:
+            return {}
+        value = entry[key]
+        if isinstance(value, (dict, list)) or re.match(r"[|>!&*]", line[field.end():].lstrip()):
+            return {}
+        # Malformed text can make ordinary strings look like private material.
+        # Limit recoverable display to credentials, booleans/numbers and fixed
+        # public log levels. Fully ambiguous documents can still be replaced.
+        if isinstance(value, str) and not _secret_field((key,)) and value not in {
+                "debug", "info", "warning", "error", "critical"}:
+            return {}
+        recovered[key] = value
+    return recovered if broken == 1 else {}

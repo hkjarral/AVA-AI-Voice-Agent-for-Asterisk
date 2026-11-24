@@ -74,7 +74,7 @@ def test_only_markers_dont_write_or_request_recreate(env_api):
     assert not path.exists() and not list(path.parent.glob(".env.bak*"))
 
 
-@pytest.mark.parametrize("value", ["", "__DELETE__", None])
+@pytest.mark.parametrize("value", ["", None])
 def test_secret_strings_replace_and_null_deletes_all_dotenv_occurrences(env_api, value):
     client, path = env_api
     old = secrets.token_hex()
@@ -141,3 +141,16 @@ def test_saved_smtp_password_is_bound_to_saved_destination(env_api, monkeypatch)
     result = client.post("/config/env/smtp/test", json={"to_email": "test@example.invalid", "smtp_host": "changed.invalid"})
     assert result.status_code == 400 and not smtp.called
     assert value not in result.text
+
+
+def test_secret_delete_sentinel_is_rejected_atomically_and_paths_remain_editable(env_api):
+    client, path = env_api
+    key = secrets.token_hex()
+    before = "OPENAI_API_KEY=" + key + "\n"
+    paths = {name: "/settings/credential-file.json" for name in
+             ("GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS", "CALENDLY_TOKEN_PATH")}
+    before += "".join(f"{name}={value}\n" for name, value in paths.items())
+    path.write_text(before)
+    assert client.get("/config/env").json() == {"OPENAI_API_KEY": {"set": True}, **paths}
+    reply = client.post("/config/env", json={"PUBLIC": "changed", "OPENAI_API_KEY": "__DELETE__"})
+    assert reply.status_code == 400 and key not in reply.text and path.read_text() == before

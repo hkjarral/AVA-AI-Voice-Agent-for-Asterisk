@@ -24,7 +24,7 @@ from settings import get_setting
 from . import config as config_api
 from src.tools.http.template import TemplateError, _PLACEHOLDER, body_media_type, render_template
 from src.tools.http.template_contract import assert_valid_template, render_request, request_preview, validate_template, variable_catalog
-from services.yaml_secrets import has_markers, mask_config, restore_config
+from services.yaml_secrets import credential_literals, has_markers, mask_config, restore_config
 from services.ari_endpoint_discovery import DestinationReview, validate_additions
 
 router = APIRouter(route_class=PrivateInputRoute)
@@ -104,13 +104,18 @@ DEFAULT_TEST_VALUES = {
 }
 
 
+class StoredSecret(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    set: StrictBool
+
+
 class TestHTTPRequest(BaseModel):
     """Request model for testing HTTP tools."""
     tool_name: Optional[str] = None
     url: str
     method: str = "GET"
-    headers: Dict[str, str] = {}
-    query_params: Dict[str, str] = {}
+    headers: Dict[str, str | StoredSecret] = {}
+    query_params: Dict[str, str | StoredSecret] = {}
     body_template: Optional[str] = None
     timeout_ms: int = 5000
     test_values: Dict[str, str] = {}
@@ -143,7 +148,8 @@ class HTTPTemplateReview(BaseModel):
 async def review_http_template(request: HTTPTemplateReview):
     """Synthetic validation/preview only: no credential lookup, LLM, or HTTP."""
     try:
-        return validate_template(request.config, request.phase)
+        result = validate_template(request.config, request.phase)
+        return mask_config(result, display_only=True)
     except (TypeError, ValueError, AttributeError):
         raise HTTPException(status_code=422, detail="Invalid HTTP template configuration shape") from None
 
@@ -853,31 +859,29 @@ async def test_http_tool(request: TestHTTPRequest):
     2. Makes the HTTP request
     3. Returns the response with suggested variable mappings
     """
-    stored_values = []
     if has_markers(request.model_dump()):
         cfg = _load_cfg()
         name = request.tool_name or ""
         block, saved = _find_managed_tool(cfg, name)
-        if not saved or request.url != saved.get("url") or request.phase != _phase_for(block, saved):
+        if not saved or request.phase != _phase_for(block, saved):
             raise HTTPException(400, "Save the tool destination before testing with a stored credential.")
-        # Do not apply test-variable substitution to a saved credential's
-        # origin or allow a new Host header to direct it to another tenant.
-        authority = urlparse(request.url).netloc
+        body_field = "payload_template" if request.phase == "post_call" else "body_template"
+        submitted = request.model_dump()
+        fields = {"url": request.url, "headers": submitted["headers"], "query_params": submitted["query_params"],
+                  body_field: request.body_template}
+        restored = _restore_tool_settings({block: {name: fields}}, cfg)[block][name]
+        # Bind the complete outbound URL and every saved-marker field to this
+        # tool. A marker from a clone cannot authorize a different destination.
+        if restored["url"] != saved.get("url") or any(
+                has_markers(fields[field]) and restored[field] != saved.get(field) for field in fields):
+            raise HTTPException(400, "Save the tool destination before testing with a stored credential.")
+        authority = urlparse(restored["url"]).netloc
         if not authority or "{" in authority or any(k.lower() == "host" for k in request.headers):
             raise HTTPException(400, "A stored credential requires a fixed tool destination.")
-        fields = {"headers": request.headers, "query_params": request.query_params}
-        draft = {block: {name: fields}}
-        restored = _restore_tool_settings(draft, cfg)[block][name]
-        for field, mapping in fields.items():
-            for key, value in mapping.items():
-                if has_markers(value):
-                    credential = restored[field][key]
-                    if not isinstance(credential, str):
-                        raise HTTPException(400, "Stored HTTP credentials must be strings.")
-                    stored_values.append(credential)
-                    if credential.lower().startswith(("bearer ", "basic ")):
-                        stored_values.append(credential.split(" ", 1)[1])
+        restored["body_template"] = restored.pop(body_field)
         request = request.model_copy(update=restored)
+
+    stored_values = credential_literals(request.model_dump(exclude={"test_values"}))
 
     # Merge default test values with provided ones
     test_values = {**DEFAULT_TEST_VALUES,
@@ -1194,8 +1198,8 @@ class ManagedToolWrite(BaseModel):
     kind: Optional[str] = None
     method: Optional[str] = None
     timeout_ms: Optional[int] = None
-    headers: Dict[str, str | Dict[str, StrictBool]] = {}
-    query_params: Optional[Dict[str, str | Dict[str, StrictBool]]] = None
+    headers: Dict[str, str | StoredSecret] = {}
+    query_params: Optional[Dict[str, str | StoredSecret]] = None
     body_template: Optional[str] = None
     payload_template: Optional[str] = None
     output_variables: Optional[Dict[str, str]] = None
@@ -1294,8 +1298,8 @@ class ManagedToolPatch(BaseModel):
     kind: Optional[str] = None
     method: Optional[str] = None
     timeout_ms: Optional[int] = None
-    headers: Optional[Dict[str, str | Dict[str, StrictBool]]] = None
-    query_params: Optional[Dict[str, str | Dict[str, StrictBool]]] = None
+    headers: Optional[Dict[str, str | StoredSecret]] = None
+    query_params: Optional[Dict[str, str | StoredSecret]] = None
     body_template: Optional[str] = None
     payload_template: Optional[str] = None
     output_variables: Optional[Dict[str, str]] = None
@@ -1752,7 +1756,7 @@ async def create_managed_tool(body: ManagedToolWrite):
         raise HTTPException(status_code=409, detail=f"A tool named '{name}' already exists")
 
     block = _block_for_phase(body.phase)
-    data = _restore_tool_settings(body.model_dump(exclude_none=True), {})
+    data = _restore_tool_settings({block: {name: body.model_dump(exclude_none=True)}}, cfg)[block][name]
     doc = _build_tool_doc({**data, "name": name}, body.phase)
     await _validate_summary_provider_selection(doc)
 
@@ -1785,7 +1789,7 @@ async def replace_managed_tool(name: str, body: ManagedToolWrite):
         raise HTTPException(status_code=404, detail=f"Tool '{name}' not found")
 
     target_block = _block_for_phase(body.phase)
-    data = _restore_tool_settings(body.model_dump(exclude_none=True), current)
+    data = _restore_tool_settings({cur_block: {name: body.model_dump(exclude_none=True)}}, cfg)[cur_block][name]
     doc = _build_tool_doc({**data, "name": name}, body.phase)
     await _validate_summary_provider_selection(doc)
 
@@ -1807,7 +1811,7 @@ async def patch_managed_tool(name: str, body: ManagedToolPatch):
     if cur_block is None:
         raise HTTPException(status_code=404, detail=f"Tool '{name}' not found")
 
-    patch = _restore_tool_settings(body.model_dump(exclude_unset=True), cur_doc)
+    patch = _restore_tool_settings({cur_block: {name: body.model_dump(exclude_unset=True)}}, cfg)[cur_block][name]
     if "parameters" in patch and patch["parameters"] is not None:
         patch["parameters"] = [
             p if isinstance(p, dict) else p.model_dump() for p in patch["parameters"]

@@ -65,3 +65,22 @@ it('preserves a failed replacement draft without logging request or import data'
     expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain(value);
     expect(log).not.toHaveBeenCalled();
 });
+
+it('opens a deliberate override repair, keeps revision on save, and offers reload after a concurrent repair', async () => {
+    const revision = crypto.randomUUID();
+    read.mockRejectedValueOnce({response: {status: 400, data: {detail: {
+        message: 'Invalid YAML at line 2, column 4.', repair: {revision, partial: false, content: ''},
+    }}}}).mockResolvedValueOnce(valid);
+    vi.mocked(axios.post).mockRejectedValueOnce({response: {status: 409, data: {detail: 'Configuration changed. Reload before repairing.'}}});
+    render(<RawYamlPage />);
+    fireEvent.click(await screen.findByRole('button', {name: /repair override/i}));
+    const editor = await screen.findByRole('textbox', {name: 'YAML editor'});
+    expect(saveButton().disabled).toBe(true);
+    fireEvent.change(editor, {target: {value: 'logging: {}'}});
+    fireEvent.click(saveButton());
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', {content: 'logging: {}', repair_revision: revision}));
+    expect((await screen.findByRole('alert')).textContent).toMatch(/reload/i);
+    expect((editor as HTMLTextAreaElement).value).toBe('logging: {}');
+    fireEvent.click(screen.getByRole('button', {name: /reload/i}));
+    await waitFor(() => expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(valid.content));
+});

@@ -4,6 +4,7 @@ import { Toaster } from 'sonner';
 import { ConfirmDialogProvider } from './hooks/useConfirmDialog';
 import AppShell from './components/layout/AppShell';
 import axios from 'axios';
+import { loadProvidersPage } from './pages/loadProvidersPage';
 
 // Auth
 import { AuthProvider } from './auth/AuthContext';
@@ -13,7 +14,7 @@ const Dashboard = lazy(() => import('./pages/Dashboard'));
 const CallHistoryPage = lazy(() => import('./pages/CallHistoryPage'));
 const CallSchedulingPage = lazy(() => import('./pages/CallSchedulingPage'));
 const LoginPage = lazy(() => import('./pages/LoginPage'));
-const ProvidersPage = lazy(() => import('./pages/ProvidersPage'));
+const ProvidersPage = lazy(loadProvidersPage);
 const PipelinesPage = lazy(() => import('./pages/PipelinesPage'));
 const AgentsPage = lazy(() => import('./pages/AgentsPage'));
 const AgentEditorPage = lazy(() => import('./pages/AgentEditorPage'));

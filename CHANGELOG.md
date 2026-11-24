@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
+
+- Mask embedded credentials in URLs, templates, headers, provider settings and tool previews. Signed placeholders preserve secrets when settings move to the same destination. Credential file paths stay editable, and deleting an environment credential requires JSON null.
+
 - Mask inline credentials in the YAML editor and structured configuration responses. Saving a placeholder preserves the stored value at its original location.
 - Environment, wizard and tool responses hide stored credentials, including webhook URLs and operator-named credential variables.
 - Protect login attempts by account and client address without locking a known operator out because of failures elsewhere. Backup password checks have a separate session budget. Configure trusted reverse proxies with `AAVA_TRUSTED_PROXIES`.
@@ -32,6 +36,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit tool restrictions, and all 54 Kokoro voice/language choices.
 
 ### Changed
+
+- Recover damaged local configuration overrides in the YAML editor. The editor validates replacement settings and backs up the original file, with revision checks for concurrent edits.
+
+- Begin loading the Providers page when its sidebar link receives pointer or keyboard focus.
 
 - Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
 - The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.

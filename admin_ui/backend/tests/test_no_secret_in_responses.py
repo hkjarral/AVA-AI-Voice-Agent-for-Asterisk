@@ -4,6 +4,7 @@ from collections import Counter
 from contextlib import ExitStack, nullcontext
 from datetime import datetime, timezone
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -31,7 +32,7 @@ OFFLINE_STATUS = {
     "/api/config/export": 405,
     "/api/local-ai/backends": 503,
     "/api/mcp/status": 503,
-    "/api/system/ari/endpoints": 409,
+    "/api/system/ari/endpoints": 502,
     "/api/system/containers": 500,
     "/api/system/docker/disk-usage": 500,
     "/api/system/updates/branches": 500,
@@ -92,6 +93,27 @@ def _isolate(root):
     sys.addaudithook(guard)
 
 
+# Counters and assertions report only these labels, never a fixture value or body.
+SHAPES = {
+    label: hashlib.sha256(("synthetic release fixture " + label).encode()).hexdigest()[:40]
+    for label in (
+        "webhook-path", "url-query", "header-apikey", "header-x-auth", "query-code",
+        "query-sig", "body-bearer", "template-provider-key", "mcp-env", "mcp-arg",
+        "url-userinfo", "service-account-json", "ws-extra-header",
+    )
+}
+
+
+def _seed_tool():
+    return {
+        "kind": "in_call_http_lookup", "phase": "in_call", "enabled": False, "method": "POST",
+        "url": f"https://hooks.example.invalid/notify/{SHAPES['webhook-path']}?notice={SHAPES['url-query']}",
+        "headers": {"Content-Type": "application/json", "apikey": SHAPES["header-apikey"], "X-Auth": SHAPES["header-x-auth"]},
+        "query_params": {"code": SHAPES["query-code"], "sig": SHAPES["query-sig"]},
+        "body_template": json.dumps({"message": "Bearer " + SHAPES["body-bearer"], "notes": "sk-proj-" + SHAPES["template-provider-key"]}),
+    }
+
+
 def _fixture(root):
     import settings
     import yaml
@@ -121,12 +143,30 @@ def _fixture(root):
         r"(?:^|_)(?:KEY|PASSWORD|PASSWD|PASS|SECRET|TOKEN|CREDENTIALS?)(?:_|$)|_WEBHOOK_URL$", name
     )}
     assert {"JWT_SECRET", "OPENAI_API_KEY", "ASTERISK_ARI_PASSWORD", "VICIDIAL_API_PASS"} <= names
+    # Credential *paths* identify files, not their contents.
+    names -= {"CALENDLY_TOKEN_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS"}
     env = {name: f"CANARY-ENV-{name}" for name in sorted(names)}
+    env["ASTERISK_HOST"] = "127.0.0.1"
+    env["ASTERISK_ARI_USERNAME"] = "scan-operator"
+    for name in ("CALENDLY_TOKEN_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS"):
+        env[name] = str(root / "credential-files" / (name.lower() + ".json"))
     env["SCAN_PUBLIC_CONTROL"] = PUBLIC
     Path(settings.ENV_PATH).write_text("".join(f"{k}={v}\n" for k, v in env.items()))
     Path(settings.CONFIG_PATH).write_text(yaml.safe_dump({
         "default_provider": "openai_realtime",
-        "providers": {"openai_realtime": {"api_key": "CANARY-INLINE"}},
+        "asterisk": {"host": "127.0.0.1", "username": "scan-operator", "password": "${ASTERISK_ARI_PASSWORD}"},
+        "llm": {},
+        "providers": {"openai_realtime": {
+            "api_key": "CANARY-INLINE",
+            "service_account_json": json.dumps({"private_key": SHAPES["service-account-json"]}),
+            "ws_extra_headers": {"Version": SHAPES["ws-extra-header"]},
+        }},
+        "in_call_tools": {"release_lookup": _seed_tool()},
+        "tools": {"leave_voicemail": {"enabled": False}},
+        "mcp": {"servers": {"release_adapter": {
+            "command": ["synthetic"], "env": {"PROJECT_LABEL": SHAPES["mcp-env"]},
+            "args": ["Bearer " + SHAPES["mcp-arg"], f"https://fixture:{SHAPES['url-userinfo']}@example.invalid/public"],
+        }}},
         "scan_fields": {name: f"CANARY-YAML-{name}" for name in sorted(names)},
         "scan_public_control": PUBLIC,
     }))
@@ -134,8 +174,9 @@ def _fixture(root):
     return names
 
 
-async def _request(app, path, token="", form=None, query=None):
+async def _request(app, path, token="", form=None, query=None, method=None, payload=None):
     disconnected = asyncio.Event()
+    encoded = json.dumps(payload).encode() if payload is not None else form or b""
     sent_request = False
     status, headers, body = None, {}, bytearray()
 
@@ -143,7 +184,7 @@ async def _request(app, path, token="", form=None, query=None):
         nonlocal sent_request
         if not sent_request:
             sent_request = True
-            return {"type": "http.request", "body": form or b"", "more_body": False}
+            return {"type": "http.request", "body": encoded, "more_body": False}
         await disconnected.wait()
         return {"type": "http.disconnect"}
 
@@ -162,9 +203,11 @@ async def _request(app, path, token="", form=None, query=None):
         request_headers.append((b"authorization", f"Bearer {token}".encode()))
     if form is not None:
         request_headers.append((b"content-type", b"application/x-www-form-urlencoded"))
+    if payload is not None:
+        request_headers.append((b"content-type", b"application/json"))
     scope = {
         "type": "http", "asgi": {"version": "3.0", "spec_version": "2.3"},
-        "http_version": "1.1", "method": "POST" if form is not None else "GET",
+        "http_version": "1.1", "method": method or ("POST" if form is not None or payload is not None else "GET"),
         "scheme": "http", "path": path, "raw_path": path.encode(), "root_path": "",
         "query_string": urlencode(query or {}).encode(), "headers": request_headers,
         "client": ("127.0.0.1", 31000), "server": ("release.test", 80),
@@ -184,13 +227,20 @@ class CredentialInResponse(AssertionError):
 
 
 def _assert_clean(body):
-    if PREFIX in body:
-        raise CredentialInResponse
+    chunks = [body]
     if zipfile.is_zipfile(io.BytesIO(body)):
         with zipfile.ZipFile(io.BytesIO(body)) as archive:
             for name in archive.namelist():
-                if PREFIX in name.encode() or PREFIX in archive.read(name):
-                    raise CredentialInResponse
+                chunks.extend((name.encode(), archive.read(name)))
+    labels = [label for label, value in SHAPES.items() if any(value.encode() in chunk for chunk in chunks)]
+    if any(PREFIX in chunk for chunk in chunks):
+        labels.append("named-credential")
+    if labels:
+        raise CredentialInResponse(", ".join(labels))
+
+
+def _case_failure(exc):
+    return str(exc) if isinstance(exc, CredentialInResponse) else type(exc).__name__
 
 
 async def _scan_docker_success(app, token, client, report):
@@ -224,6 +274,94 @@ async def _scan_docker_success(app, token, client, report):
     return len(samples)
 
 
+async def _scan_configuration_actions(app, token, root, report):
+    """Read seeded IDs, then exercise ordinary editor, preview and setup responses."""
+    import httpx
+    import yaml
+
+    fixture = yaml.safe_load((root / "config/ai-agent.yaml").read_text())
+    ari = {"host": "127.0.0.1", "username": "scan-operator"}
+    setup = {"asterisk_host": ari["host"], "asterisk_username": ari["username"],
+             "greeting": "Hello", "ai_role": "Assistant", "ai_name": "Fixture"}
+    push = {"phase": "in_call", "title": PUBLIC, "body": "Message"}
+    samples = []
+    for name, document in fixture["in_call_tools"].items():
+        samples.extend([
+            ("GET", f"/api/tools/managed/{name}", None, 200),
+            ("POST", "/api/tools/http-templates/validate", {"phase": "in_call", "config": document}, 200),
+            ("POST", "/api/tools/test-http", {"tool_name": name, **document}, 200),
+        ])
+    for name in fixture["tools"]:
+        samples.append(("GET", f"/api/tools/builtin/{name}", None, 200))
+    for name, config in fixture["providers"].items():
+        samples.extend([
+            ("GET", f"/api/config/providers/{name}/credentials", None, 200),
+            ("GET", f"/api/config/options/{name}", None, 200),
+            ("POST", "/api/config/providers/test", {"name": name, "config": config}, 200),
+        ])
+    for server in fixture["mcp"]["servers"]:
+        samples.append(("POST", f"/api/mcp/servers/{server}/test", {}, 200))
+    samples.extend([
+        ("POST", "/api/tools/a2a/validate",
+         {"name": "release_delegate", "config": {"kind": "a2a_agent", "agent_url": "https://agent.example.invalid"}}, 200),
+        ("POST", "/api/tools/transfer-destinations/validate", {"additions": [
+            {"key": "fixture_desk", "target": "101", "description": PUBLIC, "dialplan_context": "from-internal"}
+        ]}, 200),
+        ("POST", "/api/tools/email-templates/preview", {"tool": "send_email_summary", "html_template": PUBLIC}, 200),
+        ("POST", "/api/pushover/templates/validate", {"config": push, "phase": "in_call"}, 200),
+        ("POST", "/api/pushover/preview", {"config": push}, 200),
+        ("POST", "/api/ollama/test", {"base_url": "http://mock.example.invalid"}, 200),
+        ("POST", "/api/system/test-ari", ari, 200),
+        ("POST", "/api/wizard/validate-key", {"provider": "openai"}, 200),
+        ("POST", "/api/wizard/validate-connection", ari, 200),
+        ("POST", "/api/support/system-bundle", {"include_config": True, "include_ai_engine": False,
+                                                "include_local_ai_server": False, "include_admin_ui": False}, 200),
+        ("POST", "/api/tools/managed", {"name": "release_created", **_seed_tool()}, 201),
+        ("POST", "/api/wizard/init-env", {}, 200),
+        ("POST", "/api/wizard/save", setup, 200),
+        # Explicitly retain the offline readiness error without acknowledging a live test call.
+        ("POST", "/api/wizard/complete", {"greeting_heard": False, "two_way_audio": False,
+                                          "clean_hangup": False, "history_checked": False}, 400),
+    ])
+
+    # Force every HTTP client in these handlers to use an in-memory adapter.
+    # Public addresses and stored .env credentials never leave the interpreter.
+    client = httpx.AsyncClient
+    def offline_client(*args, **kwargs):
+        def respond(request):
+            return httpx.Response(200, json={"system": {"version": "fixture"}, "models": [], "success": True})
+        return client(*args, **kwargs, transport=httpx.MockTransport(respond))
+
+    for method, path, payload, expected in samples:
+        status = None
+        try:
+            with ExitStack() as boundaries:
+                boundaries.enter_context(patch.object(httpx, "AsyncClient", offline_client))
+                if path == "/api/tools/test-http":
+                    import socket
+                    boundaries.enter_context(patch.dict(os.environ, {"AAVA_HTTP_TOOL_TEST_ALLOW_HOSTS": "hooks.example.invalid"}))
+                    boundaries.enter_context(patch("socket.getaddrinfo", return_value=[
+                        (socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", ("192.0.2.1", 443)),
+                    ]))
+                status, body = await _request(app, path, token, method=method, payload=payload)
+            _assert_clean(body)
+            assert status == expected
+            if path == "/api/support/system-bundle":
+                with zipfile.ZipFile(io.BytesIO(body)) as archive:
+                    assert PUBLIC.encode() in archive.read("config/current_config.sanitized.json")
+            if path == "/api/tools/email-templates/preview":
+                assert PUBLIC.encode() in body
+            if path in {"/api/wizard/validate-key", "/api/wizard/validate-connection"}:
+                assert json.loads(body)["valid"] is True
+            if path == "/api/tools/test-http":
+                assert json.loads(body)["success"] is True
+            if path == "/api/wizard/save":
+                assert json.loads(body)["status"] == "success"
+        except Exception as exc:
+            report["errors"].append(f"{method} {path}: HTTP {status}, {_case_failure(exc)}")
+    return len(samples)
+
+
 async def _scan(root, report):
     from fastapi.routing import iter_route_contexts
     from services import frontend_static
@@ -240,9 +378,10 @@ async def _scan(root, report):
     with patch.object(frontend_static, "mount_frontend", lambda app, _: mount(app, root / "static")):
         from main import app
 
-    from api import outbound
+    from api import config, outbound
     from src.core.call_history import CallRecord, get_call_history_store
     outbound._media_dir = lambda: str(root / "media")
+    config.PROVIDER_SECRETS_ROOT = str(root / "credential-files" / "providers")
     now = datetime.now(timezone.utc)
     assert await get_call_history_store().save(CallRecord(call_id="release-scan", start_time=now, end_time=now))
 
@@ -283,11 +422,17 @@ async def _scan(root, report):
             assert status == OFFLINE_STATUS.get(path, 200)
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
+            if path in {"/api/config", "/api/config/"}:
+                tool = json.loads(body)["in_call_tools"]["release_lookup"]
+                assert tool["url"].startswith("https://hooks.example.invalid/notify/")
+                assert tool["headers"]["Content-Type"] == "application/json"
             if path in {"/api/config", "/api/config/", "/api/config/yaml", "/api/config/env", "/", "/index.html", ASSET}:
                 assert status == 200 and PUBLIC.encode() in body, "missing public fixture control"
             if path == "/api/config/env":
                 env = json.loads(body)
                 assert all(env[name] == {"set": True} for name in names)
+                for name in ("CALENDLY_TOKEN_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS"):
+                    assert env[name] == str(root / "credential-files" / (name.lower() + ".json"))
             if path == "/api/wizard/load-config":
                 assert status == 200 and json.loads(body)["asterisk_password"] == {"set": True}
             if path == "/api/system/live-status/stream":
@@ -302,11 +447,12 @@ async def _scan(root, report):
         except Exception as exc:
             # Responses, request headers and exception text can all contain credentials.
             line = traceback.extract_tb(exc.__traceback__)[-1].lineno
-            report["errors"].append(f"GET {path}: HTTP {status}, {type(exc).__name__} (line {line})")
+            report["errors"].append(f"GET {path}: HTTP {status}, {_case_failure(exc)} (line {line})")
+    actions = await _scan_configuration_actions(app, token, root, report)
     configured = await _scan_docker_success(app, token, docker_client, report)
     report["summary"] = (
         f"{len(paths)} fixed GET routes + 3 frontend probes, "
-        f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} additional configured HTTP 200 probes"
+        f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} configured Docker/update probes, {actions} configuration requests"
     )
 
 

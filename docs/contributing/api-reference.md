@@ -63,8 +63,8 @@ curl -H "Authorization: Bearer eyJ..." \
 ### Config (`/api/config`)
 | Method | Endpoint | Description |
 |--------|----------|-------------|
-| GET | `/api/config/yaml` | Get merged YAML configuration |
-| POST | `/api/config/yaml` | Update YAML configuration |
+| GET | `/api/config/yaml` | Read the masked merged YAML. A malformed operator override returns HTTP 400 with a safe location and a `detail.repair` object containing `revision`, `partial` and masked `content`. An empty recovery document requires a complete replacement override. |
+| POST | `/api/config/yaml` | Save a merged document using `content`. For a confirmed repair, send the complete local override in `content` and the GET response’s `detail.repair.revision` in `repair_revision`. A stale revision returns HTTP 409. |
 | GET | `/api/config/env` | Read ordinary settings and credential presence objects (`{"set": true}` or `{"set": false}`) |
 | POST | `/api/config/env` | Patch supplied settings. Omit a stored credential or echo its presence object to preserve it. Send a string to replace it. |
 | GET | `/api/config/env/status` | Check if containers are out-of-sync with .env |

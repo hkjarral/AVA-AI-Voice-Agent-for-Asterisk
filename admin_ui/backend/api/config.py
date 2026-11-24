@@ -27,8 +27,10 @@ from pydantic import BaseModel, StrictBool, SecretStr
 from typing import Dict, Any, Optional, Union
 import settings
 import auth
+from services.credential_spans import credential_spans
 from services.secret_keys import is_secret_key, redact_mapping
-from services.yaml_secrets import has_markers, mask_config, restore_config
+from services.yaml_secrets import (has_markers, mask_config, mask_yaml_secrets, recover_flat_override,
+                                   repair_revision, restore_config, restore_yaml_secrets)
 
 PROJECT_SOURCE_ROOT = Path(settings.PROJECT_ROOT)
 if str(PROJECT_SOURCE_ROOT) not in sys.path:
@@ -833,7 +835,7 @@ def _write_local_config_locked(content: str, *, keep_comments: bool = True) -> N
     previous_bytes: Optional[bytes] = None
     backup_path: Optional[str] = None
     if os.path.exists(settings.LOCAL_CONFIG_PATH):
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
         backup_path = f"{settings.LOCAL_CONFIG_PATH}.bak.{timestamp}"
         with open(settings.LOCAL_CONFIG_PATH, "rb") as src:
             previous_bytes = src.read()
@@ -1021,6 +1023,7 @@ def _rotate_backups(base_path: str) -> None:
 
 class ConfigUpdate(BaseModel):
     content: str
+    repair_revision: Optional[str] = None
 
 @contextmanager
 def _temporary_dotenv(path: str, defaults: Dict[str, str] | None = None):
@@ -1248,7 +1251,7 @@ def _affected_provider_settings(previous: Dict[str, Any], desired: Dict[str, Any
     return affected
 
 
-def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]] = None) -> Dict[str, Any]:
+def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]] = None, previous_config: Optional[dict] = None) -> Dict[str, Any]:
     """
     Validate ai-agent.yaml content against the canonical AppConfig schema.
 
@@ -1327,7 +1330,8 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
                 try:
                     parse_a2a_agent_config(name, doc)
                     from services.a2a_tools import validate_document
-                    previous = ((_read_merged_config_dict() or {}).get("in_call_tools") or {}).get(name)
+                    previous_doc = previous_config if previous_config is not None else _read_merged_config_dict()
+                    previous = ((previous_doc or {}).get("in_call_tools") or {}).get(name)
                     validate_document(name, doc, previous)
                 except (TypeError, ValueError) as exc:
                     raise HTTPException(400, str(exc)) from None
@@ -1389,7 +1393,11 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
     try:
         with _temporary_dotenv(settings.ENV_PATH, defaults=env_required_defaults):
             loaded = load_config(tmp_path)
-            affected = provider_names if provider_names is not None else _affected_provider_settings(_read_merged_config_dict() or {}, parsed, loaded.model_dump())
+            if provider_names is None:
+                baseline = previous_config if previous_config is not None else _read_merged_config_dict()
+                affected = _affected_provider_settings(baseline or {}, parsed, loaded.model_dump())
+            else:
+                affected = provider_names
             validate_provider_settings(loaded.providers, provider_names=affected)
     except ValidationError as exc:
         errors = exc.errors(include_input=False, include_context=False)
@@ -1445,6 +1453,7 @@ def persist_config_content(
 def _persist_config_content_locked(
     content: str,
     *,
+    recovery_baseline: Optional[dict] = None,
     trusted_profile_reset: Optional[tuple[str, Dict[str, Any]]] = None,
 ) -> dict:
     """Persist a complete config while the shared update lock is held."""
@@ -1456,7 +1465,8 @@ def _persist_config_content_locked(
     _assert_tool_emails_valid(content)
 
     # Validate YAML + schema before saving.
-    validation = _validate_ai_agent_config(content)
+    validation_options = {"previous_config": recovery_baseline} if recovery_baseline is not None else {}
+    validation = _validate_ai_agent_config(content, **validation_options)
     warnings = validation.get("warnings") or []
     provider_scope = validation.get("provider_settings_scope")
 
@@ -1464,8 +1474,8 @@ def _persist_config_content_locked(
         # Automatic format/secret migrations do not expand the operator's edit
         # scope. Explicit credential changes were included by the initial pass.
         if provider_scope is None:
-            return _validate_ai_agent_config(migrated)
-        return _validate_ai_agent_config(migrated, provider_names=set(provider_scope))
+            return _validate_ai_agent_config(migrated, **validation_options)
+        return _validate_ai_agent_config(migrated, provider_names=set(provider_scope), **validation_options)
 
     # Parse desired merged config content from UI.
     new_parsed = _safe_load_no_duplicates(content) or {}
@@ -1492,7 +1502,7 @@ def _persist_config_content_locked(
         warnings = warnings if migrated_warnings is None else migrated_warnings
 
     # Snapshot current merged config for hot-reload comparison
-    old_merged = _read_merged_config_dict()
+    old_merged = recovery_baseline if recovery_baseline is not None else _read_merged_config_dict()
 
     # Audio profiles are referenced from the independent Agent store. Guard
     # every persistence path (structured pages and Raw YAML), not only the
@@ -1512,7 +1522,7 @@ def _persist_config_content_locked(
     local_content = yaml.dump(local_override or {}, default_flow_style=False, sort_keys=False)
 
     # Write to LOCAL override file (keeps base ai-agent.yaml clean for git)
-    if secrets_migrated:
+    if secrets_migrated or recovery_baseline is not None:
         # Comments may hold the old key material (a commented-out key line,
         # "old: sk-..."); write the file without them.
         _write_local_config(local_content, keep_comments=False)
@@ -1892,6 +1902,70 @@ def _yaml_input_error(exc):
     return HTTPException(400, f"Invalid YAML{location}. Check the configuration file.")
 
 
+def _override_repair_snapshot():
+    """Inspect the broken operator-owned file. The shipped base stays read-only."""
+    from src.config import AppConfig
+
+    base_bytes = Path(settings.CONFIG_PATH).read_bytes()
+    try:
+        base = _safe_load_no_duplicates(base_bytes.decode())
+        if base is None:
+            base = {}
+        if not isinstance(base, dict):
+            raise ValueError()
+    except (ValueError, yaml.YAMLError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        loc = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+        raise HTTPException(400, f"Invalid YAML{loc}. Repair the shipped config/ai-agent.yaml on the server, then reload.") from None
+    local_path = Path(settings.LOCAL_CONFIG_PATH)
+    if not local_path.is_file():
+        return None
+    local_bytes = local_path.read_bytes()
+    text = ""
+    try:
+        text = local_bytes.decode()
+        local = _safe_load_no_duplicates(text)
+        if local is None or isinstance(local, dict):
+            return None
+        raise ValueError()
+    except (ValueError, yaml.YAMLError) as exc:
+        mark = getattr(exc, "problem_mark", None)
+        loc = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+
+    def parse_line(line):
+        try:
+            return _safe_load_no_duplicates(line)
+        except yaml.YAMLError:
+            raise ValueError() from None
+
+    allowed = set(AppConfig.model_fields) | {"password", "api_key", "token", "secret", "service_account_json", "log_level"}
+    recovered = recover_flat_override(text, parse_line, allowed)
+    original = yaml.safe_dump(recovered, sort_keys=False, allow_unicode=True)
+    repair = {"revision": repair_revision(base_bytes, local_bytes), "partial": bool(recovered),
+              "content": mask_yaml_secrets(original) if recovered else ""}
+    return base, original, {"message": f"Invalid YAML{loc} in ai-agent.local.yaml.", "repair": repair}
+
+
+def _repair_editor_override(content, revision):
+    with _CONFIG_UPDATE_LOCK:
+        snapshot = _override_repair_snapshot()
+        if snapshot is None or revision != snapshot[2]["repair"]["revision"]:
+            raise HTTPException(409, "Configuration changed. Reload before repairing.")
+        base, original, _ = snapshot
+        incoming = _safe_load_no_duplicates(content)
+        if not isinstance(incoming, dict):
+            raise HTTPException(400, "Enter a YAML mapping for the replacement override.")
+        try:
+            restored_text = restore_yaml_secrets(content, original)
+        except ValueError:
+            raise HTTPException(400, "Invalid repair placeholder. Reload before repairing.") from None
+        local = _safe_load_no_duplicates(restored_text)
+        desired = _deep_merge_dicts(base, local)
+        baseline = _deep_merge_dicts(base, _safe_load_no_duplicates(original))
+        return _persist_config_content_locked(yaml.safe_dump(desired, sort_keys=False),
+                                              recovery_baseline=baseline)
+
+
 def _save_editor_config(content):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
@@ -1919,7 +1993,10 @@ def _save_editor_config(content):
 @router.post("/yaml")
 async def update_yaml_config(update: ConfigUpdate):
     try:
-        result = await asyncio.to_thread(_save_editor_config, update.content)
+        if update.repair_revision is None:
+            result = await asyncio.to_thread(_save_editor_config, update.content)
+        else:
+            result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
         return await reconcile_apply_result_with_engine_state(result)
     except HTTPException:
         raise
@@ -1938,9 +2015,13 @@ async def get_yaml_config():
         merged = _read_merged_config_dict()
         content = yaml.safe_dump(public_config(merged, raw=True), sort_keys=False, allow_unicode=True)
         return {"content": content}
-    except HTTPException:
-        raise
-    except yaml.YAMLError as exc:
+    except (HTTPException, ValueError, yaml.YAMLError) as exc:
+        with _CONFIG_UPDATE_LOCK:
+            repair = _override_repair_snapshot()
+        if repair:
+            raise HTTPException(400, repair[2]) from None
+        if isinstance(exc, HTTPException):
+            raise
         raise _yaml_input_error(exc) from None
     except Exception:
         logger.warning("Unable to read config YAML")
@@ -2005,6 +2086,23 @@ async def update_env(env_data: Dict[str, Any]):
 def _update_env_locked(env_data):
     try:
         references = _credential_env_references()
+        # Index complete dotenv bindings, including exported and multiline
+        # assignments. Removing a credential must remove each complete binding.
+        from collections import defaultdict
+        from dotenv.parser import parse_stream
+
+        path = Path(settings.ENV_PATH)
+        original = path.read_text() if path.exists() else ""
+        lines = []
+        key_occurrences = defaultdict(list)
+        existing_values = {}
+        for binding in parse_stream(io.StringIO(original)):
+            if binding.key is not None:
+                key_occurrences[binding.key].append(len(lines))
+                existing_values[binding.key] = binding.value
+            lines.append(binding.original.string)
+
+        references.update(key for key, value in existing_values.items() if credential_spans(value))
         changes = {}
         for key, value in env_data.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
@@ -2012,6 +2110,8 @@ def _update_env_locked(env_data):
             if isinstance(value, dict) and (is_secret_key(key) or key in references):
                 if set(value) == {"set"} and type(value["set"]) is bool:
                     continue
+            if value == "__DELETE__" and (is_secret_key(key) or key in references):
+                raise HTTPException(400, "Use JSON null to delete a credential")
             if value is not None and not isinstance(value, str):
                 raise HTTPException(400, "Expected a string, null, or a secret presence marker")
             if value is not None and any(c in value for c in ("\n", "\r", "\0")):
@@ -2041,22 +2141,6 @@ def _update_env_locked(env_data):
                 env_data["LOG_FILE_PATH"] = "/mnt/asterisk_media/ai-engine.log"
         except Exception:
             pass
-
-        # Index complete dotenv bindings, including exported and multiline
-        # assignments. Removing a credential must remove each complete binding.
-        from collections import defaultdict
-        from dotenv.parser import parse_stream
-
-        path = Path(settings.ENV_PATH)
-        original = path.read_text() if path.exists() else ""
-        lines = []
-        key_occurrences = defaultdict(list)
-        existing_values = {}
-        for binding in parse_stream(io.StringIO(original)):
-            if binding.key is not None:
-                key_occurrences[binding.key].append(len(lines))
-                existing_values[binding.key] = binding.value
-            lines.append(binding.original.string)
 
         # Update existing keys or append new ones
         new_lines = lines.copy()
