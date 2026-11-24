@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Point the Telnyx provider setup guide to the current official model catalog.
+
 - Preserve quotes, backslashes and delimiters in installer persona settings and carry them through repeat setup to the new default agent.
 
 - Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
