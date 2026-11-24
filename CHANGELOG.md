@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The proposal card displays objects containing a missing field as ordinary JSON unless they exactly match the server’s unset marker.
+
 - Startup now defers external environment history while YAML needs repair. Explicit recovery edits can still preserve or remove private values through the editor.
 
 - Protect structural environment aliases, legacy tool policies and saved credentials when editing configuration. Tool previews mask credentials before shortening their output.

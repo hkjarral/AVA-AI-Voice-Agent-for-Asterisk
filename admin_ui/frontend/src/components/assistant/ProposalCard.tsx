@@ -15,7 +15,7 @@ import {
 } from './proposalReview';
 
 function renderValue(value: unknown) {
-    if (value && typeof value === 'object' && 'missing' in value) return 'Unset';
+    if (value && typeof value === 'object' && Object.keys(value).length === 1 && 'missing' in value && value.missing === true) return 'Unset';
     return value == null ? 'Unset' : typeof value === 'string' ? value : JSON.stringify(value, null, 2);
 }
 function location(p: Proposal) {

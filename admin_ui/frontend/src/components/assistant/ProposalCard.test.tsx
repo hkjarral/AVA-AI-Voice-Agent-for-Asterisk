@@ -131,3 +131,12 @@ it.each([true, false])('describes the reviewed activation and default outcome (%
     expect(await screen.findByText('This agent will be active.')).toBeVisible();
     expect(screen.getByText(becomesDefault ? 'This agent will become the default.' : 'The existing default agent will stay in place.')).toBeVisible();
 });
+
+it('shows ordinary objects containing a missing key as reviewed data', async () => {
+    await show(true, {
+        ...detail,
+        changes: [{path: 'greeting', before: {missing: false}, after: {missing: true, label: 'keep'}}],
+    });
+    expect(await screen.findByText(/"missing": false/)).toBeVisible();
+    expect(screen.getByText(/"label": "keep"/)).toBeVisible();
+});
