@@ -1,3 +1,4 @@
+import { Select, TextInput, Toggle } from '@/components/ui';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
 import axios from 'axios';
@@ -761,7 +762,7 @@ const UpdatesPage = () => {
               <div className="text-xs text-muted-foreground mb-2">Update target</div>
               <div className="space-y-2 text-sm">
                 <label className="flex items-center gap-2">
-                  <input
+                  <TextInput
                     type="radio"
                     name="aava-update-target"
                     checked={targetMode === 'stable'}
@@ -772,7 +773,7 @@ const UpdatesPage = () => {
                   <span className="ml-auto font-mono text-xs text-muted-foreground">{status?.remote?.latest_tag || 'unknown'}</span>
                 </label>
                 <label className="flex items-center gap-2">
-                  <input
+                  <TextInput
                     type="radio"
                     name="aava-update-target"
                     checked={targetMode === 'main'}
@@ -783,7 +784,7 @@ const UpdatesPage = () => {
                   <span className="ml-auto font-mono text-xs text-muted-foreground">main</span>
                 </label>
                 <label className="flex items-center gap-2">
-                  <input
+                  <TextInput
                     type="radio"
                     name="aava-update-target"
                     checked={targetMode === 'advanced'}
@@ -811,19 +812,19 @@ const UpdatesPage = () => {
                       Refresh branches
                     </button>
                   </div>
-                  <select
+                  <Select
                     aria-label="Target branch"
                     value={selectedBranch}
                     onChange={(e) => setSelectedBranch(e.target.value)}
                     disabled={!initialized || !branches.length}
-                    className="w-full mt-1 px-3 py-2 rounded-md border border-border bg-background text-sm"
+                    className="mt-1 border-border"
                   >
                     {(branches.length ? branches : [selectedBranch]).map((b) => (
                       <option key={b} value={b}>
                         {b}
                       </option>
                     ))}
-                  </select>
+                  </Select>
                   {!branches.length && initialized && (
                     <div className="mt-1 text-xs text-muted-foreground">No branches returned.</div>
                   )}
@@ -832,8 +833,8 @@ const UpdatesPage = () => {
             </div>
             <div className="flex flex-col justify-end gap-2">
               <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
+                <Toggle
+                  role="checkbox"
                   checked={includeUI}
                   onChange={(e) => setIncludeUI(e.target.checked)}
                   className="rounded border-border"
@@ -841,8 +842,8 @@ const UpdatesPage = () => {
                 Update UI too (allow admin_ui rebuild/restart)
               </label>
               <label className="flex items-center gap-2 text-sm">
-                <input
-                  type="checkbox"
+                <Toggle
+                  role="checkbox"
                   checked={updateCliHost}
                   onChange={(e) => setUpdateCliHost(e.target.checked)}
                   className="rounded border-border"
@@ -855,12 +856,12 @@ const UpdatesPage = () => {
           {updateCliHost && (
             <div>
               <div className="text-xs text-muted-foreground mb-1">Agent CLI install path (optional)</div>
-              <input
+              <TextInput
                 aria-label="Agent CLI install path"
                 value={cliInstallPath}
                 onChange={(e) => setCliInstallPath(e.target.value)}
                 placeholder="auto (detect existing or install to /usr/local/bin/agent)"
-                className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm font-mono"
+                className="border-border font-mono"
               />
               <div className="mt-1 text-xs text-muted-foreground">Leave blank for auto-detect + default install.</div>
             </div>
@@ -939,7 +940,7 @@ const UpdatesPage = () => {
                   </div>
                   <div className="mt-3 space-y-2">
                     <label className="flex items-start gap-2">
-                      <input
+                      <TextInput
                         type="radio"
                         name="aava-local-changes"
                         checked={localChangesPolicy === 'retain'}
@@ -952,7 +953,7 @@ const UpdatesPage = () => {
                       </span>
                     </label>
                     <label className="flex items-start gap-2">
-                      <input
+                      <TextInput
                         type="radio"
                         name="aava-local-changes"
                         checked={localChangesPolicy === 'overwrite'}
@@ -965,7 +966,7 @@ const UpdatesPage = () => {
                       </span>
                     </label>
                     <label className="flex items-start gap-2">
-                      <input
+                      <TextInput
                         type="radio"
                         name="aava-local-changes"
                         checked={localChangesPolicy === 'abort'}
@@ -998,8 +999,8 @@ const UpdatesPage = () => {
                     </div>
                   )}
                   <label className="mt-2 flex items-center gap-2">
-                    <input
-                      type="checkbox"
+                    <Toggle
+                      role="checkbox"
                       checked={forceActiveCalls}
                       onChange={(e) => setForceActiveCalls(e.target.checked)}
                       className="rounded border-border"
