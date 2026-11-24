@@ -151,11 +151,10 @@ async def _lifespan(_app):
     await asyncio.to_thread(run_pending)
     await asyncio.to_thread(auth.remember_recovery_versions)
     from services.service_identities import ensure_service_token
-    for name in ("assistant", "gateway"):
-        try:
-            await asyncio.to_thread(ensure_service_token, name)
-        except (OSError, sqlite3.Error):
-            logging.getLogger(__name__).warning("Could not provision local %s credential", name)
+    try:
+        await asyncio.to_thread(ensure_service_token, "assistant")
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("Could not provision local assistant credential")
     from services.alerts import background
     from services.token_reads import retention
     async with background(), retention():
