@@ -48,6 +48,83 @@ def fixture(includes):
         def command(*args):
             return invoke(compose + ["exec", "-T", "pbx", *args])
 
+        def helper_reply(request, *, write=False):
+            # Fixture volumes contain no host paths or operator state. The
+            # release launcher mounts the socket file; here the run volume is
+            # dedicated to the fixture and read-only in the helper.
+            op = request["op"]
+            user = "65534:65534" if op == "probe_socket" else "999:996"
+            flags = [
+                "run",
+                "--rm",
+                "--pull",
+                "never",
+                "--read-only",
+                "--log-driver",
+                "none",
+                "--network",
+                "none",
+                "--cap-drop",
+                "ALL",
+                "--security-opt",
+                "no-new-privileges",
+                "--user",
+                user,
+                "-i",
+                "--mount",
+                f"type=volume,src={project}_run,dst=/run/asterisk,readonly",
+            ]
+            if op not in {"probe_socket", "socket_settings"}:
+                flags += [
+                    "--mount",
+                    f"type=volume,src={project}_conf,dst=/etc/asterisk" + ("" if write else ",readonly"),
+                ]
+            reply = subprocess.run(
+                base + flags + ["ava-h1-helper:local"],
+                env=env,
+                input=json.dumps(request),
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=50,
+            )
+            return json.loads(reply.stdout)
+
+        def helper(request, *, write=False):
+            result = helper_reply(request, write=write)
+            if result.get("ok") is not True:
+                raise RuntimeError(result.get("error", "helper_unavailable"))
+            return result["result"]
+
+        def python_input(code, payload, *, start=False):
+            flags = compose + ["exec", "-T", "pbx", "python3", "-c", code]
+            if start:
+                process = subprocess.Popen(
+                    flags,
+                    env=env,
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                )
+                process.stdin.write(json.dumps(payload) + "\n")
+                process.stdin.flush()
+                return process
+            result = subprocess.run(
+                flags,
+                env=env,
+                input=json.dumps(payload),
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=8,
+            )
+            return result.stdout.strip()
+
+        command.helper_reply = helper_reply
+        command.helper = helper
+        command.python_input = python_input
+
         def probe():
             verify_daemon()
             container = invoke(compose + ["ps", "-q", "pbx"]).strip()
