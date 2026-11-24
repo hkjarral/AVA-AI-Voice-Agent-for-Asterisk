@@ -31,6 +31,7 @@ import json
 from typing import Any, Dict, List, Optional, Union
 
 import aiohttp
+from ..core.assistant_model import AssistantTurn
 from urllib.parse import urlparse
 
 from ..logging_config import get_logger
@@ -111,7 +112,8 @@ class OllamaLLMAdapter(LLMComponent):
         
         return merged
 
-    def _model_supports_tools(self, model: str) -> bool:
+    @staticmethod
+    def _model_supports_tools(model: str) -> bool:
         """Check if model is known to support tool calling."""
         model_base = model.split(":")[0].lower()
         return model_base in _TOOL_CAPABLE_MODELS
@@ -248,6 +250,13 @@ class OllamaLLMAdapter(LLMComponent):
         """Generate a response using Ollama's /api/chat endpoint."""
         
         # Get or create session state
+        if isinstance(context, AssistantTurn):
+            merged = self._compose_options(options)
+            await self._ensure_session()
+            payload = {"model": merged["model"], "messages": context.ollama_messages(), "stream": False,
+                       "options": {"num_predict": context.limit}}
+            return await context.send(self._session, merged["base_url"].rstrip("/") + "/api/chat",
+                                      payload, ollama=True)
         if call_id not in self._sessions:
             await self.open_call(call_id, options)
         

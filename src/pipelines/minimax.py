@@ -24,6 +24,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from ..core.assistant_model import AssistantTurn
 from ..config import AppConfig, MiniMaxLLMProviderConfig
 from ..logging_config import get_logger
 from ..tools.registry import tool_registry
@@ -299,6 +300,12 @@ class MiniMaxLLMAdapter(LLMComponent):
             raise RuntimeError("Failed to create aiohttp session for MiniMax LLM")
 
         payload = self._build_chat_payload(transcript, context, merged)
+
+        if isinstance(context, AssistantTurn):
+            reply = await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
+                                       payload, headers=_make_http_headers(str(api_key)))
+            reply.text = _strip_thinking(reply.text)
+            return reply
 
         # Build tool schemas if tools are requested.
         tools_list = merged.get("tools")

@@ -23,6 +23,7 @@ from urllib.parse import urlparse
 import aiohttp
 import websockets
 
+from ..core.assistant_model import AssistantTurn
 from ..audio import (
     convert_pcm16le_to_target_format,
     resample_audio,
@@ -494,6 +495,10 @@ class OpenAILLMAdapter(LLMComponent):
         assert self._session
         payload = self._build_chat_payload(transcript, context, merged)
         
+        if isinstance(context, AssistantTurn):
+            return await context.send(self._session, merged["chat_base_url"].rstrip("/") + "/chat/completions",
+                                      payload, headers=_make_http_headers(merged))
+
         # Tool support: tool allowlists are resolved per-context by the engine and passed in via `merged["tools"]`.
         # Do not gate tools by provider-level flags; contexts are the source of truth for tool availability.
         tool_schemas = self._in_call_tool_schemas(merged, tool_registry)

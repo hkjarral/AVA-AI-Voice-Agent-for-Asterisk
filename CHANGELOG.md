@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a bounded assistant text-completion endpoint and authenticated reads of selected running voice settings on the engine health server.
+
 - Add a typed registry for read-only assistant tools, with capability checks, response bounds and credential redaction.
 
 - Verify recovery after an hour-long reporting outage with new calls, a post-call update and redacted remote rows.

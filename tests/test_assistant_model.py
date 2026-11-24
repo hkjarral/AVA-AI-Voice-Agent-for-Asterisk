@@ -1,0 +1,220 @@
+import asyncio
+import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+
+from aiohttp import ClientSession, web
+import pytest
+
+from src.core.assistant_model import AssistantModel, select_provider
+from src.engine import Engine
+from src.pipelines.openai import OpenAILLMAdapter
+from src.config import OpenAIProviderConfig
+
+
+SCHEMA = {"type": "function", "function": {"name": "get_call", "description": "Look up a call",
+           "parameters": {"type": "object", "properties": {"call_id": {"type": "string"}}}}}
+BODY = {"messages": [{"role": "system", "content": "Operator task"}, {"role": "user", "content": "A call"}],
+        "tools": [SCHEMA], "max_tokens": 42}
+
+
+def request(payload=BODY, peer="127.0.0.1", token=None):
+    data = json.dumps(payload).encode()
+    async def chunks(_):
+        yield data
+    return SimpleNamespace(content_type='application/json', content_length=len(data),
+                           content=SimpleNamespace(iter_chunked=chunks),
+                           transport=Mock(get_extra_info=Mock(return_value=(peer, 123))),
+                           headers={"Authorization": "Bearer " + token} if token else {})
+
+
+def engine(providers=None):
+    result = Engine.__new__(Engine)
+    result.config = SimpleNamespace(providers=providers or {}, pipelines={}, llm=SimpleNamespace(prompt="private call persona"))
+    result._assistant_model = AssistantModel()
+    result.pipeline_orchestrator = Mock()
+    return result
+
+
+def provider(url, model="local-model"):
+    return dict(type="openai", enabled=True, api_key="fixture-secret-key", chat_base_url=url, chat_model=model,
+                capabilities=["llm"])
+
+
+def test_explicit_tool_capable_modular_provider_order():
+    hosted = provider('https://api.openai.com/v1', 'gpt-6-luna')
+    native = provider('http://127.0.0.1:9999/v1')
+    cfg = SimpleNamespace(providers={'openai_llm': hosted, 'native_llm': native,
+        'ollama_llm': {'type':'ollama','model':'llama3.2','base_url':'http://localhost:11434','enabled':True},
+        'openai_realtime': {'api_key':'fake','type':'openai_realtime'}})
+    assert select_provider(cfg).provider == 'native_llm'
+    native['enabled'] = False
+    assert select_provider(cfg).provider == 'ollama_llm'
+    cfg.providers['ollama_llm']['tools_enabled'] = False
+    assert select_provider(cfg).provider == 'openai_llm'
+    hosted['chat_model'] = 'gpt-6.2-astra'
+    assert select_provider(cfg) is None
+
+
+@pytest.mark.asyncio
+async def test_unauthorized_or_unconfigured_endpoint(monkeypatch):
+    app = engine()
+    monkeypatch.setenv('HEALTH_API_TOKEN','fixture-health-token')
+    assert (await app._assistant_complete_handler(request(peer='192.0.2.21'))).status == 403
+    response = await app._assistant_complete_handler(request(peer='192.0.2.21',token='fixture-health-token'))
+    assert response.status == 503 and json.loads(response.text) == {'error':'no_capable_provider'}
+
+
+@pytest.mark.asyncio
+async def test_jobs_have_independent_capacity_and_cancel_on_timeout():
+    app = engine()
+    app._assistant_model.timeout = .15
+    both = asyncio.Event()
+    cancelled = []
+    async def slow(*_):
+        if app._assistant_model.in_flight == 2:
+            both.set()
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.append(True)
+    app._assistant_model.complete = slow
+    jobs = [asyncio.create_task(app._assistant_complete_handler(request())) for _ in range(2)]
+    await asyncio.wait_for(both.wait(), 1)
+    busy = await app._assistant_complete_handler(request())
+    assert busy.status == 429 and json.loads(busy.text) == {'error':'busy'}
+    for result in await asyncio.gather(*jobs):
+        assert result.status == 504 and json.loads(result.text) == {'error':'timeout'}
+    assert len(cancelled) == 2 and app._assistant_model.in_flight == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('changes', [
+    {'max_tokens':2001}, {'max_tokens':True}, {'messages':[]},
+    {'tools':[{'type':'function','function':{'name':'transfer','parameters':{'type':'object'}}}]},
+    {'messages':[{'role':'user','content':'X' * 140000}]},
+    {'url':'https://another.invalid'},
+])
+async def test_reject_unbounded_or_live_call_options(changes):
+    app = engine()
+    app._assistant_model.complete = AsyncMock()
+    response = await app._assistant_complete_handler(request({**BODY, **changes}))
+    assert response.status in (400, 413)
+    app._assistant_model.complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_real_health_route_uses_isolated_text_adapter_and_keeps_credentials_private(monkeypatch, caplog):
+    payloads = []
+    mode = 'ok'
+    async def models(_):
+        return web.json_response({'data':[{'id':'local-model'}]})
+    async def completion(req):
+        assert req.headers['Authorization'] == 'Bearer fixture-secret-key'
+        payloads.append(await req.json())
+        if mode == 'error':
+            return web.Response(status=403, text='fixture-secret-key')
+        if mode == 'echo':
+            return web.json_response({'choices':[{'message':{'content':'fixture-secret-key'}}]})
+        return web.json_response({'choices':[{'message':{'content':None,'tool_calls':[
+            {'id':'call-1','type':'function','function':{'name':'get_call','arguments':'{"call_id":"fixture"}'}}]}}]})
+    remote = web.Application()
+    remote.router.add_get('/v1/models', models)
+    remote.router.add_post('/v1/chat/completions', completion)
+    fixture = web.AppRunner(remote)
+    await fixture.setup()
+    app = engine()
+    try:
+        await web.TCPSite(fixture, '127.0.0.1', 0).start()
+        url = 'http://127.0.0.1:%d/v1' % fixture.addresses[0][1]
+        raw = provider(url)
+        app.config.providers['native_llm'] = raw
+        defaults = OpenAIProviderConfig(**raw)
+        app.pipeline_orchestrator._build_component.side_effect = lambda key, options: OpenAILLMAdapter(
+            key, app.config, defaults, options)
+        monkeypatch.setenv('HEALTH_BIND_HOST','127.0.0.1')
+        monkeypatch.setenv('HEALTH_BIND_PORT','0')
+        await app._start_health_server()
+        endpoint = 'http://127.0.0.1:%d/assistant/complete' % app._health_runner.addresses[0][1]
+        async with ClientSession() as client:
+            async with client.post(endpoint, json=BODY) as response:
+                assert response.status == 200
+                doc = await response.json()
+            assert doc == {'provider':'native_llm','model':'local-model','message':{'role':'assistant','content':None,
+                         'tool_calls':[{'id':'call-1','name':'get_call','arguments':{'call_id':'fixture'}}]}}
+            assert payloads[0]['tools'] == [SCHEMA] and payloads[0]['messages'] == BODY['messages']
+            assert payloads[0]['max_tokens'] == 42
+            for mode in ('echo','error'):
+                async with client.post(endpoint, json=BODY) as response:
+                    assert response.status == 502
+                    assert 'fixture-secret-key' not in await response.text()
+            assert 'fixture-secret-key' not in caplog.text
+    finally:
+        if getattr(app, '_health_runner', None):
+            await app._health_runner.cleanup()
+        await fixture.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_ollama_skips_missing_native_model_and_replays_assistant_tool_history(monkeypatch):
+    from src.pipelines.ollama import OllamaLLMAdapter
+    app = engine({'native_llm': provider('http://127.0.0.1:8080/v1'),
+                  'ollama_llm': {'type':'ollama','base_url':'http://localhost:11434','model':'llama3.2'}})
+    class Response:
+        status = 200
+        def __init__(self, doc):
+            self.content = request(doc).content
+        async def __aenter__(self):
+            return self
+        async def __aexit__(self, *_):
+            return None
+    remote = Mock()
+    remote.closed = False
+    remote.close = AsyncMock()
+    remote.get.side_effect = [Response({'data':[{'id':'different'}]}), Response({'models':[{'name':'llama3.2:latest'}]})]
+    remote.post.return_value = Response({'message':{'content':'Observed.'}})
+    monkeypatch.setattr('aiohttp.ClientSession', lambda: remote)
+    def build(key, options):
+        if key == 'native_llm':
+            return OpenAILLMAdapter(key, app.config, OpenAIProviderConfig(**app.config.providers[key]), options)
+        return OllamaLLMAdapter(app.config, {**app.config.providers[key], **options})
+    app.pipeline_orchestrator._build_component.side_effect = build
+    body = dict(BODY, messages=BODY['messages'] + [
+        {'role':'assistant','content':None,'tool_calls':[{'id':'call-1','name':'get_call','arguments':{'call_id':'A'}}]},
+        {'role':'tool','tool_call_id':'call-1','content':'Result'}])
+    result = await app._assistant_complete_handler(request(body))
+    assert result.status == 200 and json.loads(result.text)['provider'] == 'ollama_llm'
+    assert remote.post.call_count == 1 and remote.close.await_count == 2
+    payload = remote.post.call_args.kwargs['json']
+    assert payload['messages'][-1] == {'role':'tool','tool_name':'get_call','content':'Result'}
+    assert payload['messages'][-2]['tool_calls'][0]['function']['arguments'] == {'call_id':'A'}
+    assert payload['options']['num_predict'] == 42 and payload['tools'] == [SCHEMA]
+
+
+@pytest.mark.asyncio
+async def test_minimax_uses_supplied_schema_and_strips_thinking(monkeypatch):
+    from src.config import MiniMaxLLMProviderConfig
+    from src.pipelines.minimax import MiniMaxLLMAdapter
+    raw = dict(type='minimax', api_key='fixture-minimax-secret', chat_model='MiniMax-M3',
+               chat_base_url='https://fixture.invalid/v1')
+    app = engine({'minimax_llm':raw})
+    component = MiniMaxLLMAdapter('minimax_llm', app.config, MiniMaxLLMProviderConfig(**raw), {})
+    app.pipeline_orchestrator._build_component.return_value = component
+    remote = Mock()
+    remote.closed = False
+    remote.close = AsyncMock()
+    catalog = AsyncMock()
+    catalog.status = 200
+    catalog.content = request({'data':[{'id':'MiniMax-M3'}]}).content
+    catalog.__aenter__.return_value = catalog
+    remote.get.return_value = catalog
+    completion = AsyncMock()
+    completion.status = 200
+    completion.content = request({'choices':[{'message':{'content':'<think>Private reasoning</think>Observed.'}}]}).content
+    completion.__aenter__.return_value = completion
+    remote.post.return_value = completion
+    component._session = remote
+    result = await app._assistant_complete_handler(request())
+    assert result.status == 200 and json.loads(result.text)['message']['content'] == 'Observed.'
+    assert remote.post.call_args.kwargs['json']['tools'] == [SCHEMA]
+    assert remote.post.call_args.kwargs['json']['max_tokens'] == 42

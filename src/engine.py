@@ -22938,6 +22938,14 @@ class Engine:
         
         return False
 
+    async def _assistant_complete_handler(self, request):
+        if not self._is_request_authorized(request):
+            return web.json_response({"error": "forbidden"}, status=403)
+        if not hasattr(self, "_assistant_model"):
+            from .core.assistant_model import AssistantModel
+            self._assistant_model = AssistantModel()
+        return await self._assistant_model.handle(self, request)
+
     async def _start_health_server(self):
         """Start aiohttp health/metrics server (defaults to 127.0.0.1:15000)."""
         try:
@@ -22947,6 +22955,7 @@ class Engine:
             app.router.add_get('/health', self._health_handler)
             app.router.add_get('/metrics', self._metrics_handler)
             app.router.add_post('/reload', self._reload_handler)
+            app.router.add_post('/assistant/complete', self._assistant_complete_handler)
             app.router.add_get('/mcp/status', self._mcp_status_handler)
             app.router.add_post('/mcp/test/{server_id}', self._mcp_test_handler)
             # Read-only tool catalog for Admin UI: includes built-in, HTTP, and MCP tool wrappers
@@ -25629,6 +25638,14 @@ class Engine:
 
     async def _config_state_handler(self, request):
         """Report whether the on-disk config differs from the running config."""
+        section = request.query.get("section") if request is not None else None
+        if section is not None:
+            from src.core.assistant_settings import SECTIONS, effective_section
+            if not self._is_request_authorized(request):
+                return web.json_response({"error": "forbidden"}, status=403)
+            if section not in SECTIONS:
+                return web.json_response({"error": "unknown_section"}, status=400)
+            return web.json_response({"section": section, "settings": effective_section(self.config, section)})
         # _compute_config_state() calls load_config() (file I/O + YAML parse +
         # Pydantic validation); offload it so the health-server event loop is
         # never blocked.
