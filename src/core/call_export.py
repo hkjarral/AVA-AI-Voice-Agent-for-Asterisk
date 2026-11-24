@@ -12,6 +12,7 @@ import sqlalchemy as sa
 from sqlalchemy.dialects import mysql, postgresql, sqlite
 
 from ..logging_config import sanitize_secrets
+from .credential_fields import mask_business_data
 
 Policy = Literal["include", "mask", "omit"]
 SCHEMA_VERSION = 1
@@ -291,7 +292,11 @@ class CallExporter:
                          if isinstance(tool.get(k), str)}
                         for tool in tools if isinstance(tool, dict)
                     ]
-        return sanitize_secrets(None, None, values)
+        values = sanitize_secrets(None, None, values)
+        if clear:
+            for name in ("call_metadata", "external_metadata", "call_metadata_updates"):
+                values[name] = mask_business_data(values[name])
+        return values
 
     def _erase_children(self, conn, call_id):
         for table in (self.turns, self.events):

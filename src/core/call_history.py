@@ -587,15 +587,6 @@ class CallHistoryStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
-                    from src.core.call_metadata import (
-                        normalize_call_metadata_updates,
-                        validate_call_metadata_document,
-                    )
-
-                    call_metadata = validate_call_metadata_document(record.call_metadata or {})
-                    call_metadata_updates = normalize_call_metadata_updates(
-                        record.call_metadata_updates or []
-                    )
                     cursor = conn.cursor()
                     self._begin_history_write(conn)
                     # Check if record with same call_id already exists (prevent duplicates)
@@ -605,6 +596,13 @@ class CallHistoryStore:
                         # Already saved, skip duplicate
                         return True
                     
+                    from src.core.call_metadata import history_metadata
+                    call_metadata, call_metadata_updates, omitted = history_metadata(
+                        record.call_metadata or {}, record.call_metadata_updates or []
+                    )
+                    if omitted:
+                        logger.warning("Omitted invalid call metadata while recording the call")
+
                     # Current writers explicitly opt into footprint-based
                     # tracking (literal 0). Older INSERTs omit this column and
                     # retain DEFAULT 1, including during an application rollback.

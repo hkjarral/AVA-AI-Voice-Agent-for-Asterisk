@@ -139,3 +139,152 @@ def test_old_reader_defers_physical_cleanup_until_next_open(local):
         assert status.execute('SELECT version FROM revision_privacy_cleanup').fetchall()==[]
     for file in local.glob('config_revisions.db*'):
         assert old.encode() not in file.read_bytes()
+
+
+def test_v6_scrub_removes_historical_credentials_from_revisions_baseline_and_pending_checkpoint(local):
+    import sqlite3
+    from contextlib import closing
+    token='fixture-m1-journal-leak'
+    cases=[
+        ('env','SMTP_PASS',token+'-env'),
+        ('env','CACHE_DSN','redis://user:'+token+'-dsn@cache.invalid/0'),
+        ('yaml','providers.example.base_url','https://provider.invalid/v1?custom='+token+'-query'),
+        ('yaml','contexts.c.tool_overrides.lookup.url','https://hook.invalid/'+token+'-path'),
+        ('agent:sales','extra_json.tool_overrides.lookup.url','https://hooks.slack.com/services/'+token+'-agent'),
+        ('agent:sales','tools_json.lookup.url','https://hook.invalid/'+token+'-legacy-tools'),
+        ('agent:sales','mcp_json.servers.lookup.url','https://mcp.invalid/'+token+'-mcp'),
+    ]
+    store=RevisionStore()
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute('DELETE FROM schema_migrations WHERE version=6')
+        for target,path,value in cases:
+            change={'path':path,'before':'public-replaced','after':value}
+            inv={**change,'after':'public-replaced','before':value}
+            rev=db.execute("""INSERT INTO config_revisions(ts,actor_id,actor_type,target,summary,changes,inverse,
+                base_hash,new_hash,has_secret_change,state) VALUES ('now','alice','user',?,'older change',?,?,?, ?,0,'pending')""",
+                (target,json.dumps([change]),json.dumps([inv]),store.document_digest('a'),store.document_digest('b'))).lastrowid
+            db.execute('UPDATE config_revisions SET apply_plan=? WHERE rev=?',
+                       (json.dumps({'steps':[{'service':'ai_engine','method':'restart','endpoint':token}]}),rev))
+            db.execute('INSERT INTO revision_checkpoints VALUES (?,?)',(rev,json.dumps({path:value})))
+            previous=db.execute('SELECT flat FROM config_state WHERE target=?',(target,)).fetchone()
+            flat=json.loads(previous[0]) if previous else {}
+            flat.update({path:value,'public_field':'keep-public-value'})
+            db.execute('INSERT OR REPLACE INTO config_state VALUES (?,?,?)',(target,store.document_digest('b'),json.dumps(flat)))
+    assert token.encode() in store.path.read_bytes()
+    upgraded=RevisionStore()
+    with closing(sqlite3.connect(upgraded.path)) as db:
+        assert db.execute('SELECT count(*) FROM schema_migrations WHERE version=6').fetchone()[0]==1
+        assert db.execute('SELECT count(*) FROM config_revisions WHERE has_secret_change=1').fetchone()[0]==len(cases)
+        for target,path,_ in cases:
+            _,flat=upgraded.baseline(target)
+            stored_path = path.split('.',1)[0] if target.startswith('agent:') else path
+            assert set(flat[stored_path])=={'secret_hmac'} and flat['public_field']=='keep-public-value'
+        for value, in db.execute('SELECT flat FROM revision_checkpoints'):
+            assert token not in value and 'secret_hmac' in value
+        for row in upgraded.list():
+            assert row.changes[0]['after']=={'secret':True} and row.inverse[0]['before']=={'secret':True}
+    for file in local.glob('config_revisions.db*'):
+        assert token.encode() not in file.read_bytes()
+    assert len(RevisionStore().list())==len(cases)
+
+
+def test_unavailable_alias_map_scrubs_older_env_values_and_permits_yaml_repair(local, monkeypatch):
+    from api import config
+    store = RevisionStore()
+    private = "private alias from an unreadable deployment"
+    change = {"path":"CUSTOM_SETTING", "before":"old", "after":private}
+    rev = store.begin(target="env", actor=ALICE, changes=[change],
+                      inverse=[{**change, "before":private, "after":"old"}],
+                      summary="Older env save", base_hash="old", new_hash="new", has_secret_change=False)
+    with store._connect() as db:
+        db.execute("DELETE FROM schema_migrations WHERE version=6")
+        db.execute("INSERT INTO config_state VALUES (?,?,?)", ("env", store.document_digest("new"),
+                                                            json.dumps({"CUSTOM_SETTING":private})))
+    def missing():
+        raise ValueError("Alias configuration unavailable")
+    monkeypatch.setattr(config, "_credential_env_references", missing)
+    upgraded = RevisionStore()
+    assert upgraded.get(rev).has_secret_change
+    assert set(upgraded.baseline("env")[1]["CUSTOM_SETTING"]) == {"secret_hmac"}
+    assert all(private.encode() not in file.read_bytes() for file in local.glob("config_revisions.db*"))
+    assert writers.write_yaml("public: repaired\n", actor=ALICE, summary="Repair") > rev
+
+
+def test_v6_readers_keep_old_frames_until_checkpoint_retries(local):
+    import sqlite3
+    from contextlib import closing
+    store = RevisionStore()
+    token = "fixture-private-old-reader"
+    with closing(sqlite3.connect(store.path)) as reader, closing(sqlite3.connect(store.path)) as writer:
+        with writer:
+            writer.execute("DELETE FROM schema_migrations WHERE version=6")
+            writer.execute("INSERT INTO config_state VALUES (?,?,?)",
+                           ("yaml", store.document_digest("fixture"), json.dumps({"providers.p.base_url":
+                                               "https://fixture.invalid?opaque=" + token})))
+        reader.execute("BEGIN")
+        assert token in reader.execute("SELECT flat FROM config_state").fetchone()[0]
+        wal = Path(str(store.path) + "-wal")
+        assert wal.is_file() and token.encode() in wal.read_bytes()
+        fresh = RevisionStore()
+        assert token not in json.dumps(fresh.baseline("yaml"))
+        assert reader.execute("SELECT version FROM revision_privacy_cleanup").fetchall() == []
+        assert writer.execute("SELECT version FROM revision_privacy_cleanup").fetchall() == [(6,)]
+        reader.rollback()
+        RevisionStore()
+        assert writer.execute("SELECT version FROM revision_privacy_cleanup").fetchall() == []
+        assert all(token.encode() not in file.read_bytes() for file in local.glob("config_revisions.db*"))
+
+
+def test_v6_private_map_child_names_are_removed_from_old_flattened_paths(local):
+    path = "smtp_pwd.fixture-private-map-child"
+    store = RevisionStore()
+    change = {"path":path,"before":"first","after":"second"}
+    rev = store.begin(target="yaml", actor=ALICE, changes=[], inverse=[],
+                      summary="Older mapping", base_hash="first", new_hash="second", has_secret_change=False)
+    with store._connect() as db:
+        db.execute("DELETE FROM schema_migrations WHERE version=6")
+        db.execute("UPDATE config_revisions SET changes=?, inverse=? WHERE rev=?",
+                   (json.dumps([change]),json.dumps([change]),rev))
+        db.execute("INSERT INTO config_state VALUES (?,?,?)", ("yaml",store.document_digest("second"),
+                                                             json.dumps({path:"second"})))
+        db.execute("INSERT INTO revision_checkpoints VALUES (?,?)", (rev,json.dumps({path:"second"})))
+    upgraded = RevisionStore()
+    assert set(upgraded.baseline("yaml")[1]) == {"smtp_pwd"}
+    assert upgraded.get(rev).changes == [{"path":"smtp_pwd","before":{"secret":True},"after":{"secret":True}}]
+    assert all(b"fixture-private-map-child" not in file.read_bytes() for file in local.glob("config_revisions.db*"))
+
+
+def test_v6_retires_old_agent_json_with_lost_encoding_provenance(local):
+    from services.agent_writes import write_agent
+    from agents_store import AgentsStore
+    with AgentsStore() as agents:
+        agents.create(display_name="Legacy", provider="local", prompt="Hi")
+    store = RevisionStore()
+    token = "private-lost-agent-shape"
+    paths = ["extra_json.label", "tools_json[0]", "tools_json[1]", f"tool_configs_json.{token}.flag",
+             "mcp_json.servers.old.command", "hangup_policy_json.flag"]
+    flat = dict.fromkeys(paths, token)
+    flat.update({"role_label":"Public role"})
+    directions = [{"path":path, "before":None, "after":value} for path,value in flat.items()]
+    rev = store.begin(target="agent:legacy", actor=ALICE, changes=[], inverse=[],
+                      summary="Historical edit", base_hash="old", new_hash="new", has_secret_change=False)
+    with store._connect() as db:
+        db.execute("DELETE FROM schema_migrations WHERE version=6")
+        db.execute("UPDATE config_revisions SET changes=?,inverse=? WHERE rev=?",
+                   (json.dumps(directions),json.dumps(directions),rev))
+        db.execute("INSERT OR REPLACE INTO config_state VALUES (?,?,?)",
+                   ("agent:legacy", store.document_digest("new"),json.dumps(flat)))
+        db.execute("INSERT INTO revision_checkpoints VALUES (?,?)", (rev,json.dumps(flat)))
+        db.execute("INSERT INTO revision_list_guards VALUES (?,?,?)",(rev, f"tool_configs_json.{token}", "a"*64))
+    assert token.encode() in store.path.read_bytes()
+    upgraded = RevisionStore()
+    row = upgraded.get(rev)
+    assert row.summary == "Historical edit" and row.actor_id == "alice" and row.has_secret_change
+    assert row.changes == row.inverse
+    assert {change['path'] for change in row.changes} == {
+        'extra_json','tools_json','tool_configs_json','hangup_policy_json','mcp_json','role_label'}
+    assert upgraded.list_guards(rev) == {}
+    assert upgraded.baseline("agent:legacy")[1]["role_label"] == "Public role"
+    assert all(token.encode() not in file.read_bytes() for file in local.glob("config_revisions.db*"))
+    _, fresh = write_agent("update","legacy",{"extra_json":'{"language":"English"}'}, actor=BOB,summary="New edit")
+    assert "English" in json.dumps(upgraded.get(fresh).changes)

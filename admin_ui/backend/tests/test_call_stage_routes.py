@@ -64,12 +64,18 @@ async def test_compare_uses_recent_confirmed_success_and_redacts_revision_values
     app.include_router(calls.router, prefix="/api")
     monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
     monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
-    revisions = RevisionStore()
-    monkeypatch.setattr(revisions, "_now", lambda: (anchor - timedelta(minutes=30)).isoformat())
-    rev = revisions.begin(target="yaml", actor=Actor("operator", "user"), summary="Provider key updated",
-                          changes=[{"path":"providers.demo.api_key", "before":{"secret":True}, "after":{"secret":True}}],
-                          inverse=[], base_hash="a", new_hash="b", has_secret_change=True)
-    revisions.commit(rev)
+    from api import config
+    from services.config_writers import write_yaml
+
+    override = tmp_path / "local.yaml"
+    monkeypatch.setattr(config.settings, "LOCAL_CONFIG_PATH", str(override))
+    monkeypatch.setattr(config.settings, "CONFIG_PATH", str(tmp_path / "base.yaml"))
+    revision_time = (anchor - timedelta(minutes=30)).isoformat()
+    monkeypatch.setattr(RevisionStore, "_now", staticmethod(lambda: revision_time))
+    override.write_text("providers:\n  demo:\n    api_key: synthetic-old-value\n")
+    rev = write_yaml("providers:\n  demo:\n    api_key: synthetic-new-value\n",
+                     actor=Actor("operator", "user"), summary="Provider key updated")
+    assert "synthetic-new-value" in override.read_text()
     success = json.loads((Path(__file__).resolve().parents[3] /
         "tests/fixtures/call_stage_cases/complete-no-tools.json").read_text())["record"]["diagnostics_snapshot"]
     for call_id, age, slug, outcome, diagnostics, conversation in [
@@ -90,9 +96,10 @@ async def test_compare_uses_recent_confirmed_success_and_redacts_revision_values
     with TestClient(app) as client:
         resp = client.get("/api/calls/original/compare?with=last_good")
         assert resp.status_code == 200
+        assert "synthetic-old-value" not in resp.text and "synthetic-new-value" not in resp.text
         data = resp.json()
         assert (data["other_call_id"], data["basis"]) == ("good", basis)
-        assert data["revisions_between"] == [{"rev":rev, "ts":revisions.get(rev).ts, "summary":"Provider key updated"}]
+        assert data["revisions_between"] == [{"rev":rev, "ts":revision_time, "summary":"Provider key updated"}]
         assert {"field":"providers.demo.api_key", "other":"changed", "this":"changed"} in data["differences"]
         assert {"field":"provider_name", "other":"previous", "this":"current"} in data["differences"]
         await store.delete((await store.get_by_call_id("good")).id)

@@ -329,6 +329,10 @@ def start_policy(db, transcripts, numbers):
     if transcripts not in allowed or numbers not in allowed:
         raise ValueError("Unsupported privacy setting")
     value = [transcripts, numbers]
+    if transcripts == numbers == "include":
+        # Earlier unrestricted projections copied business credentials. Reuse the
+        # resumable privacy rewrite once for installations that sent these fields.
+        value.append("masked-business-metadata-v1")
     previous = db.execute("SELECT value FROM export_state WHERE key='policy'").fetchone()
     if not previous or json.loads(previous[0]) != value:
         write_state(db, "policy", value)

@@ -449,3 +449,19 @@ async def test_failed_capture_ledger_never_blocks_call_or_phase_updates(path):
         db.execute("DROP TRIGGER reject_watermark")
         db.execute("DROP TRIGGER reject_version")
     assert await store.claim_export_batch() == [(row.call_id,2)]
+
+
+@pytest.mark.parametrize("policy,needs_rewrite", [(("include", "include"), True), (("mask", "include"), False)])
+async def test_existing_unmasked_metadata_policy_rewrites_delivered_keys_once(path, policy, needs_rewrite):
+    import json
+
+    store = history.CallHistoryStore(path)
+    row = call()
+    await store.save(row)
+    await store.ack_export(await store.claim_export_batch())
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT OR REPLACE INTO export_state(key,value) VALUES ('policy',?)", (json.dumps(policy),))
+    restarted = history.CallHistoryStore(path)
+    assert await restarted.prepare_export_policy(*policy) == int(needs_rewrite)
+    assert await restarted.claim_export_batch() == ([(row.call_id, 2)] if needs_rewrite else [])
+    assert await restarted.prepare_export_policy(*policy) == 0

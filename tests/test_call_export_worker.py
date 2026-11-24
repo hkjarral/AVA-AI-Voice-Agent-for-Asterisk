@@ -364,3 +364,43 @@ async def test_unresponsive_driver_sets_status_without_spawning_more_remote_work
         assert count == 1 and not observations[-1]["quarantine_errors"]
     finally:
         release.set()
+
+
+@pytest.mark.asyncio
+async def test_saved_metadata_and_provenance_survive_export_without_business_credentials(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    from src.core.call_export_worker import _deliver
+
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    store = CallHistoryStore(str(tmp_path / "calls.db"))
+    call = record("synthetic-metadata")
+    call.call_metadata = {"account_key": "private-account-fixture", "tier": "gold",
+                          "api_token": "rejected-fixture"}
+    call.call_metadata_updates = [{"field": field, "source": "agent_correction"} for field in call.call_metadata]
+    call.external_metadata = {"result": [{"session_pwd": "private-session-fixture",
+                                          "reference": "https://example.invalid/help?case=normal",
+                                          "uri": "ftp://agent:private-uri-fixture@example.invalid/path"}]}
+    assert await store.save(call)
+    batch = await store.claim_export_batch()
+    assert batch == [(call.call_id, 1)]
+    saved, turns, version = await store.read_export_record(call.call_id)
+    assert saved["call_metadata"] == {"account_key": "private-account-fixture", "tier": "gold"}
+    assert saved["call_metadata_updates"] == call.call_metadata_updates[:2]
+
+    target = tmp_path / "report.db"
+    settings = dict(url=f"sqlite:///{target}", prefix="ava_", numbers="include", transcripts="include")
+    _deliver(settings, tmp_path / "install_id", [saved], {call.call_id: turns}, [])
+    await store.ack_export(batch)
+    assert await store.claim_export_batch() == []
+    with sqlite3.connect(target) as db:
+        metadata, provenance, external, written_version = db.execute(
+            "SELECT call_metadata, call_metadata_updates, external_metadata, record_version FROM ava_calls"
+        ).fetchone()
+    assert written_version == version
+    assert json.loads(provenance) == saved["call_metadata_updates"]
+    assert json.loads(metadata) == {"account_key": "<redacted>", "tier": "gold"}
+    assert json.loads(external) == {"result": [{"session_pwd": "<redacted>",
+                                               "reference": "https://example.invalid/help?case=normal",
+                                               "uri": "ftp://agent:<redacted>@example.invalid/path"}]}

@@ -64,6 +64,10 @@ def test_agent_extra_json_secret_never_reaches_journal(stores):
     record = history.last_committed('agent:nested')
     assert record.has_secret_change
     assert secret not in json.dumps([record.changes, record.inverse])
+    from api.agents import AgentOut
+    raw = agents.get_by_slug('nested')
+    assert secret in raw['extra_json']
+    assert secret not in AgentOut.model_validate(raw).model_dump_json()
 
 
 def test_failed_history_preparation_rolls_back_agent_and_default(stores):

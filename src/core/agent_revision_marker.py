@@ -8,6 +8,7 @@ import stat
 import time
 
 from src import __version__
+from src.core.agent_json import decode, is_opaque
 from src.core.revision_privacy import installation_key, private_digest, receipt_digest
 
 IMPORT = "legacy context import"
@@ -25,11 +26,8 @@ def row_document(row):
         if isinstance(value, bytes):
             doc[key] = {"secret": hashlib.sha256(value).hexdigest()}
         elif key.endswith("_json") and isinstance(value, str):
-            try:
-                parsed = json.loads(value)
-            except ValueError:
-                parsed = None
-            doc[key] = parsed if isinstance(parsed, (dict, list)) else {"secret": value}
+            parsed = decode(value)
+            doc[key] = {"secret": value} if is_opaque(parsed, key) else parsed
     return doc
 
 

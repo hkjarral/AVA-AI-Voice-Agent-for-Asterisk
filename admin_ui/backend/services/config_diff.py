@@ -8,8 +8,8 @@ import re
 from typing import Any, TypedDict
 from urllib.parse import quote, unquote
 
-from services.secret_keys import is_secret_key
-from services.yaml_secrets import _stored_paths, field_classification
+from services.secret_keys import is_secret_env_value
+from services.yaml_secrets import _AGENT_ROWS, _stored_paths, field_classification
 
 
 class Change(TypedDict):
@@ -192,15 +192,17 @@ def diff(before: dict, after: dict) -> list[Change]:
 
 def _sensitive(document, target, secret_names):
     if target == 'env':
-        return {(k,) for k in document if is_secret_key(k) or k in secret_names}
-    whole, embedded = _stored_paths(document)
-    private = set(whole) | set(embedded)
+        return {(k,) for k, value in document.items() if is_secret_env_value(k, value, secret_names)}
+    prefix = (_AGENT_ROWS, target) if target.startswith('agent:') else ()
+    classified = {_AGENT_ROWS: {target: document}} if prefix else document
+    whole, embedded = _stored_paths(classified)
+    private = {path[len(prefix):] for path in (*whole, *embedded) if path[:len(prefix)] == prefix}
     # Editor placeholders may expose environment references, but the journal
     # still records a change to a named credential as secret-bearing.
     def referenced_fields(value, path):
         if path in private:
             return
-        if field_classification(path) in ('credential', 'stored URL'):
+        if field_classification(prefix + path) in ('credential', 'stored URL'):
             private.add(path)
         elif isinstance(value, dict):
             for key, child in value.items():
@@ -242,13 +244,25 @@ def state_snapshot(document: dict, *, target: str, secret_names=(), secret_diges
     return result
 
 
+def private_ancestor(parts, target):
+    """A private mapping's descendant names are also part of its stored value."""
+    if target == 'env':
+        return None
+    prefix = (_AGENT_ROWS, target) if target.startswith('agent:') else ()
+    for i in range(1, len(parts)):
+        if field_classification(prefix + parts[:i]) in ('credential', 'stored URL'):
+            return _path(parts[:i])
+    return None
+
+
 def _private_value(parts, value, target, secret_names):
     if value is _ABSENT:
         return False
     if target == 'env':
-        return is_secret_key(parts[0]) or parts[0] in secret_names
+        return is_secret_env_value(parts[0], value, secret_names)
+    prefix = (_AGENT_ROWS, target) if target.startswith('agent:') else ()
     for i in range(1, len(parts)+1):
-        if field_classification(parts[:i]) in ('credential', 'stored URL'):
+        if field_classification(prefix + parts[:i]) in ('credential', 'stored URL'):
             return True
         # An old, detached item-level argument cannot establish whether the
         # preceding flag held a credential. Canonical journals use the list.
