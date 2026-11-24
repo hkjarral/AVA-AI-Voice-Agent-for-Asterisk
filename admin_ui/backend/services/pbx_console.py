@@ -26,9 +26,9 @@ def _show_result(result, output):
 
 
 async def execute(action, *, yes, source, output):
-    from api.pbx import detect, _ownership_snapshot
+    from api.pbx import status_snapshot, _ownership_snapshot
     if action == "status":
-        status = await detect()
+        status = await status_snapshot(include_recovery=True)
         if status.open_run:
             print(f"Setup {status.open_run.state} at {status.open_run.step}. Open Asterisk setup to finish cleanup.", file=output)
             return 1

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can reopen the verified recovery file list and instructions after refreshing the Asterisk page.
+
 - The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.
 
 - The host CLI can inspect, apply, and undo managed Asterisk setup with the same confirmation and recovery checks as Admin.

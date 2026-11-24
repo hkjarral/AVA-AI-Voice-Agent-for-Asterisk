@@ -1,4 +1,4 @@
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -131,3 +131,23 @@ def test_viewer_guided_credentials_contain_no_password_or_placeholder(access, mo
     assert "password=" not in shape and all(line.startswith(";") for line in shape.splitlines())
     assert "fixture-stasis" in result.json()["guided_credentials"]
     assert "synthetic-hidden" not in result.text and "synthetic-key" not in result.text
+
+
+def test_admin_can_reread_failed_recovery_without_retry_or_private_bytes(access, monkeypatch):
+    signin, admin, viewer = access
+    key = "c"*32
+    metadata = {"run_id":key,"state":"rollback_failed","step":"rollback","started_at":"fixture"}
+    monkeypatch.setattr(pbx_journal,"open_run",lambda: metadata)
+    load = Mock(return_value={**metadata,"recovery":{"instructions":"Inspect the recorded hashes.",
+        "files":[{"target":"ari","path":"/fixture/custom","state":"unverified","preimage":"/fixture/private/before",
+                  "preimage_sha256":"d"*64,"commands":["review fixture"],"bytes_b64":"SYNTHETIC_HIDDEN"}],
+        "preimage_directory":"/fixture/private","proof_key":"SYNTHETIC_HIDDEN"}})
+    monkeypatch.setattr(pbx_journal,"get",load)
+    mutate = AsyncMock(side_effect=AssertionError())
+    monkeypatch.setattr(pbx_setup,"resolve",mutate)
+    assert signin(viewer).get("/api/pbx/detect").json()["open_run"].get("recovery") is None
+    load.assert_not_called()
+    result = signin(admin).get("/api/pbx/detect")
+    assert result.json()["open_run"]["recovery"]["files"][0]["state"] == "unverified"
+    assert "SYNTHETIC_HIDDEN" not in result.text
+    mutate.assert_not_awaited()

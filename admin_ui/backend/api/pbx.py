@@ -49,12 +49,28 @@ class Step(BaseModel):
     detail: str
 
 
+class RecoveryFile(BaseModel):
+    target: Literal["ari", "dialplan", "env"]
+    path: str
+    state: str
+    preimage: str
+    preimage_sha256: str = Field(pattern="^[a-f0-9]{64}$")
+    commands: list[str]
+
+
+class Recovery(BaseModel):
+    instructions: str
+    preimage_directory: str
+    files: list[RecoveryFile]
+
+
 class OpenRun(BaseModel):
     run_id: str = Field(pattern="^[a-f0-9]{32}$")
     state: str
     step: str
     started_at: str
     steps: list[Step] = Field(default_factory=list)
+    recovery: Recovery | None = None
 
 
 class GuidedFile(BaseModel):
@@ -102,13 +118,16 @@ def _ownership_snapshot():
     return rows, pbx_setup.ownership_proof(owned) if owned else None
 
 
-@router.get("/detect", response_model=Status)
-@policy(cap("config.read"))
-async def detect():
+async def status_snapshot(*, include_recovery=False):
     try:
         current = await asyncio.to_thread(pbx_journal.open_run)
         if current:
-            return Status(open_run=OpenRun.model_validate(current))
+            public = OpenRun.model_validate({k: v for k, v in current.items() if k != "recovery"})
+            if include_recovery and public.state == "rollback_failed":
+                row = await asyncio.to_thread(pbx_journal.get, public.run_id)
+                if row["state"] == "rollback_failed" and row.get("recovery"):
+                    public.recovery = Recovery.model_validate(row["recovery"])
+            return Status(open_run=public)
     except Exception:
         raise HTTPException(503, "The Asterisk setup journal could not be verified.") from None
     detection = await pbx_detect.detect()
@@ -125,6 +144,13 @@ async def detect():
         return status
     except Exception:
         raise HTTPException(503, "Asterisk setup details could not be verified.") from None
+
+
+@router.get("/detect", response_model=Status)
+@policy(cap("config.read"))
+async def detect(principal=Depends(get_principal)):
+    return await status_snapshot(include_recovery=principal.kind == "user" and principal.is_admin
+                                 and principal.on_behalf_of is None)
 
 
 @router.post("/plan", response_model=pbx_setup.PreviewResult)
