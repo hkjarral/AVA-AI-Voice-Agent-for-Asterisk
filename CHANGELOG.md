@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
+
 - Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
 
 - Retain the explicit built-in text choice when importing an agent with an empty greeting or prompt.
