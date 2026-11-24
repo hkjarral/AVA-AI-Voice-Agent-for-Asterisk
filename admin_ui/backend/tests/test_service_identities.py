@@ -141,3 +141,17 @@ def test_dedicated_setting_cannot_repurpose_an_issued_service_token(local, monke
     issued = issue_service_token("assistant")
     monkeypatch.setattr(live_status, "_push_token", lambda: issued)
     assert TestClient(app).post("/push", headers=headers(issued)).status_code == 403
+
+
+def test_local_service_cannot_authenticate_as_external_speech_client(local, monkeypatch):
+    from api import speech
+    from services.route_policy import credential
+    monkeypatch.setattr(speech, "_configured_secret", lambda name: "dedicated" if name.endswith("_KEY") else "")
+    app = FastAPI(dependencies=[Depends(enforce)])
+    @app.get("/speech")
+    @policy(credential("speech"))
+    def speech_route():
+        return True
+
+    key = issue_service_token("gateway")
+    assert TestClient(app).get("/speech", headers=headers(key)).status_code == 403

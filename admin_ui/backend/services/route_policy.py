@@ -83,17 +83,17 @@ async def enforce(request: Request, principal: Principal | None = Depends(get_pr
     if rule.kind == "credential":
         if principal:
             raise HTTPException(403, "Dedicated service credential required")
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        if scheme.casefold() == "bearer" and value.startswith(("ava_", "avs_")):
+            from services.service_identities import is_issued_bearer
+            if await asyncio.to_thread(is_issued_bearer, value):
+                raise HTTPException(403, "Credential not allowed here")
         if rule.names == ("speech",):
             from api.speech import require_speech_auth
             await require_speech_auth(request)
         else:
             from api.live_status import _require_push_auth
             _require_push_auth(request.headers.get("authorization"))
-        scheme, _, value = request.headers.get("authorization", "").partition(" ")
-        if scheme.casefold() == "bearer" and value.startswith(("ava_", "avs_")):
-            from services.service_identities import is_issued_bearer
-            if await asyncio.to_thread(is_issued_bearer, value):
-                raise HTTPException(403, "Credential not allowed here")
         return
     if principal is None:
         raise HTTPException(401, "Authentication required")
