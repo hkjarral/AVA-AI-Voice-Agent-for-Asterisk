@@ -4983,13 +4983,14 @@ class Engine:
             return
         from src.core.call_ava import RESERVED
         if args and args[0] == RESERVED:
-            if args != [RESERVED]:
-                return
             self._pre_stasis_channels.discard(channel_id)
             if channel_id and not event.get("replace_channel") and (
                 self._is_caller_channel(channel) or self._is_local_channel(channel)
             ):
-                await self.phone_gate.enter(channel_id, (channel.get("caller") or {}).get("number") or "")
+                if args == [RESERVED]:
+                    await self.phone_gate.enter(channel_id, (channel.get("caller") or {}).get("number") or "")
+                else:
+                    await self.ari_client.hangup_channel(channel_id)
             return
         logger.info("🎯 HYBRID ARI - StasisStart event received", event_data=event)
 

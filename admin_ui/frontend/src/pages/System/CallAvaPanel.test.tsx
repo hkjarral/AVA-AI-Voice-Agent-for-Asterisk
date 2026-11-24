@@ -66,3 +66,13 @@ it('offers the consent-based extension setup to an administrator only',async()=>
     rerender(<CallAvaPanel isAdmin={false}/>);
     expect(screen.queryByRole('button',{name:'Add an extension for Call AVA'})).toBeNull();
 });
+
+it('shows spoofing guidance and clears only the selected lock for an administrator',async()=>{
+    current={...original, extension_locks:[{id:'incident-fixture',extension:'711',expires_at:2000000000}]} as typeof original;
+    const {rerender}=render(<CallAvaPanel isAdmin/>);
+    expect(await screen.findByText(/spoofed caller ID/i)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Clear lock for 711'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/call-ava/locks/incident-fixture/clear'));
+    rerender(<CallAvaPanel isAdmin={false}/>);
+    expect(screen.queryByRole('button',{name:/clear lock/i})).toBeNull();
+});

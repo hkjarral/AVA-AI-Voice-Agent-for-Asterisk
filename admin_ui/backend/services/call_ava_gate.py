@@ -45,6 +45,8 @@ def verify(call_id, caller_extension, digits):
             or not isinstance(caller_extension, str) or not re.fullmatch(r"[!-~]{0,64}", caller_extension)
             or not isinstance(digits, str) or not re.fullmatch(r"[0-9]{0,6}", digits)):
         return _result("invalid_input")
+    if not digits:
+        return _result("invalid_pin")
     store = call_ava.initialize()
     now = _now()
     with store.transaction() as db:
@@ -87,6 +89,65 @@ def authorize(call_id, grant):
     if row is None or not hmac.compare_digest(row["digest"], _digest(grant)):
         return None
     return row["caller"]
+
+
+def revoke(call_id, grant):
+    store = call_ava.initialize()
+    with store.transaction() as db:
+        db.execute("DELETE FROM call_ava_grants WHERE call_id=? AND digest=?", (call_id, _digest(grant)))
+    return {"ok": True}
+
+
+def active_locks(db):
+    rows = db.execute("""SELECT id, caller, expires FROM call_ava_lockouts
+                         WHERE caller IS NOT NULL AND cleared IS NULL AND expires>?
+                         ORDER BY expires,id LIMIT 20""", (_now(),))
+    return [{"id": row["id"], "extension": _display_extension(row["caller"]), "expires_at": row["expires"]}
+            for row in rows]
+
+
+def _display_extension(caller):
+    return caller if re.fullmatch(r"[0-9]{1,32}", caller) else "Unknown extension"
+
+
+def describe_lock_alerts(alerts):
+    ids = [a["id"] for a in alerts if a["kind"] == "call_ava_caller_lockout"]
+    if not ids:
+        return
+    try:
+        directory = configured_state_dir()
+        if directory is None:
+            return
+        uri = (directory / "accounts.db").absolute().as_uri() + "?mode=ro"
+        with closing(sqlite3.connect(uri, uri=True, timeout=.5)) as db:
+            marks = ",".join("?" for _ in ids)
+            extensions = dict(db.execute(f"SELECT id,caller FROM call_ava_lockouts WHERE id IN ({marks})", ids))
+        for alert in alerts:
+            if alert["id"] in extensions:
+                alert["detail"] += " Extension: " + _display_extension(extensions[alert["id"]]) + "."
+    except (sqlite3.Error, OSError, AdminStateError):
+        return
+
+
+def clear_lock(lock_id, actor):
+    from services.account_audit import deliver_after_write, enqueue
+    store = call_ava.initialize()
+    now = _now()
+    with store.transaction() as db:
+        row = db.execute("""SELECT caller FROM call_ava_lockouts
+                            WHERE id=? AND caller IS NOT NULL AND cleared IS NULL AND expires>?""",
+                         (lock_id, now)).fetchone()
+        if row is None:
+            return {"cleared": True}
+        db.execute("UPDATE call_ava_lockouts SET cleared=? WHERE id=?", (now, lock_id))
+        # Keep the hourly global failure count. NUL is excluded by caller validation,
+        # so these past attempts no longer count against this extension's fresh window.
+        db.execute("UPDATE call_ava_failures SET caller=char(0) WHERE caller=?", (row["caller"],))
+        enqueue(db, actor=actor, target="call_ava", summary="Call AVA extension lock cleared",
+                changes=[{"path": "extension_lock", "before": "locked", "after": "cleared"}])
+    deliver_after_write(store)
+    sync_alerts()
+    return {"cleared": True}
 
 
 def reenable(db, now):

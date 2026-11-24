@@ -261,7 +261,11 @@ def _read(state,limit,include_actor,include_calls,priority):
                                AND (? OR kind!='agent_failing')
                            ORDER BY {order} (CASE WHEN expired THEN first_seen+? ELSE last_seen END) DESC,first_seen DESC,id LIMIT ?""",
                         (_now()-_EVENT_TTL,state,state,include_calls,_EVENT_TTL,min(100,max(1,limit))))
-        return [_public(row,include_actor) for row in rows]
+        result = [_public(row,include_actor) for row in rows]
+    if include_actor:
+        from services.call_ava_gate import describe_lock_alerts
+        describe_lock_alerts(result)
+    return result
 
 
 async def list_alerts(*, state=None, limit=50, include_actor=False, include_calls=True, priority=False):

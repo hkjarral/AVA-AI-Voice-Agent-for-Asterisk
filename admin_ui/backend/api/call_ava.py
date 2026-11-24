@@ -82,3 +82,11 @@ def save_settings(body: Settings, principal: Principal = Depends(get_principal))
 def regenerate(body: Version, principal: Principal = Depends(get_principal)):
     with errors():
         return call_ava.update(expected=body.expected_version, actor=actor_from_principal(principal))
+
+
+@router.post("/locks/{id}/clear")
+@policy(SESSION_APPROVAL)
+def clear_extension_lock(id: str, principal: Principal = Depends(get_principal)):
+    from services.call_ava_gate import clear_lock
+    with errors():
+        return clear_lock(id, actor_from_principal(principal))

@@ -28,7 +28,7 @@ PUBLIC_KEY = PHONE_PUBLIC_KEY
 _PRIVATE = "engine-phone.key"
 _PENDING = "engine-phone.next"
 _MOUNTINFO = Path("/proc/self/mountinfo")
-_PHONE_PATH = re.compile(r"/internal/call-ava/(?:verify|tools/[a-z][a-z0-9_]{0,63})", re.ASCII)
+_PHONE_PATH = re.compile(r"/internal/call-ava/(?:verify|revoke|tools/[a-z][a-z0-9_]{0,63})", re.ASCII)
 
 
 class PairingUnavailable(Exception):
