@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
+
 - Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
 
 - Add a shared settings save bar with unsaved-change confirmation, keyboard shortcuts, revision links and per-service apply advice.
