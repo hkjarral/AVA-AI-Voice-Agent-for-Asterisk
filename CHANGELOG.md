@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Honor field clears performed during rollback before the Admin service reconciles changes, while distinguishing intentional empty greetings and prompts saved by current editors.
+
 - Expose agent text usage to administrators, retain hidden YAML values on structured saves, and apply first-install wizard text to starter agents.
 
 - Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.

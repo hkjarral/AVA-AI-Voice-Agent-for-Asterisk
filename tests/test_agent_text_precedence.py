@@ -91,3 +91,36 @@ async def test_engine_deprecation_section_is_private_and_returns_only_keys(monke
     response = await engine._config_state_handler(query)
     assert response.status == 200
     assert json.loads(response.body) == {"section": "deprecations", "deprecations": ["llm.prompt"]}
+
+
+@pytest.mark.parametrize("field", ["greeting", "prompt"])
+def test_old_writer_cleared_or_changed_text_is_observed_before_admin_reconciliation(tmp_path, field):
+    import sqlite3
+    from src.core.agent_store import EngineAgentStore
+    from src.core.agent_text_markers import text_hash, owns_text
+    from admin_ui.backend.agents_store import AgentsStore
+
+    path = tmp_path / "agents.db"
+    with AgentsStore(str(path)) as admin:
+        admin._create(slug="desk", display_name="Desk", provider="desk", prompt="Old prompt", greeting="Old greeting")
+        admin.conn.commit()
+    with sqlite3.connect(path) as db:
+        cols = {c[1] for c in db.execute("PRAGMA table_info(agents)")}
+        if field + "_owned_hash" not in cols:
+            db.execute(f"ALTER TABLE agents ADD COLUMN {field}_owned_hash TEXT")
+        value = db.execute(f"SELECT {field} FROM agents").fetchone()[0]
+        db.execute(f"UPDATE agents SET {field}_owned_at=?,{field}_owned_hash=?", ("original", text_hash(value)))
+        db.commit()
+        store = EngineAgentStore(str(path))
+        assert getattr(store.resolve("desk"), field + "_owned_at") == "original"
+        for new in ["", "Old writer changed this"]:
+            db.execute(f"UPDATE agents SET {field}=?", (new,))
+            db.commit()
+            db.row_factory = sqlite3.Row
+            raw = dict(db.execute("SELECT * FROM agents").fetchone())
+            assert not owns_text(raw, field)
+            context = store.resolve("desk")
+            assert not getattr(context, field + "_owned_at") and getattr(context, field) == new
+        db.execute(f"UPDATE agents SET {field}='', {field}_owned_hash=?", (text_hash(None),))
+        db.commit()
+        assert getattr(store.resolve("desk"), field + "_owned_at") == "original"

@@ -8,6 +8,7 @@ import json, logging, os, re, sqlite3
 from contextlib import closing
 from typing import Optional
 from src.core.transport_orchestrator import ContextConfig
+from src.core.agent_text_markers import owns_text
 from src.tools.telephony.hangup_policy import (
     HangupPolicyConfigError,
     normalize_agent_hangup_policy,
@@ -147,8 +148,8 @@ class EngineAgentStore:
             raise AgentStoreReadError(str(exc)) from exc
         return ContextConfig(
             agent_slug=r["slug"],
-            greeting_owned_at=r["greeting_owned_at"] if "greeting_owned_at" in cols else None,
-            prompt_owned_at=r["prompt_owned_at"] if "prompt_owned_at" in cols else None,
+            greeting_owned_at=r["greeting_owned_at"] if owns_text(r, "greeting") else None,
+            prompt_owned_at=r["prompt_owned_at"] if owns_text(r, "prompt") else None,
             legacy_context_name=(r["display_name"] if "source_file" in cols and
                                  r["source_file"] == "legacy YAML Context" else None),
             prompt=r["prompt"], greeting=r["greeting"], profile=r["audio_profile"],

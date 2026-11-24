@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 
 from src.config.provider_instances import is_full_agent_provider, is_modular_provider_key
+from src.core.agent_text_markers import owns_text
 from src.core.route_persona import builtin_text, resolve_persona
 from src.config.provider_instances import provider_kind
 from src.core.transport_orchestrator import ContextConfig
@@ -114,7 +115,7 @@ def ownership_report(config, db_path):
         fields = {}
         slug = row["slug"]
         for field, decision in assess_agent_text(config, row).items():
-            owned = bool(row.get(field + "_owned_at") or row.get(field))
+            owned = bool(row.get(field)) or owns_text(row, field)
             routes = []
             if not owned:
                 seen = set()
