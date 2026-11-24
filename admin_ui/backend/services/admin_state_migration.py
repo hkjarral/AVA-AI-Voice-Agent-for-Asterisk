@@ -111,6 +111,26 @@ def _merge_login_origins(source, destination):
     _sync(destination.parent)
 
 
+def _credential_directory(root, service, *, create=False):
+    directory = root
+    for component in ("service-credentials", service):
+        directory = directory / component
+        if create:
+            try:
+                directory.mkdir(mode=0o700)
+            except FileExistsError:
+                pass
+            else:
+                _sync(directory.parent)
+        try:
+            info = directory.lstat()
+        except FileNotFoundError:
+            return None
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid():
+            raise RuntimeError("Service credential migration requires an owned directory for each service.")
+    return directory
+
+
 def _migrate(directory):
     import agents_store
     import auth
@@ -119,6 +139,17 @@ def _migrate(directory):
     origins = Path(auth.USERS_PATH).absolute().with_name("login_origins.db")
     pairs = [(old, journal), (old.with_name("revision-state.key"), directory / "revision-state.key"),
              (origins, directory / origins.name)]
+    legacy_config = origins.parent
+    pairs.append((legacy_config / "accounts.db", directory / "accounts.db"))
+    if legacy_config != directory:
+        for service in ("assistant", "gateway"):
+            legacy = _credential_directory(legacy_config, service)
+            if legacy is None:
+                continue
+            for name in ("credential.token", "credential.next"):
+                if _regular(legacy / name):
+                    destination = _credential_directory(directory, service, create=True)
+                    pairs.append((legacy / name, destination / name))
     pairs.extend(zip(history_gaps.marker_paths(old), history_gaps.marker_paths(journal)))
     ledgers = []
     new_name = backup_import._locations(journal)[0].name

@@ -103,25 +103,39 @@ def test_actual_call_projection_keeps_transcripts_and_caller_search_inside_the_c
     assert granted.json()["call"]["conversation_history"][0]["content"] == "synthetic transcript"
 
 
-def assert_shape_kept(old, new):
-    """Adding members/union variants is compatible. Removing a field or type is not."""
+def assert_shape_kept(old, new, *, request=False):
+    """A server still accepts published inputs and fulfills published response guarantees."""
     for key in ("type", "$ref", "format", "const"):
         if key in old:
-            assert new.get(key) == old[key]
-    if "enum" in old:
-        assert set(old["enum"]) <= set(new["enum"])
-    if "properties" in old:
-        for name, field in old["properties"].items():
-            assert name in new["properties"], f"removed published field {name}"
-            assert_shape_kept(field, new["properties"][name])
+            assert new.get(key) == old[key], f"changed {key}"
+
+    # New inputs may be more permissive. New responses may be more specific.
+    subset, superset = (old, new) if request else (new, old)
+    if "enum" in superset:
+        assert "enum" in subset and set(subset["enum"]) <= set(superset["enum"])
+    for limit in ("minimum", "exclusiveMinimum", "minItems", "minLength", "minProperties"):
+        if limit in superset:
+            assert limit in subset and subset[limit] >= superset[limit], f"changed {limit}"
+    for limit in ("maximum", "exclusiveMaximum", "maxItems", "maxLength", "maxProperties"):
+        if limit in superset:
+            assert limit in subset and subset[limit] <= superset[limit], f"changed {limit}"
+    assert set(superset.get("required", [])) <= set(subset.get("required", [])), "changed required fields"
+    for name, field in old.get("properties", {}).items():
+        assert name in new.get("properties", {}), f"removed published field {name}"
+        assert_shape_kept(field, new["properties"][name], request=request)
     if "items" in old:
-        assert_shape_kept(old["items"], new["items"])
-    if "anyOf" in old:
-        for before in old["anyOf"]:
-            match = next((after for after in new["anyOf"]
-                          if (before.get("type"), before.get("$ref")) == (after.get("type"), after.get("$ref"))), None)
-            assert match is not None
-            assert_shape_kept(before, match)
+        assert_shape_kept(old["items"], new["items"], request=request)
+    if "anyOf" in old or "anyOf" in new:
+        def variants(schema):
+            return {(v.get("type"), v.get("$ref"), v.get("const")): v
+                    for v in schema.get("anyOf", [schema])}
+        before, after = variants(old), variants(new)
+        if request:
+            assert before.keys() <= after.keys(), "removed accepted input type"
+        else:
+            assert after.keys() <= before.keys(), "added unpublished response type"
+        for key in before.keys() & after.keys():
+            assert_shape_kept(before[key], after[key], request=request)
 
 
 def test_published_v1_response_models_routes_and_parameters_are_additive():
@@ -139,7 +153,7 @@ def test_published_v1_response_models_routes_and_parameters_are_additive():
             for key, param in latest.items():
                 assert not param["required"] or (key in original and original[key]["required"])
             for key, param in original.items():
-                assert_shape_kept(param["schema"], latest[key]["schema"])
+                assert_shape_kept(param["schema"], latest[key]["schema"], request=True)
             for status, response in op["responses"].items():
                 assert_shape_kept(response["content"]["application/json"]["schema"],
                                   current["responses"][status]["content"]["application/json"]["schema"])
@@ -153,3 +167,15 @@ def test_compatibility_check_accepts_new_fields_and_rejects_renames():
     assert_shape_kept(original, {"type":"object", "properties":{"voice":{"type":"string"}, "language":{"type":"string"}}})
     with pytest.raises(AssertionError, match="removed published field voice"):
         assert_shape_kept(original, {"type":"object", "properties":{"language":{"type":"string"}}})
+
+
+def test_compatibility_preserves_required_and_directional_bounds():
+    published = {"type": "object", "required": ["value"], "properties": {"value": {"type": "integer"}}}
+    with pytest.raises(AssertionError):
+        assert_shape_kept(published, {**published, "required": []})
+    with pytest.raises(AssertionError):
+        assert_shape_kept({"type":"integer", "maximum":10}, {"type":"integer", "maximum":15})
+    with pytest.raises(AssertionError):
+        assert_shape_kept({"type":"integer", "maximum":10}, {"type":"integer", "maximum":5}, request=True)
+    assert_shape_kept({"type":"integer", "maximum":10}, {"type":"integer", "maximum":15}, request=True)
+    assert_shape_kept(published, {**published, "properties": {**published["properties"], "extra": {"type":"boolean"}}})

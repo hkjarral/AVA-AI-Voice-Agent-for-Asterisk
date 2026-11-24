@@ -478,3 +478,23 @@ def test_encode_sse_formats_snapshot_event():
     assert encoded.endswith("\n\n")
     payload = encoded.split("data: ", 1)[1].strip()
     assert json.loads(payload) == {"hello": "world"}
+
+
+def test_push_credential_uses_digest_comparison(monkeypatch):
+    import hmac
+    from unittest.mock import patch
+    import pytest
+    from fastapi import HTTPException
+
+    monkeypatch.setattr(live_status, "_push_token", lambda: "fixture-token")
+    with patch.object(hmac, "compare_digest", wraps=hmac.compare_digest) as compared:
+        live_status._require_push_auth("Bearer fixture-token")
+        for header in (None, "Bearer fixture-token-x", "Bearer ü"):
+            with pytest.raises(HTTPException) as denied:
+                live_status._require_push_auth(header)
+            assert denied.value.status_code == 403
+        assert compared.call_count == 4
+    monkeypatch.setattr(live_status, "_push_token", lambda: "")
+    with pytest.raises(HTTPException) as unavailable:
+        live_status._require_push_auth(None)
+    assert unavailable.value.status_code == 503

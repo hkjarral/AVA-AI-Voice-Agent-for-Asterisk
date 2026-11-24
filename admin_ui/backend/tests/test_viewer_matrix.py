@@ -10,6 +10,7 @@ import subprocess
 import sys
 from unittest.mock import AsyncMock, patch
 
+from reviewed_access import differences, reviewed_routes
 from test_no_secret_in_responses import ASSET, BACKEND, REPO, _fixture, _isolate, _request
 
 
@@ -35,7 +36,7 @@ def concrete(path):
 
 
 def expected(identity, path, rule):
-    service = path in {"/api/assistant/tools", "/api/assistant/tools/{name}"}
+    service = rule == "service(assistant,gateway)"
     if service or identity in ("assistant", "gateway"):
         return service and identity in ("assistant", "gateway")
     if identity == "api_token":
@@ -119,6 +120,8 @@ async def exercise(root, report):
     assert any(rule == "credential(speech)" for _, _, rule in matrix)
     assert {path for _,path,rule in matrix if rule.startswith("service(")} == {"/api/assistant/tools","/api/assistant/tools/{name}"}
     assert any(path == "/api/v1/calls/{id}" for _,path,_ in matrix)
+    reviewed = reviewed_routes()
+    report["errors"].extend(differences({(m, p): r for m, p, r in matrix}, reviewed))
     for method, path, rule in matrix:
         route = routes[path, method]
         if method != "MOUNT":
@@ -131,7 +134,7 @@ async def exercise(root, report):
             for actual_method in (("GET","HEAD") if method == "MOUNT" else (method,)):
                 labels.clear()
                 status, _ = await _request(app, concrete(path), token, method=actual_method, extra_headers=headers)
-                allow = expected(identity, path, rule)
+                allow = expected(identity, path, reviewed.get((method, path), "admin"))
                 denied_statuses = (403,) if identity in ("assistant", "gateway", "api_token") else (401, 403)
                 if method == "MOUNT":
                     correct = status == 200 if allow else status in denied_statuses

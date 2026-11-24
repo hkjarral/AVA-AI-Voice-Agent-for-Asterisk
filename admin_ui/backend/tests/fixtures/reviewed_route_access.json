@@ -1,0 +1,64 @@
+{
+  "authenticated": [
+    "GET /api/auth/me",
+    "GET /api/system/live-status/stream",
+    "GET /api/v1/openapi.json",
+    "POST /api/auth/change-password"
+  ],
+  "cap(calls.content)": [
+    "GET /api/calls/{record_id}/recording",
+    "GET /api/calls/{record_id}/recording.wav",
+    "GET /api/calls/{record_id}/recording/audio",
+    "GET /api/calls/{record_id}/recording/download",
+    "GET /api/calls/{record_id}/transcript",
+    "GET /api/support/call-logs",
+    "GET /api/support/call-preview",
+    "POST /api/support/call-bundle"
+  ],
+  "cap(calls.read)": [
+    "GET /api/calls",
+    "GET /api/calls/filters",
+    "GET /api/calls/latency",
+    "GET /api/calls/stats",
+    "GET /api/calls/{call_id}/compare",
+    "GET /api/calls/{call_id}/stages",
+    "GET /api/calls/{record_id}",
+    "GET /api/v1/calls",
+    "GET /api/v1/calls/stats",
+    "GET /api/v1/calls/{id}",
+    "GET /api/v1/calls/{id}/stages",
+    "POST /api/assistant/ask"
+  ],
+  "cap(config.read)": [
+    "GET /api/agents",
+    "GET /api/agents/{slug}",
+    "GET /api/changes",
+    "GET /api/changes/{rev}",
+    "GET /api/config/providers/meta",
+    "GET /api/providers/health",
+    "GET /api/system/health",
+    "GET /api/system/live-status",
+    "GET /api/v1/agents",
+    "GET /api/v1/agents/{slug}",
+    "GET /api/v1/changes",
+    "GET /api/v1/changes/{rev}",
+    "GET /api/v1/health"
+  ],
+  "credential(engine_push)": [
+    "POST /api/system/live-status/publish"
+  ],
+  "credential(speech)": [
+    "GET /v1/models",
+    "POST /v1/audio/transcriptions"
+  ],
+  "public": [
+    "GET /health",
+    "GET /{full_path:path}",
+    "MOUNT /assets",
+    "POST /api/auth/login"
+  ],
+  "service(assistant,gateway)": [
+    "GET /api/assistant/tools",
+    "POST /api/assistant/tools/{name}"
+  ]
+}

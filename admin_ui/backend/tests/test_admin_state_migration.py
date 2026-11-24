@@ -160,3 +160,58 @@ def test_normal_agent_edit_records_only_in_private_journal(layout):
     assert RevisionStore().last_committed("agent:" + created["slug"]) is not None
     assert not journal.path.exists()
     assert not (journal.path.parent / "revision-state.key").exists()
+
+
+def test_direct_account_db_migrates_when_private_state_is_enabled(layout):
+    from services.accounts import AccountStore
+    from services.admin_state_migration import migrate_admin_state
+    _, config, private, _ = layout
+    original = config / "accounts.db"
+    account = AccountStore(original).create("former-user", "stored-fixture", "viewer")
+    migrate_admin_state(private)
+    assert not original.exists()
+    assert AccountStore().get(account.id) == account
+    migrate_admin_state(private)
+    assert AccountStore().verify("former-user", "stored-fixture").id == account.id
+
+
+def test_moving_service_credentials_preserves_token_and_pending_rotation(layout, monkeypatch):
+    from services.admin_state_migration import migrate_admin_state
+    from services import service_identities as identities
+    from services.accounts import AccountStore
+
+    _, config, private, _ = layout
+    with monkeypatch.context() as direct:
+        direct.delenv("AAVA_ADMIN_STATE_DIR")
+        token = identities.issue_service_token("assistant")
+        old = identities.service_token_path("assistant")
+        pending = "avs_" + "X" * 43
+        old.with_suffix(".next").write_text(pending)
+        with AccountStore().transaction() as db:
+            db.execute("UPDATE service_tokens SET pending_hash=? WHERE name='assistant'", (identities._digest(pending),))
+    migrate_admin_state(private)
+    assert identities.verify_service_token(token) == "assistant"
+    assert not old.exists() and not old.with_suffix(".next").exists()
+    identities.ensure_service_token("assistant")
+    assert identities.verify_service_token(pending) == "assistant"
+    assert identities.verify_service_token(token) is None
+    assert identities.service_token_path("assistant").stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("side", ["legacy", "private"])
+def test_service_migration_requires_owned_directory_entries(layout, tmp_path, side):
+    from services.admin_state_migration import migrate_admin_state
+
+    _, config, private, _ = layout
+    outside = tmp_path / "unrelated"
+    outside.mkdir()
+    base = config if side == "legacy" else private
+    (base / "service-credentials").symlink_to(outside, target_is_directory=True)
+    source = config / "service-credentials" / "assistant"
+    source.mkdir(parents=True)
+    (source / "credential.token").write_text("fixture")
+    with pytest.raises(RuntimeError, match="directory"):
+        migrate_admin_state(private)
+    assert (source / "credential.token").read_text() == "fixture"
+    if side == "private":
+        assert list(outside.iterdir()) == []
