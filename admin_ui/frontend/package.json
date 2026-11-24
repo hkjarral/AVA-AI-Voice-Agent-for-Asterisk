@@ -59,7 +59,8 @@
         "tailwindcss": "^3.4.1",
         "typescript": "^5.2.2",
         "vite": "^8.3.6",
-        "vitest": "^4.1.11"
+        "vitest": "^4.1.11",
+        "vitest-axe": "^0.1.0"
     },
     "overrides": {
         "dompurify": "3.4.16",

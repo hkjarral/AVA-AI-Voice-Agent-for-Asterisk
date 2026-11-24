@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
+
 - Add contrast-tested brand, surface and status colors for light and dark themes.
 
 - Detect stale access edits when multiple operators manage an account. Retrying an old form cannot silently undo a later change to grants, login status or password.

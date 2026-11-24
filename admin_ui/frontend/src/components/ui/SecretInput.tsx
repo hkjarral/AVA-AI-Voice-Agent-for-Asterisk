@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { TextInput } from './TextInput';
+import { Button } from './Button';
 import { FormLabel } from './FormComponents';
 import { envString, isSecretMarker, type EnvValue } from '../../utils/envValue';
 
@@ -29,12 +31,12 @@ export function SecretInput({ name, value, onChange, label = name, placeholder, 
             {marked && !editing ? (
                 <div className="flex h-9 items-center gap-3">
                     <span className="text-sm text-muted-foreground">{value.set ? 'Set' : 'Not set'}</span>
-                    <button type="button" id={id} aria-label={`Replace ${label}`}
-                        className="rounded border border-input px-3 py-1 text-sm" onClick={() => setEditing(true)}>Replace</button>
+                    <Button variant="secondary" size="sm" id={id} aria-label={`Replace ${label}`}
+                        onClick={() => setEditing(true)}>Replace</Button>
                 </div>
             ) : (
-                <input id={id} ref={input} type="password" aria-label={label} name={name} autoComplete="new-password"
-                    className="h-9 w-full rounded-md border border-input bg-background px-3 text-sm"
+                <TextInput id={id} ref={input} type="password" aria-label={label} name={name} autoComplete="new-password"
+                    className="h-9"
                     placeholder={placeholder} value={envString(value)} onChange={event => onChange(event.target.value)} />
             )}
         </div>

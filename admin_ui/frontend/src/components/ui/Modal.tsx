@@ -111,7 +111,7 @@ export const Modal = ({
             <div
                 ref={modalRef}
                 tabIndex={-1}
-                className={`bg-card border border-border shadow-lg w-full flex flex-col ${drawer ? 'h-full' : 'rounded-lg max-h-[92vh]'} animate-in zoom-in-95 duration-200 focus:outline-none ${sizeClasses[effectiveSize]}`}
+                className={`bg-surface-1 border border-border shadow-lg w-full flex flex-col ${drawer ? 'h-full' : 'rounded-xl max-h-[92vh]'} animate-in zoom-in-95 duration-200 focus:outline-none ${sizeClasses[effectiveSize]}`}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}
@@ -155,7 +155,7 @@ export const Modal = ({
                 </div>
 
                 {footer && (
-                    <fieldset disabled={busy} className="min-w-0 p-6 border-t border-border bg-muted/10 flex justify-end gap-3">
+                    <fieldset disabled={busy} className="min-w-0 p-6 border-t border-border bg-surface-2 flex justify-end gap-3">
                         {footer}
                     </fieldset>
                 )}
