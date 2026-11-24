@@ -1,4 +1,5 @@
 import asyncio
+import sqlite3
 import threading
 import time
 from unittest.mock import AsyncMock
@@ -404,3 +405,38 @@ async def test_saved_metadata_and_provenance_survive_export_without_business_cre
     assert json.loads(external) == {"result": [{"session_pwd": "<redacted>",
                                                "reference": "https://example.invalid/help?case=normal",
                                                "uri": "ftp://agent:<redacted>@example.invalid/path"}]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("exception", [RuntimeError, sqlite3.OperationalError])
+async def test_unclassified_individual_failure_isolated_across_restart_but_shared_outage_preserves_all(tmp_path, monkeypatch, exception):
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    path = str(tmp_path / "calls.db")
+    store = CallHistoryStore(path)
+    for key in ("good", "bad"):
+        await store.save(record(key))
+    env = {"AAVA_EXPORT_ENABLED": "true", "AAVA_EXPORT_DB_URL": "postgresql://fixture.invalid/db"}
+    outage = True
+    delivered = []
+    def sink(settings, identity, records, timing, deletions):
+        keys = [r["call_id"] for r in records]
+        if outage or "bad" in keys:
+            raise exception("private-driver-fixture")
+        delivered.extend(keys)
+    async def stop(_):
+        raise asyncio.CancelledError
+    async def cycle():
+        with pytest.raises(asyncio.CancelledError):
+            await run_export_loop(CallHistoryStore(path), env, deliver=sink, sleep=stop)
+    for _ in range(4):
+        await cycle()
+    assert len(await store.claim_export_batch()) == 2
+    assert not (await store.get_export_status())["quarantine_errors"]
+    outage = False
+    for _ in range(3):
+        await cycle()
+    status = await store.get_export_status()
+    assert delivered and set(delivered) == {"good"}
+    assert await store.claim_export_batch() == []
+    assert sum(status["quarantine_errors"].values()) == 1
+    assert status["last_error"] is None and "private-driver-fixture" not in str(status)

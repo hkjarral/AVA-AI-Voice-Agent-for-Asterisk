@@ -273,18 +273,17 @@ def test_short_number_privacy_applies_to_fields_and_unlabelled_transcript_digits
     ("mysql://fixture.invalid/report", "mysql"),
     ("mysql://fixture.invalid/report", "mariadb"),
 ])
-def test_remote_driver_deadlines_without_opening_a_socket(url, case):
+def test_remote_driver_deadlines_without_opening_a_socket(url, case, monkeypatch):
     from types import SimpleNamespace
     from unittest.mock import MagicMock
-    from sqlalchemy import event
     exporter = new_exporter(url)
     class Observed(Exception):
         pass
     options = {}
-    @event.listens_for(exporter.engine, "do_connect")
-    def observe(dialect, record, args, params):
+    def observe(*args, **params):
         options.update(params)
         raise Observed
+    monkeypatch.setattr(exporter.engine.dialect, "connect", observe)
     try:
         with pytest.raises(Observed):
             exporter.engine.connect()
@@ -302,5 +301,39 @@ def test_remote_driver_deadlines_without_opening_a_socket(url, case):
             statements = [args[0][0] for args in raw.cursor.return_value.__enter__.return_value.execute.call_args_list]
             expected = "max_statement_time=15" if case=="mariadb" else "max_execution_time=15000"
             assert "SET SESSION " + expected in statements
+    finally:
+        exporter.close()
+
+
+@pytest.mark.parametrize("user_options", ["", "-c application_name=fixture"])
+def test_pg_pooler_fallback_enforces_timeouts_each_transaction_and_preserves_user_options(monkeypatch, user_options):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from urllib.parse import urlencode
+
+    exporter = new_exporter("postgresql://fixture.invalid/report?" + urlencode({"options": user_options}))
+    try:
+        engine = exporter.engine
+        from psycopg import OperationalError
+        connection = Mock()
+        raw = Mock(side_effect=[OperationalError("unsupported startup parameter: options"), connection])
+        monkeypatch.setattr(engine.dialect, "connect", raw)
+        info = SimpleNamespace(info={})
+        params = {"connect_timeout": 5, "options": (user_options + " -c statement_timeout=15000 -c lock_timeout=5000").strip()}
+        listeners = list(engine.dialect.dispatch.do_connect)
+        assert len(listeners) == 1
+        assert listeners[0](engine.dialect, info, (), params) is connection
+        assert raw.call_count == 2
+        assert raw.call_args.kwargs == ({"connect_timeout": 5, "options": user_options} if user_options else {"connect_timeout": 5})
+        session = Mock(info=info.info)
+        for _ in range(2):
+            engine.dispatch.begin(session)
+        assert [call.args[0] for call in session.exec_driver_sql.call_args_list] == [
+            "SET LOCAL statement_timeout = 15000", "SET LOCAL lock_timeout = 5000"] * 2
+        raw.reset_mock(side_effect=True)
+        raw.side_effect = OperationalError("authentication failed")
+        with pytest.raises(OperationalError):
+            listeners[0](engine.dialect, info, (), params)
+        assert raw.call_count == 1
     finally:
         exporter.close()
