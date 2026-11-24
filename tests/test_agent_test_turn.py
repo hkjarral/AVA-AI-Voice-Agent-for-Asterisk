@@ -506,3 +506,20 @@ async def test_draft_component_cannot_fall_back_to_the_default_agent(engine, mon
                                        messages=messages))
     assert failure.value.code == "invalid_request"
     completion.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_elevenlabs_hosted_agent_uses_only_opted_in_standin_or_refuses(engine, monkeypatch):
+    eng, _ = engine
+    eng.config.providers['hosted'] = {'type':'elevenlabs_agent', 'enabled':True}
+    req = request(route={'selector':'provider','value':'hosted'}, messages=[{'role':'user','content':'Test'}])
+    model = AsyncMock(return_value=LLMResponse(text='Simulated response.'))
+    monkeypatch.setattr(AgentTestTurns, 'complete', model)
+    with pytest.raises(TurnError) as error:
+        await AgentTestTurns().run(eng,req)
+    assert error.value.code == 'no_text_path'
+    model.assert_not_awaited()
+    eng.config.operator_assistant = {'enabled':True,'provider':'openai_llm'}
+    result = await AgentTestTurns().run(eng,req)
+    assert result['engine']['mode'] == 'stand_in'
+    assert model.await_args.args[1].provider == 'openai_llm'

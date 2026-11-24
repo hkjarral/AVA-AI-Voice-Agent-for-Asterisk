@@ -22770,6 +22770,9 @@ class Engine:
             app.router.add_post('/reload', self._reload_handler)
             app.router.add_post('/assistant/complete', self._assistant_complete_handler)
             app.router.add_post('/agents/test/turn', self._agent_test_turn_handler)
+            from .audio.transports.browser_test import register_browser_audio
+            from .core.browser_audio_adapters import BrowserAudioAdapter
+            register_browser_audio(app, self, lambda subject, key, output: BrowserAudioAdapter(self, subject, key, output))
             app.router.add_get('/mcp/status', self._mcp_status_handler)
             app.router.add_post('/mcp/test/{server_id}', self._mcp_test_handler)
             # Read-only tool catalog for Admin UI: includes built-in, HTTP, and MCP tool wrappers

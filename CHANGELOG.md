@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
+
 - Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
 
 - Ask AVA, typed Agent tests and connection checks explain the loopback requirement on split-host installations. Admin restores its existing public key on an empty replacement trust volume. Agent file imports now require the ETag from the reviewed preview.
