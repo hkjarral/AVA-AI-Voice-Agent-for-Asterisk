@@ -123,3 +123,22 @@ def test_calibrated_cutoff_rejects_near_matches_and_includes_its_boundary(tmp_pa
     backend.search.return_value = [weak, exact_cutoff]
     result = search("sufficient overlap", ["Desk"], backend=backend, folder_order_path=order)
     assert result.passages == (exact_cutoff,)
+
+
+def test_call_lookup_selects_same_sources_without_loading_every_candidate(tmp_path):
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.passages import split
+    from src.knowledge.vault import Note
+    from unittest.mock import patch
+    index = FTSBackend(tmp_path / "index.db")
+    for n in range(12):
+        note = Note(f"Desk/item-{n}.md", "Desk", "Desk", "Desk guide", None,
+                    f"Desk visitor permit {n}", f"{n:064x}")
+        index.index_note(note, split(note))
+    inputs = dict(backend=index, folder_order_path=tmp_path/"folders.json")
+    review = search("visitor permit", ["Desk"], **inputs)
+    with patch.object(index, "search", wraps=index.search) as lookup:
+        call = search("visitor permit", ["Desk"], include_considered=False, **inputs)
+    assert lookup.call_args.kwargs["limit"] == 5
+    assert len(review.considered) == 12 and call.considered == ()
+    assert call.passages == review.passages and call.status == review.status

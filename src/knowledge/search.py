@@ -65,7 +65,8 @@ def _precedence(path: Path) -> dict[str, int]:
 
 
 def search(query: str, folders: list[str], *, limit: int = MAX_PASSAGES,
-           backend: KnowledgeBackend | None = None, folder_order_path: Path | None = None) -> SearchResult:
+           backend: KnowledgeBackend | None = None, folder_order_path: Path | None = None,
+           include_considered: bool = True) -> SearchResult:
     """Pass the caller's folder grant into the index. Precedence only orders selected hits."""
     if not folders or not query.strip() or limit <= 0:
         return SearchResult("no_match")
@@ -73,16 +74,16 @@ def search(query: str, folders: list[str], *, limit: int = MAX_PASSAGES,
         order = _precedence(folder_order_path if folder_order_path is not None else layout().folder_order)
     except (OSError, ValueError, RecursionError):
         return SearchResult("unavailable", reason="folder_order_unavailable")
+    count = min(limit, MAX_PASSAGES)
     try:
         index = backend if backend is not None else registry.get("fts")
-        hits = index.search(query, folders, limit=None)
+        hits = index.search(query, folders, limit=None if include_considered else count)
     except (sqlite3.Error, OSError):
         return SearchResult("unavailable", reason="index_unavailable")
 
     ranked = sorted(hits, key=lambda hit: (-hit.score, hit.note_path, hit.ordinal))
     selected = []
     considered = []
-    count = min(limit, MAX_PASSAGES)
     for hit in ranked:
         passed = hit.score >= MATCH_THRESHOLD
         if not passed:
@@ -92,7 +93,8 @@ def search(query: str, folders: list[str], *, limit: int = MAX_PASSAGES,
         else:
             reason = "selected"
             selected.append(hit)
-        considered.append(Considered(hit, passed, reason))
+        if include_considered:
+            considered.append(Considered(hit, passed, reason))
 
     selected.sort(key=lambda hit: (
         order.get(hit.folder, len(order)),
