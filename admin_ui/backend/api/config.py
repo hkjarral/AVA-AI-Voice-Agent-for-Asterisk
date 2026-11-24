@@ -2785,10 +2785,7 @@ async def export_configuration(
     current_user: auth.UserInDB = Depends(auth.get_current_user),
 ):
     """Reauthenticate the signed-in operator before reading any backup contents."""
-    account, address = auth.password_attempt_keys(request, current_user.username)
-    if not auth.verify_password(payload.password.get_secret_value(), current_user.hashed_password):
-        auth.record_failed_password(account, address)
-        raise HTTPException(401, "Incorrect current password.", headers={"X-AVA-Reauthentication": "required"})
+    await auth.verify_export_password(request, current_user, payload.password.get_secret_value())
 
     try:
         import zipfile

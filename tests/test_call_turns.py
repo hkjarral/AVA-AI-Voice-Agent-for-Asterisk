@@ -136,3 +136,34 @@ async def test_real_teardown_preserves_aggregate_and_stack(store, monkeypatch, p
     assert len(stored) == 200
     assert all(turn["stack"] == (pipeline or session.provider_name) for turn in stored)
     assert [turn["total_ms"] for turn in stored] == list(range(1, 201))
+
+
+@pytest.mark.parametrize("failed_version", [2, 3])
+async def test_optional_turn_or_version_upgrade_failure_preserves_call_writes(tmp_path, monkeypatch, failed_version):
+    migrations = history.MIGRATIONS
+
+    def fail(db):
+        raise sqlite3.OperationalError("generated migration refusal")
+
+    monkeypatch.setattr(
+        history, "MIGRATIONS",
+        [(v, fail if v == failed_version else apply) for v, apply in migrations],
+    )
+    path = str(tmp_path / "degraded.db")
+    store = history.CallHistoryStore(path)
+    call = record()
+    assert await store.save(call, turns(2))
+    assert await store.append_phase_tool(call.call_id, "post_call", {"name": "one"})
+    assert await store.update_phase_tool(call.call_id, "post_call", "one", None, {"status": "ok"})
+    assert await store.update_external_lifecycle(call.call_id, external_disposition="done", external_metadata={})
+    saved = await store.get_by_call_id(call.call_id)
+    assert saved.post_call_tool_calls[0]["status"] == "ok"
+    assert saved.external_disposition == "done"
+    assert len(await store.get_turns(call.call_id)) == (0 if failed_version == 2 else 2)
+    assert bool(await store.latency_by_stack(since_ts=0)) == (failed_version == 3)
+    with closing(sqlite3.connect(path)) as db:
+        assert history.current_schema_version(db) == failed_version - 1
+    monkeypatch.setattr(history, "MIGRATIONS", migrations)
+    recovered = history.CallHistoryStore(path)
+    assert await recovered.update_phase_tool(call.call_id, "post_call", "one", None, {"status": "done"})
+    assert (await recovered.get(call.id)).record_version == 2

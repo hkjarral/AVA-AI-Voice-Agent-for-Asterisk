@@ -19,7 +19,7 @@ def password():
 
 @pytest.fixture
 def client(tmp_path, monkeypatch, password):
-    monkeypatch.setattr(auth, "_username_throttle", auth.LoginThrottle())
+    monkeypatch.setattr(auth, "_export_throttle", auth.LoginThrottle())
     monkeypatch.setattr(auth, "_address_throttle", auth.LoginThrottle(max_failures=30))
     user = auth.UserInDB(username="operator", hashed_password=auth.get_password_hash(password))
     monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
@@ -122,9 +122,17 @@ def test_success_logs_only_the_actor(client, password, caplog):
     assert password not in caplog.text
     assert response.headers["cache-control"] == "no-store"
 
-def test_repeated_failed_reauthentication_respects_account_limit(client, password):
+def test_repeated_failed_reauthentication_respects_session_limit(client, password):
     for _ in range(5):
         assert client.post("/api/config/export", json={"password": secrets.token_urlsafe()}).status_code == 401
     blocked = client.post("/api/config/export", json={"password": password})
     assert blocked.status_code == 429
     assert int(blocked.headers["retry-after"]) > 0
+
+def test_export_sessions_have_independent_password_budgets(client, password):
+    second = auth.create_access_token({"sub": "operator"})
+    for _ in range(5):
+        assert client.post("/api/config/export", json={"password": secrets.token_urlsafe()}).status_code == 401
+    assert client.post("/api/config/export", json={"password": password}).status_code == 429
+    response = client.post("/api/config/export", json={"password": password}, headers={"Authorization": "Bearer " + second})
+    assert response.status_code == 200
