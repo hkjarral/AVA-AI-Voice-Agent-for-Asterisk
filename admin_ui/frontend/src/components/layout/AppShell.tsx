@@ -34,7 +34,7 @@ const AppShell = ({ children }: { children: ReactNode }) => {
             >
                 Skip to main content
             </a>
-            {capabilities.includes('calls.read') && <AskAvaDrawer key={user?.username} />}
+            {capabilities.includes('calls.read') && <AskAvaDrawer key={user?.username} canApprove={user?.role==='admin' && capabilities.includes('config.approve')} />}
             <CommandPalette />
             {mobile ? (
                 <Modal isOpen={menu} onClose={() => setMenu(false)} title="Navigation" drawer>
