@@ -238,6 +238,13 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
 
     return user
 
+async def config_actor_dependency(user=Depends(get_current_user)):
+    from services.config_actor import actor_from_user, actor_scope
+
+    with actor_scope(actor_from_user(user)):
+        yield user
+
+
 # --- Routes ---
 
 def check_password_budget(retry_after: int) -> None:

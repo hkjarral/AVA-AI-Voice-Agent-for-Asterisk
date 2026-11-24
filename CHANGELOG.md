@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Carry the authenticated operator identity into configuration changes handled by background threads.
+
 - Compare a call with the same agent’s most recent confirmed successful conversation within 30 days, including redacted configuration changes and links to revisions.
 
 - Added a Change History page under System for browsing configuration revisions and viewing redacted field changes.
