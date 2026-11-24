@@ -14,7 +14,7 @@ type Revision = {
     target: string; summary: string; state: RevisionState; has_secret_change: boolean; undo_of: number | null;
 };
 type Change = { path: string; before?: unknown; after?: unknown; values_hidden?: boolean };
-type Detail = Revision & { apply_steps?: {service: string; method: string}[]; changes: Change[]; group?: {rev: number; target: string; file_state?: string}[]; undo_blocked_reason?: string | null };
+type Detail = Revision & { apply_steps?: {service: string; method: string}[]; changes: Change[]; group?: {rev: number; target: string; file_state?: string}[]; undo_link?: string; undo_blocked_reason?: string | null };
 function ActorLabel({row}: {row: { actor_id: string; actor_type: string; actor_principal_id?: string | null }}) {
     return <span>{row.actor_id}{row.actor_type === 'user' && row.actor_principal_id === 'recovery' && <strong className="ml-2 rounded border px-1 text-xs">Recovery administrator</strong>}</span>;
 }
@@ -110,7 +110,9 @@ function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: num
             <ul className="list-inside list-disc">{group.map(member => <li key={member.rev}>
                 <Link to={`/changes?rev=${member.rev}`} className="text-primary underline">Revision {member.rev} · {member.target}</Link>{member.file_state && <span> · {member.file_state}</span>}
             </li>)}</ul></div>}
-        {blocked ? <p className="text-muted-foreground">{blocked}</p> :
+        {blocked ? <p className="text-muted-foreground">{blocked}{detail.undo_link === '/asterisk#pbx-setup' && <>
+            {' '}<Link className="text-primary underline" to="/asterisk#pbx-setup">Review Asterisk setup</Link>
+        </>}</p> :
             <button type="button" className={button} disabled={busy} aria-busy={busy} onClick={() => void submit()}>
                 {busy ? 'Undoing…' : group.length > 1 ? `Undo ${group.length} revisions` : 'Undo revision'}
             </button>}

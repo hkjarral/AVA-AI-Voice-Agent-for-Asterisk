@@ -353,3 +353,15 @@ def test_agent_bundle_never_returns_operator_supplied_structure_labels(tmp_path,
     assert result.status_code == 200
     with zipfile.ZipFile(io.BytesIO(result.content)) as bundle:
         assert b"CANARY-" not in bundle.read("agents_redacted.json")
+
+
+def test_support_download_refuses_private_pbx_journal_members():
+    import io
+    from api import support
+    from fastapi import HTTPException
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer,"w") as bundle:
+        bundle.writestr("pbx-setup/run/state.json","private fixture")
+    with pytest.raises(HTTPException) as error:
+        support._zip_response(buffer,"diagnostics.zip")
+    assert error.value.status_code == 409 and "private fixture" not in str(error.value)

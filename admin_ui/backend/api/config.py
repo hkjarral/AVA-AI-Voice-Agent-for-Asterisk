@@ -2697,6 +2697,7 @@ async def export_configuration(
 
     try:
         import zipfile
+        from services import archive_privacy
         import io
         from datetime import datetime
 
@@ -2706,21 +2707,21 @@ async def export_configuration(
         with zipfile.ZipFile(zip_buffer, 'w', zipfile.ZIP_DEFLATED) as zip_file:
             # Add YAML config (base + local override)
             if os.path.exists(settings.CONFIG_PATH):
-                zip_file.write(settings.CONFIG_PATH, 'ai-agent.yaml')
+                zip_file.write(archive_privacy.allowed_source(settings.CONFIG_PATH), 'ai-agent.yaml')
             if os.path.exists(settings.LOCAL_CONFIG_PATH):
-                zip_file.write(settings.LOCAL_CONFIG_PATH, 'ai-agent.local.yaml')
+                zip_file.write(archive_privacy.allowed_source(settings.LOCAL_CONFIG_PATH), 'ai-agent.local.yaml')
 
             # .env contains credentials — excluded by default; opt-in via include_secrets=true
             env_actually_included = include_secrets and os.path.exists(settings.ENV_PATH)
             if env_actually_included:
-                zip_file.write(settings.ENV_PATH, '.env')
+                zip_file.write(archive_privacy.allowed_source(settings.ENV_PATH), '.env')
 
             # agents.db snapshot (operator agents config) — via sqlite online backup.
             # Failure is non-fatal: the YAML files are the primary export; the snapshot
             # is a convenience. Any open/backup error logs a warning and the export
             # continues without the snapshot.
             import sqlite3
-            agents_db = os.environ.get("AGENTS_DB_PATH", "/app/data/operator/agents.db")
+            agents_db = archive_privacy.allowed_source(os.environ.get("AGENTS_DB_PATH", "/app/data/operator/agents.db"))
             agents_db_included = False
             if os.path.exists(agents_db):
                 try:
@@ -2785,6 +2786,7 @@ async def export_configuration(
                               + ('operator/agents.db contains your agent configurations including prompts.\n' if agents_db_included else ''))
         
         with zipfile.ZipFile(zip_buffer) as ready:
+            archive_privacy.check_members(ready)
             if await asyncio.to_thread(account_backup.archive_contains_issued_secret, ready):
                 raise HTTPException(409, "Remove copied AVA credentials from exportable configuration before downloading.")
         zip_buffer.seek(0)

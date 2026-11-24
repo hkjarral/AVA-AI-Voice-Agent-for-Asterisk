@@ -83,6 +83,9 @@ def undo_revision(rev, actor):
         members = store.group(rev)
         if not members or any(row.state != "committed" for row in members):
             return UndoResult(False, reason="Only committed revisions can be undone.")
+        if any(row.target == "pbx_setup" for row in members):
+            from services.pbx_history import UNDO_REASON
+            return UndoResult(False, reason=UNDO_REASON)
         from services.journal_rekey import historical_undo_blocked, REKEY_UNDO_REASON
         if historical_undo_blocked(store, members):
             return UndoResult(False, reason=REKEY_UNDO_REASON)

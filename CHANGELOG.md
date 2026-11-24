@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Record managed PBX paths, file hashes and masked configuration in Change History, link reversal to Asterisk setup, and exclude private rollback files from downloads.
+
 - PBX diagnostics can verify the selected agent route and a returned audio marker over AudioSocket or supported RTP. The preview identifies removed agent routes before application.
 
 - PBX setup now checks candidate ARI credentials against the engine’s configured endpoint through a signed, loopback-only Admin request. The five-second check leaves the live ARI session untouched and distinguishes a refused login from an unavailable PBX.

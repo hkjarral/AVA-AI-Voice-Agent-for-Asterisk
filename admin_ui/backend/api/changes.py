@@ -14,6 +14,7 @@ from services.config_actor import current_actor
 from services.config_diff import has_secret_change, redact
 from services.principal import Principal, get_principal
 from services.viewer_projection import viewer_target
+from services.pbx_history import UNDO_LINK, UNDO_REASON
 from services.revisions import IMPORT_FILE_STATES, JournalNotReady, RevisionStore
 
 router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
@@ -74,6 +75,8 @@ def _blocked(rows, aliases, store=None):
         if historical_undo_blocked(store, rows):
             return REKEY_UNDO_REASON
     for row in rows:
+        if row.target == "pbx_setup":
+            return UNDO_REASON
         if row.target.startswith(("user:", "api_token:")):
             return "Manage access in Users & Roles."
         if row.summary == "Backup imported":
@@ -201,7 +204,8 @@ def change_detail(rev: int):
     return {**_summary(row), 'changes': redact(row.changes, target=row.target, secret_names=aliases),
             'group': [_group_member(member) for member in members],
             'apply_steps': public_steps(row.apply_plan),
-            'undo_blocked_reason': _blocked(members, aliases, store)}
+            'undo_blocked_reason': _blocked(members, aliases, store),
+            **({'undo_link': UNDO_LINK} if row.target == 'pbx_setup' else {})}
 
 
 def _public_conflict(conflict, default_target, aliases):
