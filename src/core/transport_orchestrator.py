@@ -107,6 +107,8 @@ class ContextConfig:
     no_input: Optional[Dict[str, Any]] = None
     agent_slug: Optional[str] = None
     legacy_context_name: Optional[str] = None
+    greeting_owned_at: Optional[str] = None
+    prompt_owned_at: Optional[str] = None
 
 
 def agent_selector(variables, store):

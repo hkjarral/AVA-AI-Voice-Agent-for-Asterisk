@@ -120,7 +120,9 @@ from .utils.audio_capture import AudioCaptureManager
 from .utils.diagnostic_paths import DEFAULT_DIAGNOSTIC_CAPTURE_DIR
 from .utils.voice_catalog import GROK_FOREIGN_VOICE_IDS, known_voice_map
 from src.core.prompt_template import render_call_template
-from src.core.route_persona import agent_text_overrides, pipeline_greeting, pipeline_prompt, realtime_defaults
+from src.core.route_persona import (
+    agent_text_overrides, builtin_text, owns_empty_text, pipeline_greeting, pipeline_prompt, realtime_defaults,
+)
 from src.pipelines.base import LLMResponse
 from .pipelines.google import GoogleGenerationIncompleteError
 from src.tools.telephony.hangup_policy import (
@@ -1029,6 +1031,10 @@ class Engine:
                 imported=legacy_import["imported"],
                 default_slug=legacy_import.get("default_slug"),
             )
+
+        for key in await self._agent_text_deprecations():
+            logger.warning("Deprecated: %s is no longer used for agents managed in the Admin UI. "
+                           "Set greeting and prompt on the agent. This key will be removed in 9.0.", key)
 
         if not hasattr(self, "_next_tool_generation_id"):
             self._next_tool_generation_id = 1
@@ -17592,9 +17598,9 @@ class Engine:
                     getattr(pipeline, "pipeline_name", getattr(session, "pipeline_name", None)),
                     lambda text: self._apply_prompt_template_substitution(text, session),
                 )
-                if origin in {"agent", "llm_defaults"}:
+                if origin in {"agent", "llm_defaults"} or owns_empty_text(context_config, "prompt"):
                     llm_options = {**llm_options, "system_prompt": prompt}
-                    prompt_source = "context_injection" if origin == "agent" else "global_llm_config"
+                    prompt_source = {"agent": "context_injection", "llm_defaults": "global_llm_config"}.get(origin, "builtin")
                 logger.info("Pipeline LLM prompt resolved", call_id=call_id, source=prompt_source,
                             context=context_name, prompt_length=len(prompt or ""))
             except Exception as exc:
@@ -19875,6 +19881,9 @@ class Engine:
             overrides["prompt"] = self._append_outbound_custom_vars_to_prompt(
                 overrides["prompt"], session.outbound_custom_vars,
             )
+        for field in ("greeting", "prompt"):
+            if owns_empty_text(context, field):
+                overrides[field + "_builtin"] = True
         return overrides
 
     async def _resolve_audio_profile(self, session: CallSession, channel_id: str) -> None:
@@ -21787,8 +21796,11 @@ class Engine:
         if not cfg:
             return
 
-        greeting = overrides.get("greeting")
-        prompt = overrides.get("prompt")
+        kind = getattr(provider, "provider_kind", None)
+        default_greeting = bool(overrides.get("greeting_builtin")) and not overrides.get("greeting")
+        default_prompt = bool(overrides.get("prompt_builtin")) and not overrides.get("prompt")
+        greeting = builtin_text("greeting", kind) if default_greeting else overrides.get("greeting")
+        prompt = builtin_text("prompt", kind) if default_prompt else overrides.get("prompt")
         target_encoding = overrides.get("target_encoding")
         target_rate = overrides.get("target_sample_rate_hz")
         provider_input_encoding = overrides.get("provider_input_encoding")
@@ -21801,9 +21813,11 @@ class Engine:
 
         try:
             if isinstance(cfg, dict):
-                if greeting:
+                if greeting or default_greeting:
                     cfg["greeting"] = greeting
-                if prompt:
+                if default_prompt:
+                    cfg.update(prompt=prompt, instructions=prompt)
+                elif prompt:
                     # Some providers call this "prompt", others "instructions"
                     cfg.setdefault("prompt", prompt)
                     cfg.setdefault("instructions", prompt)
@@ -21833,9 +21847,9 @@ class Engine:
                 if provider_output_rate:
                     cfg["output_sample_rate_hz"] = provider_output_rate
             else:
-                if greeting and hasattr(cfg, "greeting"):
+                if (greeting or default_greeting) and hasattr(cfg, "greeting"):
                     setattr(cfg, "greeting", greeting)
-                if prompt:
+                if prompt or default_prompt:
                     if hasattr(cfg, "prompt"):
                         setattr(cfg, "prompt", prompt)
                     if hasattr(cfg, "instructions"):
@@ -21917,7 +21931,7 @@ class Engine:
 
         # LocalProvider uses an explicit initial greeting helper.
         try:
-            if greeting and hasattr(provider, "set_initial_greeting"):
+            if (greeting or default_greeting) and hasattr(provider, "set_initial_greeting"):
                 provider.set_initial_greeting(greeting)
         except Exception:
             logger.debug("Provider set_initial_greeting failed", call_id=session.call_id, exc_info=True)
@@ -25426,6 +25440,20 @@ class Engine:
             logger.debug("Ready handler failed", error=str(exc), exc_info=True)
             return web.json_response({"ready": False, "error": "internal_error"}, status=500)
 
+    async def _agent_text_deprecations(self):
+        from src.core.agent_store import EngineAgentStore
+        from src.core.agent_text_ownership import ownership_report
+
+        if not getattr(self.config, "_declared_persona_keys", None):
+            return []
+        try:
+            report = await asyncio.to_thread(ownership_report, self.config, EngineAgentStore().db_path)
+            return report["deprecations"]
+        except (OSError, sqlite3.Error, TypeError, ValueError):
+            # A damaged or older operator store must not prevent call handling.
+            logger.warning("Agent text usage could not be inspected")
+            return []
+
     async def _config_state_handler(self, request):
         """Report whether the on-disk config differs from the running config."""
         section = request.query.get("section") if request is not None else None
@@ -25433,6 +25461,8 @@ class Engine:
             from src.core.assistant_settings import SECTIONS, effective_section
             if not self._is_request_authorized(request):
                 return web.json_response({"error": "forbidden"}, status=403)
+            if section == "deprecations":
+                return web.json_response({"section": section, "deprecations": await self._agent_text_deprecations()})
             if section not in SECTIONS:
                 return web.json_response({"error": "unknown_section"}, status=400)
             return web.json_response({"section": section, "settings": effective_section(self.config, section)})

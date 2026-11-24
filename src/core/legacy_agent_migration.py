@@ -114,7 +114,7 @@ def _deep_merge_dicts(base: Dict[str, Any], override: Dict[str, Any]) -> Dict[st
     return merged
 
 
-def merged_raw_legacy_contexts(yaml_path: str, contexts_dir: str) -> Dict[str, Any]:
+def merged_raw_legacy_contexts(yaml_path: str, contexts_dir: str, *, raw_layers=None) -> Dict[str, Any]:
     """Load unexpanded legacy Context YAML for an Admin-compatible drift hash.
 
     Runtime configuration expands environment placeholders before validation, but
@@ -126,6 +126,8 @@ def merged_raw_legacy_contexts(yaml_path: str, contexts_dir: str) -> Dict[str, A
     if os.path.exists(yaml_path):
         with open(yaml_path, "r", encoding="utf-8") as config_file:
             document = yaml.safe_load(config_file) or {}
+        if raw_layers is not None:
+            raw_layers.append(document)
         if isinstance(document, dict):
             candidate = document.get("contexts") or {}
             if isinstance(candidate, dict):
@@ -146,6 +148,8 @@ def merged_raw_legacy_contexts(yaml_path: str, contexts_dir: str) -> Dict[str, A
         try:
             with open(local_yaml_path, "r", encoding="utf-8") as local_file:
                 local_document = yaml.safe_load(local_file) or {}
+            if raw_layers is not None:
+                raw_layers.append(local_document)
             local_inline = (
                 local_document.get("contexts") or {}
                 if isinstance(local_document, dict)

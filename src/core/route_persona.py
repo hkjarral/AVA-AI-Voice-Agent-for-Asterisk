@@ -5,6 +5,7 @@ from hashlib import sha256
 from types import SimpleNamespace
 from typing import Callable
 
+from src.config import LLMConfig
 from src.config.provider_instances import provider_kind
 
 
@@ -18,6 +19,19 @@ class Persona:
 
 def _identity(text):
     return text
+
+
+def builtin_text(field, kind):
+    # These routes use the schema's default LLM persona on an unconfigured install.
+    # Local, Google Live and hosted ElevenLabs retain their provider-native default.
+    if kind in {"pipeline", "deepgram", "openai_realtime", "grok"}:
+        key = "initial_greeting" if field == "greeting" else "prompt"
+        return LLMConfig.model_fields[key].default
+    return None
+
+
+def owns_empty_text(context, field):
+    return bool(getattr(context, field + "_owned_at", None)) and not getattr(context, field, None)
 
 
 def agent_text_overrides(context, render):
@@ -40,6 +54,8 @@ def agent_text_overrides(context, render):
 def pipeline_prompt(context, options, llm, pipeline_name, render=_identity):
     if context and context.prompt:
         return render(context.prompt), "agent"
+    if owns_empty_text(context, "prompt"):
+        return builtin_text("prompt", "pipeline"), "builtin"
     if options.get("system_prompt"):
         return options["system_prompt"], f"provider:{pipeline_name}"
     if getattr(llm, "prompt", None):
@@ -52,6 +68,8 @@ def pipeline_greeting(context, llm, render=_identity):
         greeting = render(context.greeting.strip())
         if greeting:
             return greeting, "agent"
+    if owns_empty_text(context, "greeting"):
+        return builtin_text("greeting", "pipeline"), "builtin"
     greeting = (getattr(llm, "initial_greeting", None) or "").strip()
     return (render(greeting), "llm_defaults") if greeting else (None, "builtin")
 
@@ -100,7 +118,7 @@ def hosted_override(value, caller_name, caller_id):
     return value
 
 
-def _resolve(config, context, provider_name, pipeline_name, render: Callable, *, hosted_render=False):
+def _legacy_selection(config, context, provider_name, pipeline_name, render: Callable, *, hosted_render=False):
     if pipeline_name:
         entry = config.pipelines[pipeline_name]
         options = (entry.options or {}).get("llm", {})
@@ -151,6 +169,21 @@ def _resolve(config, context, provider_name, pipeline_name, render: Callable, *,
     return Persona(greeting, prompt,
                    ("agent" if agent_greeting else selected.greeting_source) if greeting else "builtin",
                    ("agent" if agent_prompt else selected.prompt_source) if prompt else "builtin")
+
+
+def _resolve(config, context, provider_name, pipeline_name, render, *, hosted_render=False):
+    selected = _legacy_selection(config, context, provider_name, pipeline_name, render, hosted_render=hosted_render)
+    if pipeline_name or not provider_name:
+        return selected
+    kind = provider_kind(provider_name, config.providers[provider_name])
+    greeting_owned = owns_empty_text(context, "greeting")
+    prompt_owned = owns_empty_text(context, "prompt")
+    return Persona(
+        builtin_text("greeting", kind) if greeting_owned else selected.greeting,
+        builtin_text("prompt", kind) if prompt_owned else selected.prompt,
+        "builtin" if greeting_owned else selected.greeting_source,
+        "builtin" if prompt_owned else selected.prompt_source,
+    )
 
 
 def resolve_persona(config, context, provider_name, pipeline_name) -> Persona:

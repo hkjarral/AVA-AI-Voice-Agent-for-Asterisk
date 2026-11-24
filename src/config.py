@@ -1475,6 +1475,8 @@ class OperatorAssistantConfig(BaseModel):
 
 class AppConfig(BaseModel):
     operator_assistant: OperatorAssistantConfig = Field(default_factory=OperatorAssistantConfig)
+    _declared_persona_keys: frozenset = PrivateAttr(default_factory=frozenset)
+    _dynamic_persona_keys: frozenset = PrivateAttr(default_factory=frozenset)
     _legacy_contexts_for_hash: Optional[Dict[str, Any]] = PrivateAttr(default=None)
 
     # Config schema marker used by migration tooling and release docs.
@@ -1902,8 +1904,10 @@ def load_config(path: str = "config/ai-agent.yaml") -> AppConfig:
     path = resolve_config_path(path)
     from src.core.legacy_agent_migration import merged_raw_legacy_contexts
 
+    from src.config.persona_sources import persona_sources
+    raw_layers = []
     raw_legacy_contexts = merged_raw_legacy_contexts(
-        path, os.path.join(os.path.dirname(path), "contexts")
+        path, os.path.join(os.path.dirname(path), "contexts"), raw_layers=raw_layers
     )
     config_data = load_yaml_with_local_override(path)
     if isinstance(config_data, dict):
@@ -1966,6 +1970,7 @@ def load_config(path: str = "config/ai-agent.yaml") -> AppConfig:
     config = AppConfig(**config_data)
     # Preserve established AppConfig diagnostics (notably audio reset links)
     # before checking model-dependent provider settings.
+    config._declared_persona_keys, config._dynamic_persona_keys = persona_sources(raw_layers)
     config._legacy_contexts_for_hash = raw_legacy_contexts
     return config
 

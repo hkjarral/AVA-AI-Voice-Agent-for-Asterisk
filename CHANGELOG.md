@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.
+
 - Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
 
 - Omit credential fields from agent recovery YAML by default. Use --include-secrets for full recovery, with a warning on standard error.
