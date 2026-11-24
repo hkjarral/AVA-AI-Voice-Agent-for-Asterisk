@@ -25,7 +25,7 @@ _INCLUDE = re.compile(rb'(?i)^[ \t]*#(tryinclude|include)\s+(?:"([^"]+)"|<([^>]+
 _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
-    r"Stasis\([a-zA-Z0-9_-]{1,64}\)|Hangup\(\))(?:\s+\[[\w./-]+\])?")
+    r"Stasis\([a-zA-Z0-9_.-]{1,64}\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
 _KEYS = {"read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
@@ -87,12 +87,19 @@ def _validate(req):
                 raise OperationError("invalid_request")
         else:
             headers = re.findall(r"(?m)^\[([A-Za-z0-9_-]{1,64})\][ \t]*\r?$", value)
-            if {"from-internal", "from-internal-custom", "ava-selftest"}.intersection(headers):
+            if {"from-internal", "from-internal-custom"}.intersection(headers):
                 raise OperationError("unverified_dialplan_body")
             if set(headers) != set(req["contexts"]) or len(headers) != len(req["contexts"]):
                 raise OperationError("invalid_request")
             # Accept the existing agent generator's operational shape. Optional
             # test-extension routes are separately gated by D3's collision check.
+            if "ava-selftest" in headers:
+                parts = re.split(r"(?m)(?=^\[)", value)
+                fixed = "[ava-selftest]\nexten => s,1,Answer()\n same => n,Echo()\n same => n,Hangup()"
+                found = [part for part in parts if part.startswith("[ava-selftest]")]
+                if len(found) != 1 or found[0].rstrip("\n") != fixed:
+                    raise OperationError("unverified_dialplan_body")
+                value = "".join(part for part in parts if part != found[0])
             for line in value.splitlines():
                 line = line.strip()
                 if re.search(r";--(?!-)|--;", line):
@@ -312,7 +319,14 @@ def _mutate(rx, kind, req):
         elif target["block_state"] == "present" and target["body_sha256"] != req["written_body_sha256"]:
             raise OperationError("managed_body_changed")
         else:
-            new, mode = blocks.remove_block(current), "surgical"
+            prior = blocks.find_block(before) if before is not None else None
+            if prior and prior.kind == "damaged":
+                raise OperationError("invalid_preimage")
+            if prior and prior.kind == "present":
+                new = blocks.apply_block(current, prior.body)
+            else:
+                new = blocks.remove_block(current)
+            mode = "surgical"
     else:
         if target["sha256"] != req["expected_sha256"]:
             raise OperationError("stale")

@@ -174,7 +174,18 @@ _OWNERS = {
 # Only the two journal persistence functions own rotation of their live file.
 _RESOURCE_HELPERS = {scope.rsplit('.', 1)[-1] for file, table in _DESTINATIONS.items()
                      for scope in table if scope not in _OWNERS.get(file, ())}
+_PBX_JOURNAL_OPS = {
+    "_pbx_publish": {"os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 384)",
+                     "os.fdopen(fd, 'wb')", "os.replace(tmp, path)", "tmp.unlink(missing_ok=True)"},
+    "lock": {"os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 384)"},
+    "_settle": {"(folder / (kind + '.before')).unlink(missing_ok=True)", "pending.unlink()"},
+}
 _PATH_HELPER_CALLS = {
+    "_pbx_publish": {("services/pbx_journal.py", "_pbx_json", "path"),
+                     ("services/pbx_journal.py", "save_preimage", "_folder(row['run_id']) / file_name")},
+    "_pbx_json": {("services/pbx_journal.py", "save", "_folder(row['run_id']) / 'journal.json'"),
+                  ("services/pbx_journal.py", "create", "root / 'index.json'"),
+                  ("services/pbx_journal.py", "_settle", "_root() / 'index.json'")},
     "write_target": {("pbx_helper/ops.py", "_mutate", "path")},
     '_rotate_backups': {
         ('services/env_writes.py', '_persist_env', 'str(path)'),
@@ -369,6 +380,9 @@ class WriteVisitor(ast.NodeVisitor):
             if destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
+            elif destinations and self.file == 'services/pbx_journal.py':
+                if ast.unparse(node) not in _PBX_JOURNAL_OPS.get(scope, ()):
+                    problem = 'unreviewed PBX journal operation'
             elif destinations and self.file == 'pbx_helper/blocks.py':
                 if scope != 'write_target' or ast.unparse(node) not in _PBX_WRITE_OPS:
                     problem = 'unreviewed PBX target write'
@@ -520,3 +534,16 @@ def test_only_key_basename_and_reviewed_material_are_published_by_pairing():
     names = {ast.unparse(n.targets[0]): ast.literal_eval(n.value) for n in module.body
              if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in {"_NEXT", "_PRIVATE"}}
     assert names == {"_NEXT": "admin-engine.next", "_PRIVATE": "admin-engine.key"}
+
+
+@pytest.mark.parametrize("snippet", [
+    "def _pbx_publish(path, raw):\n os.replace(tmp, alternate)",
+    "def _settle(row):\n (folder / kind).unlink(missing_ok=True)",
+    "def save(row):\n _pbx_json(settings.ENV_PATH, row)",
+    "def save_preimage(row, kind, raw):\n _pbx_publish(operator_path, raw)",
+])
+def test_private_pbx_journal_rejects_alternate_resource_destinations(tmp_path, snippet):
+    path = tmp_path / "services" / "pbx_journal.py"
+    path.parent.mkdir()
+    path.write_text("import os\n" + snippet)
+    assert inspect_writes(path, tmp_path)

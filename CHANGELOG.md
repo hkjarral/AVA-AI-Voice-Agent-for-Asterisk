@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Asterisk setup binds approval to a specific preview, verifies each applied change and can recover or undo it from a private local journal.
+
 - The privileged Asterisk console has a distinct system identity for its audit receipts.
 
 - Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.

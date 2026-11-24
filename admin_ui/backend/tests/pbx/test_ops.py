@@ -452,3 +452,36 @@ def test_aggregate_deadline_expires_between_replace_and_reload(site, monkeypatch
     result = _stdio(write(dial), monkeypatch, capsys)
     assert result == {'ok':False, 'error':'reload_unavailable','written_sha256':digest(dial.read_bytes())}
     assert 'dialplan reload' not in state['calls']
+
+
+def test_exact_fixed_far_end_is_allowed_but_extra_or_moved_statements_are_refused():
+    from services.pbx_plan import _SELFTEST
+    good = {"op":"write_dialplan", "expected_sha256":"a"*64, "contexts":["ava-selftest"],
+            "proof_key":"b"*64, "body":_SELFTEST}
+    assert ops._validate(good) == "write_dialplan"
+    for body in (_SELFTEST.replace("Echo()", "Hangup()"), _SELFTEST + " same => n,Echo()\n",
+                 _SELFTEST.replace("Answer()", "Echo()"), _SELFTEST.replace("[ava-selftest]", "[from-internal-custom]")):
+        with pytest.raises(ops.OperationError):
+            ops._validate({**good, "body":body})
+
+
+def test_unknown_header_prevents_fixture_automatic_mode():
+    from pathlib import Path
+    text = (Path(__file__).resolve().parents[4] / "tests/pbx_e2e/conf/extensions.conf").read_bytes()
+    assert ops._HEADER in text.splitlines()[:8]
+
+
+def test_surgical_rollback_reinstates_previous_managed_block_and_preserves_outside_edit(site):
+    import base64
+    root,_,dial,_,_=site
+    first=ops.dispatch(write(dial))
+    previous=dial.read_bytes()
+    req=write(dial)
+    req["body"]=BODY.replace("NoOp(AVA agent fixture)", "NoOp(AVA agent changed)")
+    assert req["body"]!=BODY
+    second=ops.dispatch(req)
+    dial.write_bytes(dial.read_bytes()+b"; independent\n")
+    restored=ops.dispatch(dict(op="restore",target="dialplan",contexts=["fixture"],proof_key=KEY,
+            bytes_b64=base64.b64encode(previous).decode(),preimage_sha256=digest(previous),
+            written_sha256=second["written_sha256"],written_body_sha256=digest(req["body"].encode())))
+    assert restored["mode"]=="surgical" and dial.read_bytes()==previous+b"; independent\n"
