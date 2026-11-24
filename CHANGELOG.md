@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The optional chat bot verifies install-bound, signed license keys offline and tracks 30-day trial and seven-day grace boundaries.
+
 - Administrators can review chat activity in Change History. Message text capture is off by default, and disabling it removes previously captured text.
 
 - Named operators can link their own chat accounts from My chat, see existing links and confirm removal. Linking codes expire after ten minutes.
