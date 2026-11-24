@@ -96,7 +96,7 @@ describe('ProvidersPage provider save contracts', () => {
             expect(screen.getByRole('dialog')).toBeInTheDocument();
         }
         edit(/Prefix Padding/, '450');
-        edit(/Provider Output Encoding/, 'ulaw');
+        edit(/^Provider Output Encoding/, 'ulaw');
         expect(dialog.getByLabelText('Provider Output Sample Rate (Hz)')).toHaveValue(8000);
         edit(/Playback speed/, '1.25');
         edit(/Reasoning effort/, 'none');
