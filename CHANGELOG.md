@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
+
 - Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
 
 - Update the Admin navigation for desktop, keyboard and mobile use while preserving existing routes. The command palette offers the assistant alongside matching pages.

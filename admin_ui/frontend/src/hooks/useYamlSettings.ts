@@ -5,7 +5,7 @@ import {sanitizeConfigForSave} from '../utils/configSanitizers';
 import {settingsSaveResult, type SettingsResponse} from './settingsSaveResult';
 import {useSettingsForm} from './useSettingsForm';
 
-export function useYamlSettings(onSaved: (data: SettingsResponse) => void, validate?: (value: ConfigYaml['config']) => boolean) {
+export function useYamlSettings(onSaved: (data: SettingsResponse) => void | Promise<void>, validate?: (value: ConfigYaml['config']) => boolean) {
     const form = useSettingsForm<ConfigYaml>({
         initial: () => getCachedConfig() ?? undefined,
         load: () => loadConfigYaml(),
@@ -15,7 +15,7 @@ export function useYamlSettings(onSaved: (data: SettingsResponse) => void, valid
             const response = await axios.post<SettingsResponse>('/api/config/yaml', {
                 content: yaml.dump(sanitizeConfigForSave(value.config)),
             });
-            onSaved(response.data);
+            await onSaved(response.data);
             return settingsSaveResult(response.data);
         },
     });
