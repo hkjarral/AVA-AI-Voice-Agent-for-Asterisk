@@ -362,6 +362,12 @@ def create_starter_set(body: StarterSetIn):
         legacy_contexts=merged_effective_contexts(_yaml_path(), _contexts_dir()),
     )
 
+def _agent_calls(db):
+    """A pre-routing-method history contains ordinary calls only."""
+    columns = {row[1] for row in db.execute("PRAGMA table_info(call_records)")}
+    return "routing_method IS NOT 'system_phone'" if "routing_method" in columns else "1"
+
+
 @router.get("/agents/summary", response_model=AgentSummaryResponse)
 async def summary():
     """KPI summary: active agents, active calls (from engine), total routed, total transfers."""
@@ -373,9 +379,9 @@ async def summary():
     if os.path.exists(CALL_HISTORY_DB):
         try:
             with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
-                total_routed = c.execute("SELECT COUNT(*) FROM call_records").fetchone()[0]
+                total_routed = c.execute(f"SELECT COUNT(*) FROM call_records WHERE {_agent_calls(c)}").fetchone()[0]
                 total_transfers = c.execute(
-                    "SELECT COUNT(*) FROM call_records WHERE outcome='transferred'"
+                    f"SELECT COUNT(*) FROM call_records WHERE {_agent_calls(c)} AND outcome='transferred'"
                 ).fetchone()[0]
         except sqlite3.OperationalError:
             pass
@@ -396,7 +402,7 @@ async def summary():
             ) as resp:
                 if resp.status == 200:
                     session_stats = await resp.json()
-                    active_calls = session_stats.get("active_calls", 0)
+                    active_calls = session_stats.get("active_agent_calls", session_stats.get("active_calls", 0))
     except Exception:
         active_calls = 0
 
@@ -421,7 +427,7 @@ def stats_batch():
                     "SELECT context_name, COUNT(*) c, "
                     "SUM(CASE WHEN outcome='transferred' THEN 1 ELSE 0 END) t, "
                     "AVG(duration_seconds) d, MAX(start_time) m "
-                    "FROM call_records GROUP BY context_name"
+                    f"FROM call_records WHERE {_agent_calls(c)} GROUP BY context_name"
                 ).fetchall()
             # MED-A3: call_records.context_name holds the raw dialplan name (e.g.
             # "Tool_Example"), while agents are keyed by slug ("tool_example"). Fold
@@ -477,7 +483,7 @@ def distribution():
         with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
             rows = c.execute(
                 "SELECT context_name, COUNT(*) c FROM call_records "
-                "WHERE context_name IS NOT NULL AND context_name != '' "
+                f"WHERE {_agent_calls(c)} AND context_name IS NOT NULL AND context_name != '' "
                 "GROUP BY context_name ORDER BY c DESC"
             ).fetchall()
     except sqlite3.OperationalError:
@@ -493,7 +499,7 @@ def routing_methods():
     try:
         with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
             rows = c.execute(
-                "SELECT routing_method, COUNT(*) FROM call_records GROUP BY routing_method"
+                f"SELECT routing_method, COUNT(*) FROM call_records WHERE {_agent_calls(c)} GROUP BY routing_method"
             ).fetchall()
     except sqlite3.OperationalError:
         # The routing_method column may not exist yet on a freshly-upgraded install
@@ -502,7 +508,7 @@ def routing_methods():
         # hiding historical calls. If even the table is absent, fall through to zeros.
         try:
             with sqlite3.connect(f"file:{CALL_HISTORY_DB}?mode=ro", uri=True) as c:
-                result["unknown"] = c.execute("SELECT COUNT(*) FROM call_records").fetchone()[0]
+                result["unknown"] = c.execute(f"SELECT COUNT(*) FROM call_records WHERE {_agent_calls(c)}").fetchone()[0]
         except sqlite3.OperationalError:
             pass
         return result
@@ -626,11 +632,11 @@ def stats(slug: str):
             c.create_function("agent_slug", 1, lambda v: slugify(v) if v else None)
             calls = c.execute(
                 f"SELECT COUNT(*) FROM call_records "
-                f"WHERE (context_name IN ({placeholders}) OR agent_slug(context_name)=?) "
+                f"WHERE {_agent_calls(c)} AND (context_name IN ({placeholders}) OR agent_slug(context_name)=?) "
                 "AND start_time >= datetime('now','-30 days')", (*names, slug)).fetchone()[0]
             last = c.execute(
                 f"SELECT MAX(start_time) FROM call_records "
-                f"WHERE context_name IN ({placeholders}) OR agent_slug(context_name)=?",
+                f"WHERE {_agent_calls(c)} AND (context_name IN ({placeholders}) OR agent_slug(context_name)=?)",
                 (*names, slug)).fetchone()[0]
     except sqlite3.OperationalError:
         return {"calls_30d": 0, "last_call": None}

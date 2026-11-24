@@ -442,6 +442,9 @@ class SessionStore:
             
             return {
                 "active_calls": len(self._sessions_by_call_id),
+                "active_agent_calls": sum(
+                    session.routing_method != "system_phone" for session in self._sessions_by_call_id.values()
+                ),
                 "active_playbacks": len(self._playbacks),
                 "provider_sessions": len(self._provider_sessions),
                 "sessions": active_sessions,

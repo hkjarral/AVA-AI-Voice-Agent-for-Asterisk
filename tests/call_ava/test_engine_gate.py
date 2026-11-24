@@ -243,3 +243,16 @@ def test_installer_copies_both_local_gate_prompts(tmp_path):
         assert (tmp_path / "asterisk_media/ai-generated" / name).read_bytes() == (
             root / assets / name
         ).read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_live_agent_count_excludes_phone_but_operational_count_keeps_it():
+    from src.core.models import CallSession
+
+    store = SessionStore()
+    for channel, method in (("desk", "ai_agent"), ("legacy", None), ("system", "system_phone")):
+        await store.upsert_call(
+            CallSession(call_id=channel, caller_channel_id=channel, routing_method=method)
+        )
+    stats = await store.get_session_stats()
+    assert (stats["active_calls"], stats["active_agent_calls"]) == (3, 2)
