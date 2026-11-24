@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/CallSchedulingPage.json';
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -426,6 +427,7 @@ describe('voicemail campaign checkbox persistence', () => {
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/outbound/campaigns', expect.objectContaining({
             name: 'Synthetic disabled campaign', voicemail_drop_enabled: false, consent_enabled: false,
         })));
+        expect({ endpoint:'/api/outbound/campaigns', body:vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/outbound/campaigns')![1] }).toEqual(savedPayload);
         expect(vi.mocked(axios.post).mock.calls.some(([url]) => url.includes('recordings'))).toBe(false);
     });
 

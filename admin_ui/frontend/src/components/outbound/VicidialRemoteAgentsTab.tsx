@@ -1,3 +1,4 @@
+import { Field, Select, TextInput } from '@/components/ui';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import axios from 'axios';
 import {
@@ -385,7 +386,7 @@ const DeferredMapKeyInput = ({
     useEffect(() => setDraft(value), [value]);
 
     return (
-        <input
+        <TextInput
             title={title}
             aria-label={ariaLabel}
             value={draft}
@@ -1305,39 +1306,35 @@ export const VicidialRemoteAgentsTab = () => {
                         </p>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                        <label className="sr-only" htmlFor="vicidial-activity-mapping">
-                            Activity mapping
-                        </label>
-                        <select
-                            id="vicidial-activity-mapping"
-                            aria-label="Activity mapping"
-                            value={activityMappingId}
-                            onChange={event => setActivityMappingId(event.target.value)}
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                            <option value="">All mappings</option>
-                            {mappings.map(mapping => (
-                                <option key={mapping.id} value={mapping.id}>
-                                    {mapping.name}
-                                </option>
-                            ))}
-                        </select>
-                        <label className="sr-only" htmlFor="vicidial-activity-range">
-                            Activity range
-                        </label>
-                        <select
-                            id="vicidial-activity-range"
-                            aria-label="Activity range"
-                            value={activityRange}
-                            onChange={event =>
-                                setActivityRange(event.target.value as ActivityRange)
-                            }
-                            className="rounded-md border border-input bg-background px-3 py-2 text-sm"
-                        >
-                            <option value="today">Today</option>
-                            <option value="7d">Last 7 days</option>
-                            <option value="30d">Last 30 days</option>
-                        </select>
+                        <Field label="Activity mapping" htmlFor="vicidial-activity-mapping">
+                            <Select
+                                id="vicidial-activity-mapping"
+                                aria-label="Activity mapping"
+                                value={activityMappingId}
+                                onChange={event => setActivityMappingId(event.target.value)}
+                            >
+                                <option value="">All mappings</option>
+                                {mappings.map(mapping => (
+                                    <option key={mapping.id} value={mapping.id}>
+                                        {mapping.name}
+                                    </option>
+                                ))}
+                            </Select>
+                        </Field>
+                        <Field label="Activity range" htmlFor="vicidial-activity-range">
+                            <Select
+                                id="vicidial-activity-range"
+                                aria-label="Activity range"
+                                value={activityRange}
+                                onChange={event =>
+                                    setActivityRange(event.target.value as ActivityRange)
+                                }
+                            >
+                                <option value="today">Today</option>
+                                <option value="7d">Last 7 days</option>
+                                <option value="30d">Last 30 days</option>
+                            </Select>
+                        </Field>
                         <button
                             type="button"
                             title="Reload AAVA-handled VICIdial activity"
@@ -1907,7 +1904,7 @@ export const VicidialRemoteAgentsTab = () => {
                                     Detect {mappingForm.pbx_technology} endpoints
                                 </button>
                                 {endpointDiscovery?.endpoints?.length ? (
-                                    <select
+                                    <Select
                                         aria-label="Detected Asterisk endpoint"
                                         className={rowInputClass}
                                         value=""
@@ -1932,7 +1929,7 @@ export const VicidialRemoteAgentsTab = () => {
                                                     : ''}
                                             </option>
                                         ))}
-                                    </select>
+                                    </Select>
                                 ) : null}
                             </div>
                             {endpointDiscovery && !endpointDiscovery.endpoints.length ? (
@@ -2106,7 +2103,7 @@ export const VicidialRemoteAgentsTab = () => {
                                         }
                                         placeholder="sale"
                                     />
-                                    <input
+                                    <TextInput
                                         title={mappingHelp.dispositionStatus}
                                         aria-label={`${key} VICIdial status`}
                                         value={String(value)}
@@ -2164,7 +2161,7 @@ export const VicidialRemoteAgentsTab = () => {
                                             content={lifecycleHelp[key] || mappingHelp.lifecycle}
                                         />
                                     </span>
-                                    <input
+                                    <TextInput
                                         title={lifecycleHelp[key] || mappingHelp.lifecycle}
                                         aria-label={`${key.replace(/_/g, ' ')} status`}
                                         value={String(value)}
@@ -2315,7 +2312,7 @@ export const VicidialRemoteAgentsTab = () => {
                                             }
                                             placeholder="sales"
                                         />
-                                        <select
+                                        <Select
                                             title={mappingHelp.destinationType}
                                             aria-label={`${key} type`}
                                             value={destination.type || 'ingroup'}
@@ -2335,8 +2332,8 @@ export const VicidialRemoteAgentsTab = () => {
                                         >
                                             <option value="ingroup">In-group</option>
                                             <option value="extension">Extension</option>
-                                        </select>
-                                        <input
+                                        </Select>
+                                        <TextInput
                                             title={mappingHelp.destinationTarget}
                                             aria-label={`${key} target`}
                                             value={destination.target || ''}
@@ -2355,7 +2352,7 @@ export const VicidialRemoteAgentsTab = () => {
                                             className={rowInputClass}
                                             placeholder="SALESLINE"
                                         />
-                                        <input
+                                        <TextInput
                                             title={mappingHelp.destinationDescription}
                                             aria-label={`${key} description`}
                                             value={destination.description || ''}
@@ -2374,7 +2371,7 @@ export const VicidialRemoteAgentsTab = () => {
                                             className={rowInputClass}
                                             placeholder="Sales team"
                                         />
-                                        <input
+                                        <TextInput
                                             title={mappingHelp.destinationStatus}
                                             aria-label={`${key} status`}
                                             value={destination.status || ''}
@@ -2468,7 +2465,7 @@ export const VicidialRemoteAgentsTab = () => {
                                     </div>
                                     <div className="flex flex-wrap gap-2">
                                         <div className="relative min-w-[18rem] flex-1">
-                                            <input
+                                            <TextInput
                                                 aria-label="Browser-only SIP secret"
                                                 type={showSipSecret ? 'text' : 'password'}
                                                 autoComplete="new-password"

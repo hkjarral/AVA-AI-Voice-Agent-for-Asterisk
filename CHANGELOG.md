@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Preserve request payloads while updating the controls for model settings and log filters.
+- Preserve request payloads while updating the controls for model settings, log filters and call scheduling.
 
 - Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
 
