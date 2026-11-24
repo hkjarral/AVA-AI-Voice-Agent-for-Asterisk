@@ -1,0 +1,57 @@
+[
+  [
+    {
+      "cause": 32,
+      "soft": true,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "cause": 16,
+      "soft": true,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "type": "ChannelDestroyed",
+      "cause": 16,
+      "cause_txt": "Normal Clearing"
+    }
+  ],
+  [
+    {
+      "cause": 32,
+      "soft": true,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "cause": 16,
+      "soft": true,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "cause": 32,
+      "soft": true,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "type": "ChannelDestroyed",
+      "cause": 16,
+      "cause_txt": "Normal Clearing"
+    }
+  ],
+  [
+    {
+      "cause": 16,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "cause": 16,
+      "soft": true,
+      "type": "ChannelHangupRequest"
+    },
+    {
+      "type": "ChannelDestroyed",
+      "cause": 16,
+      "cause_txt": "Normal Clearing"
+    }
+  ]
+]

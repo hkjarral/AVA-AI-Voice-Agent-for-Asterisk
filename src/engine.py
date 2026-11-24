@@ -35,7 +35,7 @@ except ImportError:
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest, Histogram, Counter, Gauge
 
-from .ari_client import ARIClient, observe_hangup_acceptance
+from .ari_client import ARIClient, reacting_to_channel_exit
 from .core.audio_backlog import AudioBacklogQueue
 from .core.input_gain import InputGainState
 from aiohttp import web
@@ -4487,6 +4487,8 @@ class Engine:
                 await self.mcp_manager.stop()
         except Exception:
             logger.debug("MCP manager stop error", exc_info=True)
+        if pending := getattr(self, "_stage_hangup_writes", None):
+            await asyncio.gather(*tuple(pending), return_exceptions=True)
         logger.info("Engine stopped.")
 
     def _set_provider_identity(self, provider: AIProviderInterface, provider_key: str, provider_kind: str) -> None:
@@ -8091,6 +8093,7 @@ class Engine:
                 action["answered"] = True
                 session.stage_events.transfer(action.get("transfer_type") or "extension", "answered",
                     evidence="answered predial leg bridged", attempt_id=action.get("deferred_action_id"))
+                self._flush_late_stage_hangup(session)
                 action["bridged"] = True
                 action["predial_channel_id"] = predial_channel_id
                 action["channel_id"] = predial_channel_id
@@ -10165,6 +10168,7 @@ class Engine:
             if bridged is True:
                 session.stage_events.transfer("attended_transfer", "answered", evidence="accepted destination leg bridged",
                                               attempt_id=(session.current_action or {}).get("id"))
+                self._flush_late_stage_hangup(session)
         except Exception:
             logger.error("Failed to bridge agent channel during attended transfer", call_id=call_id, agent_channel_id=agent_channel_id, exc_info=True)
             await self._attended_transfer_abort_and_resume(session, agent_channel_id, reason="bridge-failed")
@@ -10391,11 +10395,35 @@ class Engine:
             if channel_id in self._outbound_awaiting_amd_channel_ids:
                 logger.debug("Ignoring StasisEnd during outbound AMD hop", channel_id=channel_id)
                 return
-            await self._cleanup_call(channel_id)
+            with reacting_to_channel_exit(channel_id):
+                await self._cleanup_call(channel_id)
         except Exception as exc:
             logger.error("Error handling StasisEnd", error=str(exc), exc_info=True)
 
-    async def _record_channel_hangup(self, event: dict):
+    def _flush_late_stage_hangup(self, session):
+        """Reconcile an action acknowledged after call history was already saved."""
+        recent = getattr(self, "_recent_stage_hangups", {}).get(session.caller_channel_id)
+        if not recent or recent[2] != session.call_id or time.monotonic() - recent[0] > 120:
+            return
+        observation = session.stage_events.hangup_observation
+        if not observation or observation["side"] != "ava":
+            return
+        terminal_cause = session.stage_events.received_terminal_cause
+
+        async def persist():
+            from src.core.call_history import get_call_history_store_async
+            history = await get_call_history_store_async()
+            await history.update_stage_hangup(session.call_id, observation, terminal_cause=terminal_cause)
+
+        # A successful ARI operation must not be retried or delayed by disk I/O.
+        task = self._fire_and_forget(persist(), name="persist-terminal-action")
+        tasks = getattr(self, "_stage_hangup_writes", None)
+        if tasks is None:
+            tasks = self._stage_hangup_writes = set()
+        tasks.add(task)
+        task.add_done_callback(tasks.discard)
+
+    async def _record_channel_hangup(self, event: dict, *, destroyed=False):
         """Correlate ARI release evidence only with the call's owning channel."""
         try:
             channel = event.get("channel") or {}
@@ -10406,33 +10434,28 @@ class Engine:
             recent = getattr(self, "_recent_stage_hangups", {}).get(channel_id)
             if owner is not None and owner.caller_channel_id != channel_id:
                 return
-            if owner is None and (not recent or time.monotonic() - recent[0] > 120):
+            if recent and (time.monotonic() - recent[0] > 120 or (owner and owner.call_id != recent[2])):
+                recent = None
+            if owner is None and not recent:
                 return
             code = event.get("cause")
             cause = str(code) if type(code) is int and 0 < code < 128 else None
-            source_channel = (channel.get("channelvars") or {}).get("CHANNEL(hangupsource)")
-            name = channel.get("name") or ""
-            side = "unknown"
-            if name.startswith(("PJSIP/", "SIP/", "IAX2/")) and (
-                source_channel == name or
-                (event.get("type") == "ChannelHangupRequest" and event.get("soft") is False and code == 16)
-            ):
-                side = "caller"
-            elif code in (34, 38, 41, 42, 44, 47, 102):
-                # Network/resource failure or PBX timer expiry. Normal clearing
-                # alone doesn't identify the initiator of the channel release.
-                side = "pbx"
+            # Requests and their cause/soft/source fields cannot identify the
+            # initiator. Only destruction confirms that this owning leg ended.
+            side = "remote" if destroyed else "unknown"
             if not cause and side == "unknown":
                 return
             if owner is not None:
-                owner.stage_events.hangup(side=side, cause=cause, source="asterisk")
+                owner.stage_events.hangup(side=side, cause=cause, source="asterisk", terminal_cause=destroyed)
                 observation = owner.stage_events.hangup_observation
             else:
                 observed = recent[1] + round((time.monotonic() - recent[0]) * 1000)
                 observation = dict(side=side, cause=cause, source="asterisk", at_ms=observed)
             if recent:
                 from src.core.call_history import get_call_history_store_async
-                await (await get_call_history_store_async()).update_stage_hangup(recent[2], observation)
+                await (await get_call_history_store_async()).update_stage_hangup(
+                    recent[2], observation, terminal_cause=destroyed
+                )
         except Exception:
             logger.debug("Channel hangup evidence unavailable", exc_info=True)
 
@@ -10496,14 +10519,15 @@ class Engine:
                         reason="websocket-destroyed-before-stasis",
                     )
             await self._handle_outbound_channel_destroyed(event)
-            await self._record_channel_hangup(event)
+            await self._record_channel_hangup(event, destroyed=True)
             logger.info(
                 "Channel destroyed",
                 channel_id=channel_id,
                 cause=event.get("cause"),
                 cause_txt=event.get("cause_txt"),
             )
-            await self._cleanup_call(channel_id)
+            with reacting_to_channel_exit(channel_id):
+                await self._cleanup_call(channel_id)
         except Exception as exc:
             logger.error("Error handling ChannelDestroyed", error=str(exc), exc_info=True)
 
@@ -11840,7 +11864,8 @@ class Engine:
                         recent.popitem(last=False)
                     latest_hangup = session.stage_events.hangup_observation
                     if latest_hangup != initial_hangup:
-                        await store.update_stage_hangup(call_id, latest_hangup)
+                        await store.update_stage_hangup(call_id, latest_hangup,
+                                                       terminal_cause=session.stage_events.received_terminal_cause)
                 logger.debug("Call history record saved", call_id=call_id, record_id=record.id)
 
                 # CallHistoryStore.save(...) is dedupe-by-call_id; when a record already exists,
@@ -17074,10 +17099,7 @@ class Engine:
                                 or self._session_has_pending_attended_transfer(latest)
                                 or isinstance(getattr(latest, "pending_deferred_transfer", None), dict)):
                             return False
-                        with observe_hangup_acceptance(
-                            owner_channel, lambda: latest.stage_events.hangup(side="agent", cause=None, source="engine"),
-                        ):
-                            return await self.ari_client.hangup_channel(owner_channel)
+                        return await self.ari_client.hangup_channel(owner_channel)
 
                     try:
                         accepted = await asyncio.wait_for(

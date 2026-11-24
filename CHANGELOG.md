@@ -262,6 +262,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
 
 - Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
+- Complete the call-history schema read before competing startup migrations open their write transactions.
+
+- Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.
+
+- Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
+
 ### Fixed
 
 - Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.

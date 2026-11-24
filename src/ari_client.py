@@ -31,18 +31,18 @@ from .logging_config import get_logger
 
 logger = get_logger(__name__)
 
-# The terminal owner (as opposed to generic cleanup) can observe the actual ARI
-# response in this task. An idempotent 404 never establishes who hung up.
-_hangup_observer = contextvars.ContextVar("ari_hangup_observer", default=None)
+# A DELETE issued while reacting to this channel's own Stasis exit/destruction
+# is cleanup. Its acknowledgement is not independent evidence of an AVA action.
+_reacting_to_exit = contextvars.ContextVar("ari_cleanup_channel", default=None)
 
 
 @contextlib.contextmanager
-def observe_hangup_acceptance(channel_id: str, callback: Callable[[], None]):
-    token = _hangup_observer.set((channel_id, callback))
+def reacting_to_channel_exit(channel_id: str):
+    token = _reacting_to_exit.set(channel_id)
     try:
         yield
     finally:
-        _hangup_observer.reset(token)
+        _reacting_to_exit.reset(token)
 
 
 _UNSAFE_DIALPLAN_TARGET_RE = re.compile(r"[,()\x00-\x1f\x7f]")
@@ -907,6 +907,15 @@ class ARIClient:
         # A 404 here is the normal post-StasisEnd race: caller disconnected first,
         # Asterisk destroyed the channel, and our cleanup hangup arrives a beat later.
         # Not a failure — log neutrally so it doesn't read as an error in RCAs.
+        engine = getattr(self, "engine", None)
+        owner = None
+        if engine is not None and _reacting_to_exit.get() != channel_id:
+            try:
+                candidate = await engine.session_store.get_by_channel_id(channel_id)
+                if candidate and candidate.caller_channel_id == channel_id:
+                    owner = candidate
+            except Exception:
+                logger.debug("Call ownership unavailable for hangup observation")
         response = await self.send_command("DELETE", f"channels/{channel_id}", tolerate_statuses=[404])
         if response and response.get("status") == 404:
             logger.debug(
@@ -917,9 +926,13 @@ class ARIClient:
         if not isinstance(response, dict):
             return False
         status = response.get("status")
-        observer = _hangup_observer.get()
-        if observer and observer[0] == channel_id and isinstance(status, int) and 200 <= status < 300:
-            observer[1]()
+        if isinstance(status, int) and 200 <= status < 300:
+            if owner is not None:
+                try:
+                    owner.stage_events.hangup(side="ava", cause=None, source="engine")
+                    engine._flush_late_stage_hangup(owner)
+                except Exception:
+                    logger.debug("Accepted hangup observation unavailable")
         return status is None or int(status) < 400
 
     async def execute_application(self, channel_id: str, app_name: str, app_data: str) -> bool:
