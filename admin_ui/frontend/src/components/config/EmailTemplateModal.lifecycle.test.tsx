@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { TextArea } from '@/components/ui';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -10,7 +11,7 @@ vi.mock('axios');
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }));
 vi.mock('@monaco-editor/react', () => ({
     default: ({ value, onChange, options }: { value: string; onChange: (value: string) => void; options: { readOnly: boolean } }) => (
-        <textarea aria-label="Template source" value={value} readOnly={options.readOnly} onChange={event => onChange(event.target.value)} />
+        <TextArea aria-label="Template source" value={value} readOnly={options.readOnly} onChange={event => onChange(event.target.value)} />
     ),
 }));
 type Reply = { data: unknown };

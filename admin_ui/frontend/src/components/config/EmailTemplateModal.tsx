@@ -1,3 +1,4 @@
+import { Toggle } from '@/components/ui';
 import { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import Editor from '@monaco-editor/react';
 import { toast } from 'sonner';
@@ -193,8 +194,8 @@ const EmailTemplateSession = ({
                 <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
                     <div className="flex items-center gap-4">
                         <label className="flex items-center gap-2 text-sm">
-                            <input
-                                type="checkbox"
+                            <Toggle
+                                role="checkbox"
                                 checked={customize}
                                 onChange={(e) => {
                                     const enabled = e.target.checked;
