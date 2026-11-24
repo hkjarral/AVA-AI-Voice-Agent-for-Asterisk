@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
+
 - Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
 
 - Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
