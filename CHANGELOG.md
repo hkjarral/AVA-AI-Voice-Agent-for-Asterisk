@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- An earlier rejected write no longer reports an error on a newly opened resource.
+
 - Open tabs now pick up account switches and logouts. A late rejection from the previous login leaves the current session intact.
 
 - A temporarily missing agent database or call history keeps the current health alert open until fresh evidence arrives.

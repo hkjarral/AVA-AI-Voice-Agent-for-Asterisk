@@ -77,3 +77,16 @@ it('adopts the selected resource as the baseline before a delayed load completes
     expect(form.result.current.dirty).toBe(false);
     expect(form.result.current.loading).toBe(false);
 });
+
+it('keeps an earlier rejected write out of the newly selected editor', async () => {
+    let reject!: (err:Error)=>void;
+    const form=renderHook(()=>useSettingsForm({initial:()=> 'first',load:async()=> 'first',
+        save:()=>new Promise<void>((_,fail)=>{reject=fail;})}));
+    act(()=>form.result.current.setValue('changed'));
+    let saving!:Promise<unknown>;
+    act(()=>{saving=form.result.current.save();});
+    act(()=>form.result.current.begin('another record'));
+    await act(async()=>{reject(new Error('Earlier write failed'));await saving;});
+    expect(form.result.current.value).toBe('another record');
+    expect(form.result.current.error).toBeNull();
+});

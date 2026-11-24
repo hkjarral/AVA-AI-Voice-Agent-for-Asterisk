@@ -80,10 +80,10 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
     const save = useCallback(async () => {
         const submitted=latestValue.current;
         if (writing.current || handlers.current.preparing || submitted === undefined || handlers.current.canSave?.(submitted) === false) return;
+        const attempt = epoch.current;
         writing.current=true; setSaving(true); setError(null);
         try {
             const handler = handlers.current;
-            const attempt = epoch.current;
             if (handler.beforeSave && !(await handler.beforeSave(submitted))) return;
             if (!mounted.current || attempt !== epoch.current) return;
             const response = await handler.save(submitted);
@@ -96,7 +96,7 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
             }
             return response;
         } catch (reason) {
-            if (mounted.current) setError(reason);
+            if (mounted.current && attempt === epoch.current) setError(reason);
         } finally {
             writing.current=false;
             if (mounted.current) setSaving(false);
