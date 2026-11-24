@@ -94,3 +94,16 @@ it('starts on a user gesture and releases the microphone and socket when closed'
     expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'stop' }));
     expect(socket.close).toHaveBeenCalled();
 });
+
+it('announces truncated audio without ending the session', async () => {
+    show();
+    fireEvent.click(screen.getByRole('button', { name: 'Start' }));
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    const [socket] = sockets;
+    act(() => {
+        socket.onmessage?.({ data: '{"type":"start"}' } as MessageEvent);
+        socket.onmessage?.({ data: '{"type":"audio_overflow"}' } as MessageEvent);
+    });
+    expect(await screen.findByText(/part of the reply was skipped/i)).toBeTruthy();
+    expect(socket.close).not.toHaveBeenCalled();
+});

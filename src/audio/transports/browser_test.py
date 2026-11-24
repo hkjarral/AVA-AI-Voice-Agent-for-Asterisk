@@ -16,18 +16,34 @@ class AudioTestError(Exception):
 
 
 class BrowserOutput:
+    FRAME_BYTES = 640  # 20 ms of mono 16 kHz PCM16
+    MAX_BYTES = 60 * 32000
+
     def __init__(self):
-        self.frames = deque(maxlen=100)  # At most two seconds of PCM16.
+        self.frames = deque()
+        self.queued_bytes = 0
+        self.overflow_reported = False
         self.controls = deque()
         self.changed = asyncio.Event()
         self.failure = None
         self.last_activity = time.monotonic()
 
     def audio(self, data):
-        if data and audioop.rms(data, 2) >= 96:
+        accepted = min(len(data), self.MAX_BYTES - self.queued_bytes)
+        chunk = memoryview(data)[:accepted]
+        if accepted and audioop.rms(chunk, 2) >= 96:
             self.last_activity = time.monotonic()
-        for offset in range(0, len(data), 640):
-            self.frames.append(data[offset : offset + 640])
+        self.queued_bytes += accepted
+        if self.frames and len(self.frames[-1]) < self.FRAME_BYTES:
+            take = min(accepted, self.FRAME_BYTES - len(self.frames[-1]))
+            self.frames[-1] += bytes(chunk[:take])
+            chunk = chunk[take:]
+        for offset in range(0, len(chunk), self.FRAME_BYTES):
+            self.frames.append(bytes(chunk[offset : offset + self.FRAME_BYTES]))
+        if accepted < len(data) and not self.overflow_reported:
+            self.overflow_reported = True
+            # Reserve one slot for the single playback warning.
+            self.controls.append({"type": "audio_overflow"})
         self.changed.set()
 
     def control(self, event):
@@ -42,6 +58,7 @@ class BrowserOutput:
 
     def interrupt(self):
         self.frames.clear()
+        self.queued_bytes = 0
         self.control({"type": "interrupt"})
 
     async def write(self, sock):
@@ -62,6 +79,9 @@ class BrowserOutput:
                     await asyncio.sleep(min(0.02, remaining))
                     continue
                 frame = self.frames.popleft()
+                self.queued_bytes -= len(frame)
+                if audioop.rms(frame, 2) >= 96:
+                    self.last_activity = time.monotonic()
                 await sock.send_bytes(frame)
                 next_frame = loop.time() + len(frame) / 32000
             else:

@@ -62,6 +62,7 @@ export default function BrowserAudioTest({ subject, route, onType }: Props) {
     const [reason, setReason] = useState('');
     const [level, setLevel] = useState(0);
     const [seconds, setSeconds] = useState(0);
+    const [audioOverflow, setAudioOverflow] = useState(false);
     const [provider, setProvider] = useState('');
     const [trace, setTrace] = useState<{ label: string; ms: number }[]>([]);
     const [tools, setTools] = useState<string[]>([]);
@@ -94,6 +95,7 @@ export default function BrowserAudioTest({ subject, route, onType }: Props) {
         if (current.current) return;
         setReason('');
         setSeconds(0);
+        setAudioOverflow(false);
         setTrace([]);
         setTools([]);
         setProvider('');
@@ -154,6 +156,9 @@ export default function BrowserAudioTest({ subject, route, onType }: Props) {
                         case 'start':
                             s.active = true;
                             setPhase('active');
+                            break;
+                        case 'audio_overflow':
+                            setAudioOverflow(true);
                             break;
                         case 'interrupt':
                             flush(s);
@@ -236,6 +241,7 @@ export default function BrowserAudioTest({ subject, route, onType }: Props) {
                     Stop
                 </Button>
             )}
+            {audioOverflow && <p role="status">The audio buffer reached 60 seconds. Part of the reply was skipped.</p>}
             {phase === 'starting' && <p role="status">Connecting microphone and agent…</p>}
             {phase === 'active' && (
                 <div className="flex items-center gap-4">

@@ -184,3 +184,42 @@ async def test_continuous_silent_microphone_reaches_idle_timeout(subject):
             silent.cancel()
             await asyncio.gather(silent, return_exceptions=True)
             await ws.close()
+
+
+def test_fast_provider_preserves_first_six_seconds_and_drops_newest_at_sixty():
+    from src.audio.transports.browser_test import BrowserOutput
+    out = BrowserOutput()
+    data = b"".join(i.to_bytes(2, "little") * 320 for i in range(3001))
+    out.audio(data[:6 * 32000])
+    assert b"".join(out.frames) == data[:6 * 32000]
+    out.audio(data[6 * 32000:])
+    assert b"".join(out.frames) == data[:60 * 32000]
+    assert list(out.controls) == [{"type": "audio_overflow"}]
+    out.audio(bytes(640))
+    assert list(out.controls) == [{"type": "audio_overflow"}]
+    out.interrupt()
+    tail = bytes([35, 69]) * 330
+    out.audio(tail)
+    assert b"".join(out.frames) == tail
+
+
+def test_partial_provider_chunks_share_the_same_pcm_duration_budget():
+    from src.audio.transports.browser_test import BrowserOutput
+
+    out = BrowserOutput()
+    fragment = bytes([33, 67]) * 10
+    for _ in range(3010):
+        out.audio(fragment)
+    assert b"".join(out.frames) == fragment * 3010
+    assert len(out.frames) < 100
+
+
+def test_overflow_notice_remains_available_when_control_queue_is_full():
+    from src.audio.transports.browser_test import BrowserOutput
+
+    out = BrowserOutput()
+    for _ in range(16):
+        out.control({"type": "progress"})
+    out.audio(bytes(out.MAX_BYTES + 640))
+    assert len(out.controls) == 17
+    assert out.controls[-1] == {"type": "audio_overflow"}
