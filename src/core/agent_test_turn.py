@@ -16,7 +16,7 @@ from pydantic import ValidationError
 
 from src.config.provider_instances import is_full_agent_provider, is_modular_provider_key, provider_kind
 from src.core.agent_test_schema import MAX_BODY, Saved, TestConversation, TurnError
-from src.core.assistant_model import InvalidRequest, _read_bounded
+from src.core.assistant_model import InvalidRequest, _decode_json
 from src.core.assistant_providers import opted_in_provider
 from src.core.route_persona import render_persona
 from src.core.transport_orchestrator import ContextConfig
@@ -411,7 +411,7 @@ class AgentTestTurns:
 
         return await generate(engine, path, messages, schemas)
 
-    async def handle(self, engine, request):
+    async def handle(self, engine, request, raw_body):
         async def disconnected():
             while request.transport is not None and not request.transport.is_closing():
                 await asyncio.sleep(0.1)
@@ -420,10 +420,8 @@ class AgentTestTurns:
             async with self._slot():
                 if request.content_type != "application/json":
                     raise TurnError("invalid_request")
-                if request.content_length and request.content_length > MAX_BODY:
-                    raise TurnError("request_too_large")
                 try:
-                    body = await _read_bounded(request.content, MAX_BODY, InvalidRequest)
+                    body = _decode_json(raw_body, InvalidRequest)
                 except InvalidRequest:
                     raise TurnError("invalid_request") from None
                 operation = asyncio.create_task(self._validated(engine, body))

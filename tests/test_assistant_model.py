@@ -1,5 +1,7 @@
 import asyncio
 import json
+import secrets
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
@@ -7,6 +9,9 @@ from aiohttp import ClientSession, web
 import pytest
 
 from src.core.assistant_model import AssistantModel, select_provider
+from src.core.admin_request_auth import AdminRequestVerifier, signature_input
+from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+from cryptography.hazmat.primitives import serialization
 from src.engine import Engine
 from src.pipelines.openai import OpenAILLMAdapter
 from src.config import OpenAIProviderConfig
@@ -18,14 +23,31 @@ BODY = {"messages": [{"role": "system", "content": "Operator task"}, {"role": "u
         "tools": [SCHEMA], "max_tokens": 42}
 
 
+_fixture_key = Ed25519PrivateKey.generate()
+
+
+@pytest.fixture(autouse=True)
+def pair_fixture_engines(tmp_path, monkeypatch):
+    path = tmp_path / "admin.pub"
+    path.write_bytes(_fixture_key.public_key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw))
+    monkeypatch.setattr("src.core.admin_request_auth.AdminRequestVerifier", lambda: AdminRequestVerifier(path))
+
+
+def signed_headers(data):
+    timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    message = signature_input("POST", "/assistant/complete", data, timestamp, nonce)
+    return {"X-AVA-Timestamp":timestamp, "X-AVA-Nonce":nonce,
+            "X-AVA-Signature":_fixture_key.sign(message).hex(), "Content-Type":"application/json"}
+
+
 def request(payload=BODY, peer="127.0.0.1", token=None):
     data = json.dumps(payload).encode()
     async def chunks(_):
         yield data
-    return SimpleNamespace(content_type='application/json', content_length=len(data),
+    return SimpleNamespace(method='POST', raw_path='/assistant/complete', content_type='application/json', content_length=len(data),
                            content=SimpleNamespace(iter_chunked=chunks),
                            transport=Mock(get_extra_info=Mock(return_value=(peer, 123)), is_closing=Mock(return_value=False)),
-                           headers={"Authorization": "Bearer " + token} if token else {})
+                           headers={"Authorization": "Bearer " + token} if token else signed_headers(data))
 
 
 def engine(providers=None):
@@ -61,8 +83,10 @@ def test_explicit_tool_capable_modular_provider_order():
 async def test_unauthorized_or_unconfigured_endpoint(monkeypatch):
     app = engine()
     monkeypatch.setenv('HEALTH_API_TOKEN','fixture-health-token')
-    assert (await app._assistant_complete_handler(request(peer='192.0.2.21'))).status == 403
+    assert (await app._assistant_complete_handler(request(peer='192.0.2.21'))).status == 401
     response = await app._assistant_complete_handler(request(peer='192.0.2.21',token='fixture-health-token'))
+    assert response.status == 401
+    response = await app._assistant_complete_handler(request())
     assert response.status == 503 and json.loads(response.text) == {'error':'no_capable_provider'}
 
 
@@ -138,7 +162,7 @@ async def test_real_health_route_uses_isolated_text_adapter_and_keeps_credential
         await app._start_health_server()
         endpoint = 'http://127.0.0.1:%d/assistant/complete' % app._health_runner.addresses[0][1]
         async with ClientSession() as client:
-            async with client.post(endpoint, json=BODY) as response:
+            async with client.post(endpoint, data=json.dumps(BODY).encode(), headers=signed_headers(json.dumps(BODY).encode())) as response:
                 assert response.status == 200
                 doc = await response.json()
             assert doc == {'provider':'native_llm','model':'local-model','message':{'role':'assistant','content':None,
@@ -146,7 +170,7 @@ async def test_real_health_route_uses_isolated_text_adapter_and_keeps_credential
             assert payloads[0]['tools'] == [SCHEMA] and payloads[0]['messages'] == BODY['messages']
             assert payloads[0]['max_tokens'] == 42
             for mode in ('echo','error'):
-                async with client.post(endpoint, json=BODY) as response:
+                async with client.post(endpoint, data=json.dumps(BODY).encode(), headers=signed_headers(json.dumps(BODY).encode())) as response:
                     assert response.status == 502 and response.headers['X-AVA-Delivery'] == 'confirmed'
                     assert 'fixture-secret-key' not in await response.text()
             assert 'fixture-secret-key' not in caplog.text
@@ -334,7 +358,7 @@ async def test_real_loopback_disconnect_cancels_only_its_request(monkeypatch):
     try:
         async with ClientSession() as client:
             for event in started:
-                jobs.append(asyncio.create_task(client.post(url,json=BODY)))
+                jobs.append(asyncio.create_task(client.post(url, data=json.dumps(BODY).encode(), headers=signed_headers(json.dumps(BODY).encode()))))
                 await asyncio.wait_for(event.wait(),2)
             jobs[0].cancel()
             await asyncio.gather(jobs[0],return_exceptions=True)

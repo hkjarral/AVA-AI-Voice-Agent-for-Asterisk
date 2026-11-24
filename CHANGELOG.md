@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The engine checks an installation signature, timestamp and single-use nonce before running an assistant completion or typed Agent test.
+
 - The internal setting review rechecks its recorded evidence while preserving the existing call stages API and read-tool response for integrations.
 
 - Administrators can review two specific recorded failures in a fresh assistant request. The assistant sees the affected setting and its current values before proposing a change, and each proposal still requires approval.

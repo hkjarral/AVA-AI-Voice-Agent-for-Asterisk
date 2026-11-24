@@ -50,6 +50,10 @@ async def _read_bounded(stream, limit, error):
         if len(body) + len(chunk) > limit:
             raise error()
         body.extend(chunk)
+    return _decode_json(body, error)
+
+
+def _decode_json(body, error):
     try:
         result = json.loads(body)
         json.dumps(result, allow_nan=False)
@@ -233,7 +237,7 @@ class AssistantModel:
                 task.cancel()
             await asyncio.gather(operation, closed, return_exceptions=True)
 
-    async def handle(self, engine, request):
+    async def handle(self, engine, request, raw_body):
         if self.in_flight >= 2:
             return web.json_response({"error":"busy"}, status=429)
         self.in_flight += 1
@@ -242,9 +246,7 @@ class AssistantModel:
             async with asyncio.timeout(self.timeout):
                 if request.content_type != "application/json":
                     raise InvalidRequest()
-                if request.content_length and request.content_length > _MAX_BODY:
-                    return web.json_response({"error":"request_too_large"}, status=413)
-                body = await _read_bounded(request.content, _MAX_BODY, InvalidRequest)
+                body = _decode_json(raw_body, InvalidRequest)
                 try:
                     turn = _validate(body)
                 except (ValueError, RecursionError, TypeError):

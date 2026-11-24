@@ -22737,21 +22737,27 @@ class Engine:
         
         return False
 
+    async def _guarded_admin_request(self, request, service):
+        from .core.admin_request_auth import AdminRequestVerifier, Refused
+        if not hasattr(self, "_admin_request_verifier"):
+            self._admin_request_verifier = AdminRequestVerifier()
+        try:
+            raw_body = await self._admin_request_verifier.read(request)
+        except Refused as exc:
+            return web.json_response({"error": exc.code}, status=exc.status)
+        return await service.handle(self, request, raw_body)
+
     async def _agent_test_turn_handler(self, request):
-        if not self._is_request_authorized(request):
-            return web.json_response({"error": "forbidden"}, status=403)
         if not hasattr(self, "_agent_test_turns"):
             from .core.agent_test_turn import AgentTestTurns
             self._agent_test_turns = AgentTestTurns()
-        return await self._agent_test_turns.handle(self, request)
+        return await self._guarded_admin_request(request, self._agent_test_turns)
 
     async def _assistant_complete_handler(self, request):
-        if not self._is_request_authorized(request):
-            return web.json_response({"error": "forbidden"}, status=403)
         if not hasattr(self, "_assistant_model"):
             from .core.assistant_model import AssistantModel
             self._assistant_model = AssistantModel()
-        return await self._assistant_model.handle(self, request)
+        return await self._guarded_admin_request(request, self._assistant_model)
 
     async def _start_health_server(self):
         """Start aiohttp health/metrics server (defaults to 127.0.0.1:15000)."""

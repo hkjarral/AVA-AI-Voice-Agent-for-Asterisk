@@ -273,8 +273,7 @@ async def test_request_body_slots_disconnect_and_release(engine, monkeypatch):
     eng, _ = engine
     service = AgentTestTurns(timeout=1)
 
-    async def chunks(_):
-        yield json.dumps(request(messages=[{"role": "user", "content": "Hello"}])).encode()
+    raw_body = json.dumps(request(messages=[{"role": "user", "content": "Hello"}])).encode()
 
     started = asyncio.Event()
     cleaned = asyncio.Event()
@@ -292,10 +291,9 @@ async def test_request_body_slots_disconnect_and_release(engine, monkeypatch):
     req = SimpleNamespace(
         content_type="application/json",
         content_length=None,
-        content=SimpleNamespace(iter_chunked=chunks),
         transport=transport,
     )
-    op = asyncio.create_task(service.handle(eng, req))
+    op = asyncio.create_task(service.handle(eng, req, raw_body))
     await started.wait()
     transport.is_closing.return_value = True
     response = await op
