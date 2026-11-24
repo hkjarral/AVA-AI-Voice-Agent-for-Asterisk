@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/admin_ui/frontend/src/lib/
 lib64/
 parts/
 sdist/
