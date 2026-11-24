@@ -143,10 +143,11 @@ def test_fails_closed_on_change_during_staging(tmp_path, monkeypatch):
     assert set(os.listdir(tmp_path)) == {target.name}
 
 
-def test_confined_symlink_preserves_the_link_and_updates_real_file(tmp_path):
+def test_confined_target_symlink_is_refused(tmp_path):
     real = tmp_path / 'actual.conf'
     real.write_bytes(b'old')
     target = tmp_path / 'extensions_custom.conf'
     target.symlink_to(real.name)
-    write_target(target, digest(b'old'), b'new')
-    assert target.is_symlink() and real.read_bytes() == b'new'
+    with pytest.raises(BlockError, match='unsafe_target'):
+        write_target(target, digest(b'old'), b'new')
+    assert target.is_symlink() and real.read_bytes() == b'old'

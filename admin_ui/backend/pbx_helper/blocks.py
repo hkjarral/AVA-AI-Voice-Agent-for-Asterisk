@@ -105,6 +105,8 @@ def remove_block(text: bytes) -> bytes:
 
 
 def _confined_target(path, root):
+    if path.is_symlink():
+        raise BlockError("unsafe_target")
     resolved = path.resolve(strict=True)
     if not resolved.is_relative_to(root):
         raise BlockError("unsafe_target")

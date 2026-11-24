@@ -42,7 +42,7 @@ def exchange(tmp_path,monkeypatch,reply,*,command=None,arg=None,timeout=1):
 
 
 def test_framing_and_closed_set(tmp_path,monkeypatch):
-    assert {c.value for c in ctl.Command} == {'core show version','core show channels count',
+    assert {c.value for c in ctl.Command} == {'core show version','core show settings','core show channels count',
         'http show status','dialplan reload','module reload res_ari.so','dialplan show','ari show users','ari show apps'}
     def reply(client):
         client.sendall(b'fixture/123/20.20.1\n')
@@ -109,3 +109,16 @@ def test_pinned_asterisk_20_source_formats():
     with pytest.raises(ctl.UnrecognisedOutput):
         ctl.parse_dialplan_context(absent+"\nCommand 'dialplan show other' failed.")
     assert ctl.parse_channel_count('3 active channels\n2 of 10 max active calls (20.00% of capacity)\n17 calls processed') == 3
+
+
+@pytest.mark.parametrize('value', ['relative/path','/','/srv/../etc','/srv/pbx\tunsafe','/srv//pbx'])
+def test_core_settings_rejects_ambiguous_directory(value):
+    with pytest.raises(ctl.UnrecognisedOutput):
+        ctl.parse_config_directory('* Directories\n  Configuration directory:     '+value+'\n')
+
+
+def test_core_settings_requires_exactly_one_reported_directory():
+    text='Asterisk settings\n* Directories\n  Configuration directory:     /srv/pbx config\n  Module directory:  /example'
+    assert ctl.parse_config_directory(text)=='/srv/pbx config'
+    with pytest.raises(ctl.UnrecognisedOutput):
+        ctl.parse_config_directory(text+'\n  Configuration directory:  /elsewhere')

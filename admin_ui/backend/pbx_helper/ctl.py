@@ -1,4 +1,4 @@
-"""Bounded control-socket client for the eight helper operations."""
+"""Bounded control-socket client for the closed helper command set."""
 from dataclasses import dataclass
 from enum import Enum
 import math
@@ -13,6 +13,7 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 class Command(Enum):
     VERSION = "core show version"
+    SETTINGS = "core show settings"
     CHANNELS = "core show channels count"
     HTTP_STATUS = "http show status"
     DIALPLAN_RELOAD = "dialplan reload"
@@ -146,3 +147,21 @@ def parse_ari_apps(text: str) -> list[str]:
     if any(not re.fullmatch(r"[^\s\x00-\x1f]+", line) for line in apps):
         raise UnrecognisedOutput()
     return apps
+
+def parse_config_directory(text: str) -> str:
+    lines = text.splitlines()
+    try:
+        start = lines.index("* Directories")
+    except ValueError:
+        raise UnrecognisedOutput() from None
+    matches = []
+    for line in lines[start+1:]:
+        if line.startswith("* "):
+            break
+        match = re.fullmatch(r" +Configuration directory:[ ]+(/[^\x00-\x1f\x7f]+)", line)
+        if match:
+            matches.append(match[1])
+    if len(matches) != 1 or len(matches[0]) > 4096 or any(
+            part in ("", ".", "..") for part in matches[0].split("/")[1:]):
+        raise UnrecognisedOutput()
+    return matches[0]
