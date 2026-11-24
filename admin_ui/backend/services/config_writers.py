@@ -241,7 +241,7 @@ def detect_external(target):
     store = RevisionStore()
     with writer_lock(store):
         raw = read_file(_file_path(target))
-        doc, names = file_state(target, raw.decode())
+        doc, names = file_state(target, raw.decode(), require_known_aliases=True)
         return observe(store, target, doc, file_hash(raw), names)
 
 
