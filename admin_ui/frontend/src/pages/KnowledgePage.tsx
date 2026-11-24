@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import ReactMarkdown from 'react-markdown';
+import recoveryGuide from '../content/knowledge-restore.md?raw';
 import { Button, Field, PageHeader, TextInput } from '../components/ui';
 import { NoteEditor } from '../components/knowledge/NoteEditor';
 import { QuestionInspector } from '../components/knowledge/QuestionInspector';
@@ -150,7 +152,13 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                     </Button>
                 </section>
             )}
-            {!tree && !error && <p role="status">Loading knowledge vault…</p>}
+            <details id="restore" open={window.location.hash === '#restore' || undefined} className="min-w-0 rounded-xl border border-border p-4">
+        <summary className="cursor-pointer font-medium">Recovery steps</summary>
+        <div className="prose mt-3 max-w-none text-foreground dark:prose-invert [&_pre]:max-w-full [&_pre]:overflow-x-auto">
+          <ReactMarkdown>{recoveryGuide}</ReactMarkdown>
+        </div>
+      </details>
+      {!tree && !error && <p role="status">Loading knowledge vault…</p>}
             {tree && (
                 <>
                     <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[minmax(15rem,1fr)_minmax(0,2fr)]">

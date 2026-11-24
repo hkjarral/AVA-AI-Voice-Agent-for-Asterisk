@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Backup export shows knowledge file count and uncompressed size before download. Operators can omit an oversized vault. Configuration import preserves installed notes and links to offline recovery steps.
+
 - Add a Knowledge workspace for note editing, document review and scoped question testing. Agent editors can select the folders available during calls.
 
 - Keep document previews private until accepted, preserve source originals, expire abandoned drafts, and make repeated acceptance safe after a crash or later note deletion.

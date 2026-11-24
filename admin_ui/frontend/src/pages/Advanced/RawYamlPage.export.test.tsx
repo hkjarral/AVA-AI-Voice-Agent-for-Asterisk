@@ -4,7 +4,7 @@ import { expect, it, vi } from 'vitest';
 import axios from 'axios';
 import RawYamlPage from './RawYamlPage';
 
-vi.mock('axios', () => ({ default: { post: vi.fn() } }));
+vi.mock('axios', () => ({ default: { post: vi.fn(), get:vi.fn(async()=>({data:{present:false,note_count:0,total_bytes:0,max_bytes:67108864,max_notes:5000,over_limit:false}})) } }));
 vi.mock('@monaco-editor/react', () => ({ default: () => null }));
 vi.mock('../../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async()=>true) }) }));
 vi.mock('../../utils/configCache', () => ({
@@ -69,4 +69,29 @@ it('discloses confidential knowledge and distinguishes unavailable vault backups
     fireEvent.change(modal.getByLabelText(/current password/i),{target:{value:'synthetic-password'}});
     fireEvent.click(modal.getByRole('button',{name:'Download backup'}));
     expect((await modal.findByRole('alert')).textContent).toMatch(/knowledge vault/i);
+});
+
+it('shows the vault size before download and allows explicit omission above the limit',async()=>{
+    vi.mocked(axios.get).mockResolvedValueOnce({data:{present:true,note_count:5,total_bytes:75*1024*1024,
+        max_bytes:64*1024*1024,max_notes:5000,over_limit:true}});
+    vi.mocked(axios.post).mockRejectedValueOnce({response:{status:401}});
+    render(<RawYamlPage/>);
+    fireEvent.click(screen.getByRole('button',{name:'Export'}));
+    const modal=within(await screen.findByRole('dialog'));
+    expect(await modal.findByText(/5 Markdown files.*75 MiB/i)).toBeTruthy();
+    fireEvent.change(modal.getByLabelText(/current password/i),{target:{value:'synthetic'}});
+    expect(modal.getByRole('button',{name:'Download backup'})).toHaveProperty('disabled',true);
+    fireEvent.click(modal.getByLabelText('Include knowledge notes and folder order'));
+    fireEvent.click(modal.getByRole('button',{name:'Download backup'}));
+    await vi.waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/export',{password:'synthetic'},
+        {params:{include_secrets:false,include_knowledge:false},responseType:'blob'}));
+});
+
+it('shows the knowledge recovery handoff after configuration import',async()=>{
+    vi.mocked(axios.post).mockResolvedValueOnce({data:{success:true,message:'Installed vault preserved.',knowledge_recovery:'/knowledge#restore'}});
+    const {container}=render(<RawYamlPage/>);
+    fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[new File(['fixture'],'conf.zip')]}});
+    const link=await screen.findByRole('link',{name:'Knowledge recovery steps'});
+    expect(link.getAttribute('href')).toBe('/knowledge#restore');
+    expect(screen.getByText(/existing knowledge vault was preserved/i)).toBeTruthy();
 });

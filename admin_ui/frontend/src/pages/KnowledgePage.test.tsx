@@ -253,3 +253,12 @@ it('uses an Agent grant without also supplying a folder list', async () => {
         })
     );
 });
+
+it('opens the bundled recovery instructions from the import result link',async()=>{
+  window.location.hash='#restore';
+  try {
+    mount();
+    expect(await screen.findByRole('heading',{name:'Restore knowledge from a configuration backup'})).toBeTruthy();
+    expect(document.getElementById('restore')).toHaveProperty('open',true);
+  } finally { window.location.hash=''; }
+});
