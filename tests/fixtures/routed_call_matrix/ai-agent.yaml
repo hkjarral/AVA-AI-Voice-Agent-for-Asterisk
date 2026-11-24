@@ -1,0 +1,32 @@
+config_version: 6
+asterisk:
+  app_name: fixture-routed-text
+audio_transport: audiosocket
+default_provider: desk_voice
+active_pipeline: null
+llm:
+  initial_greeting: 'Pipeline welcomes {caller_name} at {caller_number}. Keep {gallery_code}.'
+  prompt: 'Pipeline answers {caller_name} on {call_direction}. Keep {gallery_code}.'
+providers:
+  desk_voice:
+    type: openai_realtime
+    enabled: true
+    greeting: 'Desk welcomes {caller_name} at {caller_number}. Keep {gallery_code}.'
+    instructions: 'Desk answers {caller_name} on {call_direction}. Keep {gallery_code}.'
+  guide_voice:
+    type: openai_realtime
+    enabled: true
+    greeting: 'Guide welcomes {caller_name} at {caller_number}. Keep {gallery_code}.'
+    instructions: 'Guide answers {caller_name} on {call_direction}. Keep {gallery_code}.'
+  local_stt:
+    type: local
+  local_llm:
+    type: local
+  local_tts:
+    type: local
+contexts: {}
+pipelines:
+  gallery_line:
+    stt: local_stt
+    llm: local_llm
+    tts: local_tts

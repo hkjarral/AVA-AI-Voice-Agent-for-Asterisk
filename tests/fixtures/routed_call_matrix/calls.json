@@ -1,0 +1,154 @@
+[
+  {
+    "id": "inherited_desk-configured-mira",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": null,
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "inherited_desk-configured-nico",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": null,
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  },
+  {
+    "id": "inherited_desk-override-mira",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": "guide_voice",
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "inherited_desk-override-nico",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": "guide_voice",
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  },
+  {
+    "id": "inherited_desk-pipeline-mira",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": "gallery_line",
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "inherited_desk-pipeline-nico",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": "gallery_line",
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  },
+  {
+    "id": "personal_desk-configured-mira",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": null,
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "personal_desk-configured-nico",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": null,
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  },
+  {
+    "id": "personal_desk-override-mira",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": "guide_voice",
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "personal_desk-override-nico",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": "guide_voice",
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  },
+  {
+    "id": "personal_desk-pipeline-mira",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": "gallery_line",
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "personal_desk-pipeline-nico",
+    "entry": "inbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": "gallery_line",
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  },
+  {
+    "id": "outbound-desk_voice",
+    "entry": "outbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": "desk_voice",
+    "caller_name": "Mira",
+    "caller_number": "2025550101",
+    "outbound_custom_vars": {
+      "gallery": "North",
+      "visit": "weekday"
+    }
+  },
+  {
+    "id": "outbound-gallery_line",
+    "entry": "outbound",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": "gallery_line",
+    "caller_name": "Mira",
+    "caller_number": "2025550101",
+    "outbound_custom_vars": {
+      "gallery": "North",
+      "visit": "weekday"
+    }
+  },
+  {
+    "id": "transfer-personal_desk",
+    "entry": "transfer",
+    "selector": "AI_AGENT",
+    "selector_value": "personal_desk",
+    "ai_provider": null,
+    "caller_name": "Mira",
+    "caller_number": "2025550101"
+  },
+  {
+    "id": "transfer-inherited_desk",
+    "entry": "transfer",
+    "selector": "AI_AGENT",
+    "selector_value": "inherited_desk",
+    "ai_provider": null,
+    "caller_name": "Nico",
+    "caller_number": "2025550102"
+  }
+]
