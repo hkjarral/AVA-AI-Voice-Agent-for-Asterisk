@@ -484,9 +484,13 @@ upsert_env() {
     local VAL="$1"; shift
     # Replace existing (even if commented) or append
     if grep -qE "^[# ]*${KEY}=" .env; then
-        sed -i.bak -E "s|^[# ]*${KEY}=.*|${KEY}=${VAL}|" .env
+        # Operator input is data, including sed's delimiter, '&' and backslashes.
+        [[ "$VAL" != *$'\n'* ]] || return 1
+        local replacement
+        replacement=$(printf '%s' "$VAL" | sed 's/[\&|\\]/\\&/g')
+        sed -i.bak -E "s|^[# ]*${KEY}=.*|${KEY}=${replacement}|" .env
     else
-        echo "${KEY}=${VAL}" >> .env
+        printf '%s=%s\n' "$KEY" "$VAL" >> .env
     fi
 }
 
@@ -588,15 +592,13 @@ update_yaml_llm() {
         return 0
     fi
     if command -v yq >/dev/null 2>&1; then
-        # Use env() in yq to avoid quoting issues
+        # strenv preserves text that also happens to be a YAML number, boolean, or null.
         GREETING="${GREETING}"
         AI_ROLE="${AI_ROLE}"
         export GREETING AI_ROLE
         
-        # Update fields separately for better error handling
-        if yq -i '.llm.initial_greeting = env(GREETING)' "$CFG_DST" 2>/dev/null && \
-           yq -i '.llm.prompt = env(AI_ROLE)' "$CFG_DST" 2>/dev/null && \
-           yq -i '.llm.model //= "gpt-4o"' "$CFG_DST" 2>/dev/null; then
+        if yq -i '.llm.initial_greeting = strenv(GREETING) |
+            .llm.prompt = strenv(AI_ROLE) | .llm.model = (.llm.model // "gpt-4o")' "$CFG_DST" 2>/dev/null; then
             print_success "Updated llm.* in $CFG_DST via yq."
             return 0
         else
@@ -605,15 +607,10 @@ update_yaml_llm() {
     fi
     # Fallback: update llm block without yq.  AAVA-192 — never append a duplicate
     # root-level llm: key; the Admin UI YAML loader rejects duplicate keys.
-    local G_ESC
-    local R_ESC
-    G_ESC=$(printf '%s' "$GREETING" | sed 's/"/\\"/g')
-    R_ESC=$(printf '%s' "$AI_ROLE" | sed 's/"/\\"/g')
-
     # Preferred fallback: use Python + PyYAML (available inside the container and
     # on most hosts with python3).
     if command -v python3 >/dev/null 2>&1 && python3 -c "import yaml" 2>/dev/null; then
-        if python3 - "$CFG_DST" "$G_ESC" "$R_ESC" <<'PYEOF'
+        if python3 - "$CFG_DST" "$GREETING" "$AI_ROLE" <<'PYEOF'
 import sys, yaml
 cfg_path, greeting, role = sys.argv[1], sys.argv[2], sys.argv[3]
 with open(cfg_path, "r") as f:
@@ -634,24 +631,54 @@ PYEOF
         print_warning "Python/PyYAML fallback failed; trying sed..."
     fi
 
-    # Last-resort: sed-based update or append (only append if no llm: block exists)
-    if grep -qE '^llm:' "$CFG_DST"; then
-        # Update existing llm block fields in-place
-        sed -i.bak -E "s|^(  initial_greeting:).*|\1 \"$G_ESC\"|" "$CFG_DST"
-        sed -i.bak -E "s|^(  prompt:).*|\1 \"$R_ESC\"|" "$CFG_DST"
-        [ -f "${CFG_DST}.bak" ] && rm -f "${CFG_DST}.bak" || true
-        print_success "Updated llm.* in $CFG_DST via sed (fallback)."
-    else
-        cat >> "$CFG_DST" <<EOF
-
-# llm block inserted by install.sh (fallback path)
-llm:
-  initial_greeting: "$G_ESC"
-  prompt: "$R_ESC"
-  model: "gpt-4o"
-EOF
-        print_success "Appended llm block to $CFG_DST (fallback)."
+    # A minimal host can still update the shipped block mapping. Use quoted YAML
+    # scalars and pass text as process data, never as an awk/sed program.
+    if [[ "$GREETING" == *$'\n'* || "$AI_ROLE" == *$'\n'* ]]; then
+        print_warning "Install yq or PyYAML to write a multiline persona."
+        return 1
     fi
+    local staged
+    staged=$(mktemp "${CFG_DST}.XXXXXX") || return 1
+    if cp -p "$CFG_DST" "$staged" && GREETING="$GREETING" AI_ROLE="$AI_ROLE" awk '
+        function scalar(s, quote) {
+            quote = sprintf("%c", 39)
+            gsub(quote, quote quote, s)
+            return quote s quote
+        }
+        function finish() {
+            if (!greeting) print "  initial_greeting: " scalar(ENVIRON["GREETING"])
+            if (!role) print "  prompt: " scalar(ENVIRON["AI_ROLE"])
+            if (!model) print "  model: gpt-4o"
+            block = 0
+        }
+        skip && /^    / { next }
+        { skip = 0 }
+        block && /^[^[:space:]#]/ { finish() }
+        /^llm:/ {
+            if (seen || $0 !~ /^llm:[[:space:]]*(#.*)?$/) { invalid = 1; exit 1 }
+            seen = block = 1
+        }
+        block && /^  initial_greeting:/ {
+            print "  initial_greeting: " scalar(ENVIRON["GREETING"]); greeting = skip = 1; next
+        }
+        block && /^  prompt:/ {
+            print "  prompt: " scalar(ENVIRON["AI_ROLE"]); role = skip = 1; next
+        }
+        block && /^  model:/ { model = 1 }
+        { print }
+        END {
+            if (!invalid) {
+                if (!seen) { print ""; print "llm:" }
+                if (!seen || block) finish()
+            }
+        }
+    ' "$CFG_DST" > "$staged" && mv "$staged" "$CFG_DST"; then
+        print_success "Updated llm.* in $CFG_DST."
+        return 0
+    fi
+    rm -f "$staged"
+    print_warning "Install yq or PyYAML to update this YAML layout."
+    return 1
 }
 
 # --- Local model helpers ---
@@ -886,6 +913,12 @@ wait_for_local_ai_health() {
 }
 
 # --- Configuration ---
+# Decode exactly the two escapes written for a double-quoted persona default.
+persona_env_default() {
+    grep -E "^[# ]*$1=" .env | tail -n1 | sed -E "s/^[# ]*$1=//" |
+        sed -E '/^".*"$/ { s/^"(.*)"$/\1/; s/\\(["\\])/\1/g; }'
+}
+
 configure_env() {
     # Support non-interactive mode for CI/CD
     if [ "${INSTALL_NONINTERACTIVE:-0}" = "1" ]; then
@@ -1002,21 +1035,21 @@ configure_env() {
     # Greeting and AI Role prompts (idempotent; prefill from .env if present)
     local GREETING_DEFAULT AI_ROLE_DEFAULT
     if [ -f .env ]; then
-        GREETING_DEFAULT=$(grep -E '^[# ]*GREETING=' .env | tail -n1 | sed -E 's/^[# ]*GREETING=//' | sed -E 's/^"(.*)"$/\1/')
-        AI_ROLE_DEFAULT=$(grep -E '^[# ]*AI_ROLE=' .env | tail -n1 | sed -E 's/^[# ]*AI_ROLE=//' | sed -E 's/^"(.*)"$/\1/')
+        GREETING_DEFAULT=$(persona_env_default GREETING)
+        AI_ROLE_DEFAULT=$(persona_env_default AI_ROLE)
     fi
     [ -z "$GREETING_DEFAULT" ] && GREETING_DEFAULT="Hello, how can I help you today?"
     [ -z "$AI_ROLE_DEFAULT" ] && AI_ROLE_DEFAULT="You are a concise and helpful voice assistant. Keep replies under 20 words unless asked for detail."
 
-    read -p "Enter initial Greeting [${GREETING_DEFAULT}]: " GREETING
+    read -r -p "Enter initial Greeting [${GREETING_DEFAULT}]: " GREETING
     GREETING=${GREETING:-$GREETING_DEFAULT}
-    read -p "Enter AI Role/Persona [${AI_ROLE_DEFAULT}]: " AI_ROLE
+    read -r -p "Enter AI Role/Persona [${AI_ROLE_DEFAULT}]: " AI_ROLE
     AI_ROLE=${AI_ROLE:-$AI_ROLE_DEFAULT}
 
-    # Escape quotes for .env
+    # Double-quoted dotenv strings require backslash and quote escaping.
     local G_ESC R_ESC
-    G_ESC=$(printf '%s' "$GREETING" | sed 's/"/\\"/g')
-    R_ESC=$(printf '%s' "$AI_ROLE" | sed 's/"/\\"/g')
+    G_ESC=$(printf '%s' "$GREETING" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
+    R_ESC=$(printf '%s' "$AI_ROLE" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')
     upsert_env GREETING "\"$G_ESC\""
     upsert_env AI_ROLE "\"$R_ESC\""
     

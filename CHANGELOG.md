@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preserve quotes, backslashes and delimiters in installer persona settings and carry them through repeat setup to the new default agent.
+
 - Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
 
 - Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
