@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Knowledge notes split by heading and paragraph. Individual table rows retain their column labels, including prices, sizes and empty cells.
+
 - Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
 
 - Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
