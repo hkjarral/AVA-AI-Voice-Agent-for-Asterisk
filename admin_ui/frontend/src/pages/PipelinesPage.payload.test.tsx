@@ -1,20 +1,20 @@
 // @vitest-environment jsdom
-import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
+import {act,fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {beforeEach,expect,it,vi} from 'vitest';
 import axios from 'axios';
 import {QueryContext, QueryStore} from '../lib/query';
 import Page from './PipelinesPage';
 import golden from './__payloads__/PipelinesPage.json';
-const mock=vi.hoisted(()=>({config:{} as Record<string,any>,read:vi.fn()}));
+const mock=vi.hoisted(()=>({config:{} as Record<string,any>,read:vi.fn(), confirm:vi.fn()}));
 vi.mock('axios');
-vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:async()=>true})}));
+vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:mock.confirm})}));
 vi.mock('../hooks/useRestartRequired',()=>({useRestartRequired:()=>({restartRequired:false,refetch:vi.fn()})}));
 vi.mock('../utils/configCache',()=>({getCachedConfig:()=>({config:mock.config}),loadConfigYaml:mock.read}));
 import {TextInput} from '../components/ui/TextInput';
 vi.mock('../components/config/PipelineForm',()=>({default:({config,onChange}:{config:Record<string,string>;onChange:(value:Record<string,string>)=>void})=><TextInput aria-label="Draft" value={config.description||''} onChange={e=>onChange({...config,description:e.target.value})}/>}));
 beforeEach(()=>{
-    vi.clearAllMocks();mock.read.mockImplementation(async()=>({config:mock.config,yamlError:null}));mock.config={providers:{local_stt:{capabilities:['stt']},local_llm:{capabilities:['llm']},local_tts:{capabilities:['tts']}},pipelines:{fixture:{stt:'local_stt',llm:'local_llm',tts:'local_tts',tools:['old']}}};
+    vi.clearAllMocks();mock.confirm.mockResolvedValue(true);mock.read.mockImplementation(async()=>({config:mock.config,yamlError:null}));mock.config={providers:{local_stt:{capabilities:['stt']},local_llm:{capabilities:['llm']},local_tts:{capabilities:['tts']}},pipelines:{fixture:{stt:'local_stt',llm:'local_llm',tts:'local_tts',tools:['old']}}};
     vi.mocked(axios.get).mockResolvedValue({data:{}});vi.mocked(axios.post).mockResolvedValue({data:{}});
 });
 async function edit() {
@@ -62,4 +62,41 @@ it('renders cached records immediately and retains them if a background refresh 
     expect((await screen.findByRole('alert')).textContent).toMatch(/refresh/i);
     expect(screen.getByRole('button',{name:label})).toBeTruthy();
     expect(mock.read).toHaveBeenCalledTimes(2);
+});
+it('captures the original activation request body',async()=>{
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    const select=await screen.findByRole('combobox');
+    fireEvent.change(select,{target:{value:'fixture'}});
+    await act(async()=>{});
+    expect(axios.post).not.toHaveBeenCalled();
+    // From M3 onward selection is staged; submit the same activation through the common keyboard gesture.
+    fireEvent.keyDown(window,{key:'s',ctrlKey:true});
+    await waitFor(()=>expect(axios.post).toHaveBeenCalled());
+    expect(axios.post).toHaveBeenCalledWith(golden.activation.endpoint,golden.activation.body);
+});
+
+it('declines stale activation and keeps the selected pipeline for review',async()=>{
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    const select=await screen.findByRole('combobox');
+    fireEvent.change(select,{target:{value:'fixture'}});
+    mock.config={...mock.config,operator_note:'Updated elsewhere'};
+    fireEvent.keyDown(window,{key:'s',metaKey:true});
+    expect((await screen.findByRole('alert')).textContent).toMatch(/configuration changed/i);
+    expect((select as HTMLSelectElement).value).toBe('fixture');
+    expect(axios.post).not.toHaveBeenCalled();
+});
+it('asks before discarding the staged active pipeline when opening a resource editor',async()=>{
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    const select=await screen.findByRole('combobox');
+    fireEvent.change(select,{target:{value:'fixture'}});
+    mock.confirm.mockResolvedValueOnce(false);
+    const edit=screen.getByRole('button',{name:'Edit pipeline fixture'});
+    fireEvent.click(edit);
+    await waitFor(()=>expect(mock.confirm).toHaveBeenCalled());
+    expect(screen.queryByRole('dialog')).toBeNull();
+    expect((select as HTMLSelectElement).value).toBe('fixture');
+    fireEvent.click(edit);
+    expect(await screen.findByRole('dialog')).toBeTruthy();
+    expect(screen.getAllByRole('button',{name:'Save Changes'})).toHaveLength(1);
+    expect(axios.post).not.toHaveBeenCalled();
 });

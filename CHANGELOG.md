@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.
+
 - Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
 
 - Audio profile cards keep names, badges and touch actions visible on narrow screens.

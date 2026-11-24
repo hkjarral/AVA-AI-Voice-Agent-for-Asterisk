@@ -3,7 +3,7 @@ import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
 import {Button, PageHeader, Select, Skeleton} from '../components/ui';
 import { providerDefault } from '../config/providerCatalog';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { usePendingAction } from '../hooks/usePendingAction';
@@ -39,6 +39,25 @@ const PipelinesPage = () => {
     });
     const pipelineForm = form.value ?? {};
     const setPipelineForm = form.setValue;
+    const activeDocument = useRef(config);
+    const active = useSettingsForm<string>({
+        initial: () => '', load: async () => '',
+        active: !editingPipeline && !!directory.query.data && !yamlError,
+        canSave: value => Boolean(activeDocument.current.pipelines?.[value]),
+        save: name => writeSettings({...activeDocument.current,active_pipeline:name},activeDocument.current),
+    });
+    const serverSelection = config.active_pipeline || '';
+    useEffect(() => {
+        if (!active.dirty && !active.saving && active.value !== serverSelection) active.begin(serverSelection);
+    }, [active.dirty,active.saving,active.value,active.begin,serverSelection]);
+    async function openEditor(open:()=>void) {
+        if (active.saving || isPending()) return;
+        if (active.dirty) {
+            if (!await confirm({title:'Discard active pipeline change?',description:'Opening this editor discards your unsaved selection.',confirmText:'Discard changes',variant:'destructive'})) return;
+            active.begin(serverSelection);
+        }
+        open();
+    }
     const [lastSave,setLastSave] = useState<SaveResult>();
     async function closeEditor() {
         if (form.saving) return;
@@ -436,7 +455,7 @@ const PipelinesPage = () => {
     }
 
     return (
-        <fieldset disabled={!!pendingAction || form.saving} aria-busy={!!pendingAction || form.saving} className="min-w-0 space-y-6">
+        <fieldset disabled={!!pendingAction || form.saving || active.saving} aria-busy={!!pendingAction || form.saving || active.saving} className="min-w-0 space-y-6">
             {restartRequired && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
@@ -476,35 +495,35 @@ const PipelinesPage = () => {
             <AudioEnvironmentOverrideWarning />
 
             <PageHeader title="Pipelines" description={<>Define data flow pipelines (Input → Processors → Output).</>}
-                actions={<button
-                    onClick={handleAddPipeline}
+                actions={<div className="flex flex-wrap items-center gap-2">
+                    {!editingPipeline && <SaveBar dirty={active.dirty} saving={active.saving} error={active.error} lastResult={active.lastResult ?? lastSave}
+                        onSave={()=>void active.save()} onReset={()=>active.begin(serverSelection)}/>}
+                    <button
+                    onClick={()=>void openEditor(handleAddPipeline)}
                     className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
                 >
                     <Plus className="w-4 h-4 mr-2" />
                     Add Pipeline
-                </button>}/>
-            {!editingPipeline && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
+                </button></div>}/>
 
             <ConfigSection title="Active Pipeline" description="Select the pipeline to use for incoming calls.">
                 <ConfigCard>
                     <div className="flex items-center space-x-4">
                         <Select
                             className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                            value={config.active_pipeline || ''}
-                            onChange={(e) => { const name = e.target.value; void runAction('active', () => saveConfig({ ...config, active_pipeline: name })); }}
+                            aria-label="Active pipeline"
+                            value={active.value || ''}
+                            onChange={e => {
+                                if (!active.dirty) activeDocument.current = config;
+                                active.setValue(e.target.value);
+                            }}
                         >
                             <option value="" disabled>Select a pipeline...</option>
                             {Object.keys(config.pipelines || {}).map((name) => (
                                 <option key={name} value={name}>{name}</option>
                             ))}
                         </Select>
-                        <button
-                            onClick={() => runAction('active', () => saveConfig({ ...config, active_pipeline: config.active_pipeline }))}
-                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2"
-                        >
-                            {pendingAction === 'active' && <Loader2 aria-hidden="true" className="w-4 h-4 mr-2 animate-spin" />}
-                            Set Active
-                        </button>
+
                     </div>
                 </ConfigCard>
             </ConfigSection>
@@ -529,7 +548,7 @@ const PipelinesPage = () => {
                                 <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                     <IconButton
                                         icon={Copy}
-                                        onClick={() => handleClonePipeline(name)}
+                                        onClick={() => void openEditor(()=>handleClonePipeline(name))}
                                         className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
                                         label={`Clone pipeline ${name}`}
                                         title="Clone pipeline"
@@ -537,7 +556,7 @@ const PipelinesPage = () => {
                                     <IconButton
                                         icon={Settings}
                                         label={`Edit pipeline ${name}`}
-                                        onClick={() => handleEditPipeline(name)}
+                                        onClick={() => void openEditor(()=>handleEditPipeline(name))}
                                         className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
                                     />
                                     <IconButton
