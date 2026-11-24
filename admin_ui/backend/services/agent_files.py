@@ -1,5 +1,7 @@
 """Versioned, credential-free Agent files. Imports only create inactive rows."""
 
+from contextlib import ExitStack
+from hashlib import sha256
 import json
 import math
 import os
@@ -17,7 +19,7 @@ from services.admin_state_migration import journal_path
 from services.agent_secrets import public_agent_row
 from services.agent_writes import _agent_reader, audit_mutation, write_agent
 from services.config_writers import writer_lock
-from services.credential_spans import credential_spans
+from services.credential_spans import credential_spans, private_name
 from services.secret_keys import is_secret_env_value
 from services.viewer_projection import display_id
 from services.yaml_secrets import (
@@ -120,13 +122,28 @@ class Document(Strict):
     agent: PortableAgent
 
 
+class ImportSettings(Strict):
+    voice: str | None
+    greeting: str | None
+    prompt: str | None
+    tools: list[Tool]
+    advanced: dict[str, JsonValue]
+
+
 class ImportPreview(Strict):
     display_name: str
     slug: str
     engine: Engine
+    settings: ImportSettings
     missing_engine: bool
     missing_tools: list[str]
     is_active: Literal[False] = False
+
+    def etag(self):
+        public = json.dumps(
+            self.model_dump(), ensure_ascii=False, sort_keys=True, separators=(",", ":")
+        )
+        return '"' + sha256(public.encode()).hexdigest() + '"'
 
 
 class Imported(ImportPreview):
@@ -177,31 +194,51 @@ def _context():
     return cfg, hidden
 
 
-def _unsafe_string(value, hidden):
-    from urllib.parse import urlsplit
+_ESSENTIAL_PROSE = ("display_name", "greeting", "prompt")
+_PROSE_PATHS = {("agent", key) for key in _ESSENTIAL_PROSE} | {
+    ("agent", "advanced", "notes"), ("agent", "advanced", "role_label"),
+}
+_OPAQUE_URL_TOKEN = re.compile(r"(?:^|/)[0-9a-fA-F]{32,}(?=/|$)")
+
+
+def _unsafe_string(value, hidden, *, portable=False, prose=False):
+    from urllib.parse import parse_qsl, unquote, urlsplit
 
     if (
         has_markers(value)
         or "«secret:" in value
         or _BEARER.search(value)
         or credential_spans(value, template=True)
-        or any(secret in value for secret in hidden)
+        or any(
+            (secret in value if len(secret) >= 4 or not portable else secret == value)
+            for secret in hidden
+        )
     ):
         return True
-    # Only a bare origin is portable. Webhook paths, queries and userinfo can carry opaque credentials.
+    # Prose may link to ordinary pages. Settings may carry webhook destinations.
+    # Preserve the existing refusal of long opaque hex tokens in URL path segments.
     for match in _URL.finditer(value):
         try:
             url = urlsplit(match.group())
-            if (
-                url.username is not None
-                or url.path.strip("/")
-                or url.query
-                or url.fragment
-            ):
+            if url.username is not None:
                 return True
+            if not prose:
+                if url.path.strip("/") or url.query or url.fragment:
+                    return True
+                continue
+            if _OPAQUE_URL_TOKEN.search(unquote(url.path)):
+                return True
+            for params in (url.query, url.fragment):
+                for name, item in parse_qsl(params):
+                    if (
+                        private_name(name)
+                        or name.lower() in {"sig", "signature", "x-amz-signature", "x-goog-signature"}
+                        or item in hidden
+                    ):
+                        return True
         except ValueError:
             return True
-    return bool(re.search(r"\$\{[^}]+\}", value))
+    return not prose and bool(re.search(r"\$\{[^}]+\}", value))
 
 
 def _clean(value, hidden, path=(), depth=0):
@@ -219,7 +256,7 @@ def _clean(value, hidden, path=(), depth=0):
             if (
                 not isinstance(key, str)
                 or len(key) > 160
-                or _unsafe_string(key, hidden)
+                or _unsafe_string(key, hidden, portable=True)
                 or key in {"__ava_stored_json__", "headers", "query_params"}
                 or field_classification(sub) in {"credential", "stored URL"}
             ):
@@ -233,8 +270,9 @@ def _clean(value, hidden, path=(), depth=0):
             return _DROP
         items = [_clean(v, hidden, (*path, i), depth + 1) for i, v in enumerate(value)]
         return [item for item in items if item is not _DROP]
-    if isinstance(value, str) and _unsafe_string(value, hidden):
-        return _DROP
+    if isinstance(value, str):
+        if _unsafe_string(value, hidden, portable=True, prose=path in _PROSE_PATHS):
+            return _DROP
     if isinstance(value, float) and not math.isfinite(value):
         return _DROP
     return value
@@ -451,15 +489,18 @@ def export_agent(slug, *, administrator=True):
             agent["note"] = (
                 " and ".join(inherited).capitalize() + " resolved from default route."
             )
-    clean = _clean(agent, private)
+    clean = _clean(agent, private, ("agent",))
+    for field in _ESSENTIAL_PROSE:
+        if not isinstance(clean, dict) or field not in clean:
+            raise FileError(
+                f"Cannot export {field} because it contains a credential or stored-value marker."
+            )
     if (
         not isinstance(clean, dict)
         or "engine" not in clean
         or "name" not in clean["engine"]
     ):
         raise FileError("Cannot export private routing identifiers.")
-    for field in ("greeting", "prompt"):
-        clean.setdefault(field, None)
     if not clean.get("display_name") or not clean.get("slug"):
         raise FileError("Cannot export a private Agent identifier.")
     doc = {
@@ -540,14 +581,35 @@ def _prepare(doc):
     names = {tool.name for tool in agent.tools}
     for key in _PHASES:
         names.update(getattr(agent.advanced, key) or [])
-    return (
-        agent,
-        (agent.engine.kind, agent.engine.name) not in engines,
-        sorted(names - available),
+    missing = names - available
+    advanced = agent.advanced.model_dump(exclude_none=True)
+    for key in _PHASES:
+        if key in advanced:
+            advanced[key] = [name for name in advanced[key] if name not in missing]
+    for key, dump in (
+        ("tool_configs", dump_agent_tool_configs),
+        ("hangup_policy", dump_agent_hangup_policy),
+    ):
+        if key in advanced:
+            stored = dump(advanced[key])
+            if stored:
+                advanced[key] = json.loads(stored)
+            else:
+                del advanced[key]
+    settings_to_write = ImportSettings(
+        greeting=agent.greeting,
+        prompt=agent.prompt,
+        voice=agent.voice,
+        tools=[tool for tool in agent.tools if tool.name not in missing],
+        advanced=advanced,
     )
+    if _clean(advanced, hidden, ("agent", "advanced")) != advanced:
+        raise FileError("Normalized Agent settings contain private data.")
+    missing_engine = (agent.engine.kind, agent.engine.name) not in engines
+    return agent, settings_to_write, missing_engine, sorted(missing)
 
 
-def _preview(agent, missing_engine, missing_tools, db):
+def _preview(agent, settings_to_write, missing_engine, missing_tools, db):
     rows = db.execute("SELECT slug,display_name FROM agents") if db else ()
     slugs, names = set(), set()
     for row in rows:
@@ -558,6 +620,7 @@ def _preview(agent, missing_engine, missing_tools, db):
         display_name=name,
         slug=slug,
         engine=agent.engine,
+        settings=settings_to_write,
         missing_engine=missing_engine,
         missing_tools=missing_tools,
     )
@@ -569,51 +632,57 @@ def inspect_import(doc):
         return _preview(*prepared, db)
 
 
-def import_agent(doc, *, actor):
+def _check_review(preview, if_match):
+    if if_match is not None and if_match != preview.etag():
+        raise FileError("The import preview changed. Inspect the file again.", 412)
+
+
+def import_agent(doc, *, actor, if_match=None):
     from api.agents import _store_for_agent_write
 
-    agent, missing_engine, missing = _prepare(doc)
     summary = "Agent imported from file"
-    with writer_lock(journal_path()), _store_for_agent_write() as store:
+    with writer_lock(journal_path()), ExitStack() as resources:
+        prepared = _prepare(doc)
+        if if_match is not None:
+            # Avoid opening/initializing an empty agent database for a stale request.
+            with _agent_reader() as db:
+                _check_review(_preview(*prepared, db), if_match)
+        store = resources.enter_context(_store_for_agent_write())
 
         def create():
-            preview = _preview(agent, missing_engine, missing, store.conn)
-            advanced = agent.advanced.model_dump(exclude_none=True)
+            preview = _preview(*prepared, store.conn)
+            _check_review(preview, if_match)
+            review = preview.settings
+            advanced = review.advanced
             fields = {key: advanced[key] for key in _SCALARS if key in advanced}
             fields.update(
                 display_name=preview.display_name,
-                voice=agent.voice,
-                greeting=agent.greeting,
-                prompt=agent.prompt or "",
-                provider=agent.engine.name if agent.engine.kind == "provider" else "",
+                voice=review.voice,
+                greeting=review.greeting,
+                prompt=review.prompt or "",
+                provider=preview.engine.name if preview.engine.kind == "provider" else "",
                 is_active=0,
             )
-            supplied_text = {key for key in ("greeting", "prompt") if getattr(agent, key) is not None}
+            supplied_text = {key for key in ("greeting", "prompt") if getattr(review, key) is not None}
             mark_editor_fields(
                 fields,
                 supplied_text,
-                modes={key: "builtin" for key in supplied_text if getattr(agent, key) == ""},
+                modes={key: "builtin" for key in supplied_text if getattr(review, key) == ""},
             )
-            tools = {t.name: t.settings for t in agent.tools if t.name not in missing}
+            tools = {t.name: t.settings for t in review.tools}
             fields["tools_json"] = json.dumps(
                 tools if any(tools.values()) else list(tools)
             )
             extra = {key: advanced[key] for key in _EXTRAS if key in advanced}
-            if agent.engine.kind == "pipeline":
-                extra["pipeline"] = agent.engine.name
-            for key in _PHASES:
-                if key in extra:
-                    extra[key] = [name for name in extra[key] if name not in missing]
+            if preview.engine.kind == "pipeline":
+                extra["pipeline"] = preview.engine.name
             if extra:
                 fields["extra_json"] = json.dumps(extra)
-            if advanced.get("tool_configs") is not None:
-                fields["tool_configs_json"] = dump_agent_tool_configs(
-                    advanced["tool_configs"]
-                )
-            if advanced.get("hangup_policy") is not None:
-                fields["hangup_policy_json"] = dump_agent_hangup_policy(
-                    advanced["hangup_policy"]
-                )
+            for policy in ("tool_configs", "hangup_policy"):
+                if policy in advanced:
+                    fields[policy + "_json"] = json.dumps(
+                        advanced[policy], sort_keys=True, separators=(",", ":")
+                    )
             write_agent(
                 "create",
                 preview.slug,

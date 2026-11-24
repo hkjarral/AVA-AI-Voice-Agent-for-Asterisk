@@ -4,14 +4,28 @@ import axios from 'axios';
 import {Button,Field,TextInput} from '../ui';
 import {Modal} from '../ui/Modal';
 
+type ImportSettings = {
+    voice:string|null;greeting:string|null;prompt:string|null;
+    tools:{name:string;settings:Record<string,unknown>}[];advanced:Record<string,unknown>;
+};
 type Preview = {
     display_name:string;slug:string;engine:{kind:'provider'|'pipeline';name:string};
-    missing_engine:boolean;missing_tools:string[];is_active:false;
+    settings:ImportSettings;missing_engine:boolean;missing_tools:string[];is_active:false;
 };
 type Imported = Preview & {revision:number};
 
+function record(value:unknown):value is Record<string,unknown> {
+    return typeof value==='object' && value!==null && !Array.isArray(value);
+}
+
+function validSettings(value:unknown):value is ImportSettings {
+    return record(value) && ['voice','greeting','prompt'].every(key=>value[key]===null || typeof value[key]==='string') &&
+        Array.isArray(value.tools) && value.tools.every(tool=>record(tool) && typeof tool.name==='string' && record(tool.settings)) &&
+        record(value.advanced);
+}
+
 function validPreview(data:Preview|undefined):data is Preview {
-    return !!data && data.is_active===false && typeof data.display_name==='string' &&
+    return !!data && validSettings(data.settings) && data.is_active===false && typeof data.display_name==='string' &&
         typeof data.slug==='string' && /^[a-zA-Z0-9_-]+$/.test(data.slug) &&
         ['provider','pipeline'].includes(data.engine?.kind) && typeof data.engine?.name==='string' &&
         typeof data.missing_engine==='boolean' && Array.isArray(data.missing_tools) &&
@@ -21,13 +35,13 @@ function validPreview(data:Preview|undefined):data is Preview {
 export function ExportAgentButton({slug,displayName}:{slug:string;displayName:string}) {
     const pending=useRef<AbortController|null>(null);
     const [busy,setBusy]=useState(false);
-    const [failed,setFailed]=useState(false);
+    const [failure,setFailure]=useState('');
     useEffect(()=>()=>{pending.current?.abort();pending.current=null;},[slug]);
     async function download() {
         if (pending.current) return;
         const controller=new AbortController();
         pending.current=controller;
-        setBusy(true);setFailed(false);
+        setBusy(true);setFailure('');
         try {
             const {data}=await axios.get('/api/agents/'+encodeURIComponent(slug)+'/export',{signal:controller.signal});
             if (controller.signal.aborted) return;
@@ -42,14 +56,19 @@ export function ExportAgentButton({slug,displayName}:{slug:string;displayName:st
                 link.remove();
                 window.setTimeout(()=>URL.revokeObjectURL(url),0);
             }
-        } catch {
-            if (!controller.signal.aborted) setFailed(true);
+        } catch (err) {
+            const response=(err as {response?:{status:number;data?:{detail?:unknown}}}).response;
+            const field=['display_name','greeting','prompt'].find(name=>response?.status===422 &&
+                response.data?.detail===`Cannot export ${name} because it contains a credential or stored-value marker.`);
+            if (!controller.signal.aborted) setFailure(field
+                ? `Cannot export ${field} because it contains a credential or stored-value marker.`
+                : 'Could not export this agent. Try again.');
         } finally {
             if (pending.current===controller) {pending.current=null;setBusy(false);}
         }
     }
     return <><Button variant="secondary" loading={busy} aria-label={'Export '+displayName} onClick={()=>void download()}>Export</Button>
-        {failed && <p role="alert" className="text-sm text-danger">Could not export this agent. Try again.</p>}</>;
+        {failure && <p role="alert" className="text-sm text-danger">{failure}</p>}</>;
 }
 
 function readFile(file:File):Promise<string> {
@@ -62,14 +81,34 @@ function readFile(file:File):Promise<string> {
 }
 
 function refusal(status?:number) {
+    if (status===412) return 'The import preview changed. Choose the file again to review the current settings.';
     if (status===413) return 'Choose a file of 256 KB or smaller.';
     if (status===409) return 'The installed agents changed or a migration is pending. Review Agents before importing.';
     if (status===422 || status===400) return 'This is not a valid agent file. Check its version, settings and credential fields.';
     return 'The file could not be inspected. Check the connection and choose the file again.';
 }
 
+function SettingsReview({settings}:{settings:ImportSettings}) {
+    return <dl className="min-w-0 space-y-2 text-sm">
+        {(['voice','greeting','prompt'] as const).map(key=><div key={key}>
+            <dt className="capitalize text-muted-foreground">{key}</dt>
+            <dd className="whitespace-pre-wrap break-words">{settings[key]===null?'Inherited':
+                settings[key]===''?'Empty (built-in default)':settings[key]}</dd>
+        </div>)}
+        <div><dt className="text-muted-foreground">Tools and settings</dt><dd>
+            {settings.tools.length===0?'None':<ul>{settings.tools.map(tool=><li key={tool.name} className="mb-2">
+                <span className="break-all">{tool.name}</span>
+                {Object.keys(tool.settings).length>0 && <pre className="whitespace-pre-wrap break-all">{JSON.stringify(tool.settings,null,2)}</pre>}
+            </li>)}</ul>}
+        </dd></div>
+        <div><dt className="text-muted-foreground">Advanced settings</dt><dd>
+            {Object.keys(settings.advanced).length===0?'None':<pre className="whitespace-pre-wrap break-all">{JSON.stringify(settings.advanced,null,2)}</pre>}
+        </dd></div>
+    </dl>;
+}
+
 export function ImportAgentModal({onClose,onImported}:{onClose:()=>void;onImported:()=>void}) {
-    const [inspection,setInspection]=useState<{doc:unknown;preview:Preview}|null>(null);
+    const [inspection,setInspection]=useState<{doc:unknown;preview:Preview;etag:string}|null>(null);
     const [created,setCreated]=useState<Imported|null>(null);
     const [error,setError]=useState('');
     const [inspecting,setInspecting]=useState(false);
@@ -95,9 +134,10 @@ export function ImportAgentModal({onClose,onImported}:{onClose:()=>void;onImport
             const doc:unknown=JSON.parse(await readFile(file));
             if (controller.signal.aborted) return;
             parsed=true;
-            const {data}=await axios.post<Preview>('/api/agents/import/inspect',doc,{signal:controller.signal});
-            if (!validPreview(data)) throw new Error();
-            if (!controller.signal.aborted) setInspection({doc,preview:data});
+            const {data,headers}=await axios.post<Preview>('/api/agents/import/inspect',doc,{signal:controller.signal});
+            const etag=headers?.etag;
+            if (!validPreview(data) || typeof etag!=='string' || !/^"[a-f0-9]{64}"$/.test(etag)) throw new Error();
+            if (!controller.signal.aborted) setInspection({doc,preview:data,etag});
         } catch (err) {
             if (!controller.signal.aborted) setError(parsed ? refusal((err as {response?:{status:number}}).response?.status) : 'Choose a valid JSON agent file.');
         } finally {if (!controller.signal.aborted) setInspecting(false);}
@@ -106,14 +146,14 @@ export function ImportAgentModal({onClose,onImported}:{onClose:()=>void;onImport
         if (!inspection || writing.current) return;
         writing.current=true;setSaving(true);setError('');
         try {
-            const {data}=await axios.post<Imported>('/api/agents/import',inspection.doc);
+            const {data}=await axios.post<Imported>('/api/agents/import',inspection.doc,{headers:{'If-Match':inspection.etag}});
             if (!validPreview(data) || !Number.isInteger(data.revision)) throw new Error();
             if (mounted.current) {setInspection(null);setCreated(data);onImported();}
         } catch (err) {
             if (mounted.current) {
                 setInspection(null);
                 const status=(err as {response?:{status:number}}).response?.status;
-                setError(status===409 || status===422 || status===413 ? refusal(status) :
+                setError(status===412 || status===409 || status===422 || status===413 ? refusal(status) :
                     'Could not confirm the import. Check the Agents list before choosing the file again.');
             }
         } finally {writing.current=false;if (mounted.current) setSaving(false);}
@@ -132,9 +172,10 @@ export function ImportAgentModal({onClose,onImported}:{onClose:()=>void;onImport
                 <h3 className="break-words font-semibold">{inspection.preview.display_name}</h3>
                 <dl className="space-y-2 text-sm">
                     <div><dt className="text-muted-foreground">Agent ID</dt><dd className="break-all">{inspection.preview.slug}</dd></div>
-                    <div><dt className="text-muted-foreground">Engine</dt><dd className="break-words">{inspection.preview.engine.name}{inspection.preview.missing_engine?' — not configured':''}</dd></div>
+                    <div><dt className="text-muted-foreground">Engine</dt><dd className="break-words">{inspection.preview.engine.kind} · {inspection.preview.engine.name}{inspection.preview.missing_engine?' — not configured':''}</dd></div>
                     {inspection.preview.missing_tools.length>0 && <div><dt className="text-muted-foreground">Unavailable tools omitted</dt><dd className="break-words">{inspection.preview.missing_tools.join(', ')}</dd></div>}
                 </dl>
+                <SettingsReview settings={inspection.preview.settings}/>
                 <p className="text-sm">This agent will be created switched off.</p>
                 <Button loading={saving} onClick={()=>void create()}>Import agent</Button>
             </section>}

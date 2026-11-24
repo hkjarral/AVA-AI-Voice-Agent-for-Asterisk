@@ -8,6 +8,7 @@ import AgentsPage from './AgentsPage';
 import AgentEditorPage from './AgentEditorPage';
 import {ConfirmDialogProvider} from '../hooks/useConfirmDialog';
 vi.mock('axios');
+const etag='"'+'a'.repeat(64)+'"';
 const agent={slug:'desk',display_name:'Front desk',provider:'local',prompt:'Welcome',is_active:1,is_default:1,is_operator_managed:0};
 beforeEach(()=>{
     vi.resetAllMocks();
@@ -22,7 +23,7 @@ function view(path:string) {
 }
 
 const portable = {format:'ava-agent',format_version:1,agent:{display_name:'Front desk'}};
-const preview = {display_name:'Front desk (imported)',slug:'desk-imported',engine:{kind:'provider',name:'local'},missing_engine:false,missing_tools:['clock'],is_active:false};
+const preview = {display_name:'Front desk (imported)',slug:'desk-imported',engine:{kind:'provider',name:'local'},settings:{voice:null,greeting:null,prompt:null,tools:[],advanced:{}},missing_engine:false,missing_tools:['clock'],is_active:false};
 
 it.each(['/agents','/agents/desk/edit'])('downloads a server-projected agent from %s',async path=>{
     const projection = vi.mocked(axios.get).getMockImplementation()!;
@@ -43,7 +44,7 @@ it.each(['/agents','/agents/desk/edit'])('downloads a server-projected agent fro
 });
 
 it('inspects in the Agents page, confirms separately, and keeps the successful receipt available after refreshing the directory',async()=>{
-    vi.mocked(axios.post).mockImplementation(async url=>({data:url.endsWith('/inspect')?preview:{...preview,revision:73}}));
+    vi.mocked(axios.post).mockImplementation(async url=>({data:url.endsWith('/inspect')?preview:{...preview,revision:73},headers:{etag}}));
     view('/agents');
     fireEvent.click(await screen.findByRole('button',{name:'Import agent file'}));
     const dialog=within(screen.getByRole('dialog'));
@@ -54,5 +55,5 @@ it('inspects in the Agents page, confirms separately, and keeps the successful r
     expect(axios.post).toHaveBeenCalledTimes(1);
     fireEvent.click(dialog.getByRole('button',{name:'Import agent'}));
     expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=73');
-    expect(axios.post).toHaveBeenCalledWith('/api/agents/import',portable);
+    expect(axios.post).toHaveBeenCalledWith('/api/agents/import',portable,{headers:{'If-Match':etag}});
 });

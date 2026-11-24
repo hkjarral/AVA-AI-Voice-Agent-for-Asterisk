@@ -1,6 +1,6 @@
 """Portable, versioned JSON files for the Agent editor."""
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 
@@ -38,11 +38,12 @@ def export_agent(slug: str, principal=Depends(get_principal)):
 
 @router.post("/agents/import/inspect", response_model=agent_files.ImportPreview)
 @policy(ADMIN)
-async def inspect_file(request: Request):
+async def inspect_file(request: Request, response: Response):
     try:
-        return await run_in_threadpool(
-            agent_files.inspect_import, await read_document(request)
-        )
+        preview = await run_in_threadpool(agent_files.inspect_import, await read_document(request))
+        response.headers["ETag"] = preview.etag()
+        response.headers["Cache-Control"] = "no-store"
+        return preview
     except agent_files.FileError as exc:
         raise HTTPException(exc.status, str(exc)) from None
 
@@ -55,6 +56,7 @@ async def import_file(request: Request):
             agent_files.import_agent,
             await read_document(request),
             actor=current_actor(),
+            if_match=request.headers.get("If-Match"),
         )
     except agent_files.FileError as exc:
         raise HTTPException(exc.status, str(exc)) from None

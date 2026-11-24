@@ -582,7 +582,8 @@ async def _scan_agent_files(app, token, report):
     preview = await send("/api/agents/import/inspect", 200, doc)
     assert preview["slug"] == "release_file_import" and preview["display_name"] == "Release file import"
     assert preview["missing_tools"] == ["unavailable_fixture_tool"] and preview["is_active"] is False
-    assert PUBLIC not in json.dumps(preview)
+    assert preview["settings"]["greeting"] == preview["settings"]["prompt"] == PUBLIC
+    assert preview["settings"]["tools"] == [{"name": "hangup_call", "settings": {"label": PUBLIC}}]
     with AgentsStore() as agents:
         assert {row["slug"] for row in agents.list_all()} == before
     checked.append("safe preview")
