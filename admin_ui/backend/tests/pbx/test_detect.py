@@ -35,6 +35,13 @@ def target(name, first, last):
 
 @pytest.fixture
 def site(monkeypatch):
+    from api import system
+
+    monkeypatch.setattr(
+        system,
+        "_ari_env_settings",
+        lambda: {"host": "127.0.0.1", "port": 8088, "scheme": "http"},
+    )
     reply = {
         "probe_socket": {"socket_uid": 859, "socket_gid": 816, "socket_mode": 0o660},
         "socket_settings": {"version": "20.20.1", "config_dir": DIRECTORY},
@@ -377,3 +384,172 @@ async def test_installed_image_and_helper_package_problems_have_distinct_public_
     site[0]["probe_socket"] = {"ok": False, "error": code}
     report = await detect.detect()
     assert (report.mode, report.reason) == ("unavailable", code)
+
+
+@pytest.fixture
+def connection_report(monkeypatch):
+    from api import system
+    from services import connection_check
+
+    endpoint = {
+        "host": "127.0.0.1",
+        "scheme": "http",
+        "port": 8088,
+        "username": "",
+        "password": "",
+    }
+    monkeypatch.setattr(system, "_ari_env_settings", lambda: dict(endpoint))
+    for name in ("_host", "_ari", "_engine", "_local_listener", "_ports"):
+        monkeypatch.setattr(connection_check, name, AsyncMock(return_value={}))
+
+    async def read():
+        report = await connection_check.report()
+        return {c.id: c.status for c in report.checks}
+
+    return read, endpoint
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state,status", [("present", "pass"), ("absent", "fail")])
+async def test_connection_report_reads_recent_block_presence_without_new_helper_runs(
+    site, connection_report, state, status
+):
+    read, _ = connection_report
+    facts, calls = site
+    facts["detect"]["targets"][0].update(
+        block_state=state, body_sha256=HASH if state == "present" else None
+    )
+    await detect.detect()
+    for _ in range(2):
+        by_id = await read()
+        assert by_id["dialplan_present"] == status
+        assert all(
+            by_id[key] == "unknown"
+            for key in ("dialplan_current", "dialplan_loaded", "app_registered")
+        )
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["override", "failed", "remote", "target", "expiry"])
+async def test_an_old_observation_cannot_reappear_after_invalidation(
+    site, connection_report, monkeypatch, change
+):
+    read, endpoint = connection_report
+    now = [10.0]
+    monkeypatch.setattr(detect, "_presence_clock", lambda: now[0], raising=False)
+    await detect.detect()
+    assert (await read())["dialplan_present"] == "fail"
+    if change == "override":
+        await detect.detect(detect.Paths(socket=SOCKET))
+    elif change == "failed":
+        site[0]["probe_socket"] = {"ok": False, "error": "host_path_missing"}
+        await detect.detect()
+    elif change == "remote":
+        monkeypatch.setattr(detect, "_local_ari_host", lambda: False)
+        await detect.detect()
+    elif change == "target":
+        endpoint["port"] = 8089
+    else:
+        now[0] += 16
+    assert (await read())["dialplan_present"] == "unknown"
+    endpoint["port"] = 8088
+    assert (await read())["dialplan_present"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["new_failure", "new_target"])
+async def test_slow_detection_cannot_publish_an_obsolete_result(
+    site, connection_report, monkeypatch, change
+):
+    read, endpoint = connection_report
+    await detect.detect()
+    assert (await read())["dialplan_present"] == "fail"
+    entered, release = asyncio.Event(), asyncio.Event()
+    original = detect._helper
+
+    async def wait(op, **kw):
+        if op == "detect":
+            entered.set()
+            await release.wait()
+        return await original(op, **kw)
+
+    monkeypatch.setattr(detect, "_helper", wait)
+    older = asyncio.create_task(detect.detect())
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        assert (await read())["dialplan_present"] == "unknown"
+        if change == "new_failure":
+            site[0]["probe_socket"] = {"ok": False, "error": "host_path_missing"}
+            assert (await detect.detect()).mode == "guided_same_host"
+        else:
+            endpoint["host"] = "192.0.2.22"
+    finally:
+        release.set()
+        await older
+    endpoint["host"] = "127.0.0.1"
+    assert (await read())["dialplan_present"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_unavailable_scope_cannot_block_detection_or_admit_a_cached_result(
+    site, connection_report, monkeypatch
+):
+    from api import system
+
+    read, _ = connection_report
+    await detect.detect()
+
+    def unavailable():
+        raise RuntimeError("fixture scope unreadable")
+
+    monkeypatch.setattr(system, "_ari_env_settings", unavailable)
+    assert (await read())["dialplan_present"] == "unknown"
+    assert (await detect.detect()).mode == "automatic"
+    assert (await read())["dialplan_present"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "guided", ["saved_login_unverified", "http_disabled", "ari_disabled"]
+)
+@pytest.mark.parametrize("present", [True, False])
+async def test_independently_observed_presence_survives_an_unrelated_guided_check(
+    site, connection_report, monkeypatch, guided, present
+):
+    read, _ = connection_report
+    facts, calls = site
+    if present:
+        facts["detect"]["targets"][0].update(block_state="present", body_sha256=HASH)
+    if guided == "saved_login_unverified":
+        monkeypatch.setattr(
+            detect.engine_probe,
+            "probe_saved_ari",
+            AsyncMock(return_value="unavailable"),
+        )
+    elif guided == "http_disabled":
+        facts["detect"]["http"] = {"enabled": False, "ari_enabled": False}
+    else:
+        facts["detect"]["http"]["ari_enabled"] = False
+    report = await detect.detect()
+    assert (report.mode, report.reason) == ("guided_same_host", guided)
+    by_id = await read()
+    assert by_id["dialplan_present"] == ("pass" if present else "fail")
+    assert by_id["dialplan_loaded"] == by_id["dialplan_current"] == "unknown"
+    assert len(calls) == 3
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mutation",
+    [{"writable": False, "mode_allows_write": False}, {"block_state": "damaged"}],
+)
+async def test_another_unverified_target_invalidates_the_previous_observation(
+    site, connection_report, mutation
+):
+    read, _ = connection_report
+    await detect.detect()
+    assert (await read())["dialplan_present"] == "fail"
+    site[0]["detect"]["targets"][1].update(mutation)
+    assert (await detect.detect()).mode == "guided_same_host"
+    assert (await read())["dialplan_present"] == "unknown"

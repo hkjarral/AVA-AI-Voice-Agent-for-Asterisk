@@ -49,7 +49,9 @@ class SetupFacts:
 
 
 async def _setup() -> SetupFacts:
-    return SetupFacts()
+    from services.pbx_detect import recent_dialplan_presence
+
+    return SetupFacts(dialplan_present=await asyncio.to_thread(recent_dialplan_presence))
 
 
 _PORTS = {

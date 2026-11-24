@@ -1,6 +1,10 @@
 """Read-only PBX setup detection. All host operations use the fixed helper launcher."""
 
 import asyncio
+from dataclasses import dataclass
+import hashlib
+from threading import Lock
+from time import monotonic as _presence_clock
 import ipaddress
 import re
 from typing import Literal
@@ -30,8 +34,11 @@ def _safe_path(value, *, absolute):
     )
 
 
+DEFAULT_SOCKET = "/run/asterisk/asterisk.ctl"
+
+
 class Paths(Strict):
-    socket: str = "/run/asterisk/asterisk.ctl"
+    socket: str = DEFAULT_SOCKET
 
     @field_validator("socket")
     @classmethod
@@ -242,7 +249,9 @@ def _classify(report, facts):
     users = facts.get("ari_users")
     if isinstance(users, list) and all(isinstance(u, str) for u in users):
         report.ava_user_in_use = "ava" in users
-    if any(t.target == "dialplan" and t.block_state == "absent" for t in report.targets):
+    if any(
+        t.target == "dialplan" and t.block_state == "absent" for t in report.targets
+    ):
         report.missing.append("dialplan")
     if {t.target for t in report.targets} != set(_FILES):
         return _result(report, "target_unverified")
@@ -267,7 +276,7 @@ def _classify(report, facts):
     return _result(report, "ready", "automatic")
 
 
-async def detect(overrides: Paths | None = None) -> Detection:
+async def _detect(overrides: Paths | None) -> Detection:
     report = Detection(socket=(overrides or Paths()).socket)
     try:
         local = await asyncio.to_thread(_local_ari_host)
@@ -308,3 +317,82 @@ async def detect(overrides: Paths | None = None) -> Detection:
         "detect", report, report.config_dir, uid, gid, "config_directory_unavailable"
     )
     return error or _classify(report, facts)
+
+
+@dataclass(frozen=True)
+class _BlockPresence:
+    endpoint_digest: bytes
+    present: bool
+    expires_at: float
+
+
+_presence_lock = Lock()
+_generation = None
+_presence: _BlockPresence | None = None
+
+
+def _target_digest():
+    from api.system import _ari_env_settings
+
+    try:
+        endpoint = _ari_env_settings()
+        fields = (
+            endpoint["scheme"].lower(),
+            endpoint["host"].lower(),
+            str(endpoint["port"]),
+        )
+        return hashlib.sha256("\0".join(fields).encode()).digest()
+    except Exception:
+        # An unavailable cache binding must not interrupt an otherwise valid probe.
+        return None
+
+
+def recent_dialplan_presence() -> bool | None:
+    """Read this worker's observation without starting a helper or contacting Asterisk."""
+    global _presence
+    with _presence_lock:
+        previous = _presence
+        if previous is None or _presence_clock() >= previous.expires_at:
+            _presence = None
+            return None
+    current = _target_digest()
+    with _presence_lock:
+        if _presence is previous:
+            if (
+                current == previous.endpoint_digest
+                and _presence_clock() < previous.expires_at
+            ):
+                return previous.present
+            _presence = None
+    return None
+
+
+async def detect(overrides: Paths | None = None) -> Detection:
+    global _presence, _generation
+    generation = object()
+    with _presence_lock:
+        _generation, _presence = generation, None
+    default_socket = overrides is None or overrides.socket == DEFAULT_SOCKET
+    endpoint = await asyncio.to_thread(_target_digest) if default_socket else None
+    report = await _detect(overrides)
+    files_verified = report.mode == "automatic" or (
+        report.mode == "guided_same_host"
+        and report.reason in ("http_disabled", "ari_disabled", "saved_login_unverified")
+    )
+    if files_verified and endpoint is not None:
+        dialplan = next(
+            (target for target in report.targets if target.target == "dialplan"), None
+        )
+        if (
+            dialplan
+            and dialplan.block_state in ("absent", "present")
+            and endpoint == await asyncio.to_thread(_target_digest)
+        ):
+            with _presence_lock:
+                if _generation is generation:
+                    _presence = _BlockPresence(
+                        endpoint,
+                        dialplan.block_state == "present",
+                        _presence_clock() + 15,
+                    )
+    return report
