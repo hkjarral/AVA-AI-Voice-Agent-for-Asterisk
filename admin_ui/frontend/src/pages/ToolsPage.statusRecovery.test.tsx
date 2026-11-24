@@ -37,7 +37,7 @@ it('keeps the verified pending Apply action through a subsequent unreachable pol
     render(<ToolsPage />);
     fireEvent.click(await screen.findByRole('button', { name: 'Configure Hangup' }));
     fireEvent.change(screen.getByLabelText('Default Farewell Message'), { target: { value: 'See you soon.' } });
-    fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await screen.findByText('Current saved configuration still needs Apply.');
     expect(reads).toBe(2);
     expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeEnabled();

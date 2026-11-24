@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
+
 - Audio profile cards keep names, badges and touch actions visible on narrow screens.
 
 - Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.

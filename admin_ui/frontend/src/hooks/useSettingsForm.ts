@@ -11,6 +11,8 @@ export interface FormOptions<T> {
     beforeSave?: (value: T) => Promise<boolean>;
     acceptedValue?: (submitted:T, result:SaveResult | void) => T;
     preparing?: boolean;
+    /** A focused child may hold an edit until blur. Guard navigation and allow the save shortcut. */
+    uncommitted?: boolean;
     active?: boolean;
     save: (value: T) => Promise<SaveResult | void>;
     equals?: (left: T, right: T) => boolean;
@@ -45,7 +47,7 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
     latestValue.current=value;
     const dirty = baseline !== undefined && value !== undefined && !(options.equals ?? equalSettings)(baseline, value);
     const pending = useRef(false);
-    pending.current = options.active !== false && (dirty || saving || !!options.preparing);
+    pending.current = options.active !== false && (dirty || saving || !!options.preparing || !!options.uncommitted);
     const reload = useCallback(async () => {
         const attempt = ++epoch.current;
         setLoading(true);

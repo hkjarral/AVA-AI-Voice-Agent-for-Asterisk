@@ -4,8 +4,6 @@ import ts from 'typescript';
 
 // Every migration removes its entry. Review any new raw HTML control here.
 const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
-    'pages/ToolsPage.test.tsx': 1,
-    'pages/ToolsPage.tsx': 2,
 };
 
 const sources = import.meta.glob<string>('/src/**/*.tsx', { eager: true, query: '?raw', import: 'default' });

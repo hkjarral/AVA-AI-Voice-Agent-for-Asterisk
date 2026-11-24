@@ -6,6 +6,7 @@ import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import yaml from 'js-yaml';
 import ToolsPage from './ToolsPage';
+import {TextArea} from '../components/ui/TextArea';
 
 // These integration tests intentionally mount every real tool form to verify
 // draft/OAuth preservation across navigation. Accessibility queries over that
@@ -23,7 +24,7 @@ vi.mock('../utils/configCache', () => ({ getCachedConfig: () => null, loadConfig
 vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn(), isCancel: () => false } }));
 vi.mock('@monaco-editor/react', () => ({
     default: ({ value, onChange }: { value: string; onChange: (value: string) => void }) =>
-        <textarea aria-label="Template source" value={value} onChange={event => onChange(event.target.value)} />,
+        <TextArea aria-label="Template source" value={value} onChange={event => onChange(event.target.value)} />,
 }));
 
 const fixture = () => ({
@@ -109,7 +110,7 @@ describe('ARI assisted destination setup', () => {
         expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
         await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         const expected = fixture();
         (expected.tools.transfer.destinations as Record<string, unknown>).ext_0012 = { type: 'extension', target: '0012', description: 'Sales team', dialplan_context: 'from-internal', attended_allowed: false };
@@ -133,7 +134,7 @@ describe('ARI assisted destination setup', () => {
         mocks.load.mockResolvedValue({ config, yamlError: null });
         render(<ToolsPage />);
         await stageDiscoveredDestination();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         expect(postedConfig().tools.transfer.enabled).toBe(false);
         expect((postedConfig().tools as Record<string, unknown>).extensions).toBeUndefined();
@@ -147,19 +148,19 @@ describe('ARI assisted destination setup', () => {
             if (url === '/api/config/yaml') throw new Error('save failed');
             return { data: {} };
         });
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText('Save outcome is unknown. Check saved configuration before retrying.');
         expect(screen.getByText('ext_0012')).toBeInTheDocument();
         expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
         vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/system/config-state' ? knownConfigState : { tools: [], providers: [] } }));
         fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
-        await screen.findByText('Current saved configuration is active. Unsaved edits still need Save & Apply.');
+        await screen.findByText('Current saved configuration is active. Save any remaining edits.');
         vi.mocked(axios.get).mockResolvedValue({ data: { tools: [], providers: [] } });
         vi.mocked(axios.post).mockImplementation(async url => {
             if (url === '/api/system/containers/ai_engine/reload') throw new Error('apply failed');
             return { data: { recommended_apply_method: 'hot_reload' } };
         });
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText('Saved. Apply status is unknown. Refresh status before retrying.');
         expect(screen.getByText('ext_0012')).toBeInTheDocument();
     });
@@ -170,14 +171,14 @@ describe('Tools list and dedicated editors', () => {
         render(<ToolsPage />);
         await screen.findByRole('heading', { name: 'Tools' });
         expect(screen.queryByRole('textbox', { name: 'Default Farewell Message' })).not.toBeInTheDocument();
-        expect(screen.queryByRole('button', { name: 'Save & Apply' })).not.toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         await editFarewell();
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
         fireEvent.click(screen.getByRole('button', { name: 'Pre-Call' }));
         fireEvent.click(screen.getByRole('button', { name: 'In-Call' }));
         await open('Hangup');
         expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('See you soon.');
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         const expected = fixture();
         expected.tools.hangup_call.farewell_message = 'See you soon.';
@@ -203,7 +204,7 @@ describe('Tools list and dedicated editors', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
         fireEvent.click(screen.getByRole('button', { name: 'Catalog' }));
         expect(screen.getByRole('heading', { name: 'Tool Catalog (Read-only)' })).toBeVisible();
-        expect(screen.queryByRole('button', { name: 'Save & Apply' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
         expect(axios.post).not.toHaveBeenCalled();
     });
 
@@ -230,13 +231,13 @@ describe('Tools list and dedicated editors', () => {
         await user.click(await screen.findByRole('button', { name: 'Configure lookup' }));
         expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
         expect(screen.getByRole('heading', { name: 'Edit lookup' })).toHaveFocus();
-        expect(screen.queryByRole('button', { name: 'Save & Apply' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
         fireEvent.change(screen.getByLabelText('URL'), { target: { value: 'https://example.com/new-lookup' } });
         await waitFor(() => expect(screen.getByRole('button', { name: 'Update tool' })).toBeEnabled());
         fireEvent.click(screen.getByRole('button', { name: 'Update tool' }));
         expect(screen.getByRole('button', { name: query ? 'Add Tool' : 'Configure lookup' })).toHaveFocus();
         expectNoConfigurationWrites();
-        fireEvent.click(await screen.findByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         const saved = postedConfig();
         expect(saved.in_call_tools.lookup.url).toBe('https://example.com/new-lookup');
@@ -276,7 +277,20 @@ describe('Tools list and dedicated editors', () => {
         const free = screen.getByLabelText('Free');
         await user.clear(free);
         await user.type(free, 'NOT_INUSE CUSTOM_READY');
-        await user.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        await user.click(screen.getByRole('button', { name: 'Save Changes' }));
+        await screen.findByText(/Applied as tool generation 9/);
+        expect((postedConfig().tools.check_extension_status as unknown as { state_mapping: { free: string[] } }).state_mapping.free).toEqual(['NOT_INUSE', 'CUSTOM_READY']);
+    });
+
+    it('commits a buffered transfer value before saving with the keyboard', async () => {
+        const user = userEvent.setup();
+        render(<ToolsPage />);
+        await open('Transfer & live agents');
+        await user.click(screen.getByRole('button', { name: 'Show State Value Mapping' }));
+        const free = screen.getByLabelText('Free');
+        await user.clear(free);
+        await user.type(free, 'NOT_INUSE CUSTOM_READY');
+        await user.keyboard('{Control>}s{/Control}');
         await screen.findByText(/Applied as tool generation 9/);
         expect((postedConfig().tools.check_extension_status as unknown as { state_mapping: { free: string[] } }).state_mapping.free).toEqual(['NOT_INUSE', 'CUSTOM_READY']);
     });
@@ -310,7 +324,7 @@ describe('Tools list and dedicated editors', () => {
         expect(screen.getByLabelText('Timezone')).toHaveValue('Pacific/Auckland');
         expect(screen.getByLabelText('Calendar ID')).toHaveValue(expectedCalendar);
         expect(vi.mocked(axios.post).mock.calls.filter(([url]) => url.toString().endsWith('/device/start'))).toHaveLength(1);
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         expect(postedConfig().tools.hangup_call.farewell_message).toBe('See you soon.');
         expect(postedConfig().tools.microsoft_calendar.accounts).toMatchObject({ default: { timezone: 'Pacific/Auckland', calendar_id: expectedCalendar } });
@@ -331,7 +345,7 @@ describe('Tools list and dedicated editors', () => {
         await editFarewell();
         await act(async () => finish({ data: { calendar_actual_timezone: 'UTC', calendar_summary: 'Office' } }));
         expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('See you soon.');
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         expect(postedConfig().tools.google_calendar.calendars).toEqual({ office: { credentials_path: '/app/project/secrets/test.json', calendar_id: 'office@example.com', timezone: 'UTC' } });
         expect(postedConfig().tools.hangup_call.farewell_message).toBe('See you soon.');
@@ -354,6 +368,8 @@ describe('Tools persistence and apply outcomes', () => {
         expect(postedConfig().tools.send_email_summary.html_template).toBe('<p>Updated template</p>');
         expect(postedConfig().tools.hangup_call.farewell_message).toBe('See you soon.');
         expect(mocks.refetch).toHaveBeenCalled();
+        await expect(JSON.stringify(vi.mocked(axios.post).mock.calls.map(([endpoint,body]) => ({endpoint,body})),null,2))
+            .toMatchFileSnapshot('./__payloads__/ToolsPage.immediate.json');
     });
 
     it.each(['Pre-Call', 'Post-Call'])('preserves the other phases when updating a %s HTTP tool', async phase => {
@@ -365,7 +381,7 @@ describe('Tools persistence and apply outcomes', () => {
         fireEvent.change(screen.getByLabelText('URL'), { target: { value: `https://example.com/new-${key}` } });
         await waitFor(() => expect(screen.getByRole('button', { name: 'Update tool' })).toBeEnabled());
         fireEvent.click(screen.getByRole('button', { name: 'Update tool' }));
-        fireEvent.click(await screen.findByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         const expected = fixture();
         expected.tools[key].url = `https://example.com/new-${key}`;
@@ -376,10 +392,10 @@ describe('Tools persistence and apply outcomes', () => {
         vi.mocked(axios.post).mockRejectedValueOnce(new Error('Save failed'));
         render(<ToolsPage />);
         await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText('Save outcome is unknown. Check saved configuration before retrying.');
         expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('See you soon.');
-        expect(screen.getByRole('button', { name: 'Save & Apply' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
@@ -390,7 +406,7 @@ describe('Tools persistence and apply outcomes', () => {
         });
         render(<ToolsPage />);
         await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText('Saved. Apply status is unknown. Refresh status before retrying.');
         expect(mocks.read).toHaveBeenCalled();
         expect(screen.queryByText('Unsaved changes')).not.toBeInTheDocument();
@@ -400,7 +416,7 @@ describe('Tools persistence and apply outcomes', () => {
         vi.mocked(axios.post).mockImplementation(async url => ({ data: String(url).includes('templates/validate') ? {valid:true,issues:[],references:[],variables:[],example_body:'{}',preview:{}} : url === '/api/config/yaml' ? { recommended_apply_method: 'hot_reload' } : { restart_required: true } }));
         render(<ToolsPage />);
         await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText('Saved and partially applied. Restart the AI Engine to finish applying changes.');
         expect(screen.queryByText(/Applied as tool generation/)).not.toBeInTheDocument();
     });
@@ -409,7 +425,7 @@ describe('Tools persistence and apply outcomes', () => {
         vi.mocked(axios.post).mockResolvedValue({ data: { recommended_apply_method: method } });
         render(<ToolsPage />);
         await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(method === 'none' ? 'Saved. No apply action is required.' : 'Saved. A restart is required for these changes.');
         expect(axios.post).toHaveBeenCalledTimes(1);
     });
@@ -462,7 +478,7 @@ describe('A2A setup', () => {
         expect(screen.queryByText(/Test sends a real HTTP request/)).not.toBeInTheDocument();
         fireEvent.click(screen.getByRole('button', { name: 'Update tool' }));
         await screen.findByRole('button', { name: 'Configure delegate' });
-        fireEvent.click(await screen.findByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         const saved = postedConfig();
         const a2a = (saved.in_call_tools as Record<string, unknown>).delegate;
@@ -486,12 +502,12 @@ describe('A2A setup', () => {
         fireEvent.change(screen.getByLabelText('Agent endpoint'), { target: { value: 'https://agent.example.com/v2' } });
         fireEvent.click(screen.getByRole('button', { name: 'Update tool' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/tools/a2a/validate', expect.anything()));
-        expect(screen.queryByRole('button', { name: 'Save & Apply' })).not.toBeInTheDocument();
+        expect(screen.queryByRole('button', { name: 'Save Changes' })).not.toBeInTheDocument();
         expect(vi.mocked(axios.post).mock.calls.some(([url]) => url === '/api/config/yaml')).toBe(false);
         await act(async () => { finishValidation({ data: { valid: true } }); });
         await screen.findByRole('button', { name: 'Configure delegate' });
         // The list returns before the parent finishes restoring its save bar.
-        fireEvent.click(await screen.findByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(await screen.findByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
         expect((postedConfig().in_call_tools as Record<string, unknown>).delegate).toEqual({...cfg.in_call_tools.delegate, agent_url: 'https://agent.example.com/v2'});
     });
@@ -525,7 +541,7 @@ it.each([true, false])('blocks A2A deletion while assigned or usage is unavailab
     await act(async () => {});
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(screen.getByRole('button', {name: 'Configure delegate'})).toBeInTheDocument();
-    expect(screen.queryByRole('button', {name: 'Save & Apply'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Save Changes'})).toBeDisabled();
 });
 
 it('does not stage a cancelled A2A edit when validation finishes late', async () => {
@@ -540,7 +556,7 @@ it('does not stage a cancelled A2A edit when validation finishes late', async ()
     fireEvent.click(screen.getByRole('button', {name: 'Cancel'}));
     await act(async () => { finish?.({data: {valid: true}}); });
     expect(screen.queryByRole('button', {name: 'Configure delegate'})).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', {name: 'Save & Apply'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name: 'Save Changes'})).toBeDisabled();
 });
 
 const knownConfigState = {
@@ -564,14 +580,14 @@ describe('Tools uncertain outcomes', () => {
     const submit = async () => {
         render(<ToolsPage />);
         await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     };
 
     it('recovers a lost reload response from engine truth without replaying Save or Apply', async () => {
         loseReloadResponse();
         readState(knownConfigState);
         await submit();
-        await screen.findByText('Current saved configuration is active. Unsaved edits still need Save & Apply.');
+        await screen.findByText('Current saved configuration is active. Save any remaining edits.');
         expect(axios.post).toHaveBeenCalledTimes(2);
         expect(screen.queryByText(/previous tool generation remains active/)).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Refresh status' })).not.toBeInTheDocument();
@@ -595,7 +611,7 @@ describe('Tools uncertain outcomes', () => {
         loseReloadResponse();readState(state);await submit();
         await screen.findByRole('button', { name: 'Refresh status' });
         await waitFor(() => expect(screen.getByRole('button', { name: 'Refresh status' })).toBeEnabled());
-        expect(screen.getByRole('button', { name: 'Save & Apply' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         expect(screen.getByText('Saved. Apply status is unknown. Refresh status before retrying.')).toBeVisible();
         expect(axios.post).toHaveBeenCalledTimes(2);
     });
@@ -612,7 +628,7 @@ describe('Tools uncertain outcomes', () => {
         fireEvent.change(screen.getByLabelText('Default Farewell Message'), { target: { value: 'Keep this draft.' } });
         readState(knownConfigState);
         fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
-        await screen.findByText('Current saved configuration is active. Unsaved edits still need Save & Apply.');
+        await screen.findByText('Current saved configuration is active. Save any remaining edits.');
         expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('Keep this draft.');
         expect(screen.getByText('Unsaved changes')).toBeInTheDocument();
         expect(axios.post).toHaveBeenCalledTimes(2);
@@ -626,7 +642,7 @@ describe('Tools uncertain outcomes', () => {
         expect(axios.post).toHaveBeenCalledTimes(1);
         readState(knownConfigState);
         fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
-        await screen.findByText('Current saved configuration is active. Unsaved edits still need Save & Apply.');
+        await screen.findByText('Current saved configuration is active. Save any remaining edits.');
         expect(screen.getByText('Unsaved changes')).toBeVisible();
         expect(axios.post).toHaveBeenCalledTimes(1);
     });
@@ -640,13 +656,13 @@ describe('Tools uncertain outcomes', () => {
             return { data: { tools: [], providers: [] } };
         });
         const first = render(<ToolsPage />);await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByRole('button', { name: 'Checking status…' });
         first.unmount();expect(signal?.aborted).toBe(true);
         readState(knownConfigState);render(<ToolsPage />);
         await screen.findByRole('heading', { name: 'Tools' });
         await act(async () => { pending.resolve({ data: knownConfigState }); });
-        expect(screen.queryByText('Current saved configuration is active. Unsaved edits still need Save & Apply.')).not.toBeInTheDocument();
+        expect(screen.queryByText('Current saved configuration is active. Save any remaining edits.')).not.toBeInTheDocument();
     });
 
     it('cancels recovery on authentication changes and ignores the old result', async () => {
@@ -658,14 +674,14 @@ describe('Tools uncertain outcomes', () => {
             return { data: { tools: [], providers: [] } };
         });
         const view = render(<ToolsPage />);await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByRole('button', { name: 'Checking status…' });
         mocks.token = 'new-authentication';view.rerender(<ToolsPage />);
         expect(signal?.aborted).toBe(true);
         await act(async () => { pending.resolve({ data: knownConfigState }); });
-        expect(screen.queryByText('Current saved configuration is active. Unsaved edits still need Save & Apply.')).not.toBeInTheDocument();
+        expect(screen.queryByText('Current saved configuration is active. Save any remaining edits.')).not.toBeInTheDocument();
         expect(screen.queryByRole('button', { name: 'Checking status…' })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Save & Apply' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         expect(screen.getByRole('button', { name: 'Refresh status' })).toBeEnabled();
     });
 
@@ -673,21 +689,21 @@ describe('Tools uncertain outcomes', () => {
         const pending = deferred<{ data: unknown }>();
         vi.mocked(axios.post).mockReturnValueOnce(pending.promise);
         const view = render(<ToolsPage />);await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         mocks.token = 'new-authentication';view.rerender(<ToolsPage />);
-        expect(screen.getByRole('button', { name: 'Saving…' })).toBeDisabled();
-        fireEvent.click(screen.getByRole('button', { name: 'Saving…' }));
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         expect(axios.post).toHaveBeenCalledTimes(1);
         await act(async () => {
             if (outcome === 'success') pending.resolve({ data: { recommended_apply_method: 'hot_reload' } });
             else pending.reject(new Error('Synthetic lost response'));
         });
         expect(axios.post).toHaveBeenCalledTimes(1);
-        expect(screen.getByRole('button', { name: 'Save & Apply' })).toBeDisabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
         readState(knownConfigState);
         fireEvent.click(screen.getByRole('button', { name: 'Refresh status' }));
-        await screen.findByText('Current saved configuration is active. Unsaved edits still need Save & Apply.');
-        expect(screen.getByRole('button', { name: 'Save & Apply' })).toBeEnabled();
+        await screen.findByText('Current saved configuration is active. Save any remaining edits.');
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
         expect(axios.post).toHaveBeenCalledTimes(1);
     });
 
@@ -695,16 +711,16 @@ describe('Tools uncertain outcomes', () => {
         const config = fixture();config.tools.transfer.deferred_audio_drain_timeout_sec = Number.NaN;
         mocks.load.mockResolvedValue({ config, yamlError: null });
         render(<ToolsPage />);await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText('Configuration was not saved. Correct validation errors and retry.');
         expect(axios.post).not.toHaveBeenCalled();
         expect(vi.mocked(axios.get).mock.calls.some(([url]) => url === '/api/system/config-state')).toBe(false);
         expect(screen.queryByRole('button', { name: 'Refresh status' })).not.toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Save & Apply' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
         fireEvent.click(screen.getByRole('button', { name: 'Back to tools' }));
         await open('Transfer & live agents');
         fireEvent.change(screen.getByLabelText('Deferred Audio Drain Timeout (seconds)'), { target: { value: '10' } });
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await screen.findByText(/Applied as tool generation 9/);
     });
 
@@ -727,7 +743,7 @@ describe('Tools uncertain outcomes', () => {
         loseReloadResponse();readState(knownConfigState);
         render(<ToolsPage />);
         fireEvent.click(await screen.findByRole('button', { name: 'Apply Changes' }));
-        await screen.findByText('Current saved configuration is active. Unsaved edits still need Save & Apply.');
+        await screen.findByText('Current saved configuration is active. Save any remaining edits.');
         expect(axios.post).toHaveBeenCalledTimes(1);
         expect(axios.post).toHaveBeenCalledWith('/api/system/containers/ai_engine/reload', {}, expect.anything());
     });
@@ -736,9 +752,53 @@ describe('Tools uncertain outcomes', () => {
         const pending = deferred<{ data: unknown }>();
         vi.mocked(axios.post).mockReturnValueOnce(pending.promise);
         const first = render(<ToolsPage />);await editFarewell();
-        fireEvent.click(screen.getByRole('button', { name: 'Save & Apply' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         first.unmount();
         await act(async () => { pending.resolve({ data: { recommended_apply_method: 'hot_reload' } }); });
         expect(axios.post).toHaveBeenCalledTimes(1);
+    });
+});
+
+it('matches the captured Tools configuration and reload requests', async () => {
+    render(<ToolsPage />);
+    await editFarewell();
+    fireEvent.click(screen.getByRole('button',{name:/save & apply|save changes/i}));
+    await screen.findByText(/Applied as tool generation 9/);
+    await expect(JSON.stringify(vi.mocked(axios.post).mock.calls.map(([endpoint,body])=>({endpoint,body})),null,2))
+        .toMatchFileSnapshot('./__payloads__/ToolsPage.json');
+});
+
+describe('Tools shared read cache and Save Changes',()=>{
+    it('renders a cold skeleton, reuses a warm config and catalog, and keeps an edited field during failed or successful revalidation',async()=>{
+        const {QueryStore,QueryContext}=await import('../lib/query');
+        const store=new QueryStore();
+        let loaded!: (s:any)=>void;
+        mocks.load.mockImplementationOnce(()=>new Promise(resolve=>{loaded=resolve;}));
+        const mount=()=>render(<QueryContext.Provider value={store}><ToolsPage/></QueryContext.Provider>);
+        const first=mount();
+        expect(screen.getByRole('status')).toHaveTextContent('Loading');
+        await waitFor(()=>expect(loaded).toBeTypeOf('function'));
+        await act(async()=>loaded({config:fixture(),yamlError:null}));
+        await screen.findByRole('heading',{name:'Tools'});
+        first.unmount();
+        mount();
+        expect(screen.getByRole('heading',{name:'Tools'})).toBeInTheDocument();
+        expect(mocks.load).toHaveBeenCalledTimes(1);
+        expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url==='/api/tools/catalog')).toHaveLength(1);
+        await editFarewell();
+        const saved=fixture();
+        saved.tools.hangup_call.farewell_message='Updated elsewhere.';
+        mocks.load.mockRejectedValueOnce(new Error('private request detail'));
+        await act(async()=>store.invalidate(['tools']));
+        expect(await screen.findByText(/could not refresh.*configuration/i)).toBeVisible();
+        expect(screen.queryByText('private request detail')).not.toBeInTheDocument();
+        expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('See you soon.');
+        mocks.load.mockResolvedValueOnce({config:saved,yamlError:null});
+        fireEvent.click(screen.getByRole('button',{name:/retry loading tools/i}));
+        await waitFor(()=>expect(mocks.load).toHaveBeenCalledTimes(3));
+        expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('See you soon.');
+        expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
+        fireEvent.click(screen.getByRole('button',{name:'Reset'}));
+        expect(screen.getByLabelText('Default Farewell Message')).toHaveValue('Updated elsewhere.');
     });
 });
