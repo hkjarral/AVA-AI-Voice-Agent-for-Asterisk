@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Retain the explicit built-in text choice when importing an agent with an empty greeting or prompt.
+
 - Return a value-free error for agent file operations when the installed configuration cannot be read.
 
 - Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.

@@ -588,13 +588,11 @@ def import_agent(doc, *, actor):
                 provider=agent.engine.name if agent.engine.kind == "provider" else "",
                 is_active=0,
             )
+            supplied_text = {key for key in ("greeting", "prompt") if getattr(agent, key) is not None}
             mark_editor_fields(
                 fields,
-                {
-                    key
-                    for key in ("greeting", "prompt")
-                    if getattr(agent, key) is not None
-                },
+                supplied_text,
+                modes={key: "builtin" for key in supplied_text if getattr(agent, key) == ""},
             )
             tools = {t.name: t.settings for t in agent.tools if t.name not in missing}
             fields["tools_json"] = json.dumps(
