@@ -44,7 +44,7 @@ async def test_call_history_persists_provider_instance_key(monkeypatch):
     class FakeCallHistoryStore:
         _enabled = True
 
-        async def save(self, record):
+        async def save(self, record, turns=None):
             captured["record"] = record
             return True
 

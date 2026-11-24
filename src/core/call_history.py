@@ -12,6 +12,7 @@ import sqlite3
 import threading
 import time
 import uuid
+from contextlib import closing
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta, timezone
 from functools import lru_cache
@@ -53,7 +54,37 @@ def _migrate_v1(conn: sqlite3.Connection) -> None:
             cur.execute(f"ALTER TABLE call_records ADD COLUMN {name} {sql_type}")
 
 
-MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [(1, _migrate_v1)]
+MAX_CALL_TURNS = 200
+
+
+def _migrate_v2(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE call_turns (
+            call_id TEXT NOT NULL, turn_index INTEGER NOT NULL, total_ms REAL NOT NULL,
+            stt_ms REAL, llm_ms REAL, tts_ms REAL, stack TEXT NOT NULL,
+            PRIMARY KEY (call_id, turn_index)
+        )
+    """)
+    conn.execute("CREATE INDEX idx_call_turns_stack ON call_turns(stack)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_records_call_id ON call_records(call_id)")
+    # Older schemas do not guarantee uniqueness of call_id. Prune after the
+    # last matching parent, including when an older process handles retention.
+    conn.execute("""
+        CREATE TRIGGER prune_call_turns AFTER DELETE ON call_records
+        WHEN NOT EXISTS (SELECT 1 FROM call_records WHERE call_id = OLD.call_id)
+        BEGIN
+            DELETE FROM call_turns WHERE call_id = OLD.call_id;
+        END
+    """)
+
+
+def _migrate_v3(conn: sqlite3.Connection) -> None:
+    conn.execute("ALTER TABLE call_records ADD COLUMN record_version INTEGER NOT NULL DEFAULT 1")
+
+
+MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
+    (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3),
+]
 
 
 def current_schema_version(conn: sqlite3.Connection) -> int:
@@ -174,6 +205,7 @@ class CallRecord:
     
     # Metadata
     created_at: Optional[datetime] = field(default_factory=lambda: datetime.now(timezone.utc))
+    record_version: int = 1
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert to dictionary for JSON serialization."""
@@ -487,7 +519,7 @@ class CallHistoryStore:
             raise
         return conn
     
-    async def save(self, record: CallRecord) -> bool:
+    async def save(self, record: CallRecord, turns: Optional[List[dict]] = None) -> bool:
         """
         Save a call record to the database.
         
@@ -514,6 +546,7 @@ class CallHistoryStore:
                         record.call_metadata_updates or []
                     )
                     cursor = conn.cursor()
+                    cursor.execute("BEGIN IMMEDIATE")
                     # Check if record with same call_id already exists (prevent duplicates)
                     cursor.execute("SELECT id FROM call_records WHERE call_id = ?", (record.call_id,))
                     existing = cursor.fetchone()
@@ -525,7 +558,7 @@ class CallHistoryStore:
                     # tracking (literal 0). Older INSERTs omit this column and
                     # retain DEFAULT 1, including during an application rollback.
                     cursor.execute("""
-                        INSERT OR REPLACE INTO call_records (
+                        INSERT INTO call_records (
                             id, call_id, caller_number, caller_name, called_number,
                             start_time, end_time, duration_seconds,
                             provider_name, pipeline_name, pipeline_components, context_name,
@@ -580,6 +613,15 @@ class CallHistoryStore:
                         json.dumps(record.diagnostics_snapshot or {}),
                         record.created_at.isoformat() if record.created_at else None,
                     ))
+                    if turns:
+                        cursor.executemany("""
+                            INSERT INTO call_turns(call_id, turn_index, total_ms, stt_ms, llm_ms, tts_ms, stack)
+                            VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """, (
+                            (record.call_id, turn["turn_index"], turn["total_ms"], turn.get("stt_ms"),
+                             turn.get("llm_ms"), turn.get("tts_ms"), turn["stack"])
+                            for turn in turns[:MAX_CALL_TURNS]
+                        ))
                     conn.commit()
                     return True
                 except Exception as e:
@@ -624,6 +666,7 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cur = conn.cursor()
+                    cur.execute("BEGIN IMMEDIATE")
                     cur.execute(f"SELECT {column} FROM call_records WHERE call_id = ?", (call_id,))
                     row = cur.fetchone()
                     if row is None:
@@ -637,7 +680,7 @@ class CallHistoryStore:
                         entries = []
                     entries.append(record)
                     cur.execute(
-                        f"UPDATE call_records SET {column} = ? WHERE call_id = ?",
+                        f"UPDATE call_records SET {column} = ?, record_version = record_version + 1 WHERE call_id = ?",
                         (json.dumps(entries), call_id),
                     )
                     conn.commit()
@@ -678,6 +721,7 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cur = conn.cursor()
+                    cur.execute("BEGIN IMMEDIATE")
                     cur.execute(f"SELECT {column} FROM call_records WHERE call_id = ?", (call_id,))
                     row = cur.fetchone()
                     if row is None:
@@ -708,7 +752,7 @@ class CallHistoryStore:
                         entries[target_idx] = {**entries[target_idx], **updates}
 
                     cur.execute(
-                        f"UPDATE call_records SET {column} = ? WHERE call_id = ?",
+                        f"UPDATE call_records SET {column} = ?, record_version = record_version + 1 WHERE call_id = ?",
                         (json.dumps(entries), call_id),
                     )
                     conn.commit()
@@ -754,6 +798,52 @@ class CallHistoryStore:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _get_sync)
     
+    async def get_turns(self, call_id: str) -> List[Dict[str, Any]]:
+        """Return only observed turn samples, in call order."""
+        if not self._enabled:
+            return []
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                return [dict(row) for row in conn.execute(
+                    "SELECT * FROM call_turns WHERE call_id = ? ORDER BY turn_index", (call_id,)
+                )]
+
+        return await asyncio.to_thread(read)
+
+    async def latency_by_stack(self, *, since_ts: float) -> List[Dict[str, Any]]:
+        """Median and linearly interpolated 95th percentile of observed turn times."""
+        if not self._enabled:
+            return []
+
+        def read():
+            with closing(self._get_connection()) as conn:
+                rows = conn.execute("""
+                    WITH ranked AS (
+                        SELECT t.stack, t.total_ms,
+                               ROW_NUMBER() OVER (PARTITION BY t.stack ORDER BY t.total_ms) - 1 AS i,
+                               COUNT(*) OVER (PARTITION BY t.stack) AS n
+                        FROM call_turns t
+                        WHERE EXISTS (
+                            SELECT 1 FROM call_records c WHERE c.call_id = t.call_id
+                              AND julianday(c.start_time) >= julianday(?, 'unixepoch')
+                        )
+                    )
+                    SELECT stack, COUNT(*) AS samples,
+                           AVG(CASE WHEN i IN ((n - 1) / 2, n / 2) THEN total_ms END) AS median_ms,
+                           MAX(CASE WHEN i = ((n - 1) * 95) / 100 THEN total_ms END) AS p95_lo,
+                           MAX(CASE WHEN i = ((n - 1) * 95 + 99) / 100 THEN total_ms END) AS p95_hi
+                    FROM ranked GROUP BY stack ORDER BY stack
+                """, (since_ts,))
+                result = []
+                for stack, samples, median, lo, hi in rows:
+                    weight = (95 * (samples - 1) % 100) / 100
+                    result.append({"stack": stack, "samples": samples, "median_ms": median,
+                                   "p95_ms": lo + (hi - lo) * weight})
+                return result
+
+        return await asyncio.to_thread(read)
+
     async def get_by_call_id(self, call_id: str) -> Optional[CallRecord]:
         """
         Get a call record by Asterisk call ID.
@@ -807,6 +897,7 @@ class CallHistoryStore:
                 conn = self._get_connection()
                 try:
                     cursor = conn.cursor()
+                    cursor.execute("BEGIN IMMEDIATE")
                     cursor.execute(
                         "SELECT external_metadata FROM call_records WHERE call_id = ?",
                         (call_id,),
@@ -835,7 +926,7 @@ class CallHistoryStore:
                     cursor.execute(
                         """
                         UPDATE call_records
-                        SET external_disposition = ?, external_metadata = ?
+                        SET external_disposition = ?, external_metadata = ?, record_version = record_version + 1
                         WHERE call_id = ?
                         """,
                         (

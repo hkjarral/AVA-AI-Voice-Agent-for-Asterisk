@@ -11918,7 +11918,7 @@ class Engine:
     async def _persist_call_history(self, session: CallSession, call_id: str) -> None:
         """Persist call record to history database (Milestone 21)."""
         try:
-            from src.core.call_history import CallRecord, get_call_history_store
+            from src.core.call_history import MAX_CALL_TURNS, CallRecord, get_call_history_store
             
             store = get_call_history_store()
             if not store._enabled:
@@ -12011,7 +12011,12 @@ class Engine:
                 },
             )
             
-            saved = await store.save(record)
+            stack = record.pipeline_name or (record.provider_name or "unknown").lower()
+            turns = [
+                {"turn_index": index, "total_ms": latency, "stack": stack}
+                for index, latency in enumerate(turn_latencies[:MAX_CALL_TURNS])
+            ]
+            saved = await store.save(record, turns=turns)
             if saved:
                 logger.debug("Call history record saved", call_id=call_id, record_id=record.id)
 

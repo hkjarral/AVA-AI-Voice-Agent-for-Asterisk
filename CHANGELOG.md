@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Record bounded per-turn call timings and track revisions to call history as post-call results arrive.
+
 - Added a per-call recorder for the timing and source of observed call stages.
 
 - Shared, sourced provider model/voice catalogs with generated Admin UI data,
