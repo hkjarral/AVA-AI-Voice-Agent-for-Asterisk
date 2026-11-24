@@ -101,6 +101,7 @@ from .providers.google_live import GoogleLiveProvider
 from .providers.grok import GrokProvider
 from .providers.elevenlabs_agent import ElevenLabsAgentProvider
 from .providers.elevenlabs_config import ElevenLabsAgentConfig
+from .core.pbx_selftest import reserved as pbx_selftest_channel
 from .core import SessionStore, PlaybackManager, ConversationCoordinator
 from .core.vad_manager import EnhancedVADManager, VADResult
 from .core.upstream_speech_evidence import UpstreamSpeechEvidence
@@ -4348,6 +4349,9 @@ class Engine:
             graceful_timeout: Maximum seconds to wait for active calls to complete.
                              Set to 0 for immediate shutdown.
         """
+        diagnostics = getattr(getattr(self, "session_store", None), "pbx_selftests", None)
+        if diagnostics:
+            await diagnostics.close()
         sessions = await self.session_store.get_all_sessions()
         active_count = len(sessions)
 
@@ -4961,6 +4965,11 @@ class Engine:
         channel_name = channel.get('name', '')
         args = event.get('args', [])
         
+        if pbx_selftest_channel(channel_id):
+            self._pre_stasis_channels.discard(channel_id)
+            self.session_store.pbx_selftests.stasis(channel)
+            return
+
         # Remove from pre-stasis tracking (channel is now in Stasis)
         self._pre_stasis_channels.discard(channel_id)
         
@@ -10390,7 +10399,7 @@ class Engine:
         try:
             channel = event.get("channel", {}) or {}
             channel_id = channel.get("id")
-            if not channel_id:
+            if not channel_id or pbx_selftest_channel(channel_id):
                 return
             logger.info("Stasis ended", channel_id=channel_id)
             # AMD hop intentionally exits Stasis; do not treat as terminal.
@@ -10469,7 +10478,7 @@ class Engine:
         try:
             channel = event.get("channel", {}) or {}
             channel_id = channel.get("id")
-            if not channel_id:
+            if not channel_id or pbx_selftest_channel(channel_id):
                 return
             # Remove from pre-stasis tracking if present
             self._pre_stasis_channels.discard(channel_id)
@@ -11938,6 +11947,9 @@ class Engine:
 
     async def _audiosocket_handle_uuid(self, conn_id: str, uuid_str: str) -> bool:
         """Bind inbound AudioSocket connection to the caller channel via UUID."""
+        diagnostics = getattr(getattr(self, "session_store", None), "pbx_selftests", None)
+        if diagnostics is not None and diagnostics.bind_socket(conn_id, uuid_str) is True:
+            return True
         try:
             caller_channel_id = self.uuidext_to_channel.get(uuid_str)
 
@@ -12004,6 +12016,9 @@ class Engine:
         audio_bytes = frame.payload
         frame_format = frame.encoding
         frame_rate = frame.sample_rate
+        diagnostics = getattr(getattr(self, "session_store", None), "pbx_selftests", None)
+        if diagnostics is not None and diagnostics.receive(conn_id, audio_bytes, frame_rate) is True:
+            return
         # Track every frame for diagnostics
         if not hasattr(self, '_audiosocket_frame_count'):
             self._audiosocket_frame_count = {}
@@ -14204,6 +14219,9 @@ class Engine:
             if getattr(self, "rtp_server", None)
             else 16000
         )
+        if pbx_selftest_channel(caller_channel_id):
+            self.session_store.pbx_selftests.receive(caller_channel_id, pcm_16k, sample_rate)
+            return
         await self._on_transport_pcm(
             caller_channel_id,
             pcm_16k,
@@ -22751,6 +22769,9 @@ class Engine:
         from .core.pbx_probe import ARIProbe
         return await self._guarded_admin_request(request, ARIProbe())
 
+    async def _pbx_selftest_handler(self, request):
+        return await self._guarded_admin_request(request, self.session_store.pbx_selftests)
+
     async def _agent_test_turn_handler(self, request):
         if not hasattr(self, "_agent_test_turns"):
             from .core.agent_test_turn import AgentTestTurns
@@ -22775,6 +22796,8 @@ class Engine:
             app.router.add_post('/assistant/complete', self._assistant_complete_handler)
             app.router.add_post('/agents/test/turn', self._agent_test_turn_handler)
             app.router.add_post('/pbx/ari-probe', self._pbx_ari_probe_handler)
+            app.router.add_post('/pbx/selftest', self._pbx_selftest_handler)
+            app.router.add_get('/pbx/selftest/{id}', self._pbx_selftest_handler)
             app.router.add_get('/mcp/status', self._mcp_status_handler)
             app.router.add_post('/mcp/test/{server_id}', self._mcp_test_handler)
             # Read-only tool catalog for Admin UI: includes built-in, HTTP, and MCP tool wrappers

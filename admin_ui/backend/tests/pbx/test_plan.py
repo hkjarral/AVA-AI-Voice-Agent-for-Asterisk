@@ -223,3 +223,43 @@ def test_contexts_already_in_unmanaged_dialplan_require_resolution(context):
     det, agents, opts = fixture(dp=f"[{context}]\nexten => s,1,Hangup()\n".encode())
     with pytest.raises(plans.PlanError, match="^context_collision$"):
         plans.build_plan(det, agents, opts)
+
+
+def test_disabling_agent_warns_which_committed_route_stops_reaching_ava():
+    det, agents, opts = fixture()
+    previous = plans.build_plan(det, agents, opts).targets[0].block_body.encode()
+    det, agents, opts = fixture(
+        dp=apply_block(b"", previous), recorded={"dialplan": hashlib.sha256(previous).hexdigest()}
+    )
+    reduced = [row for row in agents if row["slug"] != "sales"]
+    plan = plans.build_plan(det, reduced, opts)
+    assert any(
+        "from-ai-agent-sales" in message and "no longer reach AVA" in message
+        for message in plan.targets[0].warnings
+    )
+    assert "from-ai-agent-sales will no longer reach AVA" in plan.targets[0].masked_diff
+    foreign = previous + b"[from-ai-agent-private-name]\n"
+    det, _, opts = fixture(
+        dp=apply_block(b"", foreign), recorded={"dialplan": hashlib.sha256(previous).hexdigest()}
+    )
+    assert "private-name" not in plans.build_plan(det, reduced, opts).model_dump_json()
+
+
+def test_case_only_context_collision_is_refused():
+    det, _, opts = fixture()
+    with pytest.raises(plans.PlanError, match="^context_collision$"):
+        plans.build_plan(det, [{"slug": slug, "is_active": True} for slug in ("sales", "Sales")], opts)
+
+
+def test_detected_subdirectory_is_preserved_and_cannot_disagree_with_chain():
+    det, agents, opts = fixture()
+    row = det.targets[0]
+    row.path = "operator/includes/extensions_custom.conf"
+    row.include_chain[-1] = row.path
+    assert (
+        plans.build_plan(det, agents, opts).targets[0].path
+        == "/fixture/asterisk/operator/includes/extensions_custom.conf"
+    )
+    row.include_chain[-1] = "other/extensions_custom.conf"
+    with pytest.raises(plans.PlanError, match="^targets_unverified$"):
+        plans.build_plan(det, agents, opts)

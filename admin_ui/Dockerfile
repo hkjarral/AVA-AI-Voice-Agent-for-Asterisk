@@ -67,6 +67,7 @@ COPY tests/fixtures/call_stage_cases/ ./assistant/call_stage_cases/
 # Admin image has a separate runtime tree, so copy the dependency-free shared
 # policy into its import root from the same repository source file.
 COPY src/config_apply.py ./config_apply.py
+COPY src/pbx_contexts.py ./pbx_contexts.py
 
 # Copy built frontend assets to backend's static directory
 COPY --from=frontend-builder /app/frontend/dist ./static

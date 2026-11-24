@@ -11,6 +11,11 @@ from pydantic import BaseModel, ConfigDict, PrivateAttr, SecretStr
 
 from pbx_helper.blocks import _span, apply_block, find_block, remove_block
 from pbx_helper.ops import BODY_LIMIT, FILE_LIMIT
+
+try:
+    from pbx_contexts import context_name  # Packaged Admin image.
+except ModuleNotFoundError:
+    from src.pbx_contexts import context_name  # Source checkout.
 from services import dialplan
 from services.pbx_detect import Detection
 
@@ -64,6 +69,7 @@ class PlannedTarget(Preview):
     masked_diff: str
     needs_decision: bool
     changed: bool
+    warnings: tuple[str, ...] = ()
     _body: SecretStr = PrivateAttr()
 
     @property
@@ -83,13 +89,6 @@ def _hash(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _context(slug):
-    name = "from-ai-agent-" + slug
-    if len(name) <= 64:
-        return name
-    return name[:47] + "-" + _hash(slug.encode())[:16]
-
-
 def _dialplan(agents, options):
     if not isinstance(options.app, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", options.app):
         raise PlanError("invalid_application")
@@ -106,8 +105,8 @@ def _dialplan(agents, options):
             if not isinstance(slug, str) or not _SLUG.fullmatch(slug) or slug in active:
                 raise PlanError("invalid_agent")
             active.add(slug)
-    routes = {_context(slug): slug for slug in sorted(active)}
-    if len(routes) != len(active):
+    routes = {context_name(slug): slug for slug in sorted(active)}
+    if len({name.casefold() for name in routes}) != len(active):
         raise PlanError("context_collision")
     sections = [
         dialplan.agent_dialplan(slug, options.app, context=name) for name, slug in routes.items()
@@ -122,7 +121,7 @@ def _dialplan(agents, options):
             raise PlanError("extension_not_verified")
         contexts.append("from-internal-custom")
         sections.append(
-            f"[from-internal-custom]\nexten => {number},1,Goto({_context(check.agent)},s,1)\n"
+            f"[from-internal-custom]\nexten => {number},1,Goto({context_name(check.agent)},s,1)\n"
         )
     if len(contexts) > 32:
         raise PlanError("too_many_contexts")
@@ -221,7 +220,28 @@ def _target(row, directory, raw, current, body, recorded):
     else:
         span = _span(rendered)
         preview = rendered[span.start : span.end]
+    warnings = []
+    if row.target == "dialplan" and current.kind == "present":
+        before_names = {name.decode("ascii") for name in _SECTION.findall(current.body) if name.isascii()}
+        after_names = {name.decode("ascii") for name in _SECTION.findall(encoded) if name.isascii()}
+        removed = sorted(before_names - after_names)
+        if removed:
+            if conflict:
+                warnings.append("Calls entering removed contexts may no longer reach AVA.")
+            else:
+                for name in removed:
+                    if re.fullmatch(r"from-ai-agent-[A-Za-z0-9_-]{1,50}", name):
+                        warnings.append(
+                            f"Calls entering {name} will no longer reach AVA through this block."
+                        )
+                    else:
+                        warnings.append(
+                            "Calls using a removed diagnostic route will no longer reach AVA through it."
+                        )
+    if warnings:
+        diff = "\n".join([*warnings, diff]).rstrip()
     target = PlannedTarget(
+        warnings=tuple(warnings),
         target=row.target,
         path=directory.rstrip("/") + "/" + row.path,
         current_sha256=row.sha256,
@@ -253,6 +273,8 @@ def build_plan(detection: Detection, agents, options: PlanOptions) -> Plan:
         if kind == "ari" and detection.already_connected:
             continue
         row = by_kind[kind]
+        if not row.include_chain or row.include_chain[-1] != row.path:
+            raise PlanError("targets_unverified")
         if row.path.split("/")[-1] != _FILES[kind] or any(
             not re.fullmatch(r"[a-zA-Z0-9_.-]{1,128}", part) or part in (".", "..")
             for part in row.path.split("/")
