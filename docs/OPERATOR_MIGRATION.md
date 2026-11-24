@@ -160,7 +160,7 @@ The local speech API continues to use its existing speech credential. Engine sta
 
 The target 8.0 CLI rebuilds the running Admin and engine together and applies their Compose mounts on the first upgrade that introduces engine signing. The Web updater does this when it uses the target release image or builds its updater from the target branch. The ordinary active-call and interrupted-update checks still apply. A plan using `--rebuild=none` must be rerun with `--rebuild=auto`. Later updates keep the normal Admin inclusion preference.
 
-The 7.7.4 Web updater's Stable channel can reuse a cached 7.7.4 updater and skip Admin during this transition. Use the published target CLI for this upgrade. Support for crossing directly from that cached Web updater remains an 8.0 release-candidate decision.
+The 7.7.4 Stable Web updater can reuse a cached 7.7.4 updater. Its **Update UI too** checkbox starts selected. Clearing it allows a cached updater to skip Admin during this transition. The 7.7.4 update API also skips Admin when its caller omits the option. Use the published target CLI when upgrading through either of those paths.
 
 Compose gives Admin read-write access to the named `engine_trust` volume at `/var/lib/ava-engine-trust` and the engine read-only access. On a new volume both images supply the directory owned by UID 1000 with mode 0755, regardless of startup order. Admin publishes `admin.pub` there with mode 0644 and keeps `admin-engine.key` in its separate private state with mode 0600. On a native install, configure the private Admin state directory and provision the trust directory with the same permissions. Grant the engine only read access to the public file.
 

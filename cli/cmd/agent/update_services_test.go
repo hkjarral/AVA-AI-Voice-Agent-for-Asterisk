@@ -448,7 +448,7 @@ func TestEngineTrustVolumeUpgradeReconcilesBothInstalledServices(t *testing.T) {
 	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})
 	commands := withDockerActionState(t, "ai_engine\nadmin_ui\n", map[string]bool{"ai_engine": true, "admin_ui": true})
 	withUpdateRebuildMode(t, rebuildAuto)
-	updateIncludeUI = false // default Web updater request through the target release's packaged CLI
+	updateIncludeUI = false // explicit Admin exclusion or omitted Web API field
 	oldRead := readComposeForPairingUpdate
 	t.Cleanup(func() { readComposeForPairingUpdate = oldRead })
 	readComposeForPairingUpdate = func(root, rev string) (string, error) {
