@@ -10,7 +10,7 @@ import time
 
 from assistant.dispatcher import ToolError
 from services import call_ava, call_ava_gate
-from src.core.call_history import _utc_stamp
+from src.core.call_history import _utc_stamp, ordinary_call_predicate
 from src.core.call_stages import STAGES, compute_stages
 from src.core.phone_tools import PHONE_TOOLS, WINDOW_TOOLS
 
@@ -52,7 +52,8 @@ def _history(name, hours):
         db.create_function("utc_stamp", 1, _utc_stamp, deterministic=True)
         limits = ((start - timedelta(days=1)).date().isoformat(), (now + timedelta(days=2)).date().isoformat(),
                   start.isoformat(timespec="microseconds"), now.isoformat(timespec="microseconds"))
-        window = " FROM call_records WHERE start_time>=? AND start_time<? AND utc_stamp(start_time) BETWEEN ? AND ?"
+        window = (f" FROM call_records WHERE {ordinary_call_predicate(db)}"
+                  " AND start_time>=? AND start_time<? AND utc_stamp(start_time) BETWEEN ? AND ?")
         if name == "call_stats":
             counts = {"total": 0, "completed": 0, "failed": 0, "transferred": 0}
             for outcome, count in db.execute("SELECT outcome,COUNT(*)" + window + " GROUP BY outcome", limits):

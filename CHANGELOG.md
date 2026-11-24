@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call statistics and failure-stage counts exclude internal Call AVA attempts. Those attempts remain available in Call History.
+
 - Administrators can review and install a dedicated Call AVA extension alongside an ordinary Agent extension. Asterisk settings verifies the loaded route and offers a manual dialplan for plain or remote PBXs.
 
 - Call History labels built-in phone assistant calls in both the list and the call detail.

@@ -444,3 +444,23 @@ async def test_call_history_stats_follow_the_same_filters(tmp_path, monkeypatch)
     only_transfers = await store.get_stats(outcome="transferred")
     assert only_transfers["total_calls"] == 1
     assert only_transfers["providers"] == {"deepgram": 1}
+
+
+@pytest.mark.asyncio
+async def test_operator_stats_exclude_system_phone_but_history_keeps_the_attempt(tmp_path, monkeypatch):
+    from src.core.call_history import CallHistoryStore, CallRecord
+
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    store = CallHistoryStore(db_path=str(tmp_path / "mixed.db"))
+    now = datetime.now(timezone.utc)
+    for call_id, route, outcome in [
+        ("customer", None, "completed"), ("internal", "system_phone", "failed"),
+    ]:
+        assert await store.save(CallRecord(call_id=call_id, start_time=now, end_time=now,
+                                           routing_method=route, outcome=outcome))
+    assert await store.count() == 2
+    assert (await store.get_by_call_id("internal")).outcome == "failed"
+    for summary in (False, True):
+        stats = await store.get_stats(summary_only=summary)
+        assert stats["outcomes"] == {"completed": 1}
+        assert stats["total_calls"] == 1

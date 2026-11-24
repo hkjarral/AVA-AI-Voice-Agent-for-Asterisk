@@ -28,6 +28,12 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXTERNAL_ACTIVITY_MAX_ROWS = 5000
 
 
+def ordinary_call_predicate(db):
+    """SQL condition for customer-call statistics, including pre-routing histories."""
+    columns = db.execute("PRAGMA table_info(call_records)")
+    return "routing_method IS NOT 'system_phone'" if any(row[1] == "routing_method" for row in columns) else "1"
+
+
 def _utc_stamp(raw):
     try:
         parsed = datetime.fromisoformat(raw)
@@ -1646,8 +1652,7 @@ class CallHistoryStore:
         """
         Get aggregate statistics for the dashboard.
 
-        Accepts the same filters as list()/count() so the statistics always
-        describe the records the operator is currently looking at.
+        Accepts the history filters and excludes internal Call AVA attempts from totals.
         
         Returns:
             Dictionary with stats: total_calls, avg_duration, outcomes, providers, etc.
@@ -1666,7 +1671,8 @@ class CallHistoryStore:
                     conditions, params = self._build_filter_conditions(
                         start_date=start_date, end_date=end_date, normalize_time=normalize_time, **filters
                     )
-                    where_clause = " AND ".join(conditions) if conditions else "1=1"
+                    conditions.append(ordinary_call_predicate(conn))
+                    where_clause = " AND ".join(conditions)
                     
                     # Total calls and duration stats
                     cursor.execute(f"""

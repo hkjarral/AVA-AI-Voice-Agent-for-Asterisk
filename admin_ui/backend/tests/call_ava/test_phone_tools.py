@@ -42,12 +42,13 @@ async def test_only_safe_aggregates_leave_the_phone_adapter(session, monkeypatch
         "active_calls": 3, "sessions": [dict(caller=private[0], name=private[1], transcript=private[2])]}))
     now = datetime.now(timezone.utc)
     with sqlite3.connect(history) as db:
-        db.execute("CREATE TABLE call_records(start_time TEXT,outcome TEXT,diagnostics_snapshot TEXT, transcript TEXT)")
+        db.execute("CREATE TABLE call_records(start_time TEXT,outcome TEXT,diagnostics_snapshot TEXT, transcript TEXT, routing_method TEXT)")
         stage = {"v":1, "events":{}, "tools":[{"source":"engine","end_ms":12,"status":"failed","name":private[3]}]}
         snapshot = json.dumps({"stage_events":stage, "provider_error":private[-1],"prompt":private[4]})
-        db.executemany("INSERT INTO call_records VALUES(?,?,?,?)",
-                       [(now.isoformat(),"error",snapshot,private[2]), (now.isoformat(),"completed",None,None),
-                        ((now-timedelta(days=2)).isoformat(),"transferred",None,None)])
+        db.executemany("INSERT INTO call_records VALUES(?,?,?,?,?)",
+                       [(now.isoformat(),"error",snapshot,private[2],None), (now.isoformat(),"completed",None,None,"agent"),
+                        (now.isoformat(),"failed",snapshot,private[2],"system_phone"),
+                        ((now-timedelta(days=2)).isoformat(),"transferred",None,None,None)])
     results = {name:await dispatcher.call_tool(principal, name, {}) for name in registry.PHONE_TOOLS}
     assert results["system_health"] == {"status":"healthy"}
     assert results["list_active_calls"] == {"available":True,"active_calls":3}
