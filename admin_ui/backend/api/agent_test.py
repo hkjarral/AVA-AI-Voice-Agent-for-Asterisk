@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-from urllib.parse import urlsplit
 
 import httpx
 from fastapi import APIRouter, Depends, Request
@@ -37,27 +36,25 @@ async def _json(stream):
 
 
 async def forward_turn(body):
-    from api.system import _ai_engine_health_urls, _get_health_api_token
+    from api.system import _ai_engine_health_urls
+    from services.engine_pairing import PairingUnavailable, loopback_url, signed_json_request
 
-    token = _get_health_api_token()
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    path = "/agents/test/turn"
     try:
         async with asyncio.timeout(32), httpx.AsyncClient(
             timeout=httpx.Timeout(31, connect=1), trust_env=False, follow_redirects=False
         ) as client:
-            for url in _ai_engine_health_urls("/agents/test/turn"):
-                address = urlsplit(url)
-                if (
-                    address.scheme not in {"https", "http"}
-                    or not address.hostname
-                    or address.username
-                    or address.password
-                    or address.query
-                    or address.fragment
-                ):
-                    raise TurnError("unavailable")
+            for url in await asyncio.to_thread(_ai_engine_health_urls, path):
                 try:
-                    async with client.stream("POST", url, json=body, headers=headers) as response:
+                    target = loopback_url(url, path)
+                except PairingUnavailable:
+                    continue
+                try:
+                    raw, headers = await asyncio.to_thread(signed_json_request, "POST", target, body)
+                except PairingUnavailable:
+                    raise TurnError("unavailable") from None
+                try:
+                    async with client.stream("POST", target, content=raw, headers=headers) as response:
                         if response.is_redirect:
                             raise TurnError("unavailable")
                         try:

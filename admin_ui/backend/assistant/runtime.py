@@ -4,7 +4,6 @@ import json
 import logging
 import sqlite3
 from typing import Literal
-from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, Field
@@ -84,20 +83,25 @@ class CompletionUnavailable(Exception):
 
 
 async def _complete(body):
-    from api.system import _ai_engine_health_urls, _get_health_api_token
+    from api.system import _ai_engine_health_urls
+    from services.engine_pairing import PairingUnavailable, loopback_url, signed_json_request
 
-    urls, token = await asyncio.gather(asyncio.to_thread(_ai_engine_health_urls, '/assistant/complete'),
-                                       asyncio.to_thread(_get_health_api_token))
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    path = "/assistant/complete"
+    urls = await asyncio.to_thread(_ai_engine_health_urls, path)
     async with httpx.AsyncClient(timeout=httpx.Timeout(35, connect=2), follow_redirects=False, trust_env=False) as client:
         for url in urls:
-            target = urlsplit(url)
-            if target.scheme not in ("http", "https") or not target.hostname or target.username or target.password or target.query or target.fragment:
-                raise CompletionUnavailable
             try:
-                async with client.stream("POST", url, json=body, headers=headers) as response:
+                target = loopback_url(url, path)
+            except PairingUnavailable:
+                continue
+            try:
+                raw, headers = await asyncio.to_thread(signed_json_request, "POST", target, body)
+            except PairingUnavailable:
+                raise CompletionUnavailable("none") from None
+            try:
+                async with client.stream("POST", target, content=raw, headers=headers) as response:
                     if response.status_code != 200:
-                        if response.status_code in {400, 403, 413, 429, 503}:
+                        if response.status_code in {400, 401, 403, 413, 429, 503}:
                             raise CompletionUnavailable("none")
                         raise CompletionUnavailable(response.headers.get("X-AVA-Delivery", "unknown"))
                     data = bytearray()

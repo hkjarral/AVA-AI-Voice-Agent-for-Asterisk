@@ -400,3 +400,17 @@ def test_import_enforces_current_username_and_hash_policy(site):
     for field,value in [('username','reserved name'),('username','Admin'),('username','A'*65),('password_hash', __import__('passlib.hash',fromlist=['pbkdf2_sha256']).pbkdf2_sha256.using(rounds=1000).hash('synthetic fixture'))]:
         snapshot['accounts'][0]={**saved,field:value}
         with pytest.raises(InvalidSnapshot):parse(json.dumps(snapshot).encode())
+
+
+def test_archives_exclude_engine_pairing_keys_even_with_credentials(site, tmp_path, monkeypatch):
+    from services import engine_pairing as pairing
+
+    trust = tmp_path / "trust"
+    trust.mkdir(mode=0o755)
+    monkeypatch.setattr(pairing, "PUBLIC_KEY", trust / "admin.pub")
+    assert pairing.ensure_pairing() == "paired"
+    secret = (tmp_path / "private" / "admin-engine.key").read_bytes()
+    for include in (False, True):
+        members = site.archive(include=include)
+        assert all("admin-engine" not in name and "admin.pub" not in name for name in members)
+        assert all(secret not in payload for payload in members.values())

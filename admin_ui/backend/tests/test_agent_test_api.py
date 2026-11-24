@@ -92,10 +92,17 @@ def test_proxy_rate_limit_and_validation_are_value_free(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_proxy_refuses_redirect_and_never_relays_arbitrary_engine_errors(monkeypatch):
+async def test_proxy_refuses_redirect_and_never_relays_arbitrary_engine_errors(tmp_path, monkeypatch):
     import httpx
     from api import system
 
+    from services import engine_pairing
+    state, trust = tmp_path / "state", tmp_path / "trust"
+    state.mkdir(mode=0o700)
+    trust.mkdir(mode=0o755)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(state))
+    monkeypatch.setattr(engine_pairing, "PUBLIC_KEY", trust / "admin.pub")
+    assert engine_pairing.ensure_pairing() == "paired"
     captured = []
 
     async def respond(request):
