@@ -58,6 +58,8 @@ COPY cli/internal/buildpolicy/compose-build.sh /usr/local/bin/aava-compose-build
 
 # Copy backend code
 COPY admin_ui/backend/ .
+# The isolated helper interpreter excludes the application working directory.
+COPY admin_ui/backend/pbx_helper/ /usr/local/lib/python3.11/site-packages/pbx_helper/
 
 # Keep config apply/restart classification identical to the AI Engine. The
 # Admin image has a separate runtime tree, so copy the dependency-free shared

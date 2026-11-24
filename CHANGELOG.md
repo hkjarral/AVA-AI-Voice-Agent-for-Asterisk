@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- PBX helper requests use the running Admin image, a fixed isolated entrypoint and an attached private stream. Detection mounts configuration read-only and helper logging is disabled.
+
 - Bound Asterisk control-socket operations and verify their replies with command-specific parsers.
 
 - Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
