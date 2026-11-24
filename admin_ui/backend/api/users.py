@@ -1,13 +1,15 @@
 """Administrator-only management of named operators."""
 from datetime import datetime
 import re
+import sqlite3
 from typing import Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
-from services import api_tokens
+from services import api_tokens, mcp_settings
+from services.admin_state import AdminStateError
 from services.config_actor import actor_from_principal
 from services.account_audit import deliver_after_write
 from services.accounts import AccountAction, AccountStore, CAPABILITIES, ROLE_CAPABILITIES, StaleAccountEdit
@@ -97,6 +99,30 @@ class NewToken(Input):
     name: str = Field(min_length=1, max_length=128)
     scopes: list[str] = Field(min_length=1, max_length=len(api_tokens.SCOPES))
     expires_at: datetime | None = None
+
+
+class MCPAccess(Input):
+    enabled: StrictBool
+    expected: StrictBool
+
+
+@router.get("/mcp-server")
+def get_mcp_access():
+    try:
+        return {"enabled": mcp_settings.current()}
+    except (OSError, sqlite3.Error, AdminStateError):
+        raise HTTPException(503, "MCP access settings are unavailable.") from None
+
+
+@router.put("/mcp-server")
+def set_mcp_access(body: MCPAccess, principal: Principal = Depends(admin)):
+    try:
+        return {"enabled": mcp_settings.set_enabled(body.enabled, expected=body.expected,
+                                                    actor=actor_from_principal(principal))}
+    except mcp_settings.SettingChanged:
+        raise HTTPException(409, "MCP access changed. Review the current setting.") from None
+    except (OSError, sqlite3.Error, AdminStateError):
+        raise HTTPException(503, "MCP access settings are unavailable.") from None
 
 
 @router.get("/tokens")

@@ -136,7 +136,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 7:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 8:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -192,7 +192,10 @@ class AccountStore:
             if 'actor_principal_id' not in {row[1] for row in db.execute('PRAGMA table_info(account_audit)')}:
                 db.execute('ALTER TABLE account_audit ADD COLUMN actor_principal_id TEXT')
             db.execute('INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,?)',(self._now(),))
-            db.execute("PRAGMA user_version=7")
+            db.execute("""CREATE TABLE IF NOT EXISTS mcp_access(id INTEGER PRIMARY KEY CHECK(id=1),
+                        enabled INTEGER NOT NULL CHECK(enabled IN (0,1)))""")
+            db.execute('INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(8,?)',(self._now(),))
+            db.execute("PRAGMA user_version=8")
 
     def accept_legacy_version(self, username, fingerprint):
         # Bind claim-free 7.x sessions to the password in use at the first 8.0

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can enable or disable read-only MCP access from API tokens. Changes persist with an actor and timestamp in change history.
+
 - Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
 
 - Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
