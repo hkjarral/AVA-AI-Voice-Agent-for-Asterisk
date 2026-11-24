@@ -106,3 +106,13 @@ it('keeps a healthy page boundary mounted when a different route is selected',as
     await screen.findByText('Agents fixture');
     expect(mounted).toHaveBeenCalledTimes(1);
 });
+
+it('mounts AVA Bot under the single shell main landmark', async () => {
+    const {default:AvaBotPage}=await import('../../pages/AvaBotPage');
+    vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/wizard/status'
+        ? {configured:true}
+        : {generation:0,enabled:false,channel_state:'offline',install_id:'fixture-id',core_version:'fixture'}}));
+    render(<MemoryRouter initialEntries={['/ava-bot']}><SetupGuard><AvaBotPage named/></SetupGuard></MemoryRouter>);
+    expect(await screen.findByRole('heading',{name:'AVA Bot'})).toBeVisible();
+    expect(screen.getAllByRole('main')).toHaveLength(1);
+});

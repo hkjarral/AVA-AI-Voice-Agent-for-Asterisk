@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Screen-reader navigation on AVA Bot uses the single main landmark provided by the application shell.
+
 - Chat contact searches exclude records from the reserved Call AVA route.
 
 - Administrators can manage Telegram group audiences, reconnect a configured channel, and retry installation of the optional bot package when it is offline.

@@ -50,7 +50,7 @@ export default function AvaBotPage({named}: {named:boolean}) {
         } catch {setInstallResult('The optional package could not be started. Check the installation and refresh.');}
         finally {setRetrying(false);}
     }
-    return <main className="space-y-5">
+    return <div className="space-y-5">
         <PageHeader title="AVA Bot" description="Chat with AVA from a linked account. The separately licensed bot runs by default on this installation. Each chat service stores the messages you send to it."/>
         <Tabs tabs={tabs} value={tab} onChange={setTab} label="AVA Bot">
             <div className="space-y-4 pt-4">
@@ -74,5 +74,5 @@ export default function AvaBotPage({named}: {named:boolean}) {
                 {tab === 'Calling' && <p>No calls requested from chat.</p>}
             </div>
         </Tabs>
-    </main>;
+    </div>;
 }
