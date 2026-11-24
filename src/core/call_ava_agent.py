@@ -47,7 +47,9 @@ def _route(config, selector, default_context):
         and _field(providers[name], "enabled", True) is not False
     ):
         implementation = provider_kind(name, providers[name])
-        if implementation == "elevenlabs_agent":
+        if implementation == "elevenlabs_agent" or (
+            implementation == "grok" and _field(providers[name], "extra_tools")
+        ):
             return None, "hosted_actions"
         if implementation in FULL_AGENT_KINDS:
             return (kind, name), None

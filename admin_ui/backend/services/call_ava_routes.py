@@ -10,7 +10,7 @@ from services.admin_state import AdminStateError, validate_admin_state
 from services.agent_writes import _agent_reader
 from src.core.call_ava_agent import phone_route_reason
 
-HOSTED_ACTIONS = ("The hosted ElevenLabs Agent can run tools outside AVA. "
+HOSTED_ACTIONS = ("Call AVA cannot use provider-run tools. Hosted ElevenLabs Agents and Grok routes with native tools can run actions outside AVA. "
                   "Choose a supported voice provider or pipeline.")
 UNAVAILABLE = "Choose an available voice provider or pipeline, or configure the default Agent’s voice engine."
 

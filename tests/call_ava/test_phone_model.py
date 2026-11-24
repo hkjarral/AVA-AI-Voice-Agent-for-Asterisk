@@ -27,7 +27,12 @@ async def test_phone_registry_rejects_ordinary_tools_and_checks_call_binding(cap
 
 
 @pytest.mark.asyncio
-async def test_hosted_default_is_refused_before_allocating_any_session():
+@pytest.mark.parametrize("provider", [
+    {"type": "elevenlabs_agent"},
+    {"type": "grok", "extra_tools": [{"type": "web_search"}]},
+])
+@pytest.mark.parametrize("inherit", [False, True])
+async def test_hosted_actions_are_refused_before_allocating_any_session(provider, inherit):
     from src.core.call_ava_agent import serve_phone
 
     host = SimpleNamespace(
@@ -35,12 +40,13 @@ async def test_hosted_default_is_refused_before_allocating_any_session():
         get_context_config=lambda *_: SimpleNamespace(provider="hosted", pipeline=None),
     )
     engine = SimpleNamespace(
-        config={"providers": {"hosted": {"type": "elevenlabs_agent"}}},
+        config={"providers": {"hosted": provider}},
+        provider_factories={"hosted": lambda: None},
         transport_orchestrator=host,
         ari_client=SimpleNamespace(create_bridge=AsyncMock()),
     )
     with pytest.raises(RuntimeError, match="phone_route_unavailable"):
-        await serve_phone(engine, "leg", "grant", None, None)
+        await serve_phone(engine, "leg", "grant", None if inherit else {"kind": "provider", "name": "hosted"}, None)
     engine.ari_client.create_bridge.assert_not_awaited()
 
 

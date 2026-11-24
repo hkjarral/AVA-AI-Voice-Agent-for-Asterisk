@@ -31,3 +31,13 @@ def test_saved_and_inherited_route_share_the_hosted_action_restriction(config_ty
     ]:
         assert phone_route(config, selected, context) is None
         assert phone_route_reason(config, selected, context) == "unavailable"
+
+
+@pytest.mark.parametrize("extra_tools", [[{"type": "mcp"}], [{"type": "file_search"}], [{"type": "x_search"}], [{"type": "web_search"}]])
+def test_grok_native_tools_refuse_alias_in_selected_and_inherited_routes(extra_tools):
+    config = {"providers": {"operator": {"type": "grok", "extra_tools": extra_tools}}}
+    for selected, context in [({"kind": "provider", "name": "operator"}, None),
+                              (None, {"provider": "operator"})]:
+        assert phone_route_reason(config, selected, context) == "hosted_actions"
+        assert phone_route(config, selected, context) is None
+    assert config["providers"]["operator"]["extra_tools"] == extra_tools

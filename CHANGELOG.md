@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call AVA refuses Grok routes configured with server-side tools before connection. Unexpected phone-pairing failures leave the engine available for ordinary calls.
+
 - Browser audio tests retain up to one minute of queued replies and notify the operator when new audio exceeds that limit.
 
 - Call statistics and failure-stage counts exclude internal Call AVA attempts. Those attempts remain available in Call History.

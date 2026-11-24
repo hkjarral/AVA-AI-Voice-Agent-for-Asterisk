@@ -256,6 +256,8 @@ A verified caller can ask for overall health, the number of active calls, call o
 | Feature | Hosted ElevenLabs Agent behavior |
 | --- | --- |
 | Call AVA | AVA refuses the hosted route because its dashboard can run tools outside the phone permission checks. Select a supported provider or pipeline. This also applies when the default Agent selects the hosted route. |
+
+Call AVA also refuses Grok routes with configured xAI-native `extra_tools`, including search and remote MCP. This applies to explicit routes and the current default Agent. Choose a Grok instance with no native tools, another supported provider, or a pipeline for phone access.
 | Browser **Talk** test | AVA refuses the connection before starting the hosted session. Use **Type**. |
 | **Type** test | AVA can use an explicitly enabled, labelled text stand-in. Without one the test reports that no text path is available. |
 | In-call Knowledge | To use assigned folders, configure a local Agent prompt and declare the client tool `search_knowledge` with the string parameter `question` in the hosted dashboard. Without the local boundary AVA returns no passages. |

@@ -1014,7 +1014,7 @@ class Engine:
         from .core.phone_pairing import ensure_phone_pairing
         try:
             phone_state = await asyncio.wait_for(asyncio.to_thread(ensure_phone_pairing), timeout=3)
-        except (TimeoutError, OSError):
+        except Exception:
             phone_state = "unavailable"
         if phone_state != "paired":
             logger.warning("Call AVA phone signing identity is unavailable", status=phone_state)
