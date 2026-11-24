@@ -42,7 +42,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'pages/System/UsersPage.tsx': 4,
     'pages/ToolsPage.test.tsx': 1,
     'pages/ToolsPage.tsx': 2,
-    'pages/Wizard.tsx': 32,
 };
 
 const sources = import.meta.glob<string>('/src/**/*.tsx', { eager: true, query: '?raw', import: 'default' });

@@ -1,0 +1,31 @@
+{
+  "endpoint": "/api/wizard/save",
+  "body": {
+    "provider": "openai_realtime",
+    "deployment_topology": "same_host",
+    "audio_transport": "audiosocket",
+    "media_advertise_host": "",
+    "asterisk_host": "127.0.0.1",
+    "asterisk_username": "test",
+    "asterisk_port": 8088,
+    "asterisk_scheme": "http",
+    "asterisk_app": "asterisk-ai-voice-agent",
+    "asterisk_server_ip": "",
+    "asterisk_ssl_verify": true,
+    "greeting": "Hello, how can I help you today?",
+    "ai_name": "Asterisk Agent",
+    "ai_role": "Helpful Assistant",
+    "hybrid_llm_provider": "groq",
+    "local_stt_backend": "vosk",
+    "local_stt_model": "",
+    "kroko_embedded": false,
+    "local_tts_backend": "piper",
+    "local_tts_model": "",
+    "kokoro_mode": "local",
+    "kokoro_voice": "af_heart",
+    "kokoro_api_base_url": "https://voice-generator.pages.dev/api/v1",
+    "local_llm_model": "phi3_mini",
+    "local_llm_custom_url": "",
+    "local_llm_custom_filename": ""
+  }
+}
