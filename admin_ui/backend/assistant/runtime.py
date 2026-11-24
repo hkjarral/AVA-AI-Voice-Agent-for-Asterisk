@@ -16,7 +16,7 @@ from assistant.settings import settings
 from assistant.limits import AskLimits, Limited
 from services.admin_state import AdminStateError
 from services.viewer_projection import display_id
-from assistant.review_setting import ReviewSetting
+from assistant.review_setting import has_reviewable_stage
 from assistant.verdict import contradicts, refusal
 from src.core.call_stages import Stage
 from assistant.redaction import redact_for
@@ -119,7 +119,7 @@ def _finding(stage_data, trace, disclosure, *, commentary=None, model=None):
         text = f"{verdict} {details['next_step']}"
     else:
         text = "The recorded stages for this call are unavailable."
-    return Answer(text=text, review_available=bool(stage_data.get("review_setting")), failing_stage=stage, stages=stage_data.get("stages", []),
+    return Answer(text=text, review_available=bool(stage_data.get("review_available")), failing_stage=stage, stages=stage_data.get("stages", []),
                   evidence=details.get("evidence", []), not_observed=details.get("not_observed", []),
                   commentary=commentary, model=model, tool_trace=trace, disclosure=disclosure)
 
@@ -146,18 +146,28 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
     trace = []
     stage_data = {}
     if call_id:
+        from assistant.tools.calls import call_setting_review
+
         try:
             async with asyncio.timeout(5):
-                stage_data = await call_tool(principal, "get_call_stages", {"call_id": call_id})
-        except (ToolError, TimeoutError):
+                if intent == "review_setting":
+                    # A new lookup returns only the scoped descriptor. No conversation
+                    # or previous assistant/tool messages enter the new ask.
+                    review = await call_setting_review(principal, call_id)
+                else:
+                    stage_data = await call_tool(principal, "get_call_stages", {"call_id": call_id})
+                    stage = (stage_data.get("explain") or {}).get("failing_stage")
+                    if has_reviewable_stage(stage):
+                        candidate = await call_setting_review(principal, call_id)
+                        stage_data = {**stage_data, "review_available": bool(candidate and candidate.stage == stage)}
+        except (ToolError, TimeoutError, sqlite3.Error, OSError):
             pass
-        trace.append(ToolTrace(name="get_call_stages", ok=bool(stage_data.get("explain"))))
-    if intent == "review_setting":
-        descriptor = stage_data.get("review_setting")
-        if not descriptor:
-            return Answer(text="The recorded call has no setting available for review.")
-        review = ReviewSetting.model_validate(descriptor)
-        question, call_id, stage_data, trace = "Review this setting", None, {}, []
+        if intent == "review_setting":
+            if not review:
+                return Answer(text="The recorded call has no setting available for review.")
+            question, call_id = "Review this setting", None
+        else:
+            trace.append(ToolTrace(name="get_call_stages", ok=bool(stage_data.get("explain"))))
     try:
         async with asyncio.timeout(5):
             policy = await asyncio.to_thread(settings)

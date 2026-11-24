@@ -13,7 +13,6 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from api.log_events import parse_log_line
 from api.logs import _extract_ids_from_kv, _read_container_logs_sync
 from api.system import _fetch_ai_engine_sessions_stats
-from assistant.review_setting import ReviewSetting, review_setting
 from assistant.dispatcher import ToolError
 from assistant.redaction import redact_for
 from assistant.bounds import BoundedResult
@@ -170,7 +169,6 @@ class Explanation(BaseModel):
 
 
 class StagesResult(BoundedResult):
-    review_setting: ReviewSetting | None = None
     found: bool
     stages: list[Stage] = Field(default_factory=list)
     explain: Explanation | None = None
@@ -318,11 +316,23 @@ async def get_call_stages(principal: Principal, args: CallArgs):
     if record is None:
         return {"found": False}
     data = vars(record)
-    stages = compute_stages(data)
-    eligible = direct_admin(principal) and not getattr(principal, "on_behalf_of", None) and principal.has("config.approve")
-    review = review_setting(data, stages) if eligible else None
-    return {"found": True, "stages": [asdict(stage) for stage in stages], "explain": explain(data),
-            "review_setting": review}
+    return {"found": True, "stages": [asdict(stage) for stage in compute_stages(data)], "explain": explain(data)}
+
+
+async def call_setting_review(principal, call_id):
+    """Return only a server-derived review target for a directly authorized operator."""
+    from assistant.registry import direct_admin
+    from assistant.review_setting import review_setting
+
+    if not direct_admin(principal) or getattr(principal, "on_behalf_of", None) or not principal.has("config.approve"):
+        return None
+    _require_public_lookup(principal, call_ids=(call_id,))
+    store = await get_call_history_store_async()
+    record = await store.get_by_call_id(call_id)
+    if record is None:
+        return None
+    data = vars(record)
+    return review_setting(data, compute_stages(data))
 
 
 @tool("compare_calls", capability="calls.read", args=CompareArgs, returns=CompareResult,

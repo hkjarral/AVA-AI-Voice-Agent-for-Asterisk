@@ -37,6 +37,10 @@ _ADVICE = {
 }
 
 
+def has_reviewable_stage(stage):
+    return any(stage == name for name, _ in _RULES)
+
+
 def review_setting(record, stages):
     slug = record.get("context_name")
     if (record.get("routing_method") not in ("default", "ai_context", "ai_agent")
