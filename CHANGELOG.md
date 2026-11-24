@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add the read-tool HTTP adapter for authenticated assistant and gateway services and a contributor guide for registering and testing typed tools.
+
 ### Security
 
 - Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.
