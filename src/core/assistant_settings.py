@@ -26,11 +26,26 @@ def effective_section(config, section):
     if section == "llm":
         return {"greeting_configured": bool(getattr(source, "initial_greeting", None)),
                 "prompt_configured": bool(getattr(source, "prompt", None))}
+    return public_settings(section, {key: getattr(source, key, None) for key in _FIELDS[section]})
+
+
+def public_settings(section, fields):
+    """Validate the public wire projection at either side of the health API."""
+    if section == "audio_transport":
+        mode = fields.get("mode")
+        return {"mode": mode} if mode in ("externalmedia", "audiosocket", "websocket") else {}
+    if section == "llm":
+        return {key: fields[key] for key in ("greeting_configured", "prompt_configured")
+                if type(fields.get(key)) is bool}
     values = {}
     for key in _FIELDS[section]:
-        value = getattr(source, key, None)
-        if type(value) in (int, bool) or (isinstance(value, float) and math.isfinite(value)):
-            values[key] = value
-        elif key == "vad_mode" and value in ("auto", "local", "provider"):
+        value = fields.get(key)
+        if key == "vad_mode":
+            if value in ("auto", "local", "provider"):
+                values[key] = value
+        elif key in ("enhanced_enabled", "enabled", "pipeline_talk_detect_enabled"):
+            if type(value) is bool:
+                values[key] = value
+        elif type(value) is int or (type(value) is float and math.isfinite(value)):
             values[key] = value
     return values

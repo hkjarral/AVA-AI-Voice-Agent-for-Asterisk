@@ -525,18 +525,20 @@ def _configured_ai_engine_health_port() -> int:
     return 15000
 
 
-def _ai_engine_sessions_stats_urls() -> List[str]:
+def _ai_engine_health_urls(path: str, *, discover_if_configured: bool = False) -> List[str]:
     urls: List[str] = []
     env_url = (os.getenv("AI_ENGINE_HEALTH_URL") or _dotenv_value("AI_ENGINE_HEALTH_URL") or "").strip()
     if env_url:
-        urls.append(env_url.rstrip("/") + "/sessions/stats")
+        urls.append(env_url.rstrip("/") + path)
+        if not discover_if_configured:
+            return urls
     port = _configured_ai_engine_health_port()
     # Candidates (some deployments run outside Docker, others inside Compose network).
     urls.extend(
         [
-            f"http://127.0.0.1:{port}/sessions/stats",
-            f"http://ai_engine:{port}/sessions/stats",
-            f"http://ai-engine:{port}/sessions/stats",
+            f"http://127.0.0.1:{port}{path}",
+            f"http://ai_engine:{port}{path}",
+            f"http://ai-engine:{port}{path}",
         ]
     )
     # Deduplicate while preserving order.
@@ -547,6 +549,10 @@ def _ai_engine_sessions_stats_urls() -> List[str]:
             seen.add(u)
             out.append(u)
     return out
+
+
+def _ai_engine_sessions_stats_urls() -> List[str]:
+    return _ai_engine_health_urls("/sessions/stats", discover_if_configured=True)
 
 
 def _find_compose_service_container(client, service: str):

@@ -1,0 +1,56 @@
+import pytest
+
+from assistant.dispatcher import ToolError, call_tool
+from assistant.testing import FakePrincipal
+from services.config_actor import SYSTEM
+from services.config_diff import SECRET
+from services.revisions import RevisionStore
+
+READ = FakePrincipal("config.read")
+
+
+@pytest.mark.asyncio
+async def test_missing_journal_stays_absent_and_returns_empty_page_and_missing_detail(tmp_path, monkeypatch):
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "operator" / "agents.db"))
+    assert await call_tool(READ, "list_changes", {}) == {"revisions": [], "next_before": None}
+    assert await call_tool(READ, "get_change", {"rev": 9}) == {"found": False, "revision": None}
+    assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_journal_filter_cursor_and_redacted_detail_without_refresh(monkeypatch):
+    from services import config_writers
+    def refuse_refresh():
+        pytest.fail("The assistant must read existing history without reconciling writes.")
+    monkeypatch.setattr(config_writers, "refresh_history", refuse_refresh)
+    store = RevisionStore()
+    def create(target, path, value):
+        changes = [{"path": path, "before": value, "after": value}]
+        rev = store.begin(target=target, actor=SYSTEM, summary="Fixture", changes=changes,
+                          inverse=changes, base_hash="before", new_hash="after",
+                          has_secret_change=value == SECRET)
+        store.commit(rev)
+        return rev
+    old = create("yaml", "vad.enabled", True)
+    create("agent:demo", "display_name", "Fixture")
+    latest = create("yaml", "api_key", SECRET)
+    page = await call_tool(READ, "list_changes", {"target": "yaml", "limit": 1})
+    assert page["next_before"] == latest
+    assert [row["rev"] for row in page["revisions"]] == [latest]
+    second = await call_tool(READ, "list_changes", {"target": "yaml", "before": latest, "limit": 1})
+    assert [row["rev"] for row in second["revisions"]] == [old] and second["next_before"] is None
+    result = await call_tool(READ, "get_change", {"rev": latest})
+    assert result["found"] and result["revision"]["has_secret_change"]
+    assert result["revision"].keys() == page["revisions"][0].keys() | {"changes"}
+    assert set(result["revision"]["changes"][0]) == {"path", "before", "after"}
+    assert await call_tool(READ, "get_change", {"rev": latest+1}) == {"found": False, "revision": None}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("tool", "args"), [
+    ("list_changes", {"limit": 51}), ("list_changes", {"before": -1}),
+    ("list_changes", {"target": "x"*513}), ("get_change", {"rev": 2**63}),
+])
+async def test_change_bounds(tool, args):
+    with pytest.raises(ToolError, match="bad_args"):
+        await call_tool(READ, tool, args)

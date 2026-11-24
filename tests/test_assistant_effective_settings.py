@@ -32,3 +32,27 @@ async def test_section_requires_engine_auth_and_reports_the_running_state():
     assert (await Engine._config_state_handler(engine, request)).status == 400
     request.query = {}
     assert json.loads((await Engine._config_state_handler(engine, request)).body) == {"disk_config_valid":True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("section", "key", "expected"), [
+    ("vad", "vad_mode", "provider"), ("barge_in", "min_ms", 325),
+    ("streaming", "chunk_size_ms", 35), ("llm", "prompt_configured", True),
+    ("audio_transport", "mode", "websocket"),
+])
+async def test_all_public_sections_roundtrip_real_running_config(section, key, expected):
+    import json
+    from src.config import BargeInConfig, LLMConfig, StreamingConfig, VADConfig
+    from src.core.assistant_settings import public_settings
+    from src.engine import Engine
+    config = SimpleNamespace(vad=VADConfig(vad_mode="provider"), barge_in=BargeInConfig(min_ms=325),
+                             streaming=StreamingConfig(chunk_size_ms=35),
+                             llm=LLMConfig(prompt="private prompt"), audio_transport="websocket")
+    engine = SimpleNamespace(config=config, _is_request_authorized=lambda request: True)
+    request = SimpleNamespace(query={"section": section})
+    response = await Engine._config_state_handler(engine, request)
+    assert response.status == 200
+    body = json.loads(response.body)
+    assert body["settings"][key] == expected
+    assert public_settings(section, body["settings"]) == body["settings"]
+    assert "private prompt" not in str(body)

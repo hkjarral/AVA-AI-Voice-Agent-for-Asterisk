@@ -65,9 +65,12 @@ def _serialized_changes(changes, target, secret_names):
 
 
 class RevisionStore:
-    def __init__(self, db_path: str | Path | None = None):
+    def __init__(self, db_path: str | Path | None = None, *, read_only: bool = False):
         self.path = Path(db_path) if db_path else Path(
             os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
+        self.read_only = read_only
+        if read_only:
+            return
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as db:
             for attempt in range(4):
@@ -103,7 +106,8 @@ class RevisionStore:
 
     @contextmanager
     def _connect(self):
-        with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+        location = self.path.resolve().as_uri() + "?mode=ro" if self.read_only else self.path
+        with closing(sqlite3.connect(location, uri=self.read_only, timeout=2)) as db, db:
             db.row_factory = sqlite3.Row
             db.execute("PRAGMA foreign_keys=ON")
             yield db

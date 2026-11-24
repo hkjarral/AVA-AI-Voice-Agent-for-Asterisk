@@ -1,0 +1,83 @@
+"""Read public revision metadata and an explicit projection of field changes."""
+
+import asyncio
+
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
+
+from api import changes as history_api
+from assistant.registry import tool
+from services.config_diff import redact
+from services.revisions import RevisionStore
+
+
+class ListArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    limit: int = Field(25, ge=1, le=50)
+    before: int | None = Field(None, ge=1, le=2**63-1)
+    target: str | None = Field(None, max_length=512)
+
+
+class DetailArgs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    rev: int = Field(ge=1, le=2**63-1)
+
+
+class Header(BaseModel):
+    rev: int
+    ts: str
+    target: str
+    summary: str
+    state: str
+    actor_type: str
+    has_secret_change: bool
+
+
+class FieldChange(BaseModel):
+    path: str
+    before: JsonValue
+    after: JsonValue
+
+
+class RevisionDetail(Header):
+    changes: list[FieldChange]
+
+
+class Page(BaseModel):
+    revisions: list[Header]
+    next_before: int | None
+
+
+class Result(BaseModel):
+    found: bool
+    revision: RevisionDetail | None = None
+
+
+def _page(args):
+    store = RevisionStore(read_only=True)
+    if not store.path.exists():
+        return {"revisions": [], "next_before": None}
+    rows = store.list(limit=args.limit + 1, before=args.before, target=args.target)
+    page = rows[:args.limit]
+    return {"revisions": [history_api._summary(row) for row in page],
+            "next_before": page[-1].rev if len(rows) > args.limit else None}
+
+
+def _detail(rev):
+    store = RevisionStore(read_only=True)
+    row = store.get(rev) if store.path.exists() else None
+    if row is None:
+        return {"found": False}
+    changes = redact(row.changes, target=row.target, secret_names=history_api._env_aliases([row.target]))
+    return {"found": True, "revision": {**history_api._summary(row), "changes": changes}}
+
+
+@tool("list_changes", capability="config.read", args=ListArgs, returns=Page,
+      summary="List recent configuration revisions, optionally for one target.")
+async def list_changes(principal, args):
+    return await asyncio.to_thread(_page, args)
+
+
+@tool("get_change", capability="config.read", args=DetailArgs, returns=Result,
+      summary="Read the redacted fields and summary of one configuration revision.")
+async def get_change(principal, args):
+    return await asyncio.to_thread(_detail, args.rev)
