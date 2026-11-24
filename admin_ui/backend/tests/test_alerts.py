@@ -277,3 +277,25 @@ def test_overlapping_independent_processes_share_one_evaluation_lease(observe):
     program = "from services.alerts import _claim; print(int(_claim(1700000000) is not None))"
     workers = [subprocess.Popen([sys.executable,"-c",program],stdout=subprocess.PIPE) for _ in range(2)]
     assert sorted(worker.communicate(timeout=8)[0].strip() for worker in workers) == [b"0",b"1"]
+
+
+def test_missing_roster_or_call_store_is_an_unknown_alert_source_until_it_returns(tmp_path, monkeypatch):
+    from services import home_health
+    import sqlite3
+    from contextlib import closing
+    roster, history = tmp_path/"agents.db", tmp_path/"calls.db"
+    monkeypatch.setenv("AGENTS_DB_PATH",str(roster))
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH",str(history))
+    with pytest.raises(FileNotFoundError):
+        home_health.agent_health(require_observed_sources=True)
+    with closing(sqlite3.connect(roster)) as db,db:
+        db.execute("CREATE TABLE agents(slug TEXT,is_active INTEGER)")
+        db.execute("INSERT INTO agents VALUES('desk',1)")
+    with pytest.raises(FileNotFoundError):
+        home_health.agent_health(require_observed_sources=True)
+    with closing(sqlite3.connect(history)) as db,db:
+        db.execute("CREATE TABLE call_records(id INTEGER PRIMARY KEY,context_name TEXT,start_time TEXT,outcome TEXT)")
+    assert home_health.agent_health(require_observed_sources=True)["desk"]["calls"]==0
+    with closing(sqlite3.connect(roster)) as db,db:
+        db.execute("DELETE FROM agents")
+    assert home_health.agent_health(require_observed_sources=True)=={}

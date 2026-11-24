@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A temporarily missing agent database or call history keeps the current health alert open until fresh evidence arrives.
+
 - Regression checks inventory the settings editors and their separate apply, create and account actions.
 
 - Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.

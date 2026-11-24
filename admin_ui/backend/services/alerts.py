@@ -90,7 +90,7 @@ async def observe():
         except Exception:
             return None
     snapshot, agents, starts, export, gap, recovery = await asyncio.gather(*map(safe, (
-        live_status.get_live_status(), asyncio.to_thread(agent_health), asyncio.to_thread(_starts),
+        live_status.get_live_status(), asyncio.to_thread(agent_health, require_observed_sources=True), asyncio.to_thread(_starts),
         call_export.get_export_status(), asyncio.to_thread(history_incomplete), asyncio.to_thread(_pending_recovery))))
     sample, providers = provider_facts(snapshot or {})
     return Facts(providers, sample, agents, starts, export.model_dump() if export else None, gap, recovery)

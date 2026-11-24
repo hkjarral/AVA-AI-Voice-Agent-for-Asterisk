@@ -24,9 +24,11 @@ def _outcome(row):
     return "unknown"
 
 
-def agent_health(*, after="", limit=None):
+def agent_health(*, after="", limit=None, require_observed_sources=False):
     with _agent_reader() as db:
         if db is None:
+            if require_observed_sources:
+                raise FileNotFoundError("Agent roster unavailable")
             return {}
         db.create_function("public_slug", 1, lambda value: display_id(value,None), deterministic=True)
         query = "SELECT slug FROM agents WHERE is_active=1 AND slug>? AND public_slug(slug) IS NOT NULL ORDER BY slug"
@@ -39,6 +41,8 @@ def agent_health(*, after="", limit=None):
     try:
         path.stat()
     except FileNotFoundError:
+        if require_observed_sources:
+            raise
         return result
     with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro", uri=True, timeout=2)) as db:
         db.row_factory = sqlite3.Row
