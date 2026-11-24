@@ -10,7 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - Mask inline credentials in the YAML editor and structured configuration responses. Saving a placeholder preserves the stored value at its original location.
-
+- Environment, wizard and tool responses hide stored credentials, including webhook URLs and operator-named credential variables.
+- Repeated failed Admin UI logins and backup password checks are throttled by username and client address. Locked attempts return a retry time.
 - Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
 
 ### Added
@@ -25,11 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
-
 - The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.
-
-- The environment and setup APIs report whether a credential is set. Saving preserves untouched values, and connection checks can use stored credentials for their configured destination.
-
+- `GET /api/config/env` returns `{"set": true}` for a stored credential and `{"set": false}` for an empty one. Omit untouched credentials on save. See the [Admin API migration notes](docs/MIGRATION.md#upcoming-admin-api-changes).
 - Refresh new-provider model defaults and remove retired suggestions while
   preserving explicit operator pins. Synchronize provider forms and the
   options API with the runtime catalog. See [provider migration and call
@@ -47,10 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
 
 ### Fixed
-
-- Limit repeated failed Admin UI logins by username and client address. Locked attempts return a retry time.
-
-- Classify credential settings consistently, including webhook URLs and the VICIdial API password alias.
 
 - Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
   caller utterances for OpenAI REST transcription and clean up playback

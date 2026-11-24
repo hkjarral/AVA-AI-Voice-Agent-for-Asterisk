@@ -65,8 +65,8 @@ curl -H "Authorization: Bearer eyJ..." \
 |--------|----------|-------------|
 | GET | `/api/config/yaml` | Get merged YAML configuration |
 | POST | `/api/config/yaml` | Update YAML configuration |
-| GET | `/api/config/env` | Get environment variables |
-| POST | `/api/config/env` | Update environment variables |
+| GET | `/api/config/env` | Read ordinary settings and credential presence objects (`{"set": true}` or `{"set": false}`) |
+| POST | `/api/config/env` | Patch supplied settings. Omit a stored credential or echo its presence object to preserve it. Send a string to replace it. |
 | GET | `/api/config/env/status` | Check if containers are out-of-sync with .env |
 | POST | `/api/config/providers/test` | Test provider connection |
 | POST | `/api/config/export` | Export a configuration ZIP after verifying the signed-in user’s current password in the JSON body. Use the optional `include_secrets=true` query parameter to include the environment file. |
