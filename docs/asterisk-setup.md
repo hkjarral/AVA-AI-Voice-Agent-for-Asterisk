@@ -1,0 +1,31 @@
+# Connect AVA to Asterisk
+
+Open **System → Asterisk** or the Asterisk step of the setup wizard. Run detection against the saved connection settings. If an installation already has a working ARI login, AVA keeps it.
+
+| Installation | What to do |
+| --- | --- |
+| FreePBX on the AVA host | Review the proposed files and masked changes. Apply them with an administrator session while both Asterisk and the engine are idle. |
+| Plain Asterisk on the AVA host | Follow the guided instructions for the detected configuration directory. Add missing include lines once, confirm the generated contexts do not collide with existing routes, reload and choose Verify. |
+| Asterisk on another host | Make the guided changes on the PBX. Supply a unique read-write ARI login through the protected connection form. Verify shows which checks can reach the remote PBX. |
+
+## What changes on FreePBX
+
+The preview gives the actual paths and proposed changes. AVA adds one marked block to the included custom dialplan file, usually `extensions_custom.conf`. The block defines a context for each active Agent and a local echo context for the self-test. When setup needs a new ARI login, it writes its marked user block to the included `ari_additional_custom.conf`, tests the login from the engine, updates the AVA environment and recreates the engine. FreePBX retains control of its generated files, external numbers, trunks and inbound routes. Its **Apply Config** operation regenerates the parent files and preserves the included custom files.
+
+A matching setup can be applied again. If an operator has edited an AVA block, review the resulting difference and make a separate decision about replacing that edit. A damaged marker, a stale preview, an unverified include or an active call stops automatic setup.
+
+The short-lived helper uses the running Admin image, a fixed set of operations and the unprivileged Asterisk control-socket owner and group. It mounts the detected configuration directory and control socket. The helper has no network, Linux capabilities or persistent container logs. Admin records the operation in its private state and sends masked evidence to Change History. A successful reload must be followed by Asterisk reporting the expected routes, ARI user or application for that step.
+
+## Verify audio
+
+**Route reached** records entry into the selected Agent’s context. **Test audio exchanged** requires the known signal to return on the selected media transport. **A person confirmed two-way audio** records an administrator’s observation after a real call. These checks cover the local path. An outside trunk needs its own end-to-end call.
+
+## Undo and interrupted runs
+
+In **System → Asterisk**, review the listed managed targets before confirming Undo. AVA removes its managed blocks and the environment bindings it owns. The routine preserves other users and dialplan text, reloads the PBX and checks the loaded state. If an operator changes ownership or edits a managed block in the meantime, review the new state.
+
+After a restart, an interrupted setup stays open. Choose **Finish cleaning up**. An unverified rollback keeps the recovery record open and displays the affected files, their states, private pre-image locations, hashes and recovery commands. An administrator can copy the listed pre-images into a directory accessible only to that administrator. Verify each pre-image hash and the currently installed file against the recorded hashes before restoring it. Preserve newer edits outside the marked block. Restore environment bindings through the protected configuration writer. Finish cleanup to reload and verify the prior state. Pre-images may contain working credentials. Cleanly completed operations retain ownership receipts and remove the private rollback copies.
+
+## Host console
+
+From the AVA host, use `aava asterisk status`, `aava asterisk setup` or `aava asterisk undo`. The console runs the same routine in the running Admin container under its application user. Docker access on that host is required. The console prints the masked preview before asking for confirmation. `--yes` confirms a normal setup or a reviewed removal. Replacing an operator’s in-block edit requires a separate interactive confirmation. Console activity appears under the local-console system identity.
