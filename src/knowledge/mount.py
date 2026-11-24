@@ -1,0 +1,69 @@
+"""Compare service-local observations of the knowledge directory without exposing host paths."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import secrets
+
+from .vault import VaultPathError, _directory, layout
+
+
+def _mount_options(directory, mountinfo):
+    for line in reversed(mountinfo.splitlines()):
+        fields = line.split()
+        if len(fields) < 10 or "-" not in fields:
+            continue
+        path = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), fields[4])
+        if path == str(directory):
+            return fields[5].split(",")
+    return ()
+
+
+def observe_mount(role, *, data_dir=None, mountinfo=None):
+    """Run off the event loop. Never create the data or knowledge directory during a probe."""
+    if role not in {"admin", "engine"}:
+        raise ValueError("Expected the Admin or engine role")
+    root = layout(data_dir=data_dir).root
+    try:
+        if mountinfo is None:
+            mountinfo = Path("/proc/self/mountinfo").read_text()
+        options = _mount_options(root.parent, mountinfo)
+        if not options:
+            return {"state":"not_mounted"}
+        if role == "admin" and "ro" in options:
+            return {"state":"read_only"}
+        with _directory(root.parent) as parent, _directory(root.name, parent_fd=parent) as fd:
+            # Opening the directory for enumeration plus a relative lookup needs read and search access.
+            with os.scandir(fd) as entries:
+                next(entries, None)
+            os.stat(".", dir_fd=fd)
+            if role == "admin":
+                name = ".mount-probe-" + secrets.token_hex(12)
+                probe = os.open(name, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600, dir_fd=fd)
+                try:
+                    os.unlink(name, dir_fd=fd)
+                    os.write(probe, b"1")
+                finally:
+                    os.close(probe)
+            identity = os.fstat(fd)
+        fingerprint = hashlib.sha256(f"{identity.st_dev}:{identity.st_ino}".encode("ascii")).hexdigest()
+        return {"state":"ready", "identity":fingerprint}
+    except FileNotFoundError:
+        return {"state":"missing"}
+    except (OSError, VaultPathError):
+        return {"state":"unavailable"}
+
+
+def compare_mounts(admin, engine):
+    """Project the observations to a nonblocking operator check. Calling still works without knowledge."""
+    status, message = "error", "Check the Admin's writable knowledge directory and shared data mount."
+    if admin.get("state") == "ready":
+        if not isinstance(engine, dict) or "state" not in engine:
+            status, message = "warning", "Waiting for the engine to report its knowledge directory."
+        elif engine["state"] != "ready":
+            message = "Check the engine's readable knowledge directory and shared data mount."
+        elif admin["identity"] != engine.get("identity"):
+            message = "Admin and engine see different knowledge directories. Mount the same data directory in both services."
+        else:
+            status, message = "ok", "Admin and engine have access to the same knowledge directory."
+    return {"id":"knowledge_mount", "blocking":False, "status":status, "message":message, "action":None}

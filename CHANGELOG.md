@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Admin and engine now report mismatched knowledge directories, and the scanner waits for a writable shared mount before creating its fixed folders.
+
 - The knowledge scanner groups outside edits, reconciles on startup, and repairs an index after interrupted updates.
 
 - Knowledge edits record hash-only revisions, preserve prior versions, and refuse to overwrite a note changed outside the editor.

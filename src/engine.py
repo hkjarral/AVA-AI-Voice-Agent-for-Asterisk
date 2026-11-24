@@ -1006,6 +1006,7 @@ class Engine:
 
     async def start(self):
         """Start the engine and ARI reconnect supervisor."""
+        await self._knowledge_observation()
         for key, replacement in getattr(self.config, "deprecated_settings", ()):
             logger.warning("Deprecated configuration key", key=key, replacement=replacement)
         # v7.4 removes Contexts as a runtime persona source. Import them before
@@ -25230,6 +25231,15 @@ class Engine:
             ),
         }
 
+    async def _knowledge_observation(self):
+        from .knowledge.mount import observe_mount
+        now = asyncio.get_running_loop().time()
+        if not hasattr(self, "_knowledge_mount") or now - self._knowledge_observed_at >= 5:
+            observation = await asyncio.to_thread(observe_mount, "engine")
+            self._knowledge_mount = observation
+            self._knowledge_observed_at = now
+        return self._knowledge_mount
+
     async def _health_handler(self, request):
         """Return JSON with engine/provider status."""
         try:
@@ -25359,6 +25369,8 @@ class Engine:
                 "streaming": {},
                 "streaming_details": [],
             }
+            # Refresh after startup so Admin-first and engine-first installations converge.
+            payload["knowledge_mount"] = await self._knowledge_observation()
             return web.json_response(payload)
         except Exception as exc:
             return web.json_response({"status": "error", "error": str(exc)}, status=500)

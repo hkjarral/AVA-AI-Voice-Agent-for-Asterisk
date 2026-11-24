@@ -1949,7 +1949,13 @@ async def get_system_health():
             }
 
     import asyncio
-    local_ai, ai_engine = await asyncio.gather(check_local_ai(), check_ai_engine())
+    from src.knowledge.mount import compare_mounts, observe_mount
+    local_ai, ai_engine, admin_mount = await asyncio.gather(
+        check_local_ai(), check_ai_engine(), asyncio.to_thread(observe_mount, "admin")
+    )
+    engine_details = ai_engine.get("details")
+    engine_mount = engine_details.pop("knowledge_mount", None) if isinstance(engine_details, dict) else None
+    ai_engine["knowledge_check"] = compare_mounts(admin_mount, engine_mount)
 
     return {
         "local_ai_server": local_ai,

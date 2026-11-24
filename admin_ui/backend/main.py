@@ -149,7 +149,8 @@ async def _lifespan(_app):
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning("Could not provision local %s credential", name)
     from services.alerts import background
-    async with background():
+    from services.knowledge_startup import background as knowledge_background
+    async with background(), knowledge_background():
         yield
 
 
