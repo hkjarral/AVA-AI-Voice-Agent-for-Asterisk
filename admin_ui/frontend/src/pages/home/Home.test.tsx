@@ -193,3 +193,14 @@ it('uses the shell main landmark for the Home page', async () => {
     await screen.findByText('••••0149');
     expect(screen.getAllByRole('main')).toHaveLength(1);
 });
+
+it('keeps the other Home cards usable if one endpoint returns a non-API response', async () => {
+    data['/api/home/checklist'] = '<html>Gateway sign-in</html>';
+    page();
+    expect(await screen.findByRole('button',{name:'Retry'})).toBeInTheDocument();
+    expect(await screen.findByText('••••0149')).toBeInTheDocument();
+    data['/api/home/checklist'] = {items:[{...item,state:'todo'}],dismissed:false};
+    fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+    expect(await screen.findByText('Connect Asterisk')).toBeInTheDocument();
+    expect(screen.queryByText('Gateway sign-in')).toBeNull();
+});

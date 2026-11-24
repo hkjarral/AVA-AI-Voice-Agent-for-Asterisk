@@ -14,8 +14,14 @@ import { RecentCallsCard } from './RecentCallsCard';
 import { SystemSummaryCard } from './SystemSummaryCard';
 import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats } from './types';
 
-function useHomeQuery<T>(key: string, url: string, allowed: boolean) {
-    return useQuery<T>('home/' + key, async () => (await axios.get<T>(url)).data, {
+function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean) {
+    return useQuery<T>('home/' + key, async () => {
+        const {data} = await axios.get<T>(url);
+        if (!data || typeof data !== 'object' || !usable(data)) {
+            throw new Error('Unexpected Home response');
+        }
+        return data;
+    }, {
         staleMs: 15_000,
         enabled: allowed,
     });
@@ -34,19 +40,25 @@ export default function Home() {
     const alerts = useHomeQuery<{ alerts: Alert[]; attention: Alert | null }>(
         'alerts',
         '/api/alerts?limit=6',
-        config
+        config, value => Array.isArray(value.alerts)
     );
-    const checklist = useHomeQuery<Checklist>('checklist', '/api/home/checklist', config);
+    const checklist = useHomeQuery<Checklist>('checklist', '/api/home/checklist', config,
+        value => Array.isArray(value.items) && typeof value.dismissed === 'boolean');
     const agents = useHomeQuery<{ agents: Agent[]; next_after: string | null }>(
         'agents/' + cursor,
         '/api/home/agents?limit=12' + (cursor ? '&after=' + encodeURIComponent(cursor) : ''),
-        config && calls
+        config && calls, value => Array.isArray(value.agents) && value.agents.every(agent => Array.isArray(agent?.outcomes))
     );
-    const stats = useHomeQuery<Stats>('stats', '/api/v1/calls/stats?window_hours=24', calls);
-    const latency = useHomeQuery<Latency>('latency', '/api/calls/latency?hours=24', calls);
-    const recent = useHomeQuery<{ calls: Call[] }>('recent', '/api/v1/calls?limit=5', calls);
-    const health = useHomeQuery<Health>('system', '/api/v1/health', config);
-    const activity = useHomeQuery<Activity>('activity', '/api/home/activity', calls);
+    const stats = useHomeQuery<Stats>('stats', '/api/v1/calls/stats?window_hours=24', calls,
+        value => [value.total,value.completed,value.transferred,value.window_hours].every(Number.isFinite));
+    const latency = useHomeQuery<Latency>('latency', '/api/calls/latency?hours=24', calls,
+        value => Array.isArray(value.stacks) && Number.isFinite(value.window_hours));
+    const recent = useHomeQuery<{ calls: Call[] }>('recent', '/api/v1/calls?limit=5', calls,
+        value => Array.isArray(value.calls));
+    const health = useHomeQuery<Health>('system', '/api/v1/health', config,
+        value => Array.isArray(value.components));
+    const activity = useHomeQuery<Activity>('activity', '/api/home/activity', calls,
+        value => value.buckets === null || Array.isArray(value.buckets));
     useEffect(() => {
         const timer = window.setInterval(() => {
             if (!document.hidden) store.invalidate(['home']);
