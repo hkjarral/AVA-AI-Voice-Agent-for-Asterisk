@@ -318,7 +318,7 @@ def grade(run, questions, verdicts):
         key = turn_hash(run, row)
         if q.note is not None:
             matched = any(
-                (p["note"], p["section"]) == (q.note, q.section)
+                (p["note"], p["section"].rsplit(" > ", 1)[-1]) == (q.note, q.section)
                 for l in row["lookups"]
                 for p in l["result"].get("passages", [])
             )

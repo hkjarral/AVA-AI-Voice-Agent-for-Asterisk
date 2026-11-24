@@ -300,3 +300,16 @@ def test_release_summary_requires_distinct_providers_same_frozen_inputs_and_loca
         gate.release_summary([base, base], times)
     with pytest.raises(ValueError):
         gate.release_summary([base, {**other, "vault_hash": "another"}], times)
+
+
+@pytest.mark.parametrize("note,trail,expected",[
+    ("Lab/Novel.md","Lab guide > Tools > Alignment",1),
+    ("Lab/Novel.md","Lab guide > Alignment > Calibration",0),
+    ("Lab/Else.md","Lab guide > Tools > Alignment",0),
+])
+def test_grader_uses_exact_note_and_leaf_heading(note,trail,expected):
+    q=gate.Question("q","Synthetic question","Lab/Novel.md","Alignment")
+    row={"id":"q","question":q.text,"answer":"Fixture answer","status":"ok","elapsed_ms":1,
+         "lookups":[{"query":"alignment","lookup_ms":1,"result":{"passages":[{"note":note,"section":trail}]}}]}
+    run={"provider":"fixture","model":"fixture","vault_hash":"x","questions_hash":gate.question_hash([q]),"turns":[row]}
+    assert gate.grade(run,[q],[])["retrieved_expected"]==expected
