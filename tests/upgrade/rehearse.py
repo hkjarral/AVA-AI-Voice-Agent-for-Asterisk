@@ -129,7 +129,7 @@ class Daemon:
 
     def run(self, image, mounts, command, *, data=None, root=False):
         user = ["--user", "0"] if root else []
-        return self.docker("run", "--rm", "-i", *self.labels, "--network", "none", "--pull=never", *user,
+        return self.docker("run", "--rm", "-i", "--platform", "linux/amd64", *self.labels, "--network", "none", "--pull=never", *user,
                            *ENV, "-e", "PYTHONPATH=/app", *mounts, "--entrypoint", command[0],
                            image, *command[1:], data=data)
 
@@ -163,7 +163,7 @@ def extract_result(raw):
 
 @contextmanager
 def running_admin(daemon, name, image, mounts):
-    created = daemon.docker("run", "-d", *daemon.labels, "--name", name, "--network", "none", "--restart=no", "--pull=never",
+    created = daemon.docker("run", "-d", "--platform", "linux/amd64", *daemon.labels, "--name", name, "--network", "none", "--restart=no", "--pull=never",
                   *ENV, "-e", "UVICORN_HOST=127.0.0.1", "-e", "PROJECT_ROOT=/app/project", "-e", "PYTHONPATH=/app:/app/project",
                   "-e", "AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin", *mounts, image)
     identifier = created.decode().strip()

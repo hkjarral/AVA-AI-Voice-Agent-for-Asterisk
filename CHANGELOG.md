@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
+
 - Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
 
 - Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
