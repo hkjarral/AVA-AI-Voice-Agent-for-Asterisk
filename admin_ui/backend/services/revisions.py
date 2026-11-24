@@ -1,0 +1,194 @@
+"""Append-only configuration history. A pending write can finish exactly once."""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Callable, Literal
+
+import agents_store
+
+
+@dataclass(frozen=True)
+class Actor:
+    id: str
+    type: Literal["user", "assistant-approved", "system", "migration", "external"]
+
+
+@dataclass(frozen=True)
+class Revision:
+    rev: int
+    ts: str
+    actor_id: str
+    actor_type: str
+    approved_by: str | None
+    target: str
+    summary: str
+    changes: list[dict]
+    inverse: list[dict]
+    base_hash: str
+    new_hash: str
+    has_secret_change: bool
+    apply_plan: dict | None
+    state: str
+    fail_reason: str | None
+    undo_of: int | None
+
+    @classmethod
+    def from_row(cls, row):
+        if row is None:
+            return None
+        fields = dict(row)
+        for key in ("changes", "inverse", "apply_plan"):
+            if fields[key] is not None:
+                fields[key] = json.loads(fields[key])
+        fields["has_secret_change"] = bool(fields["has_secret_change"])
+        return cls(**fields)
+
+
+def _serialized_changes(changes):
+    for item in changes:
+        if (not isinstance(item, dict) or set(item) != {"path", "before", "after"}
+                or not isinstance(item["path"], str) or not item["path"]):
+            raise ValueError("invalid revision change")
+        # Until the shared path classifier is connected, accept marker-only
+        # changes. Never put an unclassified value into SQLite or its WAL.
+        for value in (item["before"], item["after"]):
+            if not isinstance(value, dict) or not (
+                set(value) == {"secret"} and value["secret"] is True or
+                set(value) == {"missing"} and value["missing"] is True
+            ):
+                raise ValueError("unredacted secret")
+    return json.dumps(changes, allow_nan=False)
+
+
+class RevisionStore:
+    def __init__(self, db_path: str | Path | None = None):
+        self.path = Path(db_path) if db_path else Path(
+            os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        with self._connect() as db:
+            for attempt in range(4):
+                try:
+                    db.execute("PRAGMA journal_mode=WAL")
+                    break
+                except sqlite3.OperationalError as exc:
+                    if "locked" not in str(exc) or attempt == 3:
+                        raise
+                    time.sleep(0.025 * (attempt + 1))
+            db.execute("BEGIN IMMEDIATE")
+            db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS config_revisions(
+                rev INTEGER PRIMARY KEY AUTOINCREMENT, ts TEXT NOT NULL,
+                actor_id TEXT NOT NULL, actor_type TEXT NOT NULL, approved_by TEXT,
+                target TEXT NOT NULL, summary TEXT NOT NULL, changes TEXT NOT NULL,
+                inverse TEXT NOT NULL, base_hash TEXT NOT NULL, new_hash TEXT NOT NULL,
+                has_secret_change INTEGER NOT NULL, apply_plan TEXT, state TEXT NOT NULL
+                CHECK(state IN ('pending','committed','failed')), fail_reason TEXT,
+                undo_of INTEGER REFERENCES config_revisions(rev))""")
+            db.execute("CREATE INDEX IF NOT EXISTS revisions_by_target ON config_revisions(target,rev)")
+            db.execute("CREATE INDEX IF NOT EXISTS revisions_pending ON config_revisions(rev) WHERE state='pending'")
+            db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (1,?)", (self._now(),))
+
+    @staticmethod
+    def _now():
+        return datetime.now(timezone.utc).isoformat()
+
+    @contextmanager
+    def _connect(self):
+        with closing(sqlite3.connect(self.path, timeout=2)) as db, db:
+            db.row_factory = sqlite3.Row
+            db.execute("PRAGMA foreign_keys=ON")
+            yield db
+
+    def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
+              base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
+              approved_by: str | None = None, undo_of: int | None = None) -> int:
+        if target not in ("yaml", "env") and not (target.startswith("agent:") and target[6:]):
+            raise ValueError("unknown revision target")
+        if actor.type not in ("user", "assistant-approved", "system", "migration", "external") or not actor.id:
+            raise ValueError("invalid revision actor")
+        forward, backward = _serialized_changes(changes), _serialized_changes(inverse)
+        has_secret_change = has_secret_change or any(
+            item[key] == {"secret": True} for item in (*changes, *inverse) for key in ("before", "after")
+        )
+        with self._connect() as db:
+            row = db.execute("""INSERT INTO config_revisions(
+                ts,actor_id,actor_type,approved_by,target,summary,changes,inverse,base_hash,
+                new_hash,has_secret_change,apply_plan,state,undo_of)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)""", (
+                    self._now(), actor.id, actor.type, approved_by, target, summary, forward, backward,
+                    base_hash, new_hash, has_secret_change,
+                    json.dumps(apply_plan, allow_nan=False) if apply_plan is not None else None, undo_of,
+                ))
+            return row.lastrowid
+
+    @staticmethod
+    def _finish(db, rev, state, reason):
+        updated = db.execute("UPDATE config_revisions SET state=?,fail_reason=? WHERE rev=? AND state='pending'",
+                             (state, reason, rev))
+        if not updated.rowcount:
+            existing = db.execute("SELECT state,fail_reason FROM config_revisions WHERE rev=?", (rev,)).fetchone()
+            if existing is None or tuple(existing) != (state, reason):
+                raise ValueError("revision cannot change state")
+
+    def commit(self, rev: int) -> None:
+        with self._connect() as db:
+            self._finish(db, rev, "committed", None)
+
+    def fail(self, rev: int, reason: str) -> None:
+        with self._connect() as db:
+            self._finish(db, rev, "failed", reason)
+
+    def get(self, rev: int) -> Revision | None:
+        with self._connect() as db:
+            return Revision.from_row(db.execute("SELECT * FROM config_revisions WHERE rev=?", (rev,)).fetchone())
+
+    def list(self, *, limit: int = 50, before: int | None = None, target: str | None = None,
+             state: str | None = None) -> list[Revision]:
+        if not 1 <= limit <= 500:
+            raise ValueError("revision page size must be between 1 and 500")
+        filters, params = [], []
+        if before is not None:
+            filters.append("rev < ?")
+            params.append(before)
+        if target is not None:
+            filters.append("target = ?")
+            params.append(target)
+        if state is not None:
+            if state not in ("pending", "committed", "failed"):
+                raise ValueError("unknown revision state")
+            filters.append("state = ?")
+            params.append(state)
+        where = " WHERE " + " AND ".join(filters) if filters else ""
+        with self._connect() as db:
+            rows = db.execute(f"SELECT * FROM config_revisions{where} ORDER BY rev DESC LIMIT ?", (*params, limit))
+            return [Revision.from_row(row) for row in rows]
+
+    def last_committed(self, target: str) -> Revision | None:
+        with self._connect() as db:
+            row = db.execute("""SELECT * FROM config_revisions WHERE target=? AND state='committed'
+                                ORDER BY rev DESC LIMIT 1""", (target,)).fetchone()
+            return Revision.from_row(row)
+
+    def reconcile_pending(self, current_hash: Callable[[str], str | None]) -> list[int]:
+        resolved = []
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""SELECT rev,target,base_hash,new_hash FROM config_revisions
+                                 WHERE state='pending' ORDER BY rev""").fetchall()
+            for rev, target, base_hash, new_hash in rows:
+                observed = current_hash(target)
+                if observed == new_hash:
+                    self._finish(db, rev, "committed", None)
+                else:
+                    reason = "write did not take effect" if observed == base_hash else "unknown file state"
+                    self._finish(db, rev, "failed", reason)
+                resolved.append(rev)
+        return resolved

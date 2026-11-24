@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Added local storage for configuration revisions with monotonic IDs, terminal states and recovery of interrupted writes from target hashes.
+
 - Detect and reconcile reporting queue gaps from older call-history writers, including calls with backdated timestamps.
 
 - Configure, test and monitor the optional reporting database in System settings. Administrators can backfill a date range and track privacy re-export progress.
