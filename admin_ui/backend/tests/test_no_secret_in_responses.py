@@ -771,7 +771,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     inputs = {"list_calls": {}, "call_stats": {}, "list_active_calls": {}, "get_call": {"call_id": record.call_id},
         "get_call_stages": {"call_id": record.call_id}, "compare_calls": {"call_id": record.call_id},
         "get_call_logs": {"call_id": record.call_id}, "latency_by_stack": {}, "system_health": {}, "provider_health": {},
-        "list_agents": {}, "get_agent": {"slug": "row_fixture"}, "effective_settings": {"section": "llm"},
+        "list_agents": {}, "search_knowledge": {"query":"fixture hours"}, "get_agent": {"slug": "row_fixture"}, "effective_settings": {"section": "llm"},
         "list_changes": {}, "get_change": {"rev": revision}}
     checked = 0
     for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),

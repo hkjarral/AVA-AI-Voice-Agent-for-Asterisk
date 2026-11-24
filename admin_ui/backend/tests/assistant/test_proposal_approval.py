@@ -377,6 +377,6 @@ def test_decisions_are_absent_from_model_http_and_dispatch_tables():
     load_tools()
     names = set(REGISTRY)
     offered = {entry["function"]["name"] for entry in tool_schemas(ADMIN)}
-    assert names == ASSISTANT_TOOLS and len(names) == 18
+    assert names == ASSISTANT_TOOLS and len(names) == 19
     assert offered <= names
     assert not any(word in name for name in names for word in ("approve", "reject"))

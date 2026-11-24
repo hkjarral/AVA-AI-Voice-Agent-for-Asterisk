@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Ask AVA can search accepted Knowledge notes across all folders using the operator’s configuration-read permission and return passages with their sources.
+
 - Document Knowledge authoring, conversion limits, source precedence and backup recovery, plus the tested interface and registration steps for search backends.
 
 - Explain the local prompt and dashboard client tool required for hosted ElevenLabs Knowledge in the Agent editor and provider guide. The editor asks before replacing unsupported saved Knowledge settings.

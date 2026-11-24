@@ -55,7 +55,7 @@ async def test_tool_data_cannot_expand_grants_or_selected_call(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_all_fifteen_tool_results_are_scanned_before_the_next_completion(monkeypatch, tmp_path):
+async def test_all_sixteen_read_tool_results_are_scanned_before_the_next_completion(monkeypatch, tmp_path):
     from assistant.tools import agents, changes, system
     from unittest.mock import Mock
     from assistant.dispatcher import tool_schemas
@@ -87,7 +87,7 @@ async def test_all_fifteen_tool_results_are_scanned_before_the_next_completion(m
     inputs = {"list_calls": {}, "call_stats": {}, "list_active_calls": {}, "get_call": {"call_id":"selected"},
         "get_call_stages":{"call_id":"selected"}, "compare_calls":{"call_id":"selected"}, "get_call_logs":{"call_id":"selected"},
         "latency_by_stack":{}, "system_health":{}, "provider_health":{}, "list_agents":{},"get_agent":{"slug":"fixture"},
-        "effective_settings":{"section":"llm"}, "list_changes":{},"get_change":{"rev":1}}
+        "search_knowledge":{"query":"hours"}, "effective_settings":{"section":"llm"}, "list_changes":{},"get_change":{"rev":1}}
     principal = FakePrincipal("calls.read", "calls.content", "config.read")
     assert set(inputs) == {schema["function"]["name"] for schema in tool_schemas(principal)}
     names = list(inputs)

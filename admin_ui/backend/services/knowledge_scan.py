@@ -1,9 +1,10 @@
 """Observe Markdown file changes and maintain the local index outside the call path."""
 import asyncio
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 import logging
 import os
+import stat
 from time import monotonic as _monotonic
 from uuid import uuid4
 
@@ -42,6 +43,23 @@ def _verify_vault(original, layout):
         if not os.path.samestat(original, os.fstat(current)):
             raise OSError("The knowledge vault changed during the scan.")
     return generation
+
+
+@contextmanager
+def verified_directory():
+    """Pin the admitted vault for a read and recheck its identity before disclosure."""
+    layout = writes._layout()
+    with writes._area("vault") as directory:
+        original = os.fstat(directory)
+        generation = _verify_vault(original, layout)
+        yield directory
+        if generation != _verify_vault(original, layout):
+            raise OSError("Knowledge vault changed during the read.")
+
+
+def available_folders(directory):
+    return [vault.GENERAL, *(name for name, info in vault._entries(directory, strict=True)
+                              if stat.S_ISDIR(info.st_mode) and name != vault.GENERAL)]
 
 
 class VaultScanner:

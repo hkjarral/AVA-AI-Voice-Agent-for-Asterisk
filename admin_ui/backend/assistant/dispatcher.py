@@ -133,6 +133,12 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
         if isinstance(raw, spec.returns):
             raw = raw.model_dump(mode='json', by_alias=True)
         result = spec.returns.model_validate(raw).model_dump(mode='json', by_alias=True)
+        if name == "search_knowledge":
+            # This trusted result declares "passages" as a list of typed records.
+            # Its spelling also matches legacy password heuristics for arbitrary maps.
+            passages = redact_for(principal, result["passages"], source=raw["passages"],
+                                  field_prefix=("passages",))
+            return _bounded({"status": result["status"], "passages": passages})
         if isinstance(result, dict):
             return _bounded(redact_for(principal, result, source=raw))
     except CurrentValues:
