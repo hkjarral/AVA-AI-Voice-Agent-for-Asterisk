@@ -195,6 +195,9 @@ def _compute_observations(record):
         later = tuple(_FIRST)[len(result) + 1:]
         later_observed = any(_observation(events.get(_FIRST[key][0])) for key in later)
         if _observation(obs):
+            if (name in ("greeting", "reply_spoken") and obs["source"] == "asterisk"
+                    and obs.get("detail") == "file_playback_started"):
+                detail = "Asterisk started the greeting file" if name == "greeting" else "Asterisk started the reply file"
             stage = _observed(name, "ok", obs, detail)
         elif later_observed:
             stage = _unknown(name, "later stage observed without this event")

@@ -50,6 +50,7 @@ class PlaybackRef:
     timestamp: float = field(default_factory=time.time)
     cancel_cleanup_pending: bool = False
     cancel_notify_no_input: bool = True
+    stage_event: Optional[str] = None
 
 
 @dataclass

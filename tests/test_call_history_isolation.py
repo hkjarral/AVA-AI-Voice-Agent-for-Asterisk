@@ -53,6 +53,13 @@ async def test_non_json_diagnostics_and_tools_preserve_valid_data_and_export(sto
     assert stored["tool_calls"] == [{"name":"lookup","params":{"float":None,"unknown":None}},{"name":"known"}]
     assert version == 1 and await store.claim_export_batch() == [("odd",1)]
 
+    class Ambiguous:
+        def __bool__(self):
+            raise ValueError("ambiguous runtime diagnostic")
+    second = call_history.CallRecord(call_id="ambiguous",start_time=now,end_time=now,diagnostics_snapshot=Ambiguous())
+    assert await store.save(second)
+    assert (await store.get_by_call_id("ambiguous")).diagnostics_snapshot == {}
+
 
 @pytest.mark.asyncio
 async def test_original_business_identifier_grammar_and_f1_salvage(store):

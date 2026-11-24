@@ -3763,6 +3763,7 @@ class StreamingPlaybackManager:
 
             # Collect any remaining audio chunks
             remaining_audio = bytearray()
+            stage_event = info.get("pending_stage") if not info.get("stage_skip_bytes") else None
             # Include any remainder frames already drained from the jitter buffer.
             # Otherwise, a failed first outbound send can leave nothing to play on fallback.
             try:
@@ -3820,6 +3821,12 @@ class StreamingPlaybackManager:
                     if chunk and isinstance(chunk, (bytes, bytearray)):
                         if collect_live and len(remaining_audio) + len(chunk) > 8 * 1024 * 1024:
                             raise ValueError("Greeting fallback audio exceeds the bounded collection limit")
+                        if isinstance(chunk, StageAudioChunk):
+                            tagged_event = session.stage_events.pending_audio(chunk.stage_purpose)
+                            if not remaining_audio:
+                                stage_event = tagged_event
+                            elif stage_event != tagged_event:
+                                stage_event = None
                         remaining_audio.extend(chunk)
                         self._decrement_buffered_bytes(call_id, len(chunk))
             
@@ -3867,6 +3874,7 @@ class StreamingPlaybackManager:
                 # registration. Carry the same admission fence to its ARI boundary.
                 fallback_playback_id = await self.fallback_playback_manager.play_audio(
                     call_id, mulaw_audio, "streaming-fallback",
+                    stage_event=stage_event,
                     owner_check=lambda: self._stream_send_owner_current(call_id, stream_id, session, info),
                 )
                 if not self._stream_send_owner_current(call_id, stream_id, session, info):

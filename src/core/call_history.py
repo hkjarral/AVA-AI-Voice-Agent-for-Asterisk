@@ -648,7 +648,7 @@ class CallHistoryStore:
                         provider_name=(record.provider_name or "unknown").lower(),
                         call_metadata=call_metadata,
                         call_metadata_updates=call_metadata_updates,
-                        diagnostics_snapshot=record.diagnostics_snapshot or {},
+                        diagnostics_snapshot=record.diagnostics_snapshot if record.diagnostics_snapshot is not None else {},
                         calendly_erasure_required=0,
                     )
                     for key in ("start_time", "end_time", "created_at"):
