@@ -871,7 +871,7 @@ async def _scan(root, report):
     assert OFFLINE_STATUS.keys() <= paths
     assert {"/docs", "/redoc", "/openapi.json", "/api/config/env", "/api/config/export", "/api/system/live-status/stream"} <= paths
     stats = Counter()
-    query_samples = {"section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
+    query_samples = {"agent": "row_fixture", "section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
     # Exercise container drift using a synthetic running container with divergent secrets.
     container = SimpleNamespace(
         id=PUBLIC, name="ai_engine", status="running", image=SimpleNamespace(tags=["fixture:1"]),

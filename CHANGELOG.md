@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
+
 - Asterisk setup undo removes unchanged setup credentials, preserves later operator edits and reports when previous values were replaced.
 
 - A failed engine recreation can roll back on an idle PBX when Docker confirms the engine has exited. Recovery reports live calls and unverifiable activity separately.
