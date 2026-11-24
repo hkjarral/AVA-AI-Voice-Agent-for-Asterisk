@@ -80,7 +80,7 @@ export default function Home() {
     const failed = reads.filter(q => q.error);
     const loading = reads.some(q => q.loading && !q.data);
     return (
-        <main className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
+        <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
             <PageHeader title="Home" />
             {calls && (
                 <Card title="Ask AVA">
@@ -176,6 +176,6 @@ export default function Home() {
                 {calls && recent.data && <RecentCallsCard calls={recent.data.calls} />}
             </div>
             {config && health.data && <SystemSummaryCard health={health.data} />}
-        </main>
+        </div>
     );
 }

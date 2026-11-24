@@ -187,3 +187,9 @@ it('reuses a warm Home cache across navigation and cleans up its interval on unm
     expect(screen.getByText('••••0149')).toBeInTheDocument();
     expect(vi.mocked(axios.get).mock.calls).toHaveLength(paths.length);
 });
+
+it('uses the shell main landmark for the Home page', async () => {
+    render(<main><QueryContext.Provider value={new QueryStore()}><MemoryRouter><Home /></MemoryRouter></QueryContext.Provider></main>);
+    await screen.findByText('••••0149');
+    expect(screen.getAllByRole('main')).toHaveLength(1);
+});

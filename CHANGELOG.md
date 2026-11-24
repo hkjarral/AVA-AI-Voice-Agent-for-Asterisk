@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Home exposes one main landmark when opened in the navigation shell.
+
 - Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
 
 - Provider settings retain edits during background refresh, show the registered revision on save, and warn when another edit has changed the saved provider.
