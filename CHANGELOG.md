@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preserve caller-specific templates, channel overrides and outbound context in route previews, and verify their text against actual engine selection and provider configuration.
+
 - Keep the agent database available during startup while configuration is assessed, and recheck concurrent edits before migrations write.
 
 - Show the full dotted setting name when an agent overrides a legacy configuration value.

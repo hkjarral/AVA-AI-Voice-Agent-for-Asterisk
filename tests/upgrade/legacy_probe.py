@@ -118,7 +118,6 @@ def observe(engine, session, row):
     return scope["greeting"] or None, hashlib.sha256(prompt.encode()).hexdigest() if prompt else None
 
 
-choose = baseline_pipeline_branch()
 
 
 async def engine_for(config, db_path):
@@ -171,6 +170,7 @@ def selector_matrix(config, store, extra):
 
 
 async def inspect_routes(config, db_path, extra):
+    choose = baseline_pipeline_branch()
     engine = await engine_for(config, db_path)
     store = engine.transport_orchestrator.agent_store
     results = []
