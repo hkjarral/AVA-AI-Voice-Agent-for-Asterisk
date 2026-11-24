@@ -9,11 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.
+
+- Retained provider and MCP credentials are bound to the saved endpoint or stdio command. Destination-change errors identify the credential fields to replace.
+
 - Treat stored webhook and tool URLs as complete credentials. Retained secrets require the same scheme, host and port. Templates and arguments use structural redaction while ordinary prose and public environment values remain visible.
 
 - Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
 
 - After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
+
+- When redirects are enabled for Admin UI HTTP tool tests, check the scheme, hostname and effective port of every hop before forwarding the request.
 
 - Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
 

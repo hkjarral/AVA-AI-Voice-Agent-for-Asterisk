@@ -437,7 +437,7 @@ async def _scan_configuration_actions(app, token, root, report):
 
 
 async def _scan_editor_roundtrip(app, token, root):
-    """Check the normal editor reads. Save public text only, in the isolated fixture."""
+    """Check editor reads, public saves, and recipient refusals in the isolated fixture."""
     import yaml
 
     test_editor_structural_canaries_and_public_roundtrip()
@@ -464,7 +464,23 @@ async def _scan_editor_roundtrip(app, token, root):
         _assert_clean(reply)
         code, reply = await _request(app, "/api/config/env", token)
         assert code == 200 and json.loads(reply)["MODEL_CATALOG_URL"] == PUBLIC_MODEL_URL, "public env value changed"
-        return 5
+        # Use the normal save boundary against the isolated configuration.
+        # Changed recipients must be rejected before any persistence or apply.
+        for group in ("providers", "mcp"):
+            code, document = await _request(app, "/api/config/yaml", token)
+            assert code == 200
+            draft = yaml.safe_load(json.loads(document)["content"])
+            if group == "providers":
+                draft[group]["openai_realtime"]["base_url"] = "wss://replacement.invalid/realtime"
+                expected_field = "api_key"
+            else:
+                draft[group]["servers"]["release_adapter"]["command"] = ["fixture-alternate"]
+                expected_field = "env"
+            code, reply = await _request(app, "/api/config/yaml", token, method="POST", payload={"content": yaml.safe_dump(draft)})
+            assert code == 400 and expected_field in json.loads(reply).get("detail", ""), group
+            _assert_clean(reply)
+            assert all(value.encode() not in reply for value in canaries.values())
+        return 9
     finally:
         path.write_bytes(original)
 

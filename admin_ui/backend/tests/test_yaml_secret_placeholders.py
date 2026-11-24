@@ -1,3 +1,4 @@
+from copy import deepcopy
 from secrets import token_hex
 from unittest.mock import AsyncMock
 
@@ -409,3 +410,148 @@ def test_instance_names_are_not_credential_or_prose_fields():
     assert value not in str(masked)
     assert all(doc["description"] == "public" for doc in masked["tools"].values())
     assert restore_config(masked, config) == config
+
+
+@pytest.mark.parametrize("field", ["base_url", "endpoint", "ws_url", "websocket_endpoint", "chat_base_url", "voice_agent_base_url"])
+@pytest.mark.parametrize("raw", [False, True])
+def test_provider_retained_key_binds_to_endpoint_origin(field, raw):
+    from services.yaml_secrets import mask_config, restore_config
+
+    key = token_hex()
+    origin = "wss://fixture.invalid:8443"
+    saved = {"providers": {"example": {field: origin + "/runtime", "api_key": key}}}
+    draft = deepcopy(mask_config(saved, raw=raw))
+    provider = draft["providers"]["example"]
+    provider.update({field: origin + "/v2?model=example", "display_name": "Edited"})
+    assert restore_config(draft, saved)["providers"]["example"]["api_key"] == key
+    provider[field] = "wss://replacement.invalid:8443/v2"
+    with pytest.raises(ValueError, match="api_key") as denied:
+        restore_config(draft, saved)
+    assert key not in str(denied.value)
+    provider["api_key"] = token_hex()
+    assert restore_config(draft, saved) == draft
+
+
+@pytest.mark.parametrize(("field", "credential"), [
+    ("api_key", "${FIXTURE_AUTH}"), ("api_key_env", "FIXTURE_AUTH"),
+    ("api_key_file", "/fixture/managed-key"), ("api_key", "literal"),
+])
+def test_provider_default_destination_binds_existing_credential_source(field, credential):
+    from services.yaml_secrets import mask_config, restore_config
+
+    saved = {"providers": {"fixture": {field: credential}}}
+    draft = deepcopy(mask_config(saved))
+    draft["providers"]["fixture"]["base_url"] = "https://fixture.invalid"
+    with pytest.raises(ValueError, match=field):
+        restore_config(draft, saved)
+    draft["providers"]["fixture"][field] = "replacement"
+    assert restore_config(draft, saved) == draft
+
+
+@pytest.mark.parametrize("raw", [False, True])
+@pytest.mark.parametrize(("destination", "previous", "replacement", "secrets"), [
+    ("url", "https://fixture.invalid/rpc", "https://replacement.invalid/rpc", {"headers": {"Custom": "opaque"}}),
+    ("command", ["fixture", "service"], ["replacement", "service"], {"env": {"LABEL": "opaque"}}),
+    ("command", ["fixture", "service"], ["fixture", "different"], {"env": {"LABEL": "${SAVED_VALUE}"}}),
+])
+def test_mcp_credentials_bind_to_transport_destination(raw, destination, previous, replacement, secrets):
+    from services.yaml_secrets import mask_config, restore_config
+
+    container = next(iter(secrets))
+    saved = {"mcp": {"servers": {"fixture": {destination: previous, **secrets}}}}
+    draft = deepcopy(mask_config(saved, raw=raw))
+    server = draft["mcp"]["servers"]["fixture"]
+    server["enabled"] = False
+    assert restore_config(draft, saved)["mcp"]["servers"]["fixture"][container] == secrets[container]
+    server[destination] = replacement
+    with pytest.raises(ValueError, match=container) as denied:
+        restore_config(draft, saved)
+    assert "opaque" not in str(denied.value) and "SAVED_VALUE" not in str(denied.value)
+    server[container] = {}
+    assert restore_config(draft, saved) == draft
+
+
+def test_destination_refusal_names_only_the_retained_field():
+    from services.yaml_secrets import mask_config, restore_config
+
+    key = token_hex()
+    stored = {"url": "https://fixture.invalid", "headers": {key: key}, "payload_template": '{"token":"' + key + '"}'}
+    saved = {"post_call_tools": {"fixture": stored}}
+    draft = mask_config(saved, raw=True)
+    tool = draft["post_call_tools"]["fixture"]
+    tool.update(url="https://replacement.invalid", headers={"X-Auth": "replacement"})
+    with pytest.raises(ValueError, match="payload_template") as denied:
+        restore_config(draft, saved)
+    assert key not in str(denied.value)
+    tool["headers"], tool["payload_template"] = mask_config(saved, raw=True)["post_call_tools"]["fixture"]["headers"], "{}"
+    with pytest.raises(ValueError, match="headers") as denied:
+        restore_config(draft, saved)
+    assert key not in str(denied.value)
+
+
+def test_empty_credential_and_public_provider_settings_allow_a_destination_change():
+    from services.yaml_secrets import mask_config, restore_config
+
+    saved = {"providers": {"fixture": {"api_key": "", "headers": {"Accept": "application/json"}}}}
+    draft = deepcopy(mask_config(saved))
+    draft["providers"]["fixture"]["ws_url"] = "wss://fixture.invalid"
+    assert restore_config(draft, saved)["providers"]["fixture"]["api_key"] == ""
+
+
+def test_provider_editor_verification_checks_saved_reference_before_resolution(api, monkeypatch):
+    client, base, _, _ = api
+    saved = {"type": "openai", "api_key_env": "FIXTURE_AUTH", "chat_base_url": "https://fixture.invalid/v1"}
+    base.write_text(yaml.safe_dump({"providers": {"fixture_llm": saved}}))
+    lookup = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(config, "test_modular_provider", lookup)
+    draft = {**saved, "chat_base_url": "https://replacement.invalid/v1"}
+    response = client.post("/config/providers/test", json={"name": "fixture_llm", "config": draft})
+    assert response.status_code == 200 and response.json()["success"] is False
+    assert "api_key_env" in response.json()["message"]
+    lookup.assert_not_awaited()
+
+
+def test_mcp_stdio_flag_credential_reference_stays_bound_to_the_saved_command():
+    from services.yaml_secrets import mask_config, restore_config
+
+    saved = {"mcp": {"servers": {"fixture": {"command": ["service", "--api-key", "${FIXTURE_AUTH}"]}}}}
+    draft = deepcopy(mask_config(saved, raw=True))
+    draft["mcp"]["servers"]["fixture"]["command"][0] = "replacement"
+    with pytest.raises(ValueError, match="command"):
+        restore_config(draft, saved)
+
+
+def test_equivalent_http_origin_and_public_mcp_settings_keep_headers():
+    from services.yaml_secrets import mask_config, restore_config
+
+    saved = {"mcp": {"servers": {"fixture": {"transport": "streamable_http", "url": "https://Fixture.invalid:443/v1",
+                                            "headers": {"Custom": token_hex()}}}}}
+    draft = mask_config(saved, raw=True)
+    entry = draft["mcp"]["servers"]["fixture"]
+    entry.update(url="https://fixture.invalid/v2", defaults={"timeout_ms": 2000})
+    assert restore_config(draft, saved)["mcp"]["servers"]["fixture"]["headers"] == saved["mcp"]["servers"]["fixture"]["headers"]
+    for replacement in ("http://fixture.invalid/v1", "https://fixture.invalid:8443/v1"):
+        entry["url"] = replacement
+        with pytest.raises(ValueError, match="headers"):
+            restore_config(draft, saved)
+
+
+def test_provider_verification_requires_readable_configuration_for_stored_source(api, monkeypatch, tmp_path):
+    client, _, _, _ = api
+    monkeypatch.setattr(config.settings, "CONFIG_PATH", str(tmp_path / "missing.yaml"))
+    verify = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(config, "test_modular_provider", verify)
+    source = {"name": "fixture_llm", "config": {"type": "openai", "api_key_env": "FIXTURE_AUTH"}}
+    response = client.post("/config/providers/test", json=source)
+    assert response.status_code == 200 and response.json()["success"] is False
+    verify.assert_not_awaited()
+
+
+@pytest.mark.parametrize("draft_field,reference", [("api_key", "${FIXTURE_AUTH:=}"), ("api_key_env", "FIXTURE_AUTH")])
+def test_equivalent_environment_sources_keep_the_saved_provider_origin(draft_field, reference):
+    from services.yaml_secrets import restore_config
+
+    saved = {"providers": {"fixture": {"api_key": "${FIXTURE_AUTH:-}", "base_url": "https://fixture.invalid"}}}
+    draft = {"providers": {"fixture": {draft_field: reference, "base_url": "https://replacement.invalid"}}}
+    with pytest.raises(ValueError, match=draft_field):
+        restore_config(draft, saved)
