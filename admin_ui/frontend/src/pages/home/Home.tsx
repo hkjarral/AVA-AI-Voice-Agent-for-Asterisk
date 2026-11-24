@@ -1,11 +1,12 @@
 import { useEffect, useState } from 'react';
-import axios from 'axios';
+import axios, { type AxiosRequestConfig } from 'axios';
 import { Link } from 'react-router-dom';
 import { topologyPage } from '../../components/layout/nav';
 import { Search } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { openAskAva } from '../../components/assistant/AskAvaDrawer';
 import { Button, Card, PageHeader, Skeleton, TextInput } from '../../components/ui';
+import { focusRing } from '../../components/ui/fieldControl';
 import { useQuery, useQueryStore } from '../../lib/query';
 import { AlertsCard } from './AlertsCard';
 import { AgentsHealthCard } from './AgentsHealthCard';
@@ -16,9 +17,9 @@ import { RecentCallsCard } from './RecentCallsCard';
 import { SystemSummaryCard } from './SystemSummaryCard';
 import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats } from './types';
 
-function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean) {
+function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean, options?: AxiosRequestConfig) {
     return useQuery<T>('home/' + key, async () => {
-        const {data} = await axios.get<T>(url);
+        const {data} = await axios.get<T>(url, options);
         if (!data || typeof data !== 'object' || !usable(data)) {
             throw new Error('Unexpected Home response');
         }
@@ -58,7 +59,9 @@ export default function Home() {
     const recent = useHomeQuery<{ calls: Call[] }>('recent', '/api/v1/calls?limit=5', calls,
         value => Array.isArray(value.calls));
     const health = useHomeQuery<Health>('system', '/api/v1/health', config,
-        value => Array.isArray(value.components));
+        value => typeof value.state === 'string' && Array.isArray(value.components) &&
+            value.components.every(component => typeof component?.name === 'string' && typeof component.state === 'string'),
+        {timeout: 10_000});
     const activity = useHomeQuery<Activity>('activity', '/api/home/activity', calls,
         value => value.buckets === null || Array.isArray(value.buckets));
     useEffect(() => {
@@ -96,7 +99,7 @@ export default function Home() {
     return (
         <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
             <PageHeader title="Home" actions={config && (
-                <Link to={topologyPage.path} className="rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent">
+                <Link to={topologyPage.path} className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`}>
                     {topologyPage.label}
                 </Link>
             )}/>

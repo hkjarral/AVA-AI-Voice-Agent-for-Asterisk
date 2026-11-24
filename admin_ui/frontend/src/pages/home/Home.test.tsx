@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -228,4 +228,64 @@ it.each([true, false])('keeps topology available with a rejected health request 
         expect(screen.queryByRole('button',{name:'Reconnect ARI'})).toBeNull();
         expect(screen.queryByRole('button',{name:'Fix directories'})).toBeNull();
     }
+});
+
+it('keeps keyboard focus visible on the topology link while health is pending', async () => {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url, options) =>
+        url === '/api/v1/health' ? new Promise(() => {}) : get(url, options));
+    page();
+    await screen.findByText('••••0149');
+    const link = screen.getByRole('link', {name: 'Live System Topology'});
+    link.focus();
+    expect(link).toHaveFocus();
+    expect(link).toHaveAttribute('href', '/?view=topology');
+    expect(link).toHaveClass('focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-brand-text');
+    expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
+});
+
+it.each([true,false])('keeps topology and role-appropriate recovery when a health component is malformed (admin %s)', async isAdmin => {
+    access.isAdmin = isAdmin;
+    data['/api/v1/health'] = {state:'ready', components:[{name:'asterisk'}]};
+    page();
+    expect(await screen.findByText('System health could not be refreshed.')).toBeVisible();
+    expect(screen.getByRole('link',{name:'Live System Topology'})).toHaveAttribute('href','/?view=topology');
+    expect(Boolean(screen.queryByRole('button',{name:'Reconnect ARI'}))).toBe(isAdmin);
+    expect(Boolean(screen.queryByRole('button',{name:'Fix directories'}))).toBe(isAdmin);
+    expect(screen.getByText('••••0149')).toBeVisible();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('times out only the stalled health read after ten seconds and restores the status on Retry', async () => {
+    vi.useFakeTimers();
+    try {
+        access.isAdmin = true;
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        let attempts = 0;
+        vi.mocked(axios.get).mockImplementation((url, options) => {
+            if (url === '/api/v1/health' && ++attempts === 1) {
+                return new Promise((_resolve,reject) => {
+                    // Model axios' timeout option. Zero or omitted leaves the stalled request open.
+                    if (options?.timeout) setTimeout(() => reject(new Error('health timeout')), options.timeout);
+                });
+            }
+            return get(url,options);
+        });
+        page();
+        await act(() => vi.advanceTimersByTimeAsync(9_999));
+        expect(screen.getByRole('link',{name:'Live System Topology'})).toBeVisible();
+        expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
+        expect(screen.getByText('••••0149')).toBeVisible();
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(screen.getByText('System health could not be refreshed.')).toBeVisible();
+        expect(screen.getByRole('button',{name:'Reconnect ARI'})).toBeVisible();
+        fireEvent.click(screen.getByRole('button',{name:'Retry'}));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        expect(screen.getByText('asterisk · ready')).toBeVisible();
+        expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
+        expect(screen.queryByRole('button',{name:'Reconnect ARI'})).toBeNull();
+        expect(attempts).toBe(2);
+        expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url!=='/api/v1/health').every(([,opt])=>!opt?.timeout)).toBe(true);
+        expect(axios.post).not.toHaveBeenCalled();
+    } finally {vi.useRealTimers();}
 });
