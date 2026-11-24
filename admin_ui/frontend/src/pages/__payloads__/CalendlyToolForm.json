@@ -1,0 +1,11 @@
+{
+  "appointments": {
+    "demo": {
+      "uri": "https://api.calendly.com/event_types/demo",
+      "connection_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "one_to_one_confirmed": true,
+      "name": "Demo",
+      "duration": 30
+    }
+  }
+}

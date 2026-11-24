@@ -1,0 +1,33 @@
+{
+  "patch": {
+    "endpoint": "/api/agents/sales",
+    "body": {
+      "avatar_preset": "female"
+    }
+  },
+  "create": {
+    "endpoint": "/api/agents",
+    "body": {
+      "audio_profile": null,
+      "avatar_image": null,
+      "avatar_preset": "male",
+      "display_name": "Front desk",
+      "email_enabled": null,
+      "email_from": null,
+      "email_recipient": null,
+      "extension": null,
+      "extra_json": null,
+      "greeting": "Hi, how can I help you today?",
+      "hangup_policy_json": null,
+      "mcp_json": null,
+      "notes": null,
+      "prompt": "You are a helpful voice assistant.",
+      "provider": "managed",
+      "role_label": null,
+      "slug": "front_desk",
+      "tool_configs_json": null,
+      "tools_json": null,
+      "voice": null
+    }
+  }
+}

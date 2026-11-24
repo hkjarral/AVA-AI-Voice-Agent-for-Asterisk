@@ -15,6 +15,7 @@ downloads/
 eggs/
 .eggs/
 lib/
+!/admin_ui/frontend/src/lib/
 lib64/
 parts/
 sdist/
@@ -205,6 +206,7 @@ docker-data/
 config/users.json
 config/login_origins.db*
 config/accounts.db*
+config/alerts.db*
 config/assistant-usage.db*
 config/config_revisions.db*
 config/revision-state.key

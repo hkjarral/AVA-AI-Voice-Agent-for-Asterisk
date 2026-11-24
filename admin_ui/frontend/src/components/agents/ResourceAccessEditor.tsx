@@ -1,3 +1,4 @@
+import { Select, TextInput } from '@/components/ui';
 import React, { useMemo } from 'react';
 import { AlertTriangle } from 'lucide-react';
 
@@ -67,11 +68,11 @@ const ResourceAccessEditor: React.FC<Props> = ({
                 <p className="text-sm font-medium">{title}</p>
                 <p className="text-xs text-muted-foreground mt-1">{description}</p>
             </div>
-            <select
+            <Select
                 aria-label={`${title} policy`}
                 value={policy}
                 onChange={event => setPolicy(event.target.value as ResourcePolicy)}
-                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm"
+                className="flex h-9 py-1 shadow-sm"
             >
                 {!policyIsValid && (
                     <option value={policy}>Invalid saved policy: {policy}</option>
@@ -79,7 +80,7 @@ const ResourceAccessEditor: React.FC<Props> = ({
                 <option value="inherit">Inherit globally configured {pluralResourceName}</option>
                 <option value="selected">Selected {single ? resourceName : pluralResourceName} only</option>
                 <option value="none">No {resourceName} access</option>
-            </select>
+            </Select>
 
             {policy === 'selected' && (
                 <div className="space-y-2">
@@ -94,10 +95,10 @@ const ResourceAccessEditor: React.FC<Props> = ({
                                     key={option.key}
                                     className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-accent/40"
                                 >
-                                    <input
+                                    <TextInput
                                         type={single ? 'radio' : 'checkbox'}
                                         name={single ? `${title}-resource` : undefined}
-                                        className="mt-1 border-input"
+                                        className="mt-1"
                                         checked={selectedKeys.includes(option.key)}
                                         onChange={() => toggle(option.key)}
                                     />

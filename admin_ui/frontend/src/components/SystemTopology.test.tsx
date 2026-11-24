@@ -212,6 +212,13 @@ afterEach(() => {
 });
 
 describe('SystemTopology dashboard health', () => {
+    it('provides a keyboard-focusable scroll region for the full topology diagram', async () => {
+        renderTopology({ liveStatusSnapshot: liveStatusSnapshot() });
+        const diagram = await screen.findByRole('region', {name:'Topology diagram'});
+        expect(diagram).toHaveAttribute('tabindex', '0');
+        expect(diagram).toHaveClass('overflow-x-auto');
+    });
+
     it('hydrates health and sessions from live status without legacy health/session polling', async () => {
         vi.useFakeTimers();
         vi.mocked(axios.get).mockImplementation((url) => {

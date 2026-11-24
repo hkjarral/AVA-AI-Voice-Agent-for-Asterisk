@@ -1,0 +1,4 @@
+{
+    "yaml": {"endpoint": "/api/config/yaml", "body": {"content": "llm:\n  initial_greeting: Hello from the front desk\n"}},
+    "env": {"endpoint": "/api/config/env", "body": {"LOCAL_LLM_CHAT_FORMAT": "chatml"}}
+}

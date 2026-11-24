@@ -1,3 +1,4 @@
+import { Toggle } from '@/components/ui';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
 import { FormLabel } from '../ui/FormComponents';
@@ -100,8 +101,8 @@ const AgentToolPicker: React.FC<Props> = ({
                                         <label
                                             className={`flex items-center gap-3 px-4 py-2.5 ${locked ? 'bg-amber-50/40' : 'cursor-pointer hover:bg-accent/40'}`}
                                         >
-                                            <input
-                                                type="checkbox"
+                                            <Toggle
+                                                role="checkbox"
                                                 className="rounded border-input text-primary focus:ring-primary"
                                                 checked={checked}
                                                 disabled={locked}

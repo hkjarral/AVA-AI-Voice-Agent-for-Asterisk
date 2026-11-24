@@ -146,7 +146,10 @@ async def _lifespan(_app):
             await asyncio.to_thread(ensure_service_token, name)
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning("Could not provision local %s credential", name)
-    yield
+    from services.alerts import background
+    async with background():
+        yield
+
 
 
 app = FastAPI(
@@ -321,6 +324,8 @@ include_admin_router(changes.router, prefix="/api/changes", tags=["changes"])
 include_admin_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(system.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(live_status.publish_router, prefix="/api/system", tags=["system"])
+from api import alerts as home_alerts
+include_admin_router(home_alerts.router, prefix="/api", tags=["home"])
 include_admin_router(live_status.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(wizard.router, prefix="/api/wizard", tags=["wizard"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(logs.router, prefix="/api/logs", tags=["logs"], dependencies=[Depends(auth.config_actor_dependency)])

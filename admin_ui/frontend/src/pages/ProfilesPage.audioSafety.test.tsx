@@ -4,6 +4,7 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
 import yaml from 'js-yaml';
+import originalRequest from './__payloads__/ProfilesPage.json';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import ProfilesPage from './ProfilesPage';
@@ -277,10 +278,25 @@ describe('ProfilesPage audio contract safety', () => {
         const dialog = await screen.findByRole('dialog', {
             name: 'Edit Profile: telephony_enhanced_8k',
         });
+        fireEvent.change(within(dialog).getByRole('spinbutton', {name:/TALK_DETECT.*threshold/i}), {target:{value:'2100'}});
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
 
         expect(screen.getByText('Changes saved. Restart required to make them active.')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: 'Restart AI Engine' })).toBeInTheDocument();
     });
+});
+
+it('saves an existing custom profile with the original endpoint and document', async()=>{
+    const config={profiles:{office:{internal_rate_hz:8000,talk_detect_talking_threshold:1000}}};
+    const cache=await import('../utils/configCache');
+    vi.mocked(cache.loadConfigYaml).mockResolvedValue({config,content:'',yamlError:null});
+    mockProfilePageGets([]);
+    vi.mocked(axios.post).mockResolvedValue({data:{recommended_apply_method:'none'}});
+    render(<ProfilesPage/>);
+    fireEvent.click(await screen.findByText('office'));
+    const dialog=await screen.findByRole('dialog',{name:'Edit Profile: office'});
+    fireEvent.change(within(dialog).getByRole('spinbutton',{name:/TALK_DETECT Talking Threshold/i}),{target:{value:'2000'}});
+    fireEvent.click(within(dialog).getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith(originalRequest.endpoint,originalRequest.body));
 });

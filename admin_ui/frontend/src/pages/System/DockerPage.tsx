@@ -312,7 +312,7 @@ const DockerPage = () => {
             </ConfigSection>
 
             <ConfigSection title="Service Status" description="Current state of system containers.">
-                <div className="grid gap-4">
+                <div className="grid grid-cols-1 gap-4">
                     {loading && containers.length === 0 ? (
                         <div className="text-center p-8 text-muted-foreground">Loading container status...</div>
                     ) : containers.length === 0 && !error ? (
@@ -329,8 +329,8 @@ const DockerPage = () => {
                             const canToggleMounts = mounts.length > collapsed.length;
                             
                             return (
-                                <ConfigCard key={container.id} className="p-4">
-                                    <div className="flex items-center justify-between">
+                                <ConfigCard key={container.id} className="min-w-0 p-4">
+                                    <div className="flex flex-wrap items-center justify-between gap-2">
                                         <div className="flex items-center gap-4">
                                             <div className="p-3 bg-primary/10 rounded-lg">
                                                 <Container className="w-6 h-6 text-primary" />
@@ -386,7 +386,7 @@ const DockerPage = () => {
 
                                     {mounts.length > 0 && (
                                         <div className="mt-3 pt-3 border-t">
-                                            <div className="flex items-center justify-between">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <div className="text-xs font-medium text-muted-foreground">Mounts</div>
                                                 {canToggleMounts && (
                                                     <button

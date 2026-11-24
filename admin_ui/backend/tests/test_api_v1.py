@@ -19,7 +19,7 @@ ROUTES = {
     "/calls/fixture/stages": ("get_call_stages", {"found": False, "stages": [], "explain": None}),
     "/agents": ("list_agents", {"agents": [], "next_after": None}),
     "/agents/desk": ("get_agent", {"found": False, "agent": None}),
-    "/health": ("system_health", {"state": "ready", "components": []}),
+    "/health": ("system_health", {"state": "ready", "components": [], "alerts": []}),
     "/changes": ("list_changes", {"revisions": [], "next_before": None}),
     "/changes/1": ("get_change", {"found": False, "revision": None}),
 }
@@ -179,3 +179,16 @@ def test_compatibility_preserves_required_and_directional_bounds():
         assert_shape_kept({"type":"integer", "maximum":10}, {"type":"integer", "maximum":5}, request=True)
     assert_shape_kept({"type":"integer", "maximum":10}, {"type":"integer", "maximum":15}, request=True)
     assert_shape_kept(published, {**published, "properties": {**published["properties"], "extra": {"type":"boolean"}}})
+
+
+def test_health_response_preserves_size_markers_and_exposes_only_reviewed_alert_fields(monkeypatch):
+    from api import v1
+
+    visible = {"id":"episode-1", "kind":"provider_down", "subject":"fixture_provider",
+               "severity":"danger", "summary":"Provider unavailable", "href":"/providers"}
+    result = {"state":"degraded", "components":[], "truncated":True, "omitted":3,
+              "alerts":[{**visible, "detail":"private fixture", "acknowledged_by":"private actor"}]}
+    monkeypatch.setattr(v1, "call_tool", AsyncMock(return_value=result))
+    response = client_for(actor({"config.read"})).get("/api/v1/health")
+    assert response.status_code == 200
+    assert response.json() == {**result, "alerts":[visible]}

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -16,7 +16,33 @@ const viewer = vi.hoisted(() => ({
 vi.mock('./auth/AuthContext', () => ({ useAuth: () => viewer, AuthProvider: ({ children }: any) => children }));
 vi.mock('axios');
 vi.mock('./hooks/useTheme', () => ({ useTheme: () => ({ theme: 'system', cycleTheme: vi.fn() }) }));
-beforeEach(() => vi.clearAllMocks());
+beforeEach(() => {
+    vi.resetAllMocks();
+    viewer.capabilities = ['calls.read','config.read'];
+});
+
+const configReads = {
+    '/api/alerts?limit=6': {alerts:[],attention:null},
+    '/api/home/checklist': {items:[],dismissed:true},
+    '/api/v1/health': {state:'ready',components:[{name:'Fixture engine',state:'ready'}]},
+};
+const callReads = {
+    '/api/v1/calls/stats?window_hours=24': {total:1,completed:1,transferred:0,window_hours:24},
+    '/api/calls/latency?hours=24': {stacks:[],window_hours:24},
+    '/api/v1/calls?limit=5': {calls:[{call_id:'public-fixture',start_time:null,duration_seconds:4,outcome:'completed',caller_number:'••••0149'}]},
+    '/api/home/activity': {active_calls:0,buckets:[]},
+};
+const agentReads = {
+    '/api/home/agents?limit=12': {agents:[],next_after:null},
+};
+function fixtures(values:Record<string,unknown>) {
+    vi.mocked(axios.get).mockImplementation(async path => {
+        if (!(path in values)) throw new Error('Unexpected fixture request');
+        return {data:values[path]};
+    });
+}
+const reads = () => vi.mocked(axios.get).mock.calls.map(([url]) => url).sort();
+
 
 it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
     'refuses %s before a page or setup probe loads',
@@ -33,27 +59,48 @@ it.each(['/yaml', '/agents/new', '/users', '/logs', '/wizard'])(
         expect(axios.get).not.toHaveBeenCalled();
     }
 );
-it('displays a read-only dashboard without fetching admin endpoints', async () => {
-    vi.mocked(axios.get).mockResolvedValue({ data: { components: { ai_engine: { state: 'ready' } } } });
-    render(
-        <MemoryRouter>
-            <ApplicationRoutes />
-        </MemoryRouter>
-    );
-    expect(await screen.findByText('ready')).toBeTruthy();
-    expect(vi.mocked(axios.get).mock.calls.map(([url]) => url)).toEqual(['/api/system/live-status']);
+it.each([
+    {grants:['config.read','calls.read'], resources:{...configReads,...callReads,...agentReads}},
+    {grants:['config.read'], resources:configReads},
+])('reads only the Home resources allowed by $grants',async({grants,resources})=>{
+    viewer.capabilities=grants;
+    fixtures(resources);
+    render(<MemoryRouter><ApplicationRoutes/></MemoryRouter>);
+    expect(await screen.findByRole('heading',{name:'Home'})).toBeTruthy();
+    await screen.findByText('Fixture engine · ready');
+    if (grants.includes('calls.read')) await screen.findByText('••••0149');
+    else expect(screen.queryByText('Recent calls')).toBeNull();
+    await waitFor(()=>expect(reads()).toEqual(Object.keys(resources).sort()));
+    expect(screen.queryByRole('button',{name:/acknowledge|dismiss checklist/i})).toBeNull();
+    expect(axios.post).not.toHaveBeenCalled();
 });
-it('opens Ask AVA from header and palette, with only permitted destinations', async () => {
-    render(
-        <MemoryRouter initialEntries={['/users']}>
-            <ApplicationRoutes />
-        </MemoryRouter>
-    );
-    fireEvent.click(await screen.findByRole('button', { name: 'Ask AVA' }));
-    expect(screen.getByRole('dialog', { name: 'Ask AVA' })).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: 'Close' }));
-    fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
-    expect(screen.queryByRole('button', { name: /Environment/ })).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: /Ask AVA.*Assistant/ }));
-    expect(screen.getByRole('dialog', { name: 'Ask AVA' })).toBeTruthy();
+it('preserves viewer topology through its dedicated Home link and Back to Home',async()=>{
+    fixtures({...configReads,...callReads,...agentReads,'/api/system/live-status':{components:{ai_engine:{state:'ready'}}}});
+    render(<MemoryRouter><ApplicationRoutes/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('link',{name:'Live System Topology'}));
+    expect(await screen.findByRole('heading',{name:'Live System Topology'})).toBeTruthy();
+    await screen.findByText('ai_engine');
+    expect(reads()).toEqual([...Object.keys(configReads),...Object.keys(callReads),...Object.keys(agentReads),'/api/system/live-status'].sort());
+    fireEvent.click(screen.getByRole('link',{name:'Back to Home'}));
+    await screen.findByRole('heading',{name:'Home'});
+    expect(axios.post).not.toHaveBeenCalled();
+});
+it('opens a viewer Ask question from the header and keyboard palette without submitting it',async()=>{
+    fixtures({'/api/assistant/status':{enabled:true}});
+    render(<MemoryRouter initialEntries={['/users']}><ApplicationRoutes/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Ask AVA'}));
+    expect(screen.getByRole('dialog',{name:'Ask AVA'})).toBeTruthy();
+    fireEvent.click(screen.getByRole('button',{name:'Close'}));
+    fireEvent.keyDown(window,{key:'k',ctrlKey:true});
+    const palette=within(screen.getByRole('dialog',{name:'Command Palette'}));
+    expect(palette.queryByText('Environment')).toBeNull();
+    const input=palette.getByRole('textbox',{name:'Search or ask AVA'});
+    const question='Which agent answered the most calls last Friday?';
+    fireEvent.change(input,{target:{value:question}});
+    fireEvent.keyDown(input,{key:'Enter'});
+    const drawer=within(await screen.findByRole('dialog',{name:'Ask AVA'}));
+    const composer=drawer.getByRole('textbox',{name:'Question'}) as HTMLTextAreaElement;
+    expect(composer.value).toBe(question);
+    expect(document.activeElement).toBe(composer);
+    expect(axios.post).not.toHaveBeenCalled();
 });

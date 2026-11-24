@@ -2,6 +2,12 @@
 
 This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
+## Upcoming Admin UI changes
+
+On **Pipelines**, selecting an active pipeline stages the change. Choose **Save Changes** or press Ctrl+S (Cmd+S on macOS) to apply the selection. **Reset** discards it.
+
+Settings editors enable **Save Changes** after an edit. Returning a field to its saved value clears that edit. To apply an earlier environment change to running services, use the pending apply action on the **Environment** page.
+
 ## Upcoming Admin API changes
 
 - Environment clients reading `GET /api/config/env` receive `{"set": true}` for a populated credential and `{"set": false}` for an empty one. An absent variable can still be absent from the response. Read ordinary settings as strings. To preserve a credential, omit it from the patch or echo its presence object. To replace it, send the new string in `POST /api/config/env`. Send JSON `null` to delete a credential. The API rejects the legacy `__DELETE__` string for credentials. Credential file paths remain editable as ordinary strings.

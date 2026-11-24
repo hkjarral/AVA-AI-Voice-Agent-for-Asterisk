@@ -186,6 +186,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
             details={
                 "models": models,
                 "runtime_mode": local_config.get("runtime_mode"),
+                "mock_models": local_config.get("mock_models") is True,
                 "degraded": local_config.get("degraded"),
                 "gpu": local_details.get("gpu") or {},
                 "probe": local.get("probe") or {},
@@ -336,6 +337,14 @@ def _ensure_probe_loop() -> None:
     if _probe_task and not _probe_task.done():
         return
     _probe_task = asyncio.create_task(_probe_loop(), name="live-status-probe-loop")
+
+
+async def stop_probe_loop() -> None:
+    global _probe_task
+    task, _probe_task = _probe_task, None
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
 
 
 async def _probe_loop() -> None:

@@ -1,3 +1,5 @@
+import { Field } from '@/components/ui/Field';
+import { Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import axios from 'axios';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -1225,7 +1227,7 @@ const CallSchedulingPage = () => {
                 ))}
             </datalist>
 
-            <div className="flex items-start justify-between gap-4">
+            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
                 <div>
                     <h1 className="text-3xl font-bold flex items-center gap-2">
                         <CalendarClock className="w-7 h-7" />
@@ -1235,7 +1237,7 @@ const CallSchedulingPage = () => {
                         Campaign scheduler (MVP): lead list + optional voicemail drop + optional consent gate.
                     </p>
                 </div>
-                <div className="flex flex-col items-end gap-2">
+                <div className="flex flex-col items-start gap-2 sm:items-end">
                     <div className="flex items-center gap-2">
                         <button
                             onClick={async () => {
@@ -1255,7 +1257,7 @@ const CallSchedulingPage = () => {
                             New Campaign
                         </button>
                     </div>
-                    <div className="flex items-center gap-3 text-xs text-muted-foreground">
+                    <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
                         <span className="inline-flex items-center gap-1">
                             <Clock className="w-3 h-3" />
                             Server: <span className="font-mono text-foreground">{formatClock(serverNow, serverTz)}</span>{' '}
@@ -1360,12 +1362,12 @@ const CallSchedulingPage = () => {
 
             {error && <div className="rounded-lg border border-red-500/30 bg-red-500/10 p-3 text-sm text-red-600">{error}</div>}
 
-            <div className="grid grid-cols-[320px_1fr] gap-6">
+            <div className="grid grid-cols-1 gap-6 lg:grid-cols-[320px_minmax(0,1fr)]">
                 <div className="border rounded-lg p-3 bg-card">
                     <div className="flex items-center justify-between mb-2">
                         <div className="font-semibold">Campaigns</div>
                         <label className="flex items-center gap-2 text-xs text-muted-foreground">
-                            <input type="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
+                            <Toggle role="checkbox" checked={showArchived} onChange={e => setShowArchived(e.target.checked)} />
                             Show archived
                         </label>
                     </div>
@@ -1403,7 +1405,7 @@ const CallSchedulingPage = () => {
                         <div className="text-sm text-muted-foreground py-10 text-center">Select a campaign to view details.</div>
                     ) : (
                         <>
-                            <div className="flex items-start justify-between gap-4">
+                            <div className="flex flex-col items-start justify-between gap-4 sm:flex-row">
                                 <div>
                                     <div className="flex items-center gap-2">
                                         <div className="text-xl font-semibold">{selectedCampaign.name}</div>
@@ -1555,8 +1557,8 @@ const CallSchedulingPage = () => {
                     )}
                 </div>
 
-                <div className="col-span-2 border rounded-lg bg-card">
-                    <div className="flex items-center justify-between gap-3 p-3 border-b">
+                <div className="min-w-0 border rounded-lg bg-card lg:col-span-2">
+                    <div className="flex flex-wrap items-center justify-between gap-3 p-3 border-b">
                         <div className="flex items-center gap-2">
                             <div className="font-semibold">Leads</div>
                             {selectedCampaign && leads.length === 0 && (
@@ -1575,7 +1577,7 @@ const CallSchedulingPage = () => {
                         <div className="flex items-center gap-2">
                             <div className="relative">
                                 <Search className="w-4 h-4 absolute left-2 top-2.5 text-muted-foreground" />
-                                <input
+                                <TextInput
                                     aria-label="Search campaign leads"
                                     value={leadQuery}
                                     onChange={e => {
@@ -1583,17 +1585,16 @@ const CallSchedulingPage = () => {
                                         setLeadPage(1);
                                     }}
                                     placeholder="Search name/number…"
-                                    className="pl-8 pr-3 py-2 rounded-lg border bg-background text-sm w-56"
+                                    className="pl-8 pr-3 w-56"
                                 />
                             </div>
-                            <select
+                            <Select
                                 aria-label="Lead state filter"
                                 value={leadStateFilter}
                                 onChange={e => {
                                     setLeadStateFilter(e.target.value);
                                     setLeadPage(1);
                                 }}
-                                className="px-3 py-2 rounded-lg border bg-background text-sm"
                             >
                                 <option value="">All states</option>
                                 <option value="pending">pending</option>
@@ -1603,7 +1604,7 @@ const CallSchedulingPage = () => {
                                 <option value="completed">completed</option>
                                 <option value="failed">failed</option>
                                 <option value="canceled">canceled</option>
-                            </select>
+                            </Select>
                         </div>
                     </div>
 
@@ -1856,29 +1857,31 @@ const CallSchedulingPage = () => {
                                 <div className="space-y-3">
                                     <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                         <div>
-                                            <FormLabel tooltip="Friendly name shown in the scheduling UI.">Name</FormLabel>
-                                            <input
-                                                value={campaignModalMode === 'create' ? createForm.name : editForm.name}
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, name: e.target.value }))
-                                                        : setEditForm(p => ({ ...p, name: e.target.value }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                            />
+                                            <Field label="Name" help="Friendly name shown in the scheduling UI.">
+                                                <TextInput
+                                                    value={campaignModalMode === 'create' ? createForm.name : editForm.name}
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, name: e.target.value }))
+                                                            : setEditForm(p => ({ ...p, name: e.target.value }))
+                                                    }
+                                                    className="mt-1"
+                                                />
+                                            </Field>
                                         </div>
                                         <div>
-                                            <FormLabel tooltip="IANA timezone used for daily window scheduling and campaign-local timestamps (e.g., America/Phoenix).">Timezone</FormLabel>
-                                            <input
-                                                list="aava-iana-timezones"
-                                                value={campaignModalMode === 'create' ? createForm.timezone : editForm.timezone}
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, timezone: e.target.value }))
-                                                        : setEditForm(p => ({ ...p, timezone: e.target.value }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background font-mono"
-                                            />
+                                            <Field label="Timezone" help="IANA timezone used for daily window scheduling and campaign-local timestamps (e.g., America/Phoenix).">
+                                                <TextInput
+                                                    list="aava-iana-timezones"
+                                                    value={campaignModalMode === 'create' ? createForm.timezone : editForm.timezone}
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, timezone: e.target.value }))
+                                                            : setEditForm(p => ({ ...p, timezone: e.target.value }))
+                                                    }
+                                                    className="mt-1 font-mono"
+                                                />
+                                            </Field>
                                             {!modalTimezoneValid && (
                                                 <div className="mt-1 text-xs text-yellow-700 flex items-center gap-1">
                                                     <AlertTriangle className="w-3 h-3" /> Invalid timezone; use an IANA timezone (e.g., America/Phoenix).
@@ -1886,30 +1889,32 @@ const CallSchedulingPage = () => {
                                             )}
                                         </div>
                                         <div>
-                                            <FormLabel tooltip="Daily start time in the campaign timezone. If end is earlier than start, the window crosses midnight.">Daily Window Start (local)</FormLabel>
-                                            <input
-                                                type="time"
-                                                value={campaignModalMode === 'create' ? createForm.daily_window_start_local : editForm.daily_window_start_local}
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, daily_window_start_local: e.target.value }))
-                                                        : setEditForm(p => ({ ...p, daily_window_start_local: e.target.value }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                            />
+                                            <Field label="Daily Window Start (local)" help="Daily start time in the campaign timezone. If end is earlier than start, the window crosses midnight.">
+                                                <TextInput
+                                                    type="time"
+                                                    value={campaignModalMode === 'create' ? createForm.daily_window_start_local : editForm.daily_window_start_local}
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, daily_window_start_local: e.target.value }))
+                                                            : setEditForm(p => ({ ...p, daily_window_start_local: e.target.value }))
+                                                    }
+                                                    className="mt-1"
+                                                />
+                                            </Field>
                                         </div>
                                         <div>
-                                            <FormLabel tooltip="Daily end time in the campaign timezone. If end is earlier than start, the window crosses midnight.">Daily Window End (local)</FormLabel>
-                                            <input
-                                                type="time"
-                                                value={campaignModalMode === 'create' ? createForm.daily_window_end_local : editForm.daily_window_end_local}
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, daily_window_end_local: e.target.value }))
-                                                        : setEditForm(p => ({ ...p, daily_window_end_local: e.target.value }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                            />
+                                            <Field label="Daily Window End (local)" help="Daily end time in the campaign timezone. If end is earlier than start, the window crosses midnight.">
+                                                <TextInput
+                                                    type="time"
+                                                    value={campaignModalMode === 'create' ? createForm.daily_window_end_local : editForm.daily_window_end_local}
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, daily_window_end_local: e.target.value }))
+                                                            : setEditForm(p => ({ ...p, daily_window_end_local: e.target.value }))
+                                                    }
+                                                    className="mt-1"
+                                                />
+                                            </Field>
                                             {(() => {
                                                 const s = campaignModalMode === 'create' ? createForm.daily_window_start_local : editForm.daily_window_start_local;
                                                 const e = campaignModalMode === 'create' ? createForm.daily_window_end_local : editForm.daily_window_end_local;
@@ -1922,50 +1927,53 @@ const CallSchedulingPage = () => {
                                             })()}
                                         </div>
                                         <div>
-                                            <FormLabel tooltip="Maximum simultaneous outbound calls for this campaign (MVP supports 1–5).">Max Concurrent</FormLabel>
-                                            <input
-                                                type="number"
-                                                min={1}
-                                                max={5}
-                                                value={campaignModalMode === 'create' ? createForm.max_concurrent : editForm.max_concurrent}
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, max_concurrent: Number(e.target.value) || 1 }))
-                                                        : setEditForm(p => ({ ...p, max_concurrent: Number(e.target.value) || 1 }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                            />
+                                            <Field label="Max Concurrent" help="Maximum simultaneous outbound calls for this campaign (MVP supports 1–5).">
+                                                <TextInput
+                                                    type="number"
+                                                    min={1}
+                                                    max={5}
+                                                    value={campaignModalMode === 'create' ? createForm.max_concurrent : editForm.max_concurrent}
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, max_concurrent: Number(e.target.value) || 1 }))
+                                                            : setEditForm(p => ({ ...p, max_concurrent: Number(e.target.value) || 1 }))
+                                                    }
+                                                    className="mt-1"
+                                                />
+                                            </Field>
                                         </div>
                                         <div>
-                                            <FormLabel tooltip="Minimum delay between starting new calls (helps rate-limit trunk load).">Min Interval Between Calls (sec)</FormLabel>
-                                            <input
-                                                type="number"
-                                                min={0}
-                                                value={
-                                                    campaignModalMode === 'create'
-                                                        ? createForm.min_interval_seconds_between_calls
-                                                        : editForm.min_interval_seconds_between_calls
-                                                }
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, min_interval_seconds_between_calls: Number(e.target.value) || 0 }))
-                                                        : setEditForm(p => ({ ...p, min_interval_seconds_between_calls: Number(e.target.value) || 0 }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                            />
+                                            <Field label="Min Interval Between Calls (sec)" help="Minimum delay between starting new calls (helps rate-limit trunk load).">
+                                                <TextInput
+                                                    type="number"
+                                                    min={0}
+                                                    value={
+                                                        campaignModalMode === 'create'
+                                                            ? createForm.min_interval_seconds_between_calls
+                                                            : editForm.min_interval_seconds_between_calls
+                                                    }
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, min_interval_seconds_between_calls: Number(e.target.value) || 0 }))
+                                                            : setEditForm(p => ({ ...p, min_interval_seconds_between_calls: Number(e.target.value) || 0 }))
+                                                    }
+                                                    className="mt-1"
+                                                />
+                                            </Field>
                                         </div>
                                         <div className="md:col-span-2">
-                                            <FormLabel tooltip="Default active Agent slug for leads that do not provide an agent override.">Default Agent</FormLabel>
-                                            <input
-                                                list="outbound-agent-options"
-                                                value={campaignModalMode === 'create' ? createForm.default_context : editForm.default_context}
-                                                onChange={e =>
-                                                    campaignModalMode === 'create'
-                                                        ? setCreateForm(p => ({ ...p, default_context: e.target.value }))
-                                                        : setEditForm(p => ({ ...p, default_context: e.target.value }))
-                                                }
-                                                className="mt-1 w-full px-3 py-2 rounded-lg border bg-background font-mono"
-                                            />
+                                            <Field label="Default Agent" help="Default active Agent slug for leads that do not provide an agent override.">
+                                                <TextInput
+                                                    list="outbound-agent-options"
+                                                    value={campaignModalMode === 'create' ? createForm.default_context : editForm.default_context}
+                                                    onChange={e =>
+                                                        campaignModalMode === 'create'
+                                                            ? setCreateForm(p => ({ ...p, default_context: e.target.value }))
+                                                            : setEditForm(p => ({ ...p, default_context: e.target.value }))
+                                                    }
+                                                    className="mt-1 font-mono"
+                                                />
+                                            </Field>
                                             <datalist id="outbound-agent-options">
                                                 {(meta?.agents || []).map(agent => (
                                                     <option key={agent.slug} value={agent.slug}>{agent.display_name || agent.slug}</option>
@@ -1981,8 +1989,8 @@ const CallSchedulingPage = () => {
                                             className="mb-0"
                                         >
                                             <span className="flex items-center gap-2 text-sm">
-                                                <input
-                                                    type="checkbox"
+                                                <Toggle
+                                                    role="checkbox"
                                                     checked={
                                                         Boolean(
                                                             campaignModalMode === 'create' ? createForm.voicemail_drop_enabled : editForm.voicemail_drop_enabled
@@ -2018,8 +2026,8 @@ const CallSchedulingPage = () => {
                                             className="mb-0"
                                         >
                                             <span className="flex items-center gap-2 text-sm">
-                                                <input
-                                                    type="checkbox"
+                                                <Toggle
+                                                    role="checkbox"
                                                     checked={Boolean(campaignModalMode === 'create' ? createForm.consent_enabled : editForm.consent_enabled)}
                                                     onChange={e =>
                                                         campaignModalMode === 'create'
@@ -2048,19 +2056,20 @@ const CallSchedulingPage = () => {
                                         </FormLabel>
                                         <div className="grid grid-cols-1 md:grid-cols-2 gap-3 pt-2">
                                             <div>
-                                                <FormLabel tooltip="How long to wait for DTMF after playing the consent prompt.">Consent timeout (sec)</FormLabel>
-                                                <input
-                                                    type="number"
-                                                    min={1}
-                                                    max={30}
-                                                    value={Number((campaignModalMode === 'create' ? createForm.consent_timeout_seconds : editForm.consent_timeout_seconds) || 5)}
-                                                    onChange={e =>
-                                                        campaignModalMode === 'create'
-                                                            ? setCreateForm(p => ({ ...p, consent_timeout_seconds: Number(e.target.value) || 5 }))
-                                                            : setEditForm(p => ({ ...p, consent_timeout_seconds: Number(e.target.value) || 5 }))
-                                                    }
-                                                    className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                                />
+                                                <Field label="Consent timeout (sec)" help="How long to wait for DTMF after playing the consent prompt.">
+                                                    <TextInput
+                                                        type="number"
+                                                        min={1}
+                                                        max={30}
+                                                        value={Number((campaignModalMode === 'create' ? createForm.consent_timeout_seconds : editForm.consent_timeout_seconds) || 5)}
+                                                        onChange={e =>
+                                                            campaignModalMode === 'create'
+                                                                ? setCreateForm(p => ({ ...p, consent_timeout_seconds: Number(e.target.value) || 5 }))
+                                                                : setEditForm(p => ({ ...p, consent_timeout_seconds: Number(e.target.value) || 5 }))
+                                                        }
+                                                        className="mt-1"
+                                                    />
+                                                </Field>
                                             </div>
                                         </div>
                                     </div>
@@ -2092,7 +2101,7 @@ const CallSchedulingPage = () => {
                                             >
                                                 <FileDown className="w-4 h-4" /> Sample CSV
                                             </button>
-                                            <input
+                                            <TextInput
                                                 type="file"
                                                 accept=".csv,.xlsx,text/csv,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
                                                 onChange={e => setPendingImportFile(e.target.files?.[0] || null)}
@@ -2139,70 +2148,76 @@ const CallSchedulingPage = () => {
                                             <>
                                                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                                                     <div>
-                                                        <FormLabel>Name (optional)</FormLabel>
-                                                        <input
-                                                            value={manualLeadForm.name}
-                                                            onChange={e => setManualLeadForm(p => ({ ...p, name: e.target.value }))}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background text-foreground"
-                                                            placeholder="Alice Example"
-                                                        />
+                                                        <Field label="Name (optional)">
+                                                            <TextInput
+                                                                value={manualLeadForm.name}
+                                                                onChange={e => setManualLeadForm(p => ({ ...p, name: e.target.value }))}
+                                                                className="mt-1 text-foreground"
+                                                                placeholder="Alice Example"
+                                                            />
+                                                        </Field>
                                                     </div>
                                                     <div>
-                                                        <FormLabel>Phone number</FormLabel>
-                                                        <input
-                                                            value={manualLeadForm.phone_number}
-                                                            onChange={e => setManualLeadForm(p => ({ ...p, phone_number: e.target.value }))}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background text-foreground"
-                                                            placeholder="+15551234567 or 2765"
-                                                        />
+                                                        <Field label="Phone number">
+                                                            <TextInput
+                                                                value={manualLeadForm.phone_number}
+                                                                onChange={e => setManualLeadForm(p => ({ ...p, phone_number: e.target.value }))}
+                                                                className="mt-1 text-foreground"
+                                                                placeholder="+15551234567 or 2765"
+                                                            />
+                                                        </Field>
                                                     </div>
                                                     <div>
-                                                        <FormLabel>Agent</FormLabel>
-                                                        <select
-                                                            value={manualLeadForm.agent || selectedCampaign?.default_context || defaultAgentSlug}
-                                                            onChange={e => setManualLeadForm(p => ({ ...p, agent: e.target.value }))}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background text-foreground"
-                                                        >
-                                                            {(meta?.agents || []).map(agent => (
-                                                                <option key={agent.slug} value={agent.slug}>
-                                                                    {agent.display_name} ({agent.slug})
-                                                                </option>
-                                                            ))}
-                                                            {!(meta?.agents || []).length && (
-                                                                <option value={selectedCampaign?.default_context || 'default'}>
-                                                                    {selectedCampaign?.default_context || 'default'}
-                                                                </option>
-                                                            )}
-                                                        </select>
+                                                        <Field label="Agent">
+                                                            <Select
+                                                                value={manualLeadForm.agent || selectedCampaign?.default_context || defaultAgentSlug}
+                                                                onChange={e => setManualLeadForm(p => ({ ...p, agent: e.target.value }))}
+                                                                className="mt-1 text-foreground"
+                                                            >
+                                                                {(meta?.agents || []).map(agent => (
+                                                                    <option key={agent.slug} value={agent.slug}>
+                                                                        {agent.display_name} ({agent.slug})
+                                                                    </option>
+                                                                ))}
+                                                                {!(meta?.agents || []).length && (
+                                                                    <option value={selectedCampaign?.default_context || 'default'}>
+                                                                        {selectedCampaign?.default_context || 'default'}
+                                                                    </option>
+                                                                )}
+                                                            </Select>
+                                                        </Field>
                                                     </div>
                                                     <div>
-                                                        <FormLabel>Timezone</FormLabel>
-                                                        <input
-                                                            value={manualLeadForm.timezone}
-                                                            onChange={e => setManualLeadForm(p => ({ ...p, timezone: e.target.value }))}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background text-foreground"
-                                                            placeholder="America/Phoenix"
-                                                            list="aava-iana-timezones"
-                                                        />
+                                                        <Field label="Timezone">
+                                                            <TextInput
+                                                                value={manualLeadForm.timezone}
+                                                                onChange={e => setManualLeadForm(p => ({ ...p, timezone: e.target.value }))}
+                                                                className="mt-1 text-foreground"
+                                                                placeholder="America/Phoenix"
+                                                                list="aava-iana-timezones"
+                                                            />
+                                                        </Field>
                                                     </div>
                                                     <div>
-                                                        <FormLabel>Caller ID override (optional)</FormLabel>
-                                                        <input
-                                                            value={manualLeadForm.caller_id}
-                                                            onChange={e => setManualLeadForm(p => ({ ...p, caller_id: e.target.value }))}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background text-foreground"
-                                                            placeholder="6789"
-                                                        />
+                                                        <Field label="Caller ID override (optional)">
+                                                            <TextInput
+                                                                value={manualLeadForm.caller_id}
+                                                                onChange={e => setManualLeadForm(p => ({ ...p, caller_id: e.target.value }))}
+                                                                className="mt-1 text-foreground"
+                                                                placeholder="6789"
+                                                            />
+                                                        </Field>
                                                     </div>
                                                     <div>
-                                                        <FormLabel>Custom variables (JSON)</FormLabel>
-                                                        <textarea
-                                                            value={manualLeadForm.custom_vars}
-                                                            onChange={e => setManualLeadForm(p => ({ ...p, custom_vars: e.target.value }))}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background text-foreground font-mono text-sm"
-                                                            rows={2}
-                                                            placeholder='{"account_id":"A-1002"}'
-                                                        />
+                                                        <Field label="Custom variables (JSON)">
+                                                            <TextArea
+                                                                value={manualLeadForm.custom_vars}
+                                                                onChange={e => setManualLeadForm(p => ({ ...p, custom_vars: e.target.value }))}
+                                                                className="mt-1 text-foreground font-mono"
+                                                                rows={2}
+                                                                placeholder='{"account_id":"A-1002"}'
+                                                            />
+                                                        </Field>
                                                     </div>
                                                 </div>
                                                 <button
@@ -2256,8 +2271,8 @@ const CallSchedulingPage = () => {
                                                 const hasCurrent = Boolean(currentUri);
                                                 const inLibrary = hasCurrent && recordingsLibrary.some(r => r.media_uri === currentUri);
                                                 return (
-                                                    <select
-                                                        className="px-3 py-2 rounded-lg border bg-background text-sm min-w-[320px] disabled:opacity-50"
+                                                    <Select
+                                                        className="min-w-[320px] disabled:opacity-50"
                                                         disabled={!modalConsentEnabled}
                                                         value={currentUri}
                                                         onChange={e => setRecordingUri('consent', e.target.value)}
@@ -2271,12 +2286,12 @@ const CallSchedulingPage = () => {
                                                                 {r.filename}
                                                             </option>
                                                         ))}
-                                                    </select>
+                                                    </Select>
                                                 );
                                             })()}
                                         </div>
                                         <div className="flex items-center gap-2 flex-wrap">
-                                            <input
+                                            <TextInput
                                                 type="file"
                                                 accept=".wav,.ulaw,audio/wav"
                                                 onChange={e => {
@@ -2375,8 +2390,8 @@ const CallSchedulingPage = () => {
                                                 const hasCurrent = Boolean(currentUri);
                                                 const inLibrary = hasCurrent && recordingsLibrary.some(r => r.media_uri === currentUri);
                                                 return (
-                                                    <select
-                                                        className="px-3 py-2 rounded-lg border bg-background text-sm min-w-[320px] disabled:opacity-50"
+                                                    <Select
+                                                        className="min-w-[320px] disabled:opacity-50"
                                                         disabled={!modalVoicemailEnabled}
                                                         value={currentUri}
                                                         onChange={e => setRecordingUri('voicemail', e.target.value)}
@@ -2390,12 +2405,12 @@ const CallSchedulingPage = () => {
                                                                 {r.filename}
                                                             </option>
                                                         ))}
-                                                    </select>
+                                                    </Select>
                                                 );
                                             })()}
                                         </div>
                                         <div className="flex items-center gap-2 flex-wrap">
-                                            <input
+                                            <TextInput
                                                 type="file"
                                                 accept=".wav,.ulaw,audio/wav"
                                                 onChange={e => {
@@ -2542,21 +2557,22 @@ const CallSchedulingPage = () => {
                                                 const value = (form.amd_options || {})[key] ?? '';
                                                 return (
                                                     <div key={key}>
-                                                        <FormLabel tooltip={amdTooltipForKey(key)}>{label}</FormLabel>
-                                                        <input
-                                                            value={value}
-                                                            onChange={e => {
-                                                                const v = e.target.value;
-                                                                const next = { ...(form.amd_options || {}) };
-                                                                if (v === '' || v == null) delete next[key];
-                                                                else next[key] = Number(v);
-                                                                campaignModalMode === 'create'
-                                                                    ? setCreateForm(p => ({ ...p, amd_options: next }))
-                                                                    : setEditForm(p => ({ ...p, amd_options: next }));
-                                                            }}
-                                                            className="mt-1 w-full px-3 py-2 rounded-lg border bg-background"
-                                                            placeholder="(blank)"
-                                                        />
+                                                        <Field label={label} help={amdTooltipForKey(key)}>
+                                                            <TextInput
+                                                                value={value}
+                                                                onChange={e => {
+                                                                    const v = e.target.value;
+                                                                    const next = { ...(form.amd_options || {}) };
+                                                                    if (v === '' || v == null) delete next[key];
+                                                                    else next[key] = Number(v);
+                                                                    campaignModalMode === 'create'
+                                                                        ? setCreateForm(p => ({ ...p, amd_options: next }))
+                                                                        : setEditForm(p => ({ ...p, amd_options: next }));
+                                                                }}
+                                                                className="mt-1"
+                                                                placeholder="(blank)"
+                                                            />
+                                                        </Field>
                                                     </div>
                                                 );
                                             })}
@@ -2579,14 +2595,14 @@ const CallSchedulingPage = () => {
                                 Lead: <span className="font-mono">{recycleLeadRow.phone_number}</span>
                             </div>
                             <label className="flex items-start gap-2 text-sm">
-                                <input type="radio" checked={recycleMode === 'redial'} onChange={() => setRecycleMode('redial')} />
+                                <TextInput type="radio" checked={recycleMode === 'redial'} onChange={() => setRecycleMode('redial')} />
                                 <span>
                                     <span className="font-medium">Re-dial</span>
                                     <div className="text-xs text-muted-foreground">Keep attempt history; set lead back to pending.</div>
                                 </span>
                             </label>
                             <label className="flex items-start gap-2 text-sm">
-                                <input type="radio" checked={recycleMode === 'reset'} onChange={() => setRecycleMode('reset')} />
+                                <TextInput type="radio" checked={recycleMode === 'reset'} onChange={() => setRecycleMode('reset')} />
                                 <span>
                                     <span className="font-medium">Reset completely</span>
                                     <div className="text-xs text-muted-foreground">Delete attempts for this lead and reset counters; then re-queue.</div>

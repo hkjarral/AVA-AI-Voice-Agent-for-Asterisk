@@ -1,3 +1,4 @@
+import { Field, TextInput } from '@/components/ui';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -376,24 +377,23 @@ const UploadField: React.FC<UploadFieldProps> = ({
     helpText,
 }) => (
     <div className="mt-3 border-t border-input pt-3 space-y-2">
-        <label className="text-xs font-medium text-muted-foreground">
-            Paste {label}
-        </label>
-        <input
-            type="password"
-            autoComplete="off"
-            spellCheck={false}
-            className="w-full p-2 rounded border border-input bg-background font-mono text-sm"
-            value={value}
-            onChange={(e) => onChange(e.target.value)}
-            placeholder={placeholder}
-            onKeyDown={(e) => {
-                if (e.key === 'Enter' && !submitting) {
-                    e.preventDefault();
-                    onSubmit();
-                }
-            }}
-        />
+        <Field label={<>Paste {label}</>}>
+            <TextInput
+                type="password"
+                autoComplete="off"
+                spellCheck={false}
+                className="font-mono"
+                value={value}
+                onChange={(e) => onChange(e.target.value)}
+                placeholder={placeholder}
+                onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !submitting) {
+                        e.preventDefault();
+                        onSubmit();
+                    }
+                }}
+            />
+        </Field>
         {helpText && <div className="text-xs text-muted-foreground">{helpText}</div>}
         <div className="flex gap-2">
             <button

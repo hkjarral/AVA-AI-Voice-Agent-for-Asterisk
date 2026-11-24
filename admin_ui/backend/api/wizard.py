@@ -2654,20 +2654,26 @@ class AsteriskConnection(BaseModel):
 
 @router.post("/validate-key")
 async def validate_api_key(validation: ApiKeyValidation):
-    """Validate an API key by testing it against the provider's API"""
+    provider = validation.provider.lower()
+    if provider not in {"openai", "groq", "deepgram", "google", "elevenlabs", "grok"}:
+        return {"valid": False, "error": "Unknown provider"}
+    credential = validation.api_key
+    if credential is None:
+        field = "xai_key" if provider == "grok" else f"{provider}_key"
+        try:
+            credential = dotenv_values(ENV_PATH).get(_WIZARD_CREDENTIALS[field])
+        except (OSError, UnicodeError):
+            return {"valid": False, "error": "Could not read provider configuration"}
+    credential = (credential or "").strip()
+    return await _validate_api_key(validation, credential)
+
+
+async def _validate_api_key(validation: ApiKeyValidation, api_key: str):
+    from services.checklist import note_verification
+    provider = validation.provider.lower()
+    response = None
     try:
         import httpx
-        
-        provider = validation.provider.lower()
-        api_key = validation.api_key
-        if api_key is None:
-            field = "xai_key" if provider == "grok" else f"{provider}_key"
-            # Only the fixed provider endpoints below may consume saved credentials.
-            if provider not in {"openai", "groq", "deepgram", "google", "elevenlabs", "grok"}:
-                return {"valid": False, "error": "Unknown provider"}
-            api_key = dotenv_values(ENV_PATH).get(_WIZARD_CREDENTIALS[field])
-        api_key = (api_key or "").strip()
-        
         if not api_key:
             return {"valid": False, "error": "API key is empty"}
         
@@ -2806,7 +2812,15 @@ async def validate_api_key(validation: ApiKeyValidation):
     except httpx.TimeoutException:
         return {"valid": False, "error": "Connection timeout"}
     except Exception:
+        response = None
         return {"valid": False, "error": "Provider validation failed."}
+    finally:
+        if api_key:
+            status = response.status_code if response is not None else None
+            denied = status in (401, 403) or (provider == "google" and status == 400)
+            observed = True if status == 200 else (False if denied else None)
+            await note_verification(provider, api_key, observed)
+
 
 @router.post("/validate-connection")
 async def validate_asterisk_connection(conn: AsteriskConnection):

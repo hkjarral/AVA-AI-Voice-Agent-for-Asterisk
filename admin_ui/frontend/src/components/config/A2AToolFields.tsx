@@ -1,3 +1,4 @@
+import { TextArea } from '@/components/ui';
 import { ToolURLInput, type ToolURL } from './ToolURLInput';
 import { FormInput, FormLabel, FormSelect } from '../ui/FormComponents';
 
@@ -28,7 +29,7 @@ export function A2AToolFields({ value, onChange, token, onTokenChange }: {
         <div className="space-y-2">
             <FormLabel htmlFor="a2a-description" tooltip="Tell the voice agent when to use this tool and what request to send.">Description</FormLabel>
             <p className="text-xs text-muted-foreground">This text is visible in configuration. Keep credentials in dedicated credential fields.</p>
-            <textarea id="a2a-description" className="w-full rounded-md border border-input bg-background p-3 text-sm" rows={3} value={value.description || ''} onChange={e => onChange({ ...value, description: e.target.value })} />
+            <TextArea id="a2a-description" className="p-3" rows={3} value={value.description || ''} onChange={e => onChange({ ...value, description: e.target.value })} />
         </div>
         <FormSelect label="Authentication" value={authentication} options={[
             { value: 'none', label: 'None' }, { value: 'token', label: 'Bearer token' },

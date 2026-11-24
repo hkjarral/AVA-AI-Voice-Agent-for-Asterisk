@@ -25,6 +25,8 @@ interface AuthContextType {
     user: User | null;
     token: string | null;
     isAdmin: boolean;
+    hadExistingSession: boolean;
+    hadNavigationPreferences: boolean;
     capabilities: string[];
     login: (username: string, password: string) => Promise<void>;
     logout: () => void;
@@ -40,6 +42,13 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
+    // Capture upgrade signals before a first login or a child writes new defaults.
+    const [initialToken] = useState(token);
+    const [hadNavigationPreferences] = useState(() => {
+        try { return Array.from({length:localStorage.length}, (_, index) => localStorage.key(index)).some(key => key?.startsWith('ava.') || key === 'ava-theme' || key === 'ava-sidebar-collapsed'); }
+        catch { return false; }
+    });
+    const [hadExistingSession, setHadExistingSession] = useState(false);
     const [loading, setLoading] = useState(true);
     const [mustChangePassword, setMustChangePassword] = useState(false);
     const [recoveryPasswordChanged,setRecoveryPasswordChanged] = useState(false);
@@ -60,13 +69,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 headers: { Authorization: `Bearer ${token}` }
             })
                 .then(response => {
-                    if (!active) return;
+                    if (!active || token !== localStorage.getItem('token')) return;
                     setUser(response.data);
+                    setHadExistingSession(token === initialToken);
                     setMustChangePassword(response.data.must_change_password || false);
                     setLoading(false);
                 })
                 .catch(() => {
-                    if (!active) return;
+                    if (!active || token !== localStorage.getItem('token')) return;
                     logout();
                     setLoading(false);
                 });
@@ -77,11 +87,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, [token]);
 
     const login = async (username: string, password: string) => {
+        const previousToken = localStorage.getItem('token');
         const formData = new FormData();
         formData.append('username', username);
         formData.append('password', password);
 
         const response = await axios.post('/api/auth/login', formData);
+        // Another tab can replace or end the session during a password renewal.
+        if (localStorage.getItem('token') !== previousToken) return;
         const newToken = response.data.access_token;
         const needsPasswordChange = response.data.must_change_password || false;
 
@@ -100,6 +113,22 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setUser(null);
         setMustChangePassword(false);
     };
+
+    useEffect(() => {
+        const syncSession = (event: StorageEvent) => {
+            if (event.storageArea && event.storageArea !== localStorage) return;
+            if (event.key !== null && event.key !== 'token') return;
+            const next = localStorage.getItem('token');
+            if (next === token) return;
+            setRecoveryPasswordChanged(false);
+            setUser(null);
+            setMustChangePassword(false);
+            setLoading(Boolean(next));
+            setToken(next);
+        };
+        window.addEventListener('storage', syncSession);
+        return () => window.removeEventListener('storage', syncSession);
+    }, [token]);
 
     const changePassword = async (oldPassword: string, newPassword: string) => {
         await axios.post('/api/auth/change-password', {
@@ -174,7 +203,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             response => response,
             error => {
                 // A rejected backup password leaves the authenticated editor session active.
-                if (error.response?.status === 401 && error.response.headers?.['x-ava-reauthentication'] !== 'required') {
+                const current = localStorage.getItem('token');
+                const authorization = error.config?.headers?.Authorization ?? error.config?.headers?.authorization;
+                if (current && authorization === `Bearer ${current}` && error.response?.status === 401 &&
+                    error.response.headers?.['x-ava-reauthentication'] !== 'required') {
                     logout();
                 }
                 return Promise.reject(error);
@@ -187,7 +219,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, token, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword, recoveryPasswordChanged }}>
+        <AuthContext.Provider value={{ user, token, hadExistingSession, hadNavigationPreferences, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword, recoveryPasswordChanged }}>
             {children}
         </AuthContext.Provider>
     );

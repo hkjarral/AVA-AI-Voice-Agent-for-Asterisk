@@ -146,7 +146,7 @@ describe('CallHistoryPage deep links', () => {
             return get(url,options);
         });
         if (fails) vi.mocked(axios.post).mockRejectedValue(new Error('private failure detail'));
-        else vi.mocked(axios.post).mockResolvedValue({data:{text:'Call from ••••9284 ended.',evidence:['Greeting finished'],not_observed:['Caller speech'],model:null}});
+        else vi.mocked(axios.post).mockResolvedValue({data:{text:'Call from ••••9284 ended.',evidence:['Greeting finished'],not_observed:['Caller speech'],model:null,disclosure:'No model was used.'}});
         render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /><AskAvaDrawer /></MemoryRouter>);
         const button = await screen.findByRole('button',{name:'Explain this call'});
         expect(screen.queryByRole('button',{name:'Delete this call'})).toBeNull();
@@ -157,7 +157,7 @@ describe('CallHistoryPage deep links', () => {
             expect(await screen.findByText('Could not get an answer. Try again.')).toBeVisible();
             expect(screen.queryByText('private failure detail')).toBeNull();
         } else {
-            for (const label of ['Call from ••••9284 ended.', 'Greeting finished', 'What could not be observed', 'Caller speech', 'Explained without a model'])
+            for (const label of ['Call from ••••9284 ended.', 'Greeting finished', 'What could not be observed', 'Caller speech', 'No model was used.'])
                 expect(await screen.findByText(label)).toBeVisible();
         }
         expect(await screen.findByRole('heading',{name:'What happened'})).toBeInTheDocument();

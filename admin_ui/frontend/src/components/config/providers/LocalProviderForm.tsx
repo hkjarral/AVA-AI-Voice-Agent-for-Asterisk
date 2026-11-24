@@ -1,3 +1,4 @@
+import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
 import { Link } from 'react-router-dom';
@@ -301,9 +302,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 <div>
                     <h4 className="font-semibold mb-3">Greeting</h4>
                     <div className="space-y-2">
-                        <input
+                        <TextInput
                             type="text"
-                            className="w-full p-2 rounded border border-input bg-background"
                             value={config.greeting || ''}
                             onChange={(e) => handleChange('greeting', e.target.value)}
                             placeholder="Hello! I'm your local AI assistant."
@@ -313,27 +313,26 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         </p>
                     </div>
                     <div className="space-y-2 mt-4">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Instructions (System Prompt)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>System Prompt</strong> — instructions sent to the local LLM defining persona, tone, and behavior. Small local models (e.g. Qwen2.5 0.5B-1.5B) follow short, direct prompts best.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>Keep it short — long prompts eat the context window</li>
-                                            <li>Be explicit about response length ("answer in 1-2 sentences")</li>
-                                            <li>Avoid complex reasoning — small models struggle with multi-step logic</li>
-                                        </ul>
-                                    </>
-                                }
+                        <Field
+                            label="Instructions (System Prompt)"
+                            help={
+                                <>
+                                    <strong>System Prompt</strong> — instructions sent to the local LLM defining persona, tone, and behavior. Small local models (e.g. Qwen2.5 0.5B-1.5B) follow short, direct prompts best.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>Keep it short — long prompts eat the context window</li>
+                                        <li>Be explicit about response length ("answer in 1-2 sentences")</li>
+                                        <li>Avoid complex reasoning — small models struggle with multi-step logic</li>
+                                    </ul>
+                                </>
+                            }
+                        >
+                            <TextArea
+                                className="min-h-[80px]"
+                                value={config.instructions || ''}
+                                onChange={(e) => handleChange('instructions', e.target.value)}
+                                placeholder="You are a helpful voice assistant. Be concise and friendly."
                             />
-                        </div>
-                        <textarea
-                            className="w-full p-2 rounded border border-input bg-background min-h-[80px]"
-                            value={config.instructions || ''}
-                            onChange={(e) => handleChange('instructions', e.target.value)}
-                            placeholder="You are a helpful voice assistant. Be concise and friendly."
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             System prompt that defines the AI's behavior and personality.
                         </p>
@@ -345,63 +344,55 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
             <div>
                 <h4 className="font-semibold mb-3">Connection Settings</h4>
                 <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                        <label className="text-sm font-medium">
-                            {isFullAgent ? 'Base URL / WebSocket URL' : 'WebSocket URL'}
-                            <span className="text-xs text-muted-foreground ml-2">({isFullAgent ? 'base_url' : 'ws_url'})</span>
-                        </label>
-                        <HelpTooltip
-                            content={
-                                <>
-                                    <strong>Local AI Server WebSocket URL</strong> — where ai_engine connects to the local STT/LLM/TTS stack.
-                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                        <li>Default: <code>ws://local_ai_server:8765</code> (Docker network)</li>
-                                        <li>Use <code>ws://127.0.0.1:8765</code> if not in Docker</li>
-                                        <li>The <code>${'${LOCAL_WS_URL:-...}'}</code> syntax pulls from env var with a fallback</li>
-                                    </ul>
-                                </>
-                            }
+                    <Field
+                        label={<>{isFullAgent ? 'Base URL / WebSocket URL' : 'WebSocket URL'}
+                        <span className="text-xs text-muted-foreground ml-2">({isFullAgent ? 'base_url' : 'ws_url'})</span></>}
+                        help={
+                            <>
+                                <strong>Local AI Server WebSocket URL</strong> — where ai_engine connects to the local STT/LLM/TTS stack.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li>Default: <code>ws://local_ai_server:8765</code> (Docker network)</li>
+                                    <li>Use <code>ws://127.0.0.1:8765</code> if not in Docker</li>
+                                    <li>The <code>${'${LOCAL_WS_URL:-...}'}</code> syntax pulls from env var with a fallback</li>
+                                </ul>
+                            </>
+                        }
+                    >
+                        <TextInput
+                            type="text"
+                            value={isFullAgent
+                                ? (config.base_url || '${LOCAL_WS_URL:-ws://local_ai_server:8765}')
+                                : (config.ws_url || '${LOCAL_WS_URL:-ws://local_ai_server:8765}')}
+                            onChange={(e) => handleChange(isFullAgent ? 'base_url' : 'ws_url', e.target.value)}
+                            placeholder="${LOCAL_WS_URL:-ws://local_ai_server:8765}"
                         />
-                    </div>
-                    <input
-                        type="text"
-                        className="w-full p-2 rounded border border-input bg-background"
-                        value={isFullAgent
-                            ? (config.base_url || '${LOCAL_WS_URL:-ws://local_ai_server:8765}')
-                            : (config.ws_url || '${LOCAL_WS_URL:-ws://local_ai_server:8765}')}
-                        onChange={(e) => handleChange(isFullAgent ? 'base_url' : 'ws_url', e.target.value)}
-                        placeholder="${LOCAL_WS_URL:-ws://local_ai_server:8765}"
-                    />
+                    </Field>
                     <p className="text-xs text-muted-foreground">
                         WebSocket URL for local AI server. Change port if running on custom configuration.
                     </p>
 
                     <div className="space-y-2 mt-3">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">
-                                Auth Token (optional)
-                                <span className="text-xs text-muted-foreground ml-2">(auth_token)</span>
-                            </label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Auth Token</strong> — optional shared secret between ai_engine and local_ai_server. Leave blank for unauthenticated localhost setups.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>Set if local_ai_server is exposed beyond loopback</li>
-                                            <li>Must match <code>LOCAL_WS_AUTH_TOKEN</code> env var in BOTH containers</li>
-                                            <li>Stored as a password field — pulled from env at runtime</li>
-                                        </ul>
-                                    </>
-                                }
+                        <Field
+                            label={<>Auth Token (optional)
+                            <span className="text-xs text-muted-foreground ml-2">(auth_token)</span></>}
+                            help={
+                                <>
+                                    <strong>Auth Token</strong> — optional shared secret between ai_engine and local_ai_server. Leave blank for unauthenticated localhost setups.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>Set if local_ai_server is exposed beyond loopback</li>
+                                        <li>Must match <code>LOCAL_WS_AUTH_TOKEN</code> env var in BOTH containers</li>
+                                        <li>Stored as a password field — pulled from env at runtime</li>
+                                    </ul>
+                                </>
+                            }
+                        >
+                            <TextInput
+                                type="password"
+                                value={config.auth_token || '${LOCAL_WS_AUTH_TOKEN:-}'}
+                                onChange={(e) => handleChange('auth_token', e.target.value)}
+                                placeholder="${LOCAL_WS_AUTH_TOKEN:-}"
                             />
-                        </div>
-                        <input
-                            type="password"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.auth_token || '${LOCAL_WS_AUTH_TOKEN:-}'}
-                            onChange={(e) => handleChange('auth_token', e.target.value)}
-                            placeholder="${LOCAL_WS_AUTH_TOKEN:-}"
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             If set, local-ai-server requires an auth handshake; token must match `LOCAL_WS_AUTH_TOKEN` in both containers.
                         </p>
@@ -413,156 +404,139 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
             <div>
                 <h4 className="font-semibold mb-3">Connection Parameters</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Connect Timeout (s)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Connect Timeout</strong> — how long ai_engine waits to establish the WebSocket to local_ai_server before giving up. Default 5.0s is fine for localhost / Docker network.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>Bump to 10-15s if local_ai_server is cold-starting heavy models</li>
-                                            <li>Lower (1-2s) for snappy failover when running multiple providers</li>
-                                        </ul>
-                                    </>
-                                }
-                            />
-                        </div>
-                        <input
+                    <Field
+                        label="Connect Timeout (s)"
+                        help={
+                            <>
+                                <strong>Connect Timeout</strong> — how long ai_engine waits to establish the WebSocket to local_ai_server before giving up. Default 5.0s is fine for localhost / Docker network.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li>Bump to 10-15s if local_ai_server is cold-starting heavy models</li>
+                                    <li>Lower (1-2s) for snappy failover when running multiple providers</li>
+                                </ul>
+                            </>
+                        }
+                        className="space-y-2"
+                    >
+                        <TextInput
                             type="number"
                             step="0.1"
-                            className="w-full p-2 rounded border border-input bg-background"
                             value={numericInputValue(config.connect_timeout_sec, 5.0)}
                             onChange={(e) => handleChange('connect_timeout_sec', parseFloat(e.target.value))}
                         />
-                    </div>
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Response Timeout (s)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Response Timeout</strong> — max wait for the local LLM to produce a reply after the user finishes speaking. If exceeded, the call falls back to a stall message.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>5s works for tiny models (Qwen 0.5B) on modern CPU</li>
-                                            <li>Raise to 15-30s for 1.5B+ models or no-GPU hardware</li>
-                                            <li>Lower = faster failover but more false timeouts</li>
-                                        </ul>
-                                    </>
-                                }
-                            />
-                        </div>
-                        <input
+                    </Field>
+                    <Field
+                        label="Response Timeout (s)"
+                        help={
+                            <>
+                                <strong>Response Timeout</strong> — max wait for the local LLM to produce a reply after the user finishes speaking. If exceeded, the call falls back to a stall message.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li>5s works for tiny models (Qwen 0.5B) on modern CPU</li>
+                                    <li>Raise to 15-30s for 1.5B+ models or no-GPU hardware</li>
+                                    <li>Lower = faster failover but more false timeouts</li>
+                                </ul>
+                            </>
+                        }
+                        className="space-y-2"
+                    >
+                        <TextInput
                             type="number"
                             step="0.1"
-                            className="w-full p-2 rounded border border-input bg-background"
                             value={numericInputValue(config.response_timeout_sec, 5.0)}
                             onChange={(e) => handleChange('response_timeout_sec', parseFloat(e.target.value))}
                         />
-                    </div>
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Mid-Call Reconnect Timeout (sec)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Mid-Call Reconnect Timeout</strong> — if the local AI server WebSocket drops mid-call, how long (seconds) to keep trying to reconnect before playing an apology and hanging up. Default 20.
-                                    </>
-                                }
-                            />
-                        </div>
-                        <input
+                    </Field>
+                    <Field
+                        label="Mid-Call Reconnect Timeout (sec)"
+                        help={
+                            <>
+                                <strong>Mid-Call Reconnect Timeout</strong> — if the local AI server WebSocket drops mid-call, how long (seconds) to keep trying to reconnect before playing an apology and hanging up. Default 20.
+                            </>
+                        }
+                        className="space-y-2"
+                    >
+                        <TextInput
                             type="number"
                             step="1"
-                            className="w-full p-2 rounded border border-input bg-background"
                             value={numericInputValue(config.mid_call_reconnect_timeout_sec, 20)}
                             onChange={(e) => handleChange('mid_call_reconnect_timeout_sec', parseInt(e.target.value))}
                         />
-                    </div>
+                    </Field>
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Farewell Mode</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Farewell Mode</strong> — how the goodbye message is delivered when the LLM signals end-of-call.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li><code>asterisk</code> — pre-recorded Asterisk sound file, reliable on any hardware</li>
-                                            <li><code>tts</code> — generated by local TTS at hangup time. Only use if your hardware reliably produces LLM responses in &lt;5s</li>
-                                        </ul>
-                                    </>
-                                }
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.farewell_mode || 'asterisk'}
-                            onChange={(e) => handleChange('farewell_mode', e.target.value)}
+                        <Field
+                            label="Farewell Mode"
+                            help={
+                                <>
+                                    <strong>Farewell Mode</strong> — how the goodbye message is delivered when the LLM signals end-of-call.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li><code>asterisk</code> — pre-recorded Asterisk sound file, reliable on any hardware</li>
+                                        <li><code>tts</code> — generated by local TTS at hangup time. Only use if your hardware reliably produces LLM responses in &lt;5s</li>
+                                    </ul>
+                                </>
+                            }
                         >
-                            <option value="asterisk">Asterisk Sound (Reliable)</option>
-                            <option value="tts">Local TTS (Fast Hardware)</option>
-                        </select>
+                            <Select
+                                value={config.farewell_mode || 'asterisk'}
+                                onChange={(e) => handleChange('farewell_mode', e.target.value)}
+                            >
+                                <option value="asterisk">Asterisk Sound (Reliable)</option>
+                                <option value="tts">Local TTS (Fast Hardware)</option>
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             "asterisk" for slow hardware, "tts" for fast hardware (&lt;5s LLM response).
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Farewell TTS Timeout (s)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Farewell TTS Timeout</strong> — only used when Farewell Mode is <code>tts</code>. How long to wait for the goodbye LLM+TTS pipeline before hanging up anyway.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>Check ai_engine logs for LLM warmup time</li>
-                                            <li>30s is safe; 10-15s works on faster hardware</li>
-                                            <li>Disabled when Farewell Mode = <code>asterisk</code></li>
-                                        </ul>
-                                    </>
-                                }
+                        <Field
+                            label="Farewell TTS Timeout (s)"
+                            help={
+                                <>
+                                    <strong>Farewell TTS Timeout</strong> — only used when Farewell Mode is <code>tts</code>. How long to wait for the goodbye LLM+TTS pipeline before hanging up anyway.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>Check ai_engine logs for LLM warmup time</li>
+                                        <li>30s is safe; 10-15s works on faster hardware</li>
+                                        <li>Disabled when Farewell Mode = <code>asterisk</code></li>
+                                    </ul>
+                                </>
+                            }
+                        >
+                            <TextInput
+                                type="number"
+                                step="1"
+                                value={numericInputValue(config.farewell_timeout_sec, 30.0)}
+                                onChange={(e) => handleChange('farewell_timeout_sec', parseFloat(e.target.value))}
+                                disabled={config.farewell_mode !== 'tts'}
                             />
-                        </div>
-                        <input
-                            type="number"
-                            step="1"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={numericInputValue(config.farewell_timeout_sec, 30.0)}
-                            onChange={(e) => handleChange('farewell_timeout_sec', parseFloat(e.target.value))}
-                            disabled={config.farewell_mode !== 'tts'}
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Only for TTS mode. Set based on LLM warmup time in logs.
                         </p>
                     </div>
-                    <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Chunk Size (ms)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Audio Chunk Size</strong> — size of audio frames streamed from Asterisk to local_ai_server, in milliseconds.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>200ms is the default sweet spot for VAD + streaming STT</li>
-                                            <li>Smaller (80-100ms) = lower latency, more CPU overhead</li>
-                                            <li>Larger (300-500ms) = smoother on slow networks, slower barge-in</li>
-                                        </ul>
-                                    </>
-                                }
-                            />
-                        </div>
-                        <input
+                    <Field
+                        label="Chunk Size (ms)"
+                        help={
+                            <>
+                                <strong>Audio Chunk Size</strong> — size of audio frames streamed from Asterisk to local_ai_server, in milliseconds.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li>200ms is the default sweet spot for VAD + streaming STT</li>
+                                    <li>Smaller (80-100ms) = lower latency, more CPU overhead</li>
+                                    <li>Larger (300-500ms) = smoother on slow networks, slower barge-in</li>
+                                </ul>
+                            </>
+                        }
+                        className="space-y-2"
+                    >
+                        <TextInput
                             type="number"
-                            className="w-full p-2 rounded border border-input bg-background"
                             value={numericInputValue(config.chunk_ms, 200)}
                             onChange={(e) => handleChange('chunk_ms', parseInt(e.target.value))}
                         />
-                    </div>
+                    </Field>
                 </div>
                 <div className="flex items-center space-x-2 mt-2">
-                    <input
-                        type="checkbox"
+                    <Toggle
+                        role="checkbox"
                         id="local_continuous_input"
-                        className="rounded border-input"
                         checked={config.continuous_input ?? true}
                         onChange={(e) => handleChange('continuous_input', e.target.checked)}
                     />
@@ -578,29 +552,26 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 <div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">STT (Speech-to-Text)</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">STT Backend</label>
-                                <HelpTooltip
-                                    content={
-                                        <>
-                                            <strong>STT Backend</strong> — which speech-to-text engine runs locally.
-                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li><code>faster_whisper</code> — CPU-friendly Whisper variant, auto-downloads models. Good default.</li>
-                                                <li><code>whisper_cpp</code> — smaller footprint, ARM/edge-friendly, manual GGML download</li>
-                                                <li><code>vosk</code> — lightweight, very low latency, lower accuracy than Whisper</li>
-                                                <li><code>sherpa</code> — sherpa-onnx Zipformer streaming/offline, GPU-friendly</li>
-                                                <li><code>kroko</code> — cloud STT (or embedded), low latency, needs API key</li>
-                                                <li><code>tone</code> — T-one Russian phone-speech model</li>
-                                            </ul>
-                                        </>
-                                    }
-                                    link="https://github.com/SYSTRAN/faster-whisper"
-                                    linkText="Faster-Whisper docs"
-                                />
-                            </div>
-                            <select
-                                className="w-full p-2 rounded border border-input bg-background"
+                        <Field
+                            label="STT Backend"
+                            help={
+                                <>
+                                    <strong>STT Backend</strong> — which speech-to-text engine runs locally.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li><code>faster_whisper</code> — CPU-friendly Whisper variant, auto-downloads models. Good default.</li>
+                                        <li><code>whisper_cpp</code> — smaller footprint, ARM/edge-friendly, manual GGML download</li>
+                                        <li><code>vosk</code> — lightweight, very low latency, lower accuracy than Whisper</li>
+                                        <li><code>sherpa</code> — sherpa-onnx Zipformer streaming/offline, GPU-friendly</li>
+                                        <li><code>kroko</code> — cloud STT (or embedded), low latency, needs API key</li>
+                                        <li><code>tone</code> — T-one Russian phone-speech model</li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://github.com/SYSTRAN/faster-whisper"
+                            helpLinkText="Faster-Whisper docs"
+                            className="space-y-2"
+                        >
+                            <Select
                                 value={config.stt_backend || 'vosk'}
                                 onChange={(e) => handleChange('stt_backend', e.target.value)}
                             >
@@ -623,8 +594,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <option value="tone">T-one</option>
                                     </>
                                 )}
-                            </select>
-                        </div>
+                            </Select>
+                        </Field>
 
                         {/* Vosk settings */}
                         {config.stt_backend === 'vosk' && (
@@ -647,9 +618,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                     />
                                 </div>
                                 <div className="relative">
-                                    <input
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 rounded border border-input bg-background"
                                         value={config.stt_model || ''}
                                         onChange={(e) => handleChange('stt_model', e.target.value)}
                                         placeholder={getModelPathPlaceholder('vosk', 'stt')}
@@ -677,30 +647,28 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         {config.stt_backend === 'sherpa' && (
                             <>
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Sherpa Model Path</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Sherpa-ONNX Model Path</strong> — directory containing the Zipformer/transducer ONNX model files.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Streaming Zipformer (online mode): low-latency English ASR</li>
-                                                        <li>Offline (e.g. GigaAM): VAD-gated, higher accuracy for Russian</li>
-                                                        <li>Models downloaded manually from sherpa-onnx releases</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                            link="https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html"
-                                            linkText="Sherpa-ONNX model catalog"
+                                    <Field
+                                        label="Sherpa Model Path"
+                                        help={
+                                            <>
+                                                <strong>Sherpa-ONNX Model Path</strong> — directory containing the Zipformer/transducer ONNX model files.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li>Streaming Zipformer (online mode): low-latency English ASR</li>
+                                                    <li>Offline (e.g. GigaAM): VAD-gated, higher accuracy for Russian</li>
+                                                    <li>Models downloaded manually from sherpa-onnx releases</li>
+                                                </ul>
+                                            </>
+                                        }
+                                        helpLink="https://k2-fsa.github.io/sherpa/onnx/pretrained_models/index.html"
+                                        helpLinkText="Sherpa-ONNX model catalog"
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            value={config.sherpa_model_path || ''}
+                                            onChange={(e) => handleChange('sherpa_model_path', e.target.value)}
+                                            placeholder={getModelPathPlaceholder('sherpa', 'stt')}
                                         />
-                                    </div>
-                                    <input
-                                        type="text"
-                                        className="w-full p-2 rounded border border-input bg-background"
-                                        value={config.sherpa_model_path || ''}
-                                        onChange={(e) => handleChange('sherpa_model_path', e.target.value)}
-                                        placeholder={getModelPathPlaceholder('sherpa', 'stt')}
-                                    />
+                                    </Field>
                                     {modelCatalog.stt.some((m: any) => m.backend === 'sherpa') && (
                                         <div className="mt-1 text-xs text-muted-foreground">
                                             Available: {modelCatalog.stt.filter((m: any) => m.backend === 'sherpa').map((m: any) => (
@@ -716,56 +684,51 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         </div>
                                     )}
                                 </div>
-                                <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Model Type</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Sherpa Model Type</strong> — streaming vs offline recognition mode.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li><code>online</code> — partial transcripts during speech, lowest latency, streaming Zipformer</li>
-                                                        <li><code>offline</code> — VAD-gated batch recognition, requires Silero VAD model, higher accuracy (e.g. GigaAM)</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                        />
-                                    </div>
-                                    <select
-                                        className="w-full p-2 rounded border border-input bg-background"
+                                <Field
+                                    label="Model Type"
+                                    help={
+                                        <>
+                                            <strong>Sherpa Model Type</strong> — streaming vs offline recognition mode.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>online</code> — partial transcripts during speech, lowest latency, streaming Zipformer</li>
+                                                <li><code>offline</code> — VAD-gated batch recognition, requires Silero VAD model, higher accuracy (e.g. GigaAM)</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    className="space-y-2"
+                                >
+                                    <Select
                                         value={config.sherpa_model_type || 'online'}
                                         onChange={(e) => handleChange('sherpa_model_type', e.target.value)}
                                     >
                                         <option value="online">Online (Streaming)</option>
                                         <option value="offline">Offline (VAD-gated, e.g. GigaAM)</option>
-                                    </select>
-                                </div>
+                                    </Select>
+                                </Field>
                                 {config.sherpa_model_type === 'offline' && (
                                     <div className="space-y-2">
-                                        <div className="flex items-center gap-1.5">
-                                            <label className="text-sm font-medium">Silero VAD Model Path</label>
-                                            <HelpTooltip
-                                                content={
-                                                    <>
-                                                        <strong>Silero VAD Model Path</strong> — required for sherpa offline mode. Silero is a neural voice-activity detector that segments speech for batch recognition.
-                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                            <li>Single ONNX file (~2MB)</li>
-                                                            <li>Default: <code>/app/models/vad/silero_vad.onnx</code></li>
-                                                            <li>Download from sherpa-onnx releases page</li>
-                                                        </ul>
-                                                    </>
-                                                }
-                                                link="https://github.com/snakers4/silero-vad"
-                                                linkText="Silero VAD repo"
+                                        <Field
+                                            label="Silero VAD Model Path"
+                                            help={
+                                                <>
+                                                    <strong>Silero VAD Model Path</strong> — required for sherpa offline mode. Silero is a neural voice-activity detector that segments speech for batch recognition.
+                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                        <li>Single ONNX file (~2MB)</li>
+                                                        <li>Default: <code>/app/models/vad/silero_vad.onnx</code></li>
+                                                        <li>Download from sherpa-onnx releases page</li>
+                                                    </ul>
+                                                </>
+                                            }
+                                            helpLink="https://github.com/snakers4/silero-vad"
+                                            helpLinkText="Silero VAD repo"
+                                        >
+                                            <TextInput
+                                                type="text"
+                                                value={config.sherpa_vad_model_path || ''}
+                                                onChange={(e) => handleChange('sherpa_vad_model_path', e.target.value)}
+                                                placeholder="/app/models/vad/silero_vad.onnx"
                                             />
-                                        </div>
-                                        <input
-                                            type="text"
-                                            className="w-full p-2 rounded border border-input bg-background"
-                                            value={config.sherpa_vad_model_path || ''}
-                                            onChange={(e) => handleChange('sherpa_vad_model_path', e.target.value)}
-                                            placeholder="/app/models/vad/silero_vad.onnx"
-                                        />
+                                        </Field>
                                         <p className="text-xs text-muted-foreground">
                                             Required for offline mode. Download from sherpa-onnx releases.
                                         </p>
@@ -785,27 +748,25 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         {config.stt_backend === 'tone' && (
                             <>
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">T-one Model Path</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>T-one Model Path</strong> — directory with the T-one Russian phone-speech ASR model. Optimized for 8kHz telephony audio.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Default: <code>/app/models/stt/t-one</code></li>
-                                                        <li>Russian-only — pick a different backend for English calls</li>
-                                                    </ul>
-                                                </>
-                                            }
+                                    <Field
+                                        label="T-one Model Path"
+                                        help={
+                                            <>
+                                                <strong>T-one Model Path</strong> — directory with the T-one Russian phone-speech ASR model. Optimized for 8kHz telephony audio.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li>Default: <code>/app/models/stt/t-one</code></li>
+                                                    <li>Russian-only — pick a different backend for English calls</li>
+                                                </ul>
+                                            </>
+                                        }
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            value={config.tone_model_path || ''}
+                                            onChange={(e) => handleChange('tone_model_path', e.target.value)}
+                                            placeholder={getModelPathPlaceholder('tone', 'stt')}
                                         />
-                                    </div>
-                                    <input
-                                        type="text"
-                                        className="w-full p-2 rounded border border-input bg-background"
-                                        value={config.tone_model_path || ''}
-                                        onChange={(e) => handleChange('tone_model_path', e.target.value)}
-                                        placeholder={getModelPathPlaceholder('tone', 'stt')}
-                                    />
+                                    </Field>
                                     {modelCatalog.stt.some((m: any) => m.backend === 'tone') && (
                                         <div className="mt-1 text-xs text-muted-foreground">
                                             Available: {modelCatalog.stt.filter((m: any) => m.backend === 'tone' && !String(m.path || '').endsWith('kenlm.bin')).map((m: any) => (
@@ -821,84 +782,76 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         </div>
                                     )}
                                 </div>
-                                <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Decoder</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>T-one Decoder</strong> — how the acoustic-model logits are decoded into text.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li><code>beam_search</code> — uses a KenLM language model, higher accuracy</li>
-                                                        <li><code>greedy</code> — fastest, no LM needed, slightly lower accuracy</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                        />
-                                    </div>
-                                    <select
-                                        className="w-full p-2 rounded border border-input bg-background"
+                                <Field
+                                    label="Decoder"
+                                    help={
+                                        <>
+                                            <strong>T-one Decoder</strong> — how the acoustic-model logits are decoded into text.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>beam_search</code> — uses a KenLM language model, higher accuracy</li>
+                                                <li><code>greedy</code> — fastest, no LM needed, slightly lower accuracy</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    className="space-y-2"
+                                >
+                                    <Select
                                         value={config.tone_decoder_type || 'beam_search'}
                                         onChange={(e) => handleChange('tone_decoder_type', e.target.value)}
                                     >
                                         <option value="beam_search">Beam Search</option>
                                         <option value="greedy">Greedy</option>
-                                    </select>
-                                </div>
+                                    </Select>
+                                </Field>
                                 {(config.tone_decoder_type || 'beam_search') === 'beam_search' && (
-                                    <div className="space-y-2">
-                                        <div className="flex items-center gap-1.5">
-                                            <label className="text-sm font-medium">KenLM Path</label>
-                                            <HelpTooltip
-                                                content={
-                                                    <>
-                                                        <strong>KenLM Language Model Path</strong> — n-gram LM binary used by beam-search decoding to boost accuracy.
-                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                            <li>Bundled with the T-one model release</li>
-                                                            <li>Only used when Decoder = <code>beam_search</code></li>
-                                                        </ul>
-                                                    </>
-                                                }
-                                            />
-                                        </div>
-                                        <input
+                                    <Field
+                                        label="KenLM Path"
+                                        help={
+                                            <>
+                                                <strong>KenLM Language Model Path</strong> — n-gram LM binary used by beam-search decoding to boost accuracy.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li>Bundled with the T-one model release</li>
+                                                    <li>Only used when Decoder = <code>beam_search</code></li>
+                                                </ul>
+                                            </>
+                                        }
+                                        className="space-y-2"
+                                    >
+                                        <TextInput
                                             type="text"
-                                            className="w-full p-2 rounded border border-input bg-background"
                                             value={config.tone_kenlm_path || ''}
                                             onChange={(e) => handleChange('tone_kenlm_path', e.target.value)}
                                             placeholder="/app/models/stt/t-one/kenlm.bin"
                                         />
-                                    </div>
+                                    </Field>
                                 )}
                             </>
                         )}
 
                         {config.stt_backend === 'faster_whisper' && (
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Language</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>Faster-Whisper Language</strong> — ISO 639-1 code passed to the Whisper model to skip auto-detection (faster, more accurate).
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li><code>en</code> for English (default), <code>es</code> Spanish, <code>fr</code> French, <code>de</code> German, <code>ru</code> Russian, etc.</li>
-                                                    <li>Leave blank to auto-detect (slower first turn)</li>
-                                                    <li>Only English models (<code>*.en</code>) ignore this field</li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://github.com/openai/whisper#available-models-and-languages"
-                                        linkText="Whisper language list"
+                                <Field
+                                    label="Language"
+                                    help={
+                                        <>
+                                            <strong>Faster-Whisper Language</strong> — ISO 639-1 code passed to the Whisper model to skip auto-detection (faster, more accurate).
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>en</code> for English (default), <code>es</code> Spanish, <code>fr</code> French, <code>de</code> German, <code>ru</code> Russian, etc.</li>
+                                                <li>Leave blank to auto-detect (slower first turn)</li>
+                                                <li>Only English models (<code>*.en</code>) ignore this field</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    helpLink="https://github.com/openai/whisper#available-models-and-languages"
+                                    helpLinkText="Whisper language list"
+                                >
+                                    <TextInput
+                                        type="text"
+                                        value={config.faster_whisper_language || 'en'}
+                                        onChange={(e) => handleChange('faster_whisper_language', e.target.value)}
+                                        placeholder="en"
                                     />
-                                </div>
-                                <input
-                                    type="text"
-                                    className="w-full p-2 rounded border border-input bg-background"
-                                    value={config.faster_whisper_language || 'en'}
-                                    onChange={(e) => handleChange('faster_whisper_language', e.target.value)}
-                                    placeholder="en"
-                                />
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     ISO 639-1 code (e.g. en, ru, es). Leave as &quot;en&quot; for English.
                                 </p>
@@ -907,29 +860,27 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
 
                         {config.stt_backend === 'whisper_cpp' && (
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Language</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>whisper.cpp Language</strong> — ISO 639-1 code for the whisper.cpp inference engine.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li><code>en</code> default; supports same languages as Whisper</li>
-                                                    <li>Use blank or <code>auto</code> for detection</li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://github.com/ggerganov/whisper.cpp"
-                                        linkText="whisper.cpp docs"
+                                <Field
+                                    label="Language"
+                                    help={
+                                        <>
+                                            <strong>whisper.cpp Language</strong> — ISO 639-1 code for the whisper.cpp inference engine.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>en</code> default; supports same languages as Whisper</li>
+                                                <li>Use blank or <code>auto</code> for detection</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    helpLink="https://github.com/ggerganov/whisper.cpp"
+                                    helpLinkText="whisper.cpp docs"
+                                >
+                                    <TextInput
+                                        type="text"
+                                        value={config.whisper_cpp_language || 'en'}
+                                        onChange={(e) => handleChange('whisper_cpp_language', e.target.value)}
+                                        placeholder="en"
                                     />
-                                </div>
-                                <input
-                                    type="text"
-                                    className="w-full p-2 rounded border border-input bg-background"
-                                    value={config.whisper_cpp_language || 'en'}
-                                    onChange={(e) => handleChange('whisper_cpp_language', e.target.value)}
-                                    placeholder="en"
-                                />
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     ISO 639-1 code (e.g. en, ru, es). Leave as &quot;en&quot; for English.
                                 </p>
@@ -957,9 +908,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         />
                                     </div>
                                     <div className="relative">
-                                        <input
+                                        <TextInput
                                             type="text"
-                                            className="w-full p-2 rounded border border-input bg-background"
                                             value={config.stt_model || ''}
                                             onChange={(e) => handleChange('stt_model', e.target.value)}
                                             placeholder="Leave empty for Cloud, or enter path for Embedded"
@@ -994,71 +944,62 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                 {/* Only show URL/Key if NO local model path is set (Cloud Mode) */}
                                 {!config.stt_model && (
                                     <>
-                                        <div className="space-y-2">
-                                            <div className="flex items-center gap-1.5">
-                                                <label className="text-sm font-medium">Kroko URL</label>
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Kroko Cloud WebSocket URL</strong> — endpoint for streaming transcription.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Default: <code>wss://app.kroko.ai/api/v1/transcripts/streaming</code></li>
-                                                                <li>Only used in Cloud mode (when Kroko Model path is empty)</li>
-                                                            </ul>
-                                                        </>
-                                                    }
-                                                />
-                                            </div>
-                                            <input
+                                        <Field
+                                            label="Kroko URL"
+                                            help={
+                                                <>
+                                                    <strong>Kroko Cloud WebSocket URL</strong> — endpoint for streaming transcription.
+                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                        <li>Default: <code>wss://app.kroko.ai/api/v1/transcripts/streaming</code></li>
+                                                        <li>Only used in Cloud mode (when Kroko Model path is empty)</li>
+                                                    </ul>
+                                                </>
+                                            }
+                                            className="space-y-2"
+                                        >
+                                            <TextInput
                                                 type="text"
-                                                className="w-full p-2 rounded border border-input bg-background"
                                                 value={config.kroko_url || 'wss://app.kroko.ai/api/v1/transcripts/streaming'}
                                                 onChange={(e) => handleChange('kroko_url', e.target.value)}
                                             />
-                                        </div>
-                                        <div className="space-y-2">
-                                            <div className="flex items-center gap-1.5">
-                                                <label className="text-sm font-medium">Kroko API Key</label>
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Kroko API Key</strong> — auth token for Kroko Cloud STT. Sign up at kroko.ai to get one.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Not needed in Embedded mode</li>
-                                                                <li>Recommend storing via env var, referenced like <code>${'${KROKO_API_KEY}'}</code></li>
-                                                            </ul>
-                                                        </>
-                                                    }
-                                                />
-                                            </div>
-                                            <input
+                                        </Field>
+                                        <Field
+                                            label="Kroko API Key"
+                                            help={
+                                                <>
+                                                    <strong>Kroko API Key</strong> — auth token for Kroko Cloud STT. Sign up at kroko.ai to get one.
+                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                        <li>Not needed in Embedded mode</li>
+                                                        <li>Recommend storing via env var, referenced like <code>${'${KROKO_API_KEY}'}</code></li>
+                                                    </ul>
+                                                </>
+                                            }
+                                            className="space-y-2"
+                                        >
+                                            <TextInput
                                                 type="password"
-                                                className="w-full p-2 rounded border border-input bg-background"
                                                 value={config.kroko_api_key || ''}
                                                 onChange={(e) => handleChange('kroko_api_key', e.target.value)}
                                                 placeholder="Your Kroko API key"
                                             />
-                                        </div>
+                                        </Field>
                                     </>
                                 )}
 
-                                <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Language</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Kroko Language</strong> — BCP-47 locale tag for Kroko ASR. Pick the closest match to your callers' accent.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li><code>en-US</code> default for North America</li>
-                                                        <li><code>en-GB</code>, <code>es-ES</code>, <code>fr-FR</code>, <code>de-DE</code> also supported</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                        />
-                                    </div>
-                                    <select
-                                        className="w-full p-2 rounded border border-input bg-background"
+                                <Field
+                                    label="Language"
+                                    help={
+                                        <>
+                                            <strong>Kroko Language</strong> — BCP-47 locale tag for Kroko ASR. Pick the closest match to your callers' accent.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>en-US</code> default for North America</li>
+                                                <li><code>en-GB</code>, <code>es-ES</code>, <code>fr-FR</code>, <code>de-DE</code> also supported</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    className="space-y-2"
+                                >
+                                    <Select
                                         value={config.kroko_language || 'en-US'}
                                         onChange={(e) => handleChange('kroko_language', e.target.value)}
                                     >
@@ -1067,8 +1008,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <option value="es-ES">Spanish</option>
                                         <option value="fr-FR">French</option>
                                         <option value="de-DE">German</option>
-                                    </select>
-                                </div>
+                                    </Select>
+                                </Field>
                             </>
                         )}
                     </div>
@@ -1080,27 +1021,24 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 <div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">TTS (Text-to-Speech)</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">TTS Backend</label>
-                                <HelpTooltip
-                                    content={
-                                        <>
-                                            <strong>TTS Backend</strong> — which text-to-speech engine generates voice output.
-                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li><code>piper</code> — fast, low-cost local TTS, runs well on CPU. Good default.</li>
-                                                <li><code>kokoro</code> — higher-quality 82M-parameter model, 30+ voices. Local or Web API mode.</li>
-                                                <li><code>matcha</code> — Matcha-TTS via sherpa-onnx, neural vocoder, mid-range quality/speed</li>
-                                                <li><code>elevenlabs</code> — cloud fallback, premium quality, needs API key</li>
-                                            </ul>
-                                        </>
-                                    }
-                                    link="https://github.com/rhasspy/piper"
-                                    linkText="Piper docs"
-                                />
-                            </div>
-                            <select
-                                className="w-full p-2 rounded border border-input bg-background"
+                        <Field
+                            label="TTS Backend"
+                            help={
+                                <>
+                                    <strong>TTS Backend</strong> — which text-to-speech engine generates voice output.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li><code>piper</code> — fast, low-cost local TTS, runs well on CPU. Good default.</li>
+                                        <li><code>kokoro</code> — higher-quality 82M-parameter model, 30+ voices. Local or Web API mode.</li>
+                                        <li><code>matcha</code> — Matcha-TTS via sherpa-onnx, neural vocoder, mid-range quality/speed</li>
+                                        <li><code>elevenlabs</code> — cloud fallback, premium quality, needs API key</li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://github.com/rhasspy/piper"
+                            helpLinkText="Piper docs"
+                            className="space-y-2"
+                        >
+                            <Select
                                 value={config.tts_backend || 'piper'}
                                 onChange={(e) => handleChange('tts_backend', e.target.value)}
                             >
@@ -1118,37 +1056,35 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                         <option value="kokoro">Kokoro (Local, Premium)</option>
                                     </>
                                 )}
-                            </select>
-                        </div>
+                            </Select>
+                        </Field>
 
                         {/* Piper settings */}
                         {(config.tts_backend || 'piper') === 'piper' && (
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Piper Voice Path</label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>Piper Voice Path</strong> — ONNX voice model file. Each voice has a paired <code>.onnx.json</code> config alongside.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li><code>en_US-lessac-medium.onnx</code> — neutral US English, recommended default</li>
-                                                    <li><code>en_US-amy-medium.onnx</code> — female US English</li>
-                                                    <li><code>en_US-ryan-high.onnx</code> — higher-quality male US, slower</li>
-                                                    <li>Download voices manually to <code>/app/models/tts/</code></li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://github.com/rhasspy/piper/blob/master/VOICES.md"
-                                        linkText="Piper voices list"
+                                <Field
+                                    label="Piper Voice Path"
+                                    help={
+                                        <>
+                                            <strong>Piper Voice Path</strong> — ONNX voice model file. Each voice has a paired <code>.onnx.json</code> config alongside.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>en_US-lessac-medium.onnx</code> — neutral US English, recommended default</li>
+                                                <li><code>en_US-amy-medium.onnx</code> — female US English</li>
+                                                <li><code>en_US-ryan-high.onnx</code> — higher-quality male US, slower</li>
+                                                <li>Download voices manually to <code>/app/models/tts/</code></li>
+                                            </ul>
+                                        </>
+                                    }
+                                    helpLink="https://github.com/rhasspy/piper/blob/master/VOICES.md"
+                                    helpLinkText="Piper voices list"
+                                >
+                                    <TextInput
+                                        type="text"
+                                        value={config.tts_voice || ''}
+                                        onChange={(e) => handleChange('tts_voice', e.target.value)}
+                                        placeholder={getModelPathPlaceholder('piper', 'tts')}
                                     />
-                                </div>
-                                <input
-                                    type="text"
-                                    className="w-full p-2 rounded border border-input bg-background"
-                                    value={config.tts_voice || ''}
-                                    onChange={(e) => handleChange('tts_voice', e.target.value)}
-                                    placeholder={getModelPathPlaceholder('piper', 'tts')}
-                                />
+                                </Field>
                                 {modelCatalog.tts.some((m: any) => m.backend === 'piper') && (
                                     <div className="mt-1 text-xs text-muted-foreground flex flex-wrap gap-2">
                                         <span>Use:</span>
@@ -1172,68 +1108,65 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         {config.tts_backend === 'kokoro' && (
                             <>
                                 <p className="text-sm text-muted-foreground">Kokoro voice and language are shared Local AI server settings. Change them in <Link to="/env#local-ai" className="text-primary underline">System → Environment</Link> and recreate Local AI, or use the global <Link to="/models" className="text-primary underline">Models</Link> switch. Saving this provider does not switch the running server.</p>
-                                <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label htmlFor="kokoro-voice" className="text-sm font-medium">Kokoro Voice (server setting)</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Kokoro Voice</strong> — the server voice is shown when connected; otherwise the saved provider hint is shown. Change the effective setting in System → Environment or Models.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li><code>af_heart</code> — warm female (default)</li>
-                                                        <li><code>af_bella</code>, <code>af_nicole</code>, <code>af_sarah</code>, <code>af_sky</code> — varied female</li>
-                                                        <li><code>am_adam</code>, <code>am_michael</code> — male American</li>
-                                                        <li><code>bf_emma</code>, <code>bm_george</code> — British accents</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                            link="https://huggingface.co/hexgrad/Kokoro-82M"
-                                            linkText="Kokoro model card"
-                                        />
-                                    </div>
-                                    <select
+                                <Field
+                                    label="Kokoro Voice (server setting)"
+                                    htmlFor="kokoro-voice"
+                                    help={
+                                        <>
+                                            <strong>Kokoro Voice</strong> — the server voice is shown when connected; otherwise the saved provider hint is shown. Change the effective setting in System → Environment or Models.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li><code>af_heart</code> — warm female (default)</li>
+                                                <li><code>af_bella</code>, <code>af_nicole</code>, <code>af_sarah</code>, <code>af_sky</code> — varied female</li>
+                                                <li><code>am_adam</code>, <code>am_michael</code> — male American</li>
+                                                <li><code>bf_emma</code>, <code>bm_george</code> — British accents</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    helpLink="https://huggingface.co/hexgrad/Kokoro-82M"
+                                    helpLinkText="Kokoro model card"
+                                    className="space-y-2"
+                                >
+                                    <Select
                                         id="kokoro-voice"
-                                        className="w-full p-2 rounded border border-input bg-background"
                                         value={kokoroDisplayedVoice}
                                         disabled
                                     >
                                         {!kokoroVoices.includes(kokoroDisplayedVoice) && <option value={kokoroDisplayedVoice}>{kokoroDisplayedVoice} (custom/current)</option>}
                                         {/* Prefer installed voices; the verified catalog is the offline fallback. */}
                                         {kokoroVoices.map(voice => <option key={voice} value={voice}>{voice}</option>)}
-                                    </select>
-                                </div>
+                                    </Select>
+                                </Field>
 
                                 <div className="space-y-2">
-                                    <label htmlFor="kokoro-language" className="text-sm font-medium">Kokoro Language</label>
-                                    <select id="kokoro-language" className="w-full p-2 rounded border border-input bg-background" value={kokoroDisplayedLanguage} disabled>
-                                        {!KOKORO_LANGUAGE_OPTIONS.some(option => option.value === kokoroDisplayedLanguage) && <option value={kokoroDisplayedLanguage}>{kokoroDisplayedLanguage} (current)</option>}
-                                        {KOKORO_LANGUAGE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
-                                    </select>
+                                    <Field label="Kokoro Language" htmlFor="kokoro-language">
+                                        <Select id="kokoro-language" value={kokoroDisplayedLanguage} disabled>
+                                            {!KOKORO_LANGUAGE_OPTIONS.some(option => option.value === kokoroDisplayedLanguage) && <option value={kokoroDisplayedLanguage}>{kokoroDisplayedLanguage} (current)</option>}
+                                            {KOKORO_LANGUAGE_OPTIONS.map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+                                        </Select>
+                                    </Field>
                                     <p className="text-xs text-muted-foreground">System → Environment selects this automatically with the stock voice. Provider hints do not change server-global phonemization.</p>
                                 </div>
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Model Path</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Kokoro Model Path</strong> — directory with the Kokoro-82M ONNX model and voice files.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Default: <code>/app/models/tts/kokoro</code></li>
-                                                        <li>Local mode runs entirely inside local_ai_server (no egress)</li>
-                                                        <li>Leave blank + set <code>kokoro_mode=hf</code> to use HuggingFace Web API instead</li>
-                                                    </ul>
-                                                </>
-                                            }
+                                    <Field
+                                        label="Model Path"
+                                        help={
+                                            <>
+                                                <strong>Kokoro Model Path</strong> — directory with the Kokoro-82M ONNX model and voice files.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li>Default: <code>/app/models/tts/kokoro</code></li>
+                                                    <li>Local mode runs entirely inside local_ai_server (no egress)</li>
+                                                    <li>Leave blank + set <code>kokoro_mode=hf</code> to use HuggingFace Web API instead</li>
+                                                </ul>
+                                            </>
+                                        }
+                                    >
+                                        <TextInput
+                                            type="text"
+                                            value={config.kokoro_model_path || ''}
+                                            readOnly
+                                            placeholder={getModelPathPlaceholder('kokoro', 'tts')}
                                         />
-                                    </div>
-                                    <input
-                                        type="text"
-                                        className="w-full p-2 rounded border border-input bg-background"
-                                        value={config.kokoro_model_path || ''}
-                                        readOnly
-                                        placeholder={getModelPathPlaceholder('kokoro', 'tts')}
-                                    />
+                                    </Field>
                                     {modelCatalog.tts.some((m: any) => m.id === 'kokoro_82m') && (
                                         <div className="mt-1 text-xs text-muted-foreground">
                                             Available: {modelCatalog.tts.filter((m: any) => m.id === 'kokoro_82m').map((m: any) => (
@@ -1253,80 +1186,72 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         {/* Matcha settings */}
                         {config.tts_backend === 'matcha' && (
                             <>
-                                <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Model Path</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Matcha-TTS Model Path</strong> — ONNX acoustic model file (predicts mel-spectrograms from text).
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Example: <code>matcha-icefall-en_US-ljspeech/model-steps-3.onnx</code></li>
-                                                        <li>Paired with a separate vocoder ONNX (see below)</li>
-                                                        <li>Distributed via sherpa-onnx releases</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                            link="https://github.com/k2-fsa/sherpa-onnx"
-                                            linkText="sherpa-onnx docs"
-                                        />
-                                    </div>
-                                    <input
+                                <Field
+                                    label="Model Path"
+                                    help={
+                                        <>
+                                            <strong>Matcha-TTS Model Path</strong> — ONNX acoustic model file (predicts mel-spectrograms from text).
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li>Example: <code>matcha-icefall-en_US-ljspeech/model-steps-3.onnx</code></li>
+                                                <li>Paired with a separate vocoder ONNX (see below)</li>
+                                                <li>Distributed via sherpa-onnx releases</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    helpLink="https://github.com/k2-fsa/sherpa-onnx"
+                                    helpLinkText="sherpa-onnx docs"
+                                    className="space-y-2"
+                                >
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 rounded border border-input bg-background"
                                         value={config.matcha_model_path || ''}
                                         onChange={(e) => handleChange('matcha_model_path', e.target.value)}
                                         placeholder="/app/models/tts/matcha-icefall-en_US-ljspeech/model-steps-3.onnx"
                                     />
-                                </div>
-                                <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Vocoder Path</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Vocoder Path</strong> — HiFi-GAN or similar neural vocoder that turns mel-spectrograms into audio waveforms.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li>Example: <code>hifigan_v2.onnx</code>, ships with the Matcha bundle</li>
-                                                        <li>Must match the acoustic model's sample rate</li>
-                                                    </ul>
-                                                </>
-                                            }
-                                        />
-                                    </div>
-                                    <input
+                                </Field>
+                                <Field
+                                    label="Vocoder Path"
+                                    help={
+                                        <>
+                                            <strong>Vocoder Path</strong> — HiFi-GAN or similar neural vocoder that turns mel-spectrograms into audio waveforms.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li>Example: <code>hifigan_v2.onnx</code>, ships with the Matcha bundle</li>
+                                                <li>Must match the acoustic model's sample rate</li>
+                                            </ul>
+                                        </>
+                                    }
+                                    className="space-y-2"
+                                >
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 rounded border border-input bg-background"
                                         value={config.matcha_vocoder_path || ''}
                                         onChange={(e) => handleChange('matcha_vocoder_path', e.target.value)}
                                         placeholder="/app/models/tts/matcha-icefall-en_US-ljspeech/hifigan_v2.onnx"
                                     />
-                                </div>
+                                </Field>
                                 <div className="space-y-2">
-                                    <div className="flex items-center gap-1.5">
-                                        <label className="text-sm font-medium">Speed</label>
-                                        <HelpTooltip
-                                            content={
-                                                <>
-                                                    <strong>Matcha Speech Speed</strong> — multiplier on synthesis tempo.
-                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                        <li><code>1.0</code> — natural speed (default)</li>
-                                                        <li><code>0.8</code> — slower, more deliberate</li>
-                                                        <li><code>1.2-1.5</code> — faster, used for urgent agent personas</li>
-                                                    </ul>
-                                                </>
-                                            }
+                                    <Field
+                                        label="Speed"
+                                        help={
+                                            <>
+                                                <strong>Matcha Speech Speed</strong> — multiplier on synthesis tempo.
+                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                    <li><code>1.0</code> — natural speed (default)</li>
+                                                    <li><code>0.8</code> — slower, more deliberate</li>
+                                                    <li><code>1.2-1.5</code> — faster, used for urgent agent personas</li>
+                                                </ul>
+                                            </>
+                                        }
+                                    >
+                                        <TextInput
+                                            type="number"
+                                            step="0.1"
+                                            min="0.5"
+                                            max="2.0"
+                                            value={config.matcha_speed || 1.0}
+                                            onChange={(e) => handleChange('matcha_speed', parseFloat(e.target.value))}
                                         />
-                                    </div>
-                                    <input
-                                        type="number"
-                                        step="0.1"
-                                        min="0.5"
-                                        max="2.0"
-                                        className="w-full p-2 rounded border border-input bg-background"
-                                        value={config.matcha_speed || 1.0}
-                                        onChange={(e) => handleChange('matcha_speed', parseFloat(e.target.value))}
-                                    />
+                                    </Field>
                                     <p className="text-xs text-muted-foreground">1.0 = normal speed</p>
                                 </div>
                             </>
@@ -1340,29 +1265,27 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                 <div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">LLM (Large Language Model)</h4>
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Max Tokens</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Max Tokens</strong> — upper bound on tokens the local LLM may emit per response.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>150 is the default — keeps replies short for voice (~1-2 sentences)</li>
-                                            <li>Raise for verbose models; lower to cap runaway generation</li>
-                                            <li>Actual model (e.g. Qwen2.5 0.5B/1.5B GGUF) is set via env vars on local_ai_server</li>
-                                        </ul>
-                                    </>
-                                }
-                                link="https://github.com/ggerganov/llama.cpp"
-                                linkText="llama.cpp docs"
+                        <Field
+                            label="Max Tokens"
+                            help={
+                                <>
+                                    <strong>Max Tokens</strong> — upper bound on tokens the local LLM may emit per response.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>150 is the default — keeps replies short for voice (~1-2 sentences)</li>
+                                        <li>Raise for verbose models; lower to cap runaway generation</li>
+                                        <li>Actual model (e.g. Qwen2.5 0.5B/1.5B GGUF) is set via env vars on local_ai_server</li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://github.com/ggerganov/llama.cpp"
+                            helpLinkText="llama.cpp docs"
+                        >
+                            <TextInput
+                                type="number"
+                                value={config.max_tokens || 150}
+                                onChange={(e) => handleChange('max_tokens', parseInt(e.target.value))}
                             />
-                        </div>
-                        <input
-                            type="number"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.max_tokens || 150}
-                            onChange={(e) => handleChange('max_tokens', parseInt(e.target.value))}
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Uses local model configured via Environment variables.
                         </p>
@@ -1371,10 +1294,9 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
             )}
 
             <div className="flex items-center space-x-2">
-                <input
-                    type="checkbox"
+                <Toggle
+                    role="checkbox"
                     id="enabled"
-                    className="rounded border-input"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}
                 />

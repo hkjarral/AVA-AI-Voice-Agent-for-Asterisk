@@ -1,3 +1,4 @@
+import { Select, TextInput, Toggle } from '@/components/ui';
 import React, { useMemo, useState } from 'react';
 import { AlertTriangle, Search } from 'lucide-react';
 
@@ -52,13 +53,13 @@ const TransferAccessEditor: React.FC<Props> = ({ destinations, state, onChange }
                     and extension-status checks. Global tool disable always wins.
                 </p>
             </div>
-            <select
+            <Select
                 aria-label="Transfer destination access policy"
                 value={state.transferDestinationPolicy}
                 onChange={event =>
                     setPolicy(event.target.value as AgentToolState['transferDestinationPolicy'])
                 }
-                className="flex h-9 w-full rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm"
+                className="flex h-9 py-1 shadow-sm"
             >
                 {!policyIsValid && (
                     <option value={state.transferDestinationPolicy}>
@@ -68,18 +69,18 @@ const TransferAccessEditor: React.FC<Props> = ({ destinations, state, onChange }
                 <option value="inherit">Inherit all global destinations</option>
                 <option value="selected">Selected destinations only</option>
                 <option value="none">No transfer destinations</option>
-            </select>
+            </Select>
 
             {state.transferDestinationPolicy === 'selected' && (
                 <div className="space-y-2">
                     <div className="relative">
                         <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
-                        <input
+                        <TextInput
                             aria-label="Search transfer destinations"
                             value={query}
                             onChange={event => setQuery(event.target.value)}
                             placeholder="Search destinations"
-                            className="flex h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm"
+                            className="flex h-9 pl-9 pr-3"
                         />
                     </div>
                     {destinations.length === 0 ? (
@@ -94,8 +95,8 @@ const TransferAccessEditor: React.FC<Props> = ({ destinations, state, onChange }
                                     key={destination.key}
                                     className="flex cursor-pointer items-start gap-3 px-3 py-2 hover:bg-accent/40"
                                 >
-                                    <input
-                                        type="checkbox"
+                                    <Toggle
+                                        role="checkbox"
                                         className="mt-1 rounded border-input"
                                         checked={state.transferDestinationKeys.includes(
                                             destination.key

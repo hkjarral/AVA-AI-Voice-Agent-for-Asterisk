@@ -13,6 +13,121 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.
 
+- Home offers recovery controls after a ten-second health timeout, retries on demand and shows a visible keyboard focus outline on Live System Topology.
+
+- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
+
+- Home gives alerts the full available row on larger screens once the installation checklist closes.
+
+- Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
+
+- Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
+
+- Restart events stay visible until acknowledgment or 24 hours. Provider alerts follow deployed routes and resolve on removal. Reading alerts uses stored observations while the background evaluator refreshes them.
+
+- Long configuration paths and conflicting values now wrap inside the Change History panel at mobile widths.
+
+- Home and the command palette always link to Live System Topology. Administrators can reach the existing guarded recovery actions when the health request fails.
+
+- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
+
+- Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
+
+- Keep system metrics readable on narrow screens and let keyboard users scroll the complete topology diagram.
+
+- Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
+
+- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
+
+- Home distinguishes verified provider credentials from throttling and denied access, including when the setup Wizard runs with Pydantic 1.
+
+- If a proxy returns a sign-in page or an endpoint returns an incomplete response, Home keeps the other sections visible and offers a retry.
+
+- Ask AVA opens from the header and preserves questions entered through search. Viewer Home and topology tests cover the exact read-only requests.
+
+- Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
+
+- Frontend lint checks cover the settings action inventory and MCP status refresh.
+
+- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
+
+- Keep Call History, scheduling, Docker, logs and models usable at narrow viewport widths.
+
+- An earlier rejected write no longer reports an error on a newly opened resource.
+
+- Open tabs now pick up account switches and logouts. A late rejection from the previous login leaves the current session intact.
+
+- A temporarily missing agent database or call history keeps the current health alert open until fresh evidence arrives.
+
+- Regression checks inventory the settings editors and their separate apply, create and account actions.
+
+- Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.
+
+- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
+
+- Audio profile cards keep names, badges and touch actions visible on narrow screens.
+
+- Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
+
+- Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
+
+- Environment settings preserve multiline prompts and TLS verification values when edited through the shared controls.
+
+- Improve accessibility for campaign and tool labels, agent editor labels and creation, template editor contrast and raw YAML recovery controls.
+
+- Home exposes one main landmark when opened in the navigation shell.
+
+- Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
+
+- Provider settings retain edits during background refresh, show the registered revision on save, and warn when another edit has changed the saved provider.
+
+- Audio profile editing retains the draft on failure, checks the saved profile before writing, and links the confirmed revision after saving.
+
+- Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
+
+- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.
+
+- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
+
+- LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
+
+- Home brings active alerts, call trends, agent health, recent calls and a live setup checklist into one view. Provider readiness uses fresh validation evidence, and missing observations remain visible. The existing topology view is still available.
+
+- Preserve request payloads while updating the controls for model settings, log filters and call scheduling.
+
+- Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
+
+- Use shared form controls in Tool settings, HTTP tools, Calendly, remote agent tools, Pushover, transfer announcements and the setup wizard.
+
+- Cached Agents, Call History and Change History reads retain the last successful result during a refresh failure. Settings saves can require confirmation and replace the local draft with its persisted representation.
+
+- The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
+
+- Audio Transport keeps the saved and edited transport settings distinct and blocks invalid WebSocket edits before saving.
+
+- Use shared labelled controls for provider settings including Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama, OpenAI, OpenAI Realtime, Telnyx, connection recovery, output resampling, provider credentials.
+
+- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
+
+- Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
+
+- Update the Admin navigation for desktop, keyboard and mobile use while preserving existing routes. The command palette offers the assistant alongside matching pages.
+
+- Track recurring Home alerts as distinct episodes and share them with the system health API. An unavailable status source keeps an incident open until a later observation confirms recovery.
+
+- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
+
+- Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
+
+- Add a shared settings save bar with unsaved-change confirmation, keyboard shortcuts, revision links and per-service apply advice.
+
+- Add session-scoped Admin page queries with request deduplication, stale-data recovery and invalidation when the signed-in user or grants change.
+
+- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
+
+- Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
+
+- Add contrast-tested brand, surface and status colors for light and dark themes.
 - Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
 
 - Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.

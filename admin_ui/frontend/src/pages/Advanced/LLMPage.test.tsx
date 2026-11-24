@@ -15,6 +15,7 @@ it('saves its own environment settings without resending credentials or unrelate
     render(<LLMPage />);
     const save = await screen.findByRole('button', { name: 'Save Changes' });
     expect((screen.getByPlaceholderText(/You are a voice assistant/) as HTMLTextAreaElement).disabled).toBe(true);
+    fireEvent.change(screen.getByLabelText('Initial Greeting'),{target:{value:'Hello'}});
     fireEvent.click(save);
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/env', { LOCAL_LLM_CHAT_FORMAT: 'chatml' }));
 });

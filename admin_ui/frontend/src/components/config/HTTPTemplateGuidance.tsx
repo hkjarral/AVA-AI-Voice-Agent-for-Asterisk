@@ -1,3 +1,4 @@
+import { TextArea } from '@/components/ui';
 import { useEffect, useRef, useState, type TextareaHTMLAttributes } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -67,9 +68,9 @@ export function HTTPTemplateEditor({ references = [], ...props }: TextareaHTMLAt
         <div ref={mirror} aria-hidden="true" className={`${box} absolute inset-0 overflow-auto pointer-events-none text-foreground`}>
             {segments}{value.slice(cursor)}{value.endsWith('\n') ? '\u200b' : ''}
         </div>
-        <textarea {...props} spellCheck={false}
+        <TextArea {...props} spellCheck={false}
             style={{ ...props.style, backgroundColor: 'transparent', color: 'transparent' }}
-            className={`${props.className || ''} ${box} relative bg-transparent text-transparent caret-foreground resize-y`}
+            className={`${props.className || ''} ${box} relative caret-foreground resize-y`}
             onScroll={event => { if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop; props.onScroll?.(event); }} />
     </div>;
 }

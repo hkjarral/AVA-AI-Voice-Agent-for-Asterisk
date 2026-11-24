@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Modal } from '../ui/Modal';
+import {TextArea} from '../ui/TextArea';
 
 type Answer = {
     text: string;
@@ -12,8 +13,9 @@ type Answer = {
     model: { provider: string; model: string } | null;
 };
 const eventName = 'ava:ask';
-export function openAskAva(callId?: string) {
-    window.dispatchEvent(new CustomEvent(eventName, { detail: callId }));
+type AskRequest = string | {question: string; submit?: boolean};
+export function openAskAva(request?: AskRequest) {
+    window.dispatchEvent(new CustomEvent(eventName, { detail: request }));
 }
 
 export default function AskAvaDrawer() {
@@ -26,6 +28,12 @@ export default function AskAvaDrawer() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState<string | null>(null);
     const request = useRef<AbortController | null>(null);
+    const status = useRef<AbortController | null>(null);
+    const pendingPrompt = useRef<string | null>(null);
+    const composerInput = useRef<HTMLTextAreaElement>(null);
+    useEffect(() => {
+        if (open && !callId) composerInput.current?.focus();
+    }, [open,callId]);
 
     const submit = useCallback(async (prompt: string, id?: string) => {
         request.current?.abort();
@@ -54,10 +62,14 @@ export default function AskAvaDrawer() {
 
     useEffect(() => {
         function show(event: Event) {
-            const id = (event as CustomEvent<string | undefined>).detail || undefined;
+            const detail = (event as CustomEvent<AskRequest | null>).detail;
+            const id = typeof detail === 'string' ? detail : undefined;
+            const prompt = detail && typeof detail === 'object' ? detail.question.trim().slice(0, 4000) : '';
             request.current?.abort();
+            status.current?.abort();
+            pendingPrompt.current = prompt && typeof detail === 'object' && detail?.submit ? prompt : null;
             setCallId(id);
-            setQuestion('');
+            setQuestion(prompt);
             setAnswer(null);
             setError(null);
             setBusy(false);
@@ -76,12 +88,22 @@ export default function AskAvaDrawer() {
     useEffect(() => {
         if (!open) return;
         const controller = new AbortController();
+        status.current = controller;
         setEnabled(null);
         axios.get<{enabled:boolean}>('/api/assistant/status', {signal:controller.signal}).then(({data}) => {
-            if (!controller.signal.aborted) setEnabled(data.enabled === true);
-        }).catch(() => { if (!controller.signal.aborted) setEnabled('error'); });
+            if (controller.signal.aborted) return;
+            const prompt = pendingPrompt.current;
+            pendingPrompt.current = null;
+            setEnabled(data.enabled === true);
+            if (data.enabled === true && prompt) void submit(prompt);
+        }).catch(() => {
+            if (!controller.signal.aborted) {
+                pendingPrompt.current = null;
+                setEnabled('error');
+            }
+        });
         return () => controller.abort();
-    }, [open, statusRequest]);
+    }, [open, statusRequest, submit]);
 
     const composer = (
         <form
@@ -94,14 +116,15 @@ export default function AskAvaDrawer() {
             <label htmlFor="ask-ava-question" className="block text-sm font-medium">
                 Question
             </label>
-            <textarea
+            <TextArea
+                ref={composerInput}
                 id="ask-ava-question"
                 className="w-full rounded border bg-background p-2"
                 value={question}
                 maxLength={4000}
                 placeholder="Ask about calls, agents or settings"
                 rows={2}
-                onChange={event => setQuestion(event.target.value)}
+                onChange={event => { pendingPrompt.current = null; setQuestion(event.target.value); }}
             />
             <button
                 disabled={enabled !== true || busy || !question.trim()}
@@ -119,6 +142,8 @@ export default function AskAvaDrawer() {
             footer={composer}
             onClose={() => {
                 request.current?.abort();
+                status.current?.abort();
+                pendingPrompt.current = null;
                 setOpen(false);
             }}
         >
@@ -163,7 +188,7 @@ export default function AskAvaDrawer() {
                     <p className="text-sm text-muted-foreground">
                         {answer.disclosure || (answer.model
                             ? answer.model.provider + ' · ' + answer.model.model
-                            : 'Explained without a model')}
+                            : 'Model use was not reported.')}
                     </p>
                     {[
                         ['Evidence', answer.evidence],

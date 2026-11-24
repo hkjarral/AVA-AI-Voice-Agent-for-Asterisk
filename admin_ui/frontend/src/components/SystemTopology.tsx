@@ -873,7 +873,8 @@ export const SystemTopology = ({ liveStatusEnabled = true, liveStatusSnapshot = 
             Asterisk. Cols 1-4 stay fixed-width so the SVG arrow geometry
             (which references x=80 for col 1 center, x=288 for col 3 center)
             stays exactly aligned with the actual columns. */}
-        <div className="relative grid grid-cols-[160px_48px_160px_48px_minmax(420px,1fr)] gap-y-4 items-center py-4">
+        <div role="region" aria-label="Topology diagram" tabIndex={0}
+          className="relative grid max-w-full grid-cols-[160px_48px_160px_48px_minmax(420px,1fr)] items-center gap-y-4 overflow-x-auto py-4 focus-visible:outline focus-visible:outline-2 focus-visible:outline-brand-text">
 
           {/* === ROW 1: Asterisk → AI Engine → Providers === */}
 

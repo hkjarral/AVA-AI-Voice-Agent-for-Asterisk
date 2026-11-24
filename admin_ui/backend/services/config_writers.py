@@ -10,6 +10,7 @@ import uuid
 
 from services import history_gaps
 from services.config_state import file_hash, file_state, observe, read_file, snapshot
+from services.save_receipt import report_committed, report_unavailable
 from services.revisions import RevisionStore
 from services.revision_privacy import list_digest, outer_list_paths
 from services.config_diff import has_secret_change, invert, revision_changes
@@ -49,6 +50,7 @@ def _history_gap(path, exc):
 
 def _confirmed_unrecorded(path, targets):
     if targets:
+        report_unavailable()
         _remember_gap(path, targets)
 
 
@@ -191,6 +193,9 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
             except Exception as exc:
                 # Reconcile durable resource writes on the next observation.
                 _history_gap(store.path, exc)
+                report_unavailable()
+            else:
+                report_committed(revisions, entries, pending, group_id)
         return revisions
 
 

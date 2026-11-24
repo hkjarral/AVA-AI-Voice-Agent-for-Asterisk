@@ -1,3 +1,4 @@
+import { Field, TextArea, Toggle } from '@/components/ui';
 import { useState } from 'react';
 import { FormInput, FormSwitch } from '../ui/FormComponents';
 
@@ -57,7 +58,7 @@ export function MicrosoftBookingSettings({ config, onChange }: Props) {
             <div className="flex flex-wrap gap-3">
                 {['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'].map((day, index) =>
                     <label key={day} className="text-sm flex items-center gap-1">
-                        <input type="checkbox" aria-label={`Microsoft working day ${day}`} checked={days.includes(index)}
+                        <Toggle role="checkbox" aria-label={`Microsoft working day ${day}`} checked={days.includes(index)}
                             onChange={event => onChange({ working_days: event.target.checked ? [...days, index].sort() : days.filter(value => value !== index) })} />
                         {day}
                     </label>)}
@@ -79,10 +80,11 @@ export function MicrosoftBookingSettings({ config, onChange }: Props) {
             </div>
             <FormInput label="Invitation subject template" value={config.invitation_subject_template ?? MICROSOFT_INVITATION_SUBJECT}
                 onChange={event => onChange({ invitation_subject_template: event.target.value })} />
-            <label className="block text-sm font-medium" htmlFor="microsoft-invitation-body">Invitation body template (plain text)</label>
-            <textarea id="microsoft-invitation-body" rows={8} className="w-full border rounded p-2 bg-background text-sm"
+            <Field label="Invitation body template (plain text)" htmlFor="microsoft-invitation-body">
+                <TextArea id="microsoft-invitation-body" rows={8}
                 value={config.invitation_body_template ?? MICROSOFT_INVITATION_BODY}
                 onChange={event => onChange({ invitation_body_template: event.target.value })} />
+            </Field>
             <p className="text-xs text-muted-foreground">Placeholders: {placeholderNames.map(key => `{{${key}}}`).join(', ')}. Caller name, purpose and notes must be confirmed. Only supported placeholders are rendered; no code or HTML is executed.</p>
             <div aria-label="Invitation preview" className="rounded border p-3 text-sm">
                 <p className="font-medium">Preview with synthetic Phoenix booking details</p>

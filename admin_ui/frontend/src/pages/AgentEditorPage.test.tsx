@@ -1,12 +1,13 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { render, screen, waitFor } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { createMemoryRouter, RouterProvider } from 'react-router-dom';
 import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { ConfirmDialogProvider } from '../hooks/useConfirmDialog';
 import AgentEditorPage from './AgentEditorPage';
+import SettingsNavigationGuard from '../components/SettingsNavigationGuard';
 
 vi.mock('axios');
 vi.mock('sonner', () => ({ toast: { error: vi.fn(), success: vi.fn() } }));
@@ -20,7 +21,7 @@ beforeEach(() => {
 it('protects browser Back with keep-editing and discard flows', async () => {
     const router = createMemoryRouter([
         { path: '/agents', element: <p>Agents overview</p> },
-        { path: '/agents/:slug/edit', element: <AgentEditorPage /> },
+        { path: '/agents/:slug/edit', element: <><SettingsNavigationGuard/><AgentEditorPage /></> },
     ], { initialEntries: ['/agents', '/agents/sales/edit'], initialIndex: 1 });
     render(<ConfirmDialogProvider><RouterProvider router={router} /></ConfirmDialogProvider>);
     await screen.findByDisplayValue('Sales');
@@ -32,4 +33,30 @@ it('protects browser Back with keep-editing and discard flows', async () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Discard changes' }));
     await waitFor(() => expect(screen.getByText('Agents overview')).toBeInTheDocument());
     expect(axios.patch).not.toHaveBeenCalled();
+});
+
+it('opens the canonical edit route after creating and records a subsequent edit with PATCH', async () => {
+    const row = {slug: 'front_desk', display_name: 'Front desk', provider: 'managed', prompt: 'Keep', is_active: 1};
+    vi.mocked(axios.get).mockImplementation(async url => ({data: String(url).endsWith('/front_desk') ? row :
+        String(url).endsWith('/yaml') ? {content: 'providers:\n  managed:\n    type: elevenlabs_agent\n'} : {tools:[], providers:[]}}));
+    const receipt = (rev: number) => ({revisions: [{rev, target: 'agent:front_desk'}]});
+    vi.mocked(axios.post).mockResolvedValue({data:{...row,save_receipt:receipt(31)}});
+    vi.mocked(axios.patch).mockResolvedValue({data:{...row,avatar_preset:'female',save_receipt:receipt(32)}});
+    const element = <><SettingsNavigationGuard/><AgentEditorPage/></>;
+    const router = createMemoryRouter([{path:'/agents/new',element},{path:'/agents/:slug/edit',element}],{initialEntries:['/agents/new']});
+    render(<ConfirmDialogProvider><RouterProvider router={router}/></ConfirmDialogProvider>);
+    fireEvent.change(await screen.findByLabelText('Display Name'),{target:{value:'Front desk'}});
+    const provider = await screen.findByRole('option',{name:/managed/});
+    fireEvent.change(provider.parentElement!,{target:{value:'provider:managed'}});
+    fireEvent.keyDown(window,{key:'s',ctrlKey:true});
+    await waitFor(()=>expect(router.state.location.pathname).toBe('/agents/front_desk/edit'));
+    expect(await screen.findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=31');
+    await userEvent.click(screen.getByRole('button',{name:'Female'}));
+    await userEvent.click(screen.getByRole('button',{name:'Reset'}));
+    expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
+    await userEvent.click(screen.getByRole('button',{name:'Female'}));
+    await userEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(screen.getByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=32'));
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(axios.patch).toHaveBeenCalledWith('/api/agents/front_desk',{avatar_preset:'female'});
 });

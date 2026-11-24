@@ -1,3 +1,4 @@
+import { TextInput } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Upload } from 'lucide-react';
 
@@ -70,7 +71,7 @@ export function AgentAvatarPicker({ value, onChange, onBusyChange }: {
                 {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
             </div>
         </div>
-        <input ref={input} type="file" className="hidden" aria-label="Agent image file" accept="image/png,image/jpeg,image/webp"
+        <TextInput ref={input} type="file" className="hidden" aria-label="Agent image file" accept="image/png,image/jpeg,image/webp"
             onChange={event => { upload(event.target.files?.[0]); event.target.value = ''; }} />
     </div>;
 }

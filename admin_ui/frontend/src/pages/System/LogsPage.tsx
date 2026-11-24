@@ -1,3 +1,4 @@
+import { Select, TextInput, Toggle } from '@/components/ui';
 import React, { useMemo, useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -571,14 +572,14 @@ const LogsPage = () => {
 
     return (
         <div className="space-y-6 h-[calc(100vh-140px)] flex flex-col">
-            <div className="flex justify-between items-center flex-shrink-0">
+            <div className="flex flex-wrap items-center justify-between gap-3 flex-shrink-0">
                 <div>
                     <h1 className="text-3xl font-bold tracking-tight">System Logs</h1>
                     <p className="text-muted-foreground mt-1">
                         Raw container logs (quick level filter) and a call-centric Troubleshoot view.
                     </p>
                 </div>
-                <div className="flex space-x-2 items-center">
+                <div className="flex flex-wrap items-center gap-2">
                     <div className="relative">
                         <button
                             onClick={() => setShowExportMenu(open => !open)}
@@ -620,8 +621,8 @@ const LogsPage = () => {
                         )}
                     </div>
 
-                    <select
-                        className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    <Select
+                        className="h-9 py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         value={container}
                         onChange={e => {
                             setContainer(e.target.value);
@@ -631,10 +632,10 @@ const LogsPage = () => {
                         <option value="ai_engine">AI Engine</option>
                         <option value="local_ai_server">Local AI Server</option>
                         <option value="admin_ui">Admin UI</option>
-                    </select>
+                    </Select>
 
-                    <select
-                        className="h-9 rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                    <Select
+                        className="h-9 py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                         value={mode}
                         onChange={e => {
                             const nextMode = e.target.value as LogsMode;
@@ -645,7 +646,7 @@ const LogsPage = () => {
                     >
                         <option value="troubleshoot">Troubleshoot</option>
                         <option value="raw">Raw</option>
-                    </select>
+                    </Select>
 
                     <button
                         onClick={() => setAutoRefresh(!autoRefresh)}
@@ -684,8 +685,8 @@ const LogsPage = () => {
                         <span className="text-xs text-muted-foreground">Levels</span>
                         {(['error', 'warning', 'info', 'debug'] as LogLevel[]).map(lvl => (
                             <label key={lvl} className="flex items-center gap-1 text-xs">
-                                <input
-                                    type="checkbox"
+                                <Toggle
+                                    role="checkbox"
                                     checked={rawLevels.includes(lvl)}
                                     onChange={e => {
                                         const next = e.target.checked
@@ -701,8 +702,8 @@ const LogsPage = () => {
                     </div>
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">Search</span>
-                        <input
-                            className="h-8 w-[280px] rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        <TextInput
+                            className="h-8 w-[280px] px-2 py-1 text-xs"
                             placeholder="text match…"
                             value={q}
                             onChange={e => {
@@ -738,8 +739,8 @@ const LogsPage = () => {
                     <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">Caller Number</div>
-                            <input
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            <TextInput
+                                className="h-8 px-2 py-1 text-xs"
                                 placeholder="Phone number"
                                 value={callFilters.caller_number}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, caller_number: e.target.value })); }}
@@ -747,8 +748,8 @@ const LogsPage = () => {
                         </div>
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">Caller Name</div>
-                            <input
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            <TextInput
+                                className="h-8 px-2 py-1 text-xs"
                                 placeholder="Name"
                                 value={callFilters.caller_name}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, caller_name: e.target.value })); }}
@@ -756,62 +757,62 @@ const LogsPage = () => {
                         </div>
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">Provider</div>
-                            <select
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            <Select
+                                className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.provider_name}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, provider_name: e.target.value })); }}
                             >
                                 <option value="">All</option>
                                 {(callFilterOptions?.providers || []).map(p => <option key={p} value={p}>{p}</option>)}
-                            </select>
+                            </Select>
                         </div>
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">Pipeline</div>
-                            <select
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            <Select
+                                className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.pipeline_name}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, pipeline_name: e.target.value })); }}
                             >
                                 <option value="">All</option>
                                 {(callFilterOptions?.pipelines || []).map(p => <option key={p} value={p}>{p}</option>)}
-                            </select>
+                            </Select>
                         </div>
                         <div>
-                            <div className="text-xs text-muted-foreground mb-1">Context</div>
-                            <select
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            <div className="text-xs text-muted-foreground mb-1">Agent</div>
+                            <Select
+                                className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.context_name}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, context_name: e.target.value })); }}
                             >
                                 <option value="">All</option>
                                 {(callFilterOptions?.contexts || []).map(c => <option key={c} value={c}>{c}</option>)}
-                            </select>
+                            </Select>
                         </div>
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">Outcome</div>
-                            <select
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                            <Select
+                                className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.outcome}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, outcome: e.target.value })); }}
                             >
                                 <option value="">All</option>
                                 {(callFilterOptions?.outcomes || []).map(o => <option key={o} value={o}>{o}</option>)}
-                            </select>
+                            </Select>
                         </div>
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">From Date</div>
-                            <input
+                            <TextInput
                                 type="date"
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                                className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.start_date}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, start_date: e.target.value })); }}
                             />
                         </div>
                         <div>
                             <div className="text-xs text-muted-foreground mb-1">To Date</div>
-                            <input
+                            <TextInput
                                 type="date"
-                                className="h-8 w-full rounded-md border border-input bg-background px-2 py-1 text-xs"
+                                className="h-8 px-2 py-1 text-xs"
                                 value={callFilters.end_date}
                                 onChange={e => { setCallPage(1); setCallFilters(f => ({ ...f, end_date: e.target.value })); }}
                             />
@@ -839,7 +840,7 @@ const LogsPage = () => {
                             <div>Time</div>
                             <div>Duration</div>
                             <div>Provider</div>
-                            <div>Context</div>
+                            <div>Agent</div>
                             <div>Actions</div>
                         </div>
                         {callResults.map(r => (
@@ -895,8 +896,8 @@ const LogsPage = () => {
                 <div className="flex flex-wrap items-center gap-2 border rounded-lg p-3 bg-background">
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">View</span>
-                        <select
-                            className="h-8 rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        <Select
+                            className="h-8 px-2 py-1 text-xs"
                             value={view}
                             onChange={e => {
                                 const nextView = e.target.value as TroubleshootView;
@@ -911,13 +912,13 @@ const LogsPage = () => {
                             <option value="vad">Barge-in / VAD</option>
                             <option value="tools">Tools</option>
                             <option value="all">All</option>
-                        </select>
+                        </Select>
                     </div>
 
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">Call</span>
-                        <input
-                            className="h-8 w-[280px] rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        <TextInput
+                            className="h-8 w-[280px] px-2 py-1 text-xs"
                             placeholder="Call ID"
                             value={callId}
                             onChange={e => {
@@ -942,8 +943,8 @@ const LogsPage = () => {
 
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">Search</span>
-                        <input
-                            className="h-8 w-[240px] rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        <TextInput
+                            className="h-8 w-[240px] px-2 py-1 text-xs"
                             placeholder="text match…"
                             value={q}
                             onChange={e => {
@@ -963,8 +964,8 @@ const LogsPage = () => {
 
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">Since</span>
-                        <input
-                            className="h-8 w-[240px] rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        <TextInput
+                            className="h-8 w-[240px] px-2 py-1 text-xs"
                             placeholder="ISO8601 (optional)"
                             value={since}
                             onChange={e => {
@@ -976,8 +977,8 @@ const LogsPage = () => {
 
                     <div className="flex items-center gap-2">
                         <span className="text-xs text-muted-foreground">Until</span>
-                        <input
-                            className="h-8 w-[240px] rounded-md border border-input bg-background px-2 py-1 text-xs"
+                        <TextInput
+                            className="h-8 w-[240px] px-2 py-1 text-xs"
                             placeholder="ISO8601 (optional)"
                             value={until}
                             onChange={e => {
@@ -988,8 +989,8 @@ const LogsPage = () => {
                     </div>
 
                     <label className="flex items-center gap-2 text-xs">
-                        <input
-                            type="checkbox"
+                        <Toggle
+                            role="checkbox"
                             checked={hidePayloads}
                             onChange={e => {
                                 setHidePayloads(e.target.checked);
@@ -1000,8 +1001,8 @@ const LogsPage = () => {
                     </label>
 
                     <label className="flex items-center gap-2 text-xs">
-                        <input
-                            type="checkbox"
+                        <Toggle
+                            role="checkbox"
                             checked={includeDebug}
                             onChange={e => {
                                 setIncludeDebug(e.target.checked);
@@ -1012,8 +1013,8 @@ const LogsPage = () => {
                     </label>
 
                     <label className="flex items-center gap-2 text-xs">
-                        <input
-                            type="checkbox"
+                        <Toggle
+                            role="checkbox"
                             checked={hideRepeats}
                             onChange={e => {
                                 setHideRepeats(e.target.checked);
@@ -1032,7 +1033,7 @@ const LogsPage = () => {
                             <div><span className="text-muted-foreground">Caller</span> {eventsMeta.call.caller_number || 'unknown'}{eventsMeta.call.caller_name ? ` (${eventsMeta.call.caller_name})` : ''}</div>
                             <div><span className="text-muted-foreground">Provider</span> {eventsMeta.call.provider_name}</div>
                             <div><span className="text-muted-foreground">Pipeline</span> {eventsMeta.call.pipeline_name || 'default'}</div>
-                            <div><span className="text-muted-foreground">Context</span> {eventsMeta.call.context_name || 'unknown'}</div>
+                            <div><span className="text-muted-foreground">Agent</span> {eventsMeta.call.context_name || 'unknown'}</div>
                             <div><span className="text-muted-foreground">Outcome</span> {eventsMeta.call.outcome}</div>
                             {eventsMeta.call.error_message && <div className="text-red-600"><span className="text-muted-foreground">Error</span> {eventsMeta.call.error_message}</div>}
                         </div>
@@ -1173,13 +1174,13 @@ const LogsPage = () => {
                             <button onClick={() => setShowSystemExport(false)} aria-label="Close"><X className="h-5 w-5" /></button>
                         </div>
                         <div className="mt-4 space-y-3">
-                            <label className="block text-sm"><span className="mb-1 block text-xs text-muted-foreground">Time window</span><select value={systemExport.hours} onChange={event => setSystemExport(current => ({ ...current, hours: Number(event.target.value) }))} className="h-9 w-full rounded-md border bg-background px-3"><option value={1}>Last hour</option><option value={6}>Last 6 hours</option><option value={24}>Last 24 hours</option></select></label>
+                            <label className="block text-sm"><span className="mb-1 block text-xs text-muted-foreground">Time window</span><Select value={systemExport.hours} onChange={event => setSystemExport(current => ({ ...current, hours: Number(event.target.value) }))} className="h-9"><option value={1}>Last hour</option><option value={6}>Last 6 hours</option><option value={24}>Last 24 hours</option></Select></label>
                             {([
                                 ['include_ai_engine', 'AI Engine logs'],
                                 ['include_local_ai_server', 'Local AI Server logs'],
                                 ['include_admin_ui', 'Admin UI logs'],
                                 ['include_config', 'Sanitized current configuration'],
-                            ] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2 text-sm"><input type="checkbox" checked={systemExport[key]} onChange={event => setSystemExport(current => ({ ...current, [key]: event.target.checked }))} />{label}</label>)}
+                            ] as const).map(([key, label]) => <label key={key} className="flex items-center gap-2 text-sm"><Toggle role="checkbox" checked={systemExport[key]} onChange={event => setSystemExport(current => ({ ...current, [key]: event.target.checked }))} />{label}</label>)}
                         </div>
                         <div className="mt-4 rounded-md border border-amber-800/60 bg-amber-500/10 p-3 text-xs text-amber-100">This package can include events from multiple calls. It is sanitized and never includes recordings, phone numbers, credentials or secret values.</div>
                         <div className="mt-5 flex justify-end gap-2"><button onClick={() => setShowSystemExport(false)} className="h-9 rounded-md border px-3 text-sm">Cancel</button><button onClick={downloadSystemDiagnostics} disabled={exportingSystem} className="inline-flex h-9 items-center gap-2 rounded-md bg-primary px-3 text-sm font-medium text-primary-foreground disabled:opacity-60"><FileArchive className="h-4 w-4" />{exportingSystem ? 'Preparing…' : 'Download diagnostics'}</button></div>

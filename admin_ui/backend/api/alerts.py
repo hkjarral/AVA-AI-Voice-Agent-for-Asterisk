@@ -1,0 +1,69 @@
+"""Home alerts from the shared durable evaluator."""
+import asyncio
+from datetime import datetime, timezone
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Query
+
+from services import alerts, checklist, home_health
+from services.principal import Principal, get_principal
+from services.route_policy import ADMIN, cap, policy
+
+router = APIRouter()
+
+
+@router.get("/alerts")
+@policy(cap("config.read"))
+async def read_alerts(state: Literal["open", "acknowledged", "resolved"] | None = None,
+                      limit: int = Query(25, ge=1, le=100), principal: Principal = Depends(get_principal)):
+    options = {"include_actor": principal.is_admin, "include_calls": principal.has("calls.read")}
+    rows = await alerts.list_alerts(state=state, limit=limit, **options)
+    priority = await alerts.list_alerts(state="open", limit=1, priority=True, **options)
+    return {"alerts": rows, "attention": next(iter(priority), None)}
+
+
+@router.post("/alerts/{id}/acknowledge")
+@policy(ADMIN)
+async def acknowledge_alert(id: str, principal: Principal = Depends(get_principal)):
+    row = await alerts.acknowledge(id, principal.id)
+    if row is None:
+        raise HTTPException(404, "Alert not found.")
+    return row
+
+@router.get("/home/checklist")
+@policy(cap("config.read"))
+async def read_checklist():
+    return await checklist.read()
+
+
+@router.post("/home/checklist/dismiss")
+@policy(ADMIN)
+async def dismiss_checklist():
+    await asyncio.to_thread(checklist.dismiss)
+    return {"dismissed": True}
+
+@router.get("/home/agents")
+@policy(cap("config.read"))
+async def home_agents(principal: Principal = Depends(get_principal), after: str = Query("",max_length=64),
+                      limit: int = Query(12,ge=1,le=50)):
+    if not principal.has("calls.read"):
+        raise HTTPException(403,"Access denied.")
+    grouped = await asyncio.to_thread(home_health.agent_health, after=after, limit=limit+1)
+    rows = [{"slug":slug, **observations} for slug, observations in grouped.items()]
+    return {"agents": rows[:limit], "next_after":rows[limit-1]["slug"] if len(rows)>limit else None}
+
+
+@router.get("/home/activity")
+@policy(cap("calls.read"))
+async def home_activity():
+    from api.live_status import get_live_status
+    end = datetime.now(timezone.utc).replace(microsecond=0)
+    trend, snapshot = await asyncio.gather(asyncio.to_thread(home_health.trends,end), get_live_status(),
+                                           return_exceptions=True)
+    sessions = (snapshot.get("components") or {}).get("sessions") if isinstance(snapshot,dict) else None
+    count = None
+    if sessions and sessions.get("freshness")=="fresh" and sessions.get("state")=="ready":
+        n=(sessions.get("details") or {}).get("active_calls")
+        if type(n) is int and n>=0:
+            count=n
+    return {"window_hours":24,"bucket_hours":4,"buckets":trend if isinstance(trend,list) else None,"active_calls":count}

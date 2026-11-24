@@ -3,9 +3,15 @@ import { toast } from 'sonner';
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
-import { Save, RefreshCw, AlertTriangle, AlertCircle, CheckCircle, XCircle, Loader2, Cpu, Server, Settings } from 'lucide-react';
+import {PageHeader} from '../../components/ui/PageHeader';
+import {SaveBar} from '../../components/ui/SaveBar';
+import {useSettingsForm, type SaveResult} from '../../hooks/useSettingsForm';
+import {settingsSaveResult, type SettingsResponse} from '../../hooks/settingsSaveResult';
+import { RefreshCw, AlertTriangle, AlertCircle, CheckCircle, XCircle, Loader2, Cpu, Server, Settings } from 'lucide-react';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
+import { TextArea } from '../../components/ui/TextArea';
+import { Toggle } from '../../components/ui/Toggle';
 import { FormInput, FormLabel, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
 import { SecretInput } from '../../components/ui/SecretInput';
 import { envString, envStrings, hasEnvValue, isSecretMarker, type EnvValue } from '../../utils/envValue';
@@ -50,7 +56,13 @@ type ApplyStep = { service: string; method: string; endpoint: string };
 
 type EnvTab = 'ai-engine' | 'local-ai' | 'system';
 
+type Draft = {values: Record<string,string>; secrets: Record<string,string>};
+const blankDraft = (): Draft => ({values:{}, secrets:{}});
 const EnvPage = () => {
+    const {token, loading} = useAuth();
+    return <EnvironmentEditor key={JSON.stringify([token, loading])}/>;
+};
+const EnvironmentEditor = () => {
     const { confirm } = useConfirmDialog();
     const { token, loading: authLoading } = useAuth();
     const { isMounted, beginRead, cancelRead } = useAsyncScope();
@@ -60,13 +72,16 @@ const EnvPage = () => {
     const [operationBusy, setOperationBusy] = useState(false);
     const [statusKnown, setStatusKnown] = useState(false);
     const [savedEnv, setSavedEnv] = useState<Record<string, EnvValue>>({});
-    const [changes, setChanges] = useState<Record<string, string>>({});
-    const [secretChanges, setSecretChanges] = useState<Record<string, string>>({});
+    const form = useSettingsForm<Draft>({
+        initial: blankDraft, load: async () => blankDraft(), acceptedValue: blankDraft,
+        beforeSave: () => approveSave(), save: submitted => saveEnvironment(submitted), invalidate: ['home','providers','changes'],
+    });
+    const changes = form.value?.values ?? {};
+    const secretChanges = form.value?.secrets ?? {};
     const env = useMemo(() => ({ ...envStrings(savedEnv), ...changes }), [savedEnv, changes]);
     const [loading, setLoading] = useState(true);
     const configuredSenseVoiceLanguage = (env['SHERPA_SENSE_VOICE_LANGUAGE'] || 'auto').trim().toLowerCase();
     const displayedSenseVoiceLanguage = ['auto', 'zh', 'en', 'ja', 'ko', 'yue'].includes(configuredSenseVoiceLanguage) ? configuredSenseVoiceLanguage : 'auto';
-    const [saving, setSaving] = useState(false);
     const [ariTestResult, setAriTestResult] = useState<{success: boolean; message?: string; error?: string; asterisk_version?: string} | null>(null);
     const [ariTesting, setAriTesting] = useState(false);
     const [pendingRestart, setPendingRestart] = useState(false);
@@ -89,14 +104,12 @@ const EnvPage = () => {
         currentAuth.current = authScope;
         setLoading(true);
         setSavedEnv({});
-        setChanges({});
-        setSecretChanges({});
+        form.reset();
         setPerInstanceRows([]);
         setApplyPlan([]);
         setPendingRestart(false);
         setStatusKnown(false);
         setOperationBusy(false);
-        setSaving(false);
         setRestartingEngine(false);
         setAriTesting(false);
         setSmtpTesting(false);
@@ -333,8 +346,7 @@ const EnvPage = () => {
             setSavedEnv(Object.fromEntries(Object.entries(loadedEnv).map(([name, value]) =>
                 [name, managedSecretKeys.has(name) ? { set: hasEnvValue(value) } : value]
             )));
-            setChanges({});
-            setSecretChanges({});
+            form.reset();
             setSavedCallHistoryRedactionMode(
                 (envString(loadedEnv.CALL_HISTORY_TOOL_REDACTION_MODE) || 'strict').trim().toLowerCase()
             );
@@ -358,31 +370,35 @@ const EnvPage = () => {
 
     useEffect(() => { refreshAll(); }, [refreshAll]);
 
-    const handleSave = async () => {
+    const approvedSave = useRef<ReturnType<typeof startOperation>>(null);
+    const approveSave = async (): Promise<boolean> => {
         // Validate ARI Port
         const port = parseInt(env['ASTERISK_ARI_PORT'] || '8088');
         if (isNaN(port) || port < 1 || port > 65535) {
             toast.error('Invalid ARI Port. Must be between 1 and 65535.');
-            return;
+            return false;
         }
-
         const action = startOperation();
-        if (!action) return;
+        if (!action) return false;
+        const requested = (env.CALL_HISTORY_TOOL_REDACTION_MODE || 'strict').trim().toLowerCase();
+        if (requested === 'off' && savedCallHistoryRedactionMode !== 'off') {
+            const confirmed = await confirm({
+                title: 'Disable Call History redaction?',
+                description: 'Future in-call tool diagnostics may store credentials, caller information, free text, and routing data verbatim. These values can also appear in Call History exports and backups.',
+                confirmText: 'Disable redaction', variant: 'destructive',
+            });
+            if (!confirmed || !action.isCurrent()) { action.finish(); return false; }
+        }
+        approvedSave.current = action;
+        return true;
+    };
+    const saveEnvironment = async ({values, secrets}: Draft): Promise<SaveResult | void> => {
+        const action = approvedSave.current;
+        approvedSave.current = null;
+        if (!action?.isCurrent()) throw new Error('The editor session changed.');
+        const requestedRedactionMode = (env.CALL_HISTORY_TOOL_REDACTION_MODE || 'strict').trim().toLowerCase();
         try {
-            const requestedRedactionMode = (env['CALL_HISTORY_TOOL_REDACTION_MODE'] || 'strict').trim().toLowerCase();
-            if (requestedRedactionMode === 'off' && savedCallHistoryRedactionMode !== 'off') {
-                const confirmed = await confirm({
-                    title: 'Disable Call History redaction?',
-                    description: 'Future in-call tool diagnostics may store credentials, caller information, free text, and routing data verbatim. These values can also appear in Call History exports and backups.',
-                    confirmText: 'Disable redaction',
-                    variant: 'destructive',
-                });
-                if (!confirmed || !action.isCurrent()) return;
-            }
-
-            if (!action.isCurrent()) return;
-            setSaving(true);
-            const envToSave = { ...changes, ...secretChanges };
+            const envToSave = { ...values, ...secrets };
             if (!isSecretMarker(savedEnv.AAVA_OUTBOUND_PBX_TYPE)) {
                 envToSave.AAVA_OUTBOUND_PBX_TYPE = normalizeOutboundPbxType(env.AAVA_OUTBOUND_PBX_TYPE);
             }
@@ -400,38 +416,22 @@ const EnvPage = () => {
             const keys = (response.data?.changed_keys || []) as string[];
             setSavedEnv(previous => ({
                 ...previous, ...envToSave,
-                ...Object.fromEntries(Object.entries(secretChanges).map(([key, text]) => [key, { set: Boolean(text) }])),
+                ...Object.fromEntries(Object.entries(secrets).map(([key, text]) => [key, { set: Boolean(text) }])),
             }));
-            setChanges({});
-            setSecretChanges({});
             setChangedKeys(keys);
             setSavedCallHistoryRedactionMode(requestedRedactionMode);
 
             const plan = await refreshApplyStatus(action.isCurrent);
             if (!action.isCurrent()) return;
-            if (!plan) {
-                toast.warning('Environment saved; apply status is unknown. Refresh before applying changes.');
-                return;
-            }
-
-            const services = Array.from(new Set(plan.map((p) => p.service))).sort();
-            if (plan.length > 0) {
-                toast.success('Environment saved', { description: `Apply changes by restarting: ${services.join(', ')}` });
-            } else {
-                toast.success('Environment saved (no restart needed)');
-            }
+            if (!plan) toast.warning('Environment saved; apply status is unknown. Refresh before applying changes.');
+            return settingsSaveResult(response.data as SettingsResponse);
         } catch (err: any) {
             if (!action.isCurrent()) return;
             // A lost response does not prove the write was rejected.
             setStatusKnown(false);
             console.error('Failed to save env');
-            if (err.response && err.response.status === 401) {
-                toast.error('Session expired. Please login again.');
-            } else {
-                toast.error('Failed to save environment variables');
-            }
+            throw new Error(err.response?.status === 401 ? 'Session expired. Please login again.' : 'Failed to save environment variables');
         } finally {
-            if (action.isCurrent()) setSaving(false);
             action.finish();
         }
     };
@@ -442,7 +442,11 @@ const EnvPage = () => {
             toast.info('This setting is used as a credential. Replace it under System → Other Variables.');
             return;
         }
-        setChanges(prev => ({ ...prev, [key]: value }));
+        form.setValue(previous => {
+            const values = {...previous.values};
+            if (value === envString(savedEnv[key])) delete values[key]; else values[key] = value;
+            return {...previous, values};
+        });
     };
 
     const handleApplyChanges = async (force: boolean = false) => {
@@ -620,7 +624,7 @@ const EnvPage = () => {
         <SecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
             value={secretChanges[name] ?? { set: hasEnvValue(savedEnv[name]) }}
             onChange={value => {
-                if (!operation.current) setSecretChanges(previous => ({ ...previous, [name]: value }));
+                if (!operation.current) form.setValue(previous => ({...previous, secrets:{...previous.secrets,[name]:value}}));
             }} />
     );
 
@@ -766,14 +770,8 @@ const EnvPage = () => {
             {!statusKnown && <p role="status" className="text-sm text-muted-foreground">Apply status is unknown. Refresh to check which saved changes still need applying.</p>}
 
             {/* Header */}
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Environment Variables</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Manage system-level configuration and API secrets.
-                    </p>
-                </div>
-                <div className="flex gap-2">
+            <PageHeader title="Environment Variables" description="Manage system-level configuration and API secrets." actions={
+                <div className="flex flex-wrap gap-2">
                     <button
                         onClick={runSetupWizard}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
@@ -788,16 +786,10 @@ const EnvPage = () => {
                         <RefreshCw className="w-4 h-4 mr-2" />
                         Refresh
                     </button>
-                    <button
-                        onClick={handleSave}
-                        disabled={saving}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                    >
-                        <Save className="w-4 h-4 mr-2" />
-                        {saving ? 'Saving...' : 'Save Changes'}
-                    </button>
+                    <SaveBar dirty={form.dirty} saving={form.saving} disabled={operationBusy} error={form.error}
+                        lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/>
                 </div>
-            </div>
+            }/>
 
             {/* Tab Navigation */}
             <div className="border-b border-border">
@@ -879,8 +871,8 @@ const EnvPage = () => {
                         {env['ASTERISK_ARI_WEBSOCKET_SCHEME'] === 'wss' && (
                             <div className="space-y-2">
                                 <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
-                                    <input
-                                        type="checkbox"
+                                    <Toggle
+                                        role="checkbox"
                                         className="w-4 h-4 rounded border border-input"
                                         checked={env['ASTERISK_ARI_SSL_VERIFY'] !== 'false'}
                                         onChange={(e) => updateEnv('ASTERISK_ARI_SSL_VERIFY', e.target.checked ? 'true' : 'false')}
@@ -2060,9 +2052,9 @@ const EnvPage = () => {
                                     >
                                         System Prompt
                                     </FormLabel>
-                                    <textarea
+                                    <TextArea
                                         id="local-llm-system-prompt"
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 mt-1.5"
+                                        className="mt-1.5 min-h-20"
                                         value={env['LOCAL_LLM_SYSTEM_PROMPT'] || ''}
                                         onChange={(e) => updateEnv('LOCAL_LLM_SYSTEM_PROMPT', e.target.value)}
                                         placeholder="You are a helpful AI voice assistant..."
@@ -2095,9 +2087,9 @@ const EnvPage = () => {
                                     >
                                         Voice Preamble
                                     </FormLabel>
-                                    <textarea
+                                    <TextArea
                                         id="local-llm-voice-preamble"
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 mt-1.5"
+                                        className="mt-1.5 min-h-20"
                                         value={env['LOCAL_LLM_VOICE_PREAMBLE'] || ''}
                                         onChange={(e) => updateEnv('LOCAL_LLM_VOICE_PREAMBLE', e.target.value)}
                                         placeholder="You are a voice assistant on a phone call. Keep responses short and conversational..."

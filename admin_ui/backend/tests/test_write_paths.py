@@ -57,6 +57,7 @@ def test_admin_writes_use_audited_boundaries():
 # Reviewed file writers and the destination expressions each may mutate.
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
+    'services/alerts.py': {'_db': {'path'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {
         'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},
@@ -441,3 +442,14 @@ def test_gap_marker_write_targets_only_resource_scoped_evidence_files():
     assert ast.unparse(sources) == "{marker: history_gaps.read(marker) for marker in _gap_markers(path)}"
     cleanup, = [node for node in ast.walk(settle) if isinstance(node, ast.For)]
     assert ast.unparse(cleanup.iter) == "sources.items()" and ast.unparse(cleanup.target) == "(marker, entries)"
+
+
+def test_home_state_only_opens_private_sibling_database():
+    src = (Path(__file__).resolve().parents[1] / "services/alerts.py").read_text()
+    functions = {node.name:node for node in ast.parse(src).body if isinstance(node,ast.FunctionDef)}
+    path_source = ast.unparse(functions["_path"].body)
+    open_calls = [ast.unparse(node) for node in ast.walk(functions["_db"]) if isinstance(node,ast.Call)
+                  and ast.unparse(node.func) == "os.open"]
+    assert path_source == "return account_db_path().with_name('alerts.db')"
+    assert ast.unparse(functions["_db"].body[0]) == "path = _path()"
+    assert open_calls == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]

@@ -1,17 +1,31 @@
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
-import { useState, useEffect } from 'react';
+import { useRef, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import yaml from 'js-yaml';
-import { Save, AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
+import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 import { YamlErrorBanner, YamlErrorInfo } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput } from '../../components/ui/FormComponents';
-import HelpTooltip from '../../components/ui/HelpTooltip';
 import { sanitizeConfigForSave } from '../../utils/configSanitizers';
 import { localAIStatusFromLiveSnapshot } from '../../utils/liveStatus';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
+
+import {PageHeader} from '../../components/ui/PageHeader';
+import {SaveBar} from '../../components/ui/SaveBar';
+import {Field} from '../../components/ui/Field';
+import {Select} from '../../components/ui/Select';
+import {TextArea} from '../../components/ui/TextArea';
+import {TextInput} from '../../components/ui/TextInput';
+import {useSettingsForm, type SaveResult} from '../../hooks/useSettingsForm';
+import {settingsSaveResult, type SettingsResponse} from '../../hooks/settingsSaveResult';
+import {useQueryStore} from '../../lib/query';
+
+type Draft = {config: Record<string, any>; env: Record<string, EnvValue>; partial: boolean};
+type Part = 'yaml' | 'env';
+type WrittenPart = {body: string; result: SaveResult};
+const affectedQueries = ['providers','pipelines','tools','agents','changes','home'];
 
 const CHAT_FORMAT_OPTIONS = [
     { value: '', label: '(Legacy Phi-style — no chat template)' },
@@ -23,113 +37,90 @@ const CHAT_FORMAT_OPTIONS = [
 ];
 
 const LLMPage = () => {
-    const [config, setConfig] = useState<any>({});
-    const [env, setEnv] = useState<Record<string, EnvValue>>({});
-    const [loading, setLoading] = useState(true);
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(null);
-    const [saving, setSaving] = useState(false);
+    const written = useRef<Partial<Record<Part, WrittenPart>>>({});
+    const store = useQueryStore();
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [localCapability, setLocalCapability] = useState<any>(null);
     const [localConnected, setLocalConnected] = useState(false);
     const [localAIState, setLocalAIState] = useState('unknown');
 
-    useEffect(() => {
-        fetchConfig();
-    }, []);
+    const form = useSettingsForm<Draft>({
+        load: readSettings,
+        save: saveSettings,
+        acceptedValue: submitted => ({...submitted, partial:false}),
+        invalidate: affectedQueries,
+    });
+    const config = form.value?.config ?? {};
+    const env = form.value?.env ?? {};
+    const setConfig = (config: Draft['config']) => form.setValue(previous=>({...previous, config}));
+    const updateEnv = (key:string, value:string) =>
+        form.setValue(previous=>({...previous,env:{...previous.env,[key]:value}}));
 
-    const fetchConfig = async () => {
-        try {
-            const [yamlRes, liveStatusRes, healthRes, envRes] = await Promise.allSettled([
-                axios.get('/api/config/yaml'),
-                axios.get('/api/system/live-status'),
-                axios.get('/api/system/health'),
-                axios.get('/api/config/env'),
-            ]);
-
-            if (yamlRes.status !== 'fulfilled') {
-                throw new Error('Failed to load yaml');
-            }
-
-            const res = yamlRes.value;
-            if (res.data.yaml_error) {
-                setYamlError(res.data.yaml_error);
-                setConfig({});
-            } else {
-                const parsed = yaml.load(res.data.content) as any;
-                setConfig(parsed || {});
-                setYamlError(null);
-            }
-
-            if (envRes.status === 'fulfilled') {
-                const values = envRes.value.data || {};
-                setEnv(Object.fromEntries(['LOCAL_LLM_CHAT_FORMAT', 'LOCAL_LLM_VOICE_PREAMBLE']
-                    .filter(name => name in values)
-                    .map(name => [name, values[name]])));
-            }
-
-            const liveLocalAI = liveStatusRes.status === 'fulfilled'
-                ? localAIStatusFromLiveSnapshot(liveStatusRes.value.data)
-                : null;
-            if (liveLocalAI?.connected) {
-                setLocalConnected(true);
-                setLocalAIState(liveLocalAI.state);
-                setLocalCapability(liveLocalAI.details?.models?.llm?.tool_capability || null);
-            } else if (healthRes.status === 'fulfilled') {
-                const localDetails = healthRes.value.data?.local_ai_server?.details || {};
-                setLocalConnected(healthRes.value.data?.local_ai_server?.status === 'connected');
-                setLocalAIState(healthRes.value.data?.local_ai_server?.status || 'unknown');
-                setLocalCapability(localDetails?.models?.llm?.tool_capability || null);
-            } else {
-                setLocalConnected(false);
-                setLocalAIState(liveLocalAI?.state || 'unknown');
-                setLocalCapability(null);
-            }
-        } catch (err) {
-            console.error('Failed to load config', err);
-            setYamlError(null);
-            setLocalConnected(false);
-            setLocalAIState('unknown');
-            setLocalCapability(null);
-        } finally {
-            setLoading(false);
+    async function readSettings(): Promise<Draft> {
+        const [yamlRes, liveStatusRes, healthRes, envRes] = await Promise.allSettled([
+            axios.get('/api/config/yaml'), axios.get('/api/system/live-status'),
+            axios.get('/api/system/health'), axios.get('/api/config/env'),
+        ]);
+        if (yamlRes.status !== 'fulfilled' || envRes.status !== 'fulfilled') {
+            throw new Error('Could not load LLM configuration. Try again.');
         }
-    };
-
-    const updateEnv = (key: string, value: string) => {
-        setEnv(prev => ({ ...prev, [key]: value }));
-    };
-
-    const handleSave = async () => {
-        setSaving(true);
+        const live = liveStatusRes.status === 'fulfilled' ? localAIStatusFromLiveSnapshot(liveStatusRes.value.data) : null;
+        const local = healthRes.status === 'fulfilled' ? healthRes.value.data?.local_ai_server : undefined;
+        setLocalConnected(live?.connected === true || local?.status === 'connected');
+        setLocalAIState(live?.connected ? live.state : local?.status ?? live?.state ?? 'unknown');
+        setLocalCapability((live?.connected ? live.details : local?.details)?.models?.llm?.tool_capability ?? null);
+        setYamlError(yamlRes.value.data.yaml_error ?? null);
+        const values = envRes.value.data ?? {};
+        const env = Object.fromEntries(['LOCAL_LLM_CHAT_FORMAT','LOCAL_LLM_VOICE_PREAMBLE']
+            .filter(key=>key in values).map(key=>[key,values[key]]));
+        let config;
         try {
-            const sanitized = sanitizeConfigForSave(config);
-            const [yamlSave, envSave] = await Promise.allSettled([
-                axios.post('/api/config/yaml', { content: yaml.dump(sanitized) }),
-                axios.post('/api/config/env', envStrings(env)),
-            ]);
-
-            const yamlOk = yamlSave.status === 'fulfilled';
-            const envOk = envSave.status === 'fulfilled';
-            if (yamlOk || envOk) {
-                await refetch();
-            }
-            if (!yamlOk || !envOk) {
-                const yamlState = yamlOk ? 'ok' : 'failed';
-                const envState = envOk ? 'ok' : 'failed';
-                throw new Error(`Partial save detected (yaml=${yamlState}, env=${envState})`);
-            }
-
-            toast.success('LLM configuration saved');
-        } catch (err: any) {
-            console.error('Failed to save config', err);
-            toast.error('Failed to save configuration', {
-                description: err?.message || 'Unknown error',
-            });
-        } finally {
-            setSaving(false);
+            config = yamlRes.value.data.yaml_error ? {} : yaml.load(yamlRes.value.data.content) || {};
+        } catch {
+            throw new Error('Could not load LLM configuration. Check the YAML file and try again.');
         }
-    };
+        written.current = {};
+        return {config, env, partial:false};
+    }
+
+    async function writePart(part:Part, body:Record<string,string>): Promise<SaveResult> {
+        const serialized = JSON.stringify(body);
+        const previous = written.current[part];
+        if (previous?.body === serialized) return previous.result;
+        const response = await axios.post<SettingsResponse>(`/api/config/${part}`, body);
+        const result = settingsSaveResult(response.data);
+        written.current[part] = {body:serialized,result};
+        return result;
+    }
+
+    async function saveSettings(draft:Draft): Promise<SaveResult> {
+        const sanitized = sanitizeConfigForSave(draft.config);
+        const [yamlSave, envSave] = await Promise.allSettled([
+            writePart('yaml', {content:yaml.dump(sanitized)}),
+            writePart('env', envStrings(draft.env)),
+        ]);
+        if (yamlSave.status==='fulfilled' || envSave.status==='fulfilled') await refetch();
+        if (yamlSave.status==='rejected' || envSave.status==='rejected') {
+            if (yamlSave.status==='fulfilled' || envSave.status==='fulfilled') {
+                // A remote branch changed. Reset must now reload both authoritative representations.
+                form.setValue(previous=>({...previous,partial:true}));
+                store.invalidate(affectedQueries);
+            }
+            const yamlState = yamlSave.status==='fulfilled' ? 'saved' : 'failed';
+            const envState = envSave.status==='fulfilled' ? 'saved' : 'failed';
+            throw new Error(`YAML ${yamlState}, environment ${envState}. Review your changes and retry.`);
+        }
+        written.current = {};
+        const results = [yamlSave.value, envSave.value];
+        const plans = results.flatMap(result=>result.applyPlan ? [result.applyPlan] : []);
+        return {
+            revisions:results.flatMap(result=>result.revisions ?? []),
+            history:results.some(result=>result.history==='unavailable') ? 'unavailable' : undefined,
+            applyPlan:plans.length ? {steps:plans.flatMap(plan=>plan.steps)} : undefined,
+        };
+    }
 
     const handleReloadAIEngine = async (force: boolean = false) => {
         setRestartingEngine(true);
@@ -192,7 +183,12 @@ const LLMPage = () => {
         });
     };
 
-    if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    if (form.loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+
+    if (!form.value) return <div role="alert" className="space-y-3 p-6">
+        <p>{form.error instanceof Error ? form.error.message : 'Could not load LLM configuration.'}</p>
+        <button type="button" onClick={()=>void form.reload()}>Try again</button>
+    </div>;
 
     if (yamlError) return (
         <div className="space-y-6">
@@ -236,24 +232,11 @@ const LLMPage = () => {
                 </div>
             )}
 
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">LLM Defaults</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Set default parameters for Large Language Model interactions.
-                    </p>
-                </div>
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                >
-                    <Save className="w-4 h-4 mr-2" />
-                    {saving ? 'Saving...' : 'Save Changes'}
-                </button>
-            </div>
-
-            <ConfigSection title="Default Parameters" description="Fallback settings when not specified by a context.">
+            <PageHeader eyebrow="Settings" title="LLM Defaults" description="Set default parameters for Large Language Model interactions."
+                actions={<SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
+                    onSave={()=>{void form.save();}} onReset={()=>{if (form.value?.partial) void form.reload(); else form.reset();}}/>}/>
+            <fieldset className="min-w-0 space-y-6" disabled={form.saving}>
+            <ConfigSection title="Default Parameters" description="Fallback settings when not specified by an agent.">
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
@@ -265,28 +248,22 @@ const LLMPage = () => {
                             tooltip="The first message spoken by the AI when the call starts."
                         />
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70">
-                                    System Prompt
-                                </label>
-                                <HelpTooltip
-                                    content={
+                            <Field label="System Prompt" help={
                                         <>
                                             <strong>System Prompt</strong> — core instructions defining the AI's persona, role, and behavior. Sent as the <code>system</code> message at the start of every conversation.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li>Overridden by a context's <code>prompt</code> when one is matched.</li>
+                                                <li>Overridden by an agent's <code>prompt</code> when one is matched.</li>
                                                 <li>Keep it focused; long prompts eat into the LLM context window.</li>
                                             </ul>
                                         </>
-                                    }
-                                />
-                            </div>
-                            <textarea
+                                    }>
+                            <TextArea
                                 className="flex min-h-[120px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
                                 value={llmConfig.prompt || ''}
                                 onChange={(e) => updateLLMConfig('prompt', e.target.value)}
                                 placeholder="You are a helpful AI assistant..."
                             />
+                            </Field>
                             <p className="text-xs text-muted-foreground">
                                 The core personality and instructions for the AI.
                             </p>
@@ -302,10 +279,7 @@ const LLMPage = () => {
                 <ConfigCard>
                     <div className="space-y-6">
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium leading-none">Chat Format</label>
-                                <HelpTooltip
-                                    content={
+                            <Field label="Chat Format" help={
                                         <>
                                             <strong>Chat Format</strong> — the prompt template <code>llama-cpp-python</code> uses for <code>create_chat_completion()</code>. Each model family expects a specific format (special tokens, role markers).
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -314,10 +288,8 @@ const LLMPage = () => {
                                                 <li>Leave empty for legacy raw Phi-style prompting.</li>
                                             </ul>
                                         </>
-                                    }
-                                />
-                            </div>
-                            <select
+                                    }>
+                            <Select
                                 className="w-full p-2 rounded border border-input bg-background text-sm"
                                 disabled={isSecretMarker(env.LOCAL_LLM_CHAT_FORMAT)}
                                 value={envString(env.LOCAL_LLM_CHAT_FORMAT)}
@@ -326,17 +298,15 @@ const LLMPage = () => {
                                 {CHAT_FORMAT_OPTIONS.map(opt => (
                                     <option key={opt.value} value={opt.value}>{opt.label}</option>
                                 ))}
-                            </select>
+                            </Select>
+                            </Field>
                             <p className="text-xs text-muted-foreground">
                                 Determines the prompt template used by <code>create_chat_completion()</code>.
                                 Auto-set when selecting a model on the Models page. Leave empty for legacy Phi-style raw prompting.
                             </p>
                         </div>
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium leading-none">Voice Preamble</label>
-                                <HelpTooltip
-                                    content={
+                            <Field label="Voice Preamble" help={
                                         <>
                                             <strong>Voice Preamble</strong> — meta-instructions prepended to the system prompt so the local LLM produces voice-friendly output.
                                             <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -345,16 +315,15 @@ const LLMPage = () => {
                                                 <li>Applied on every call for the local provider.</li>
                                             </ul>
                                         </>
-                                    }
-                                />
-                            </div>
-                            <textarea
+                                    }>
+                            <TextArea
                                 className="flex min-h-[100px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
                                 disabled={isSecretMarker(env.LOCAL_LLM_VOICE_PREAMBLE)}
                                 value={envString(env.LOCAL_LLM_VOICE_PREAMBLE)}
                                 onChange={(e) => updateEnv('LOCAL_LLM_VOICE_PREAMBLE', e.target.value)}
                                 placeholder="You are a voice assistant on a phone call. Keep responses short and conversational. Do not use markdown, bullet points, numbered lists, or any visual formatting. Speak naturally as if talking to someone on the phone."
                             />
+                            </Field>
                             <p className="text-xs text-muted-foreground">
                                 Meta-instructions prepended to the system prompt so local LLMs produce voice-friendly output
                                 (no markdown, concise, natural speech). Applied to every call.
@@ -369,10 +338,7 @@ const LLMPage = () => {
                     <div className="space-y-4">
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Tool Policy Override</label>
-                                    <HelpTooltip
-                                        content={
+                                <Field label="Tool Policy Override" help={
                                             <>
                                                 <strong>Tool Policy Override</strong> — how aggressively the full-local provider attempts tool calls.
                                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -382,10 +348,8 @@ const LLMPage = () => {
                                                     <li><code>off</code> — disable model tool execution entirely.</li>
                                                 </ul>
                                             </>
-                                        }
-                                    />
-                                </div>
-                                <select
+                                        }>
+                            <Select
                                     className="w-full p-2 rounded border border-input bg-background"
                                     value={configuredToolPolicy || 'auto'}
                                     onChange={(e) => updateLocalProviderConfig('tool_call_policy', e.target.value)}
@@ -394,7 +358,8 @@ const LLMPage = () => {
                                     <option value="strict">Strict</option>
                                     <option value="compatible">Compatible</option>
                                     <option value="off">Off</option>
-                                </select>
+                                </Select>
+                            </Field>
                                 <p className="text-xs text-muted-foreground">
                                     Auto resolves from model capability. Override only when testing model-specific behavior.
                                 </p>
@@ -406,10 +371,7 @@ const LLMPage = () => {
                                 </div>
                             </div>
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">Structured Tool Gateway</label>
-                                    <HelpTooltip
-                                        content={
+                                <Field label="Structured Tool Gateway" help={
                                             <>
                                                 <strong>Structured Tool Gateway</strong> — runs a dedicated full-local tool-decision pass separate from spoken-response parsing.
                                                 <ul className="list-disc pl-4 mt-1 space-y-0.5">
@@ -417,17 +379,16 @@ const LLMPage = () => {
                                                     <li>STT-only and TTS-only modular pipelines are unaffected.</li>
                                                 </ul>
                                             </>
-                                        }
-                                    />
-                                </div>
-                                <label className="flex items-center gap-2 p-2 rounded border border-input bg-background">
-                                    <input
+                                        }>
+                                <div className="flex items-center gap-2 p-2 rounded border border-input bg-background">
+                                    <TextInput
                                         type="checkbox"
                                         checked={Boolean(localProviderConfig.tool_gateway_enabled ?? true)}
                                         onChange={(e) => updateLocalProviderConfig('tool_gateway_enabled', e.target.checked)}
                                     />
                                     <span className="text-sm">Enable for full-local provider only</span>
-                                </label>
+                                </div>
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     Enables a dedicated full-local tool decision pass (separate from spoken response parsing).
                                 </p>
@@ -462,6 +423,7 @@ const LLMPage = () => {
                     </div>
                 </ConfigCard>
             </ConfigSection>
+            </fieldset>
         </div>
     );
 };

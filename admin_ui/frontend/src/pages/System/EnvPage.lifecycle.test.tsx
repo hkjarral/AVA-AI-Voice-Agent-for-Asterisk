@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import { toast } from 'sonner';
 import EnvPage from './EnvPage';
+import originalRequest from '../__payloads__/EnvPage.json';
 
 vi.mock('axios');
 const mocks = vi.hoisted(() => ({
@@ -93,6 +94,7 @@ describe('Environment action ownership', () => {
         vi.mocked(axios.post).mockReturnValueOnce(save.promise);
         render(page());
         await flush();
+        fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await flush();
         expect(screen.getByRole('button', { name: 'Refresh' })).toBeDisabled();
@@ -235,6 +237,7 @@ describe('Environment action ownership', () => {
         render(page());
         await flush();
         readStatus = async () => { throw new Error('Synthetic unavailable'); };
+        fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await flush();
         expect(screen.getByRole('button', { name: 'Apply Changes' })).toBeDisabled();
@@ -247,6 +250,7 @@ describe('Environment action ownership', () => {
         await flush();
         readStatus = async () => { throw new Error('Synthetic unavailable'); };
         vi.mocked(axios.post).mockResolvedValue({ data: { apply_plan: [], changed_keys: [] } });
+        fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await flush();
         expect(screen.getByText('Pending changes require restart of: ai_engine')).toBeInTheDocument();
@@ -322,4 +326,31 @@ it.each([[' EN ', 'en'], ['invalid', 'auto'], ['', 'auto']])('normalizes configu
     readEnv = async () => ({ data: { LOCAL_STT_BACKEND: 'sherpa', SHERPA_MODEL_TYPE: 'offline', SHERPA_SENSE_VOICE_LANGUAGE: raw } });
     render(page());
     expect(await screen.findByLabelText('SenseVoice Language')).toHaveValue(expected);
+});
+
+it('preserves the original scoped environment patch and PBX normalization', async()=>{
+    render(page());
+    await flush();
+    fireEvent.change(screen.getByLabelText('Tool Diagnostic Redaction'), {target:{value:'show_routing'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await flush();
+    expect(axios.post).toHaveBeenCalledWith(originalRequest.endpoint,originalRequest.body,
+        {headers:{Authorization:'Bearer synthetic-A'}});
+});
+
+it('omits a reverted public field, saves the remaining edit and keeps pending service actions', async () => {
+    render(page());
+    await flush();
+    const redaction = screen.getByLabelText('Tool Diagnostic Redaction');
+    fireEvent.change(redaction, {target:{value:'show_routing'}});
+    fireEvent.change(redaction, {target:{value:'strict'}});
+    expect(screen.getByRole('button', {name:'Save Changes'})).toBeDisabled();
+    expect(screen.getByRole('button', {name:'Apply Changes'})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Retention Days'), {target:{value:'14'}});
+    fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
+    await flush();
+    const write = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/env');
+    expect(write?.[1]).toHaveProperty('CALL_HISTORY_RETENTION_DAYS', '14');
+    expect(write?.[1]).not.toHaveProperty('CALL_HISTORY_TOOL_REDACTION_MODE');
+    expect(screen.getByRole('button', {name:'Apply Changes'})).toBeEnabled();
 });

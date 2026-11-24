@@ -16,6 +16,7 @@ from services.revisions import RevisionStore
 ROOT = Path(__file__).resolve().parents[3]
 PRIVATE_ARTIFACTS = (
     "accounts.db", "accounts.db-journal", "accounts.db-wal", "accounts.db-shm",
+    "alerts.db", "alerts.db-journal", "alerts.db-wal", "alerts.db-shm",
     "assistant-usage.db", "assistant-usage.db-journal", "assistant-usage.db-wal", "assistant-usage.db-shm",
     "service-credentials/assistant/credential.token", "service-credentials/gateway/credential.next",
 )

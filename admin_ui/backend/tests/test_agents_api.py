@@ -734,3 +734,14 @@ def test_main_app_openapi_version_and_tag(monkeypatch):
     spec = main.app.openapi()
     tags = {t["name"]: t.get("description", "") for t in spec.get("tags", [])}
     assert tags.get("agents")  # present with a non-empty description
+
+
+def test_patch_receipt_only_reports_new_agent_revision_and_preserves_the_row(client):
+    created = client.post("/api/agents", json={"display_name":"Receipt", "provider":"local", "prompt":"initial"}).json()
+    url = "/api/agents/" + created["slug"]
+    changed = client.patch(url, json={"prompt":"updated"}).json()
+    receipt = changed.pop("save_receipt")
+    assert changed == client.get(url).json()
+    revision, = receipt["revisions"]
+    assert revision["target"] == "agent:" + created["slug"] and revision["rev"] > 0
+    assert "save_receipt" not in client.patch(url, json={"prompt":"updated"}).json()

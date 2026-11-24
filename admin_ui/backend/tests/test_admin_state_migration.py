@@ -296,3 +296,23 @@ def test_conflicting_quota_slot_preserves_both_databases_and_rolls_back_merge(la
         assert db.execute("SELECT COUNT(*) FROM asks").fetchone() == (2,)
     with sqlite3.connect(current.path) as db:
         assert db.execute("SELECT account,active FROM asks").fetchall() == [("private-operator", 1)]
+
+
+def test_private_storage_keeps_checklist_and_alert_history(layout, monkeypatch):
+    from services import admin_state_migration, alerts, checklist
+
+    _, config, private, _ = layout
+    with monkeypatch.context() as direct:
+        direct.delenv("AAVA_ADMIN_STATE_DIR")
+        checklist.dismiss()
+        with alerts._db() as db:
+            alerts._episode(db, "history_gap", "history", True, 100)
+    assert (config / "alerts.db").is_file()
+
+    admin_state_migration.migrate_admin_state(private)
+    admin_state_migration.migrate_admin_state(private)
+    assert not (config / "alerts.db").exists()
+    assert checklist._dismissed()
+    rows = alerts._read("open", 5, False, False, False)
+    assert [row["kind"] for row in rows] == ["history_gap"]
+    assert (private / "alerts.db").stat().st_mode & 0o777 == 0o600

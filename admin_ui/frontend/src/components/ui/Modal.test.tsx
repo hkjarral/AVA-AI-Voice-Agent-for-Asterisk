@@ -189,3 +189,15 @@ describe('Modal — dialog accessibility', () => {
         );
     });
 });
+
+it('keeps header actions inside the named dialog and focus trap',async()=>{
+    const save=vi.fn();
+    render(<Modal isOpen onClose={()=>{}} title="Resource settings" headerActions={<button onClick={save}>Commit changes</button>}>
+        <input aria-label="Name"/>
+    </Modal>);
+    const dialog=screen.getByRole('dialog',{name:'Resource settings'});
+    await userEvent.tab();
+    expect(within(dialog).getByRole('button',{name:'Commit changes'})).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(save).toHaveBeenCalledOnce();
+});

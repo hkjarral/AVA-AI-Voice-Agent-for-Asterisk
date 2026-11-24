@@ -1,4 +1,7 @@
-import { useState, useEffect } from 'react';
+import { Field, Select, TextArea, TextInput } from '@/components/ui';
+import {useQuery} from '../lib/query';
+import {Skeleton} from '../components/ui/Skeleton';
+import { useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
@@ -111,17 +114,7 @@ const BarPanel = ({ title, rows }: BarPanelProps) => {
 
 const AgentsPage = () => {
     const { confirm } = useConfirmDialog();
-    const [agents, setAgents] = useState<Agent[]>([]);
-    const [statsMap, setStatsMap] = useState<Record<string, AgentStat>>({});
-    const [summary, setSummary] = useState<Summary | null>(null);
-    const [distribution, setDistribution] = useState<DistributionEntry[]>([]);
-    const [routingMethods, setRoutingMethods] = useState<RoutingMethods | null>(null);
-    const [systemOk, setSystemOk] = useState<boolean | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
     const [creatingStarters, setCreatingStarters] = useState(false);
-    const [catalog, setCatalog] = useState<ToolDef[]>([]);
-    const [catalogAvailable, setCatalogAvailable] = useState(false);
     const [query, setQuery] = useState('');
     const [status, setStatus] = useState('all');
     const [engine, setEngine] = useState('all');
@@ -133,14 +126,7 @@ const AgentsPage = () => {
     };
     const [manualDialplan, setManualDialplan] = useState<{ slug: string; dialplan: string } | null>(null);
 
-    useEffect(() => {
-        loadAll();
-    }, []);
-
-    const loadAll = async () => {
-        setLoading(true);
-        setError(null);
-        try {
+    const directory = useQuery('agents/directory', async () => {
             const [
                 agentsRes,
                 migRes,
@@ -159,58 +145,27 @@ const AgentsPage = () => {
                 axios.get<{ tools: ToolDef[] }>('/api/tools/catalog').catch(() => null),
             ]);
 
-            const agentList = Array.isArray(agentsRes.data) ? agentsRes.data : [];
-            setAgents(agentList);
-            setCatalog(Array.isArray(catalogRes?.data?.tools) ? catalogRes.data.tools : []);
-            setCatalogAvailable(!!catalogRes);
-
             if (migRes) {
                 if (migRes.data.last_default_promotion) {
                     toast.info(`Default agent was auto-promoted: ${migRes.data.last_default_promotion}`);
                 }
             }
 
-            // stats-batch: map by slug; reset to {} on failure to avoid stale values
-            if (statsBatchRes && Array.isArray(statsBatchRes.data)) {
-                const map: Record<string, AgentStat> = {};
-                for (const s of statsBatchRes.data) {
-                    map[s.slug] = s;
-                }
-                setStatsMap(map);
-            } else {
-                setStatsMap({});
-            }
-
-            if (summaryRes) {
-                setSummary(summaryRes.data);
-                setSystemOk(true);
-            } else {
-                setSummary(null);
-                setSystemOk(false);
-            }
-
-            if (distributionRes && Array.isArray(distributionRes.data)) {
-                setDistribution(distributionRes.data);
-            } else {
-                setDistribution([]);
-            }
-
-            if (routingRes) {
-                setRoutingMethods(routingRes.data);
-            } else {
-                setRoutingMethods(null);
-            }
-        } catch (e: unknown) {
-            const status = (e as { response?: { status?: number } })?.response?.status;
-            if (status === 401) {
-                setError('Not authenticated. Please refresh and log in again.');
-            } else {
-                setError('Failed to load agents. Check backend logs and try again.');
-            }
-        } finally {
-            setLoading(false);
-        }
-    };
+            const statsMap: Record<string, AgentStat> = {};
+            for (const stat of Array.isArray(statsBatchRes?.data) ? statsBatchRes.data : []) statsMap[stat.slug] = stat;
+            return {
+                agents: Array.isArray(agentsRes.data) ? agentsRes.data : [],
+                catalog: Array.isArray(catalogRes?.data?.tools) ? catalogRes.data.tools : [],
+                catalogAvailable: !!catalogRes, statsMap, summary: summaryRes?.data ?? null, systemOk: !!summaryRes,
+                distribution: Array.isArray(distributionRes?.data) ? distributionRes.data : [],
+                routingMethods: routingRes?.data ?? null,
+            };
+    });
+    const {agents = [], catalog = [], catalogAvailable = false, statsMap = {}, summary = null, systemOk = null,
+        distribution = [], routingMethods = null} = directory.data ?? {};
+    const error = directory.error ? (axios.isAxiosError(directory.error) && directory.error.response?.status === 401
+        ? 'Not authenticated. Please refresh and log in again.' : 'Failed to load agents. Check backend logs and try again.') : null;
+    const loadAll = directory.refetch;
 
     const handleCopyDialplan = async (slug: string) => {
         try {
@@ -308,7 +263,7 @@ const AgentsPage = () => {
         count: d.count,
     }));
 
-    if (loading) return <div role="status" className="p-8 text-center text-muted-foreground">Loading agents…</div>;
+    if (directory.loading) return <Skeleton label="Loading agents…"/>;
 
     return (
         <div className="mx-auto max-w-screen-2xl space-y-6 pb-6">
@@ -373,15 +328,15 @@ const AgentsPage = () => {
                 <div className="flex flex-wrap items-center gap-3">
                     <div className="relative min-w-0 flex-1 basis-64">
                         <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
-                        <input aria-label="Search agents" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents, voices or tools…"
-                            className="h-11 w-full rounded-lg border border-input bg-card pl-10 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                        <TextInput aria-label="Search agents" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents, voices or tools…"
+                            className="h-11 bg-card pl-10 pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                     </div>
-                    <select aria-label="Filter by status" value={status} onChange={event => setStatus(event.target.value)} className="h-11 rounded-lg border border-input bg-card px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                    <Select aria-label="Filter by status" value={status} onChange={event => setStatus(event.target.value)} className="h-11 bg-card focus-visible:ring-2 focus-visible:ring-ring">
                         <option value="all">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option>
-                    </select>
-                    <select aria-label="Filter by engine" value={engine} onChange={event => setEngine(event.target.value)} className="h-11 max-w-full rounded-lg border border-input bg-card px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                    </Select>
+                    <Select aria-label="Filter by engine" value={engine} onChange={event => setEngine(event.target.value)} className="h-11 max-w-full bg-card focus-visible:ring-2 focus-visible:ring-ring">
                         <option value="all">All engines</option>{engines.map(value => <option key={value}>{value}</option>)}
-                    </select>
+                    </Select>
                     <div className="flex rounded-lg border border-border bg-card p-1" role="group" aria-label="Agent view">
                         <button aria-label="Cards view" aria-pressed={layout === 'cards'} onClick={() => changeLayout('cards')} className={`inline-flex h-11 w-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring ${layout === 'cards' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}><LayoutGrid className="h-4 w-4" /></button>
                         <button aria-label="List view" aria-pressed={layout === 'list'} onClick={() => changeLayout('list')} className={`inline-flex h-11 w-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring ${layout === 'list' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}><List className="h-4 w-4" /></button>
@@ -411,9 +366,9 @@ const AgentsPage = () => {
 
             <div className="rounded-lg border border-border bg-card px-4 py-3 text-sm text-muted-foreground">
                 <span className="font-medium text-foreground">Advanced:</span>{' '}
-                upgrading from a Context-based configuration? Review and import legacy YAML from the{' '}
+                upgrading from legacy YAML agent definitions? Review and import legacy YAML from the{' '}
                 <Link to="/agents/migration" className="font-medium text-primary hover:underline">
-                    legacy Context import report
+                    legacy YAML import report
                 </Link>.
             </div>
 
@@ -444,16 +399,15 @@ const AgentsPage = () => {
                     <p className="text-sm text-muted-foreground">
                         Clipboard access is unavailable in this browser context. Select the snippet below and copy it manually.
                     </p>
-                    <label htmlFor="manual-dialplan-snippet" className="text-sm font-medium">
-                        Dialplan for {manualDialplan?.slug}
-                    </label>
-                    <textarea
-                        id="manual-dialplan-snippet"
-                        readOnly
-                        value={manualDialplan?.dialplan ?? ''}
-                        onFocus={(event) => event.currentTarget.select()}
-                        className="w-full min-h-64 rounded-md border border-border bg-background p-3 font-mono text-sm leading-6 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
+                    <Field label={<>Dialplan for {manualDialplan?.slug}</>} htmlFor="manual-dialplan-snippet">
+                        <TextArea
+                            id="manual-dialplan-snippet"
+                            readOnly
+                            value={manualDialplan?.dialplan ?? ''}
+                            onFocus={(event) => event.currentTarget.select()}
+                            className="min-h-64 border-border p-3 font-mono leading-6 text-foreground focus:outline-none focus:ring-ring"
+                        />
+                    </Field>
                 </div>
             </Modal>
         </div>

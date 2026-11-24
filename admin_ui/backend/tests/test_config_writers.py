@@ -102,3 +102,58 @@ def test_save_can_replace_older_yaml_native_values_and_keeps_the_history_readabl
     row, = RevisionStore().list()
     assert row.state == "committed" and len(row.changes) == 7
     assert not config_writers.history_incomplete()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["env", "yaml"])
+async def test_settings_response_keeps_old_fields_and_uses_only_own_commit(local, monkeypatch, target):
+    import asyncio
+    from services.config_actor import SYSTEM
+
+    legacy = {"status": "success", "warnings": [], "apply_plan": [], "message": "fixture"}
+    updated = "voice: accepted\n"
+    def save(value):
+        config_writers.write_yaml(updated, actor=SYSTEM, summary="Settings fixture", apply_steps=[])
+        return dict(legacy)
+    async def reconcile(result):
+        return result
+    monkeypatch.setattr(config, "_save_editor_config", save)
+    monkeypatch.setattr(config, "_update_env_locked", save)
+    monkeypatch.setattr(config, "reconcile_apply_result_with_engine_state", reconcile)
+    async def request():
+        if target == "env":
+            return await config.update_env({"VOICE":"accepted"})
+        return await config.update_yaml_config(config.ConfigUpdate(content=updated))
+    first, second = await asyncio.gather(request(), request())
+    changed, unchanged = sorted((first, second), key=lambda r: "save_receipt" not in r)
+    assert unchanged == legacy
+    receipt = changed.pop("save_receipt")
+    assert changed == legacy
+    row, = RevisionStore().list()
+    assert receipt == {"revisions":[{"rev":row.rev, "target":"yaml", "group_id":None, "apply_plan":{"steps":[]}}]}
+
+
+@pytest.mark.parametrize("broken", ["open", "begin", "finish"])
+def test_receipt_for_a_saved_change_with_unavailable_history(local, monkeypatch, broken):
+    from services.save_receipt import collect_receipt
+    from services.config_actor import SYSTEM
+    def failure(*args, **kwargs): raise OSError("synthetic offline history")
+    monkeypatch.setattr(RevisionStore, {"open":"__init__", "begin":"begin", "finish":"finish_many"}[broken], failure)
+    with collect_receipt() as receipt:
+        config_writers.write_yaml("voice: saved\n", actor=SYSTEM, summary="Change")
+    assert local.read_text().endswith("voice: saved\n")
+    assert receipt == {"history":"unavailable"}
+
+
+def test_group_receipt_reports_each_committed_target(local):
+    from services.save_receipt import collect_receipt
+    from services.config_actor import SYSTEM
+    store = RevisionStore()
+    entries = [dict(target=target, before={}, after={"value":1}, base_hash="a", new_hash="b",
+                    apply_plan={"steps":[]}) for target in ("yaml", "env")]
+    with collect_receipt() as receipt:
+        revisions = config_writers.record_writes(store=store, entries=entries, persist=lambda:None,
+                                                actor=SYSTEM, summary="Grouped update")
+    assert {r["target"]:r["rev"] for r in receipt["revisions"]} == revisions
+    groups = {r["group_id"] for r in receipt["revisions"]}
+    assert len(groups) == 1 and None not in groups

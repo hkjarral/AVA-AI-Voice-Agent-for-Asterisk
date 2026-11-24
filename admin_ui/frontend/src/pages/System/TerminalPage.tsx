@@ -1,3 +1,4 @@
+import { TextInput } from '@/components/ui';
 import React, { useState, useRef, useEffect } from 'react';
 import { Terminal as TerminalIcon, Send } from 'lucide-react';
 import axios from 'axios';
@@ -118,11 +119,12 @@ const TerminalPage = () => {
 
                 <form onSubmit={handleCommand} className="p-2 bg-secondary/10 border-t border-border flex items-center gap-2">
                     <TerminalIcon className="w-4 h-4 text-muted-foreground" />
-                    <input
+                    <TextInput
                         type="text"
                         className="flex-1 bg-transparent border-none outline-none text-gray-100 placeholder:text-gray-500"
                         value={input}
                         onChange={(e) => setInput(e.target.value)}
+                        aria-label="Command"
                         placeholder="Enter command (e.g., help, status, logs ai_engine)..."
                         autoFocus
                         disabled={loading}

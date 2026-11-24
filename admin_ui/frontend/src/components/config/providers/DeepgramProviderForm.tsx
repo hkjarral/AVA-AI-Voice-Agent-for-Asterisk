@@ -1,3 +1,4 @@
+import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { modelOptions, modelIds, providerDefault, providerVoices, providerModels } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React, { useEffect, useState } from 'react';
@@ -101,90 +102,82 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                 <h4 className="font-semibold mb-3">API Endpoints</h4>
                 <div className="grid grid-cols-1 gap-4">
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">
-                                Voice Agent WebSocket URL
-                                <span className="text-xs text-muted-foreground ml-2">
-                                    (voice_agent_base_url)
-                                </span>
-                            </label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Voice Agent WebSocket</strong> — endpoint for
-                                        Deepgram's all-in-one Voice Agent (Listen + Think + Speak
-                                        over a single WS).
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                US:{' '}
-                                                <code>
-                                                    wss://agent.deepgram.com/v1/agent/converse
-                                                </code>
-                                            </li>
-                                            <li>
-                                                EU:{' '}
-                                                <code>
-                                                    wss://api.eu.deepgram.com/v1/agent/converse
-                                                </code>
-                                            </li>
-                                        </ul>
-                                        Only change for region routing or a proxy.
-                                    </>
-                                }
-                                link="https://developers.deepgram.com/docs/voice-agent"
-                                linkText="Voice Agent docs"
-                            />
-                        </div>
-                        <input
-                            type="text"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={
-                                config.voice_agent_base_url ||
-                                'wss://agent.deepgram.com/v1/agent/converse'
+                        <Field
+                            label={<>Voice Agent WebSocket URL
+                            <span className="text-xs text-muted-foreground ml-2">
+                                (voice_agent_base_url)
+                            </span></>}
+                            help={
+                                <>
+                                    <strong>Voice Agent WebSocket</strong> — endpoint for
+                                    Deepgram's all-in-one Voice Agent (Listen + Think + Speak
+                                    over a single WS).
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            US:{' '}
+                                            <code>
+                                                wss://agent.deepgram.com/v1/agent/converse
+                                            </code>
+                                        </li>
+                                        <li>
+                                            EU:{' '}
+                                            <code>
+                                                wss://api.eu.deepgram.com/v1/agent/converse
+                                            </code>
+                                        </li>
+                                    </ul>
+                                    Only change for region routing or a proxy.
+                                </>
                             }
-                            onChange={e => handleChange('voice_agent_base_url', e.target.value)}
-                            placeholder="wss://agent.deepgram.com/v1/agent/converse"
-                        />
+                            helpLink="https://developers.deepgram.com/docs/voice-agent"
+                            helpLinkText="Voice Agent docs"
+                        >
+                            <TextInput
+                                type="text"
+                                value={
+                                    config.voice_agent_base_url ||
+                                    'wss://agent.deepgram.com/v1/agent/converse'
+                                }
+                                onChange={e => handleChange('voice_agent_base_url', e.target.value)}
+                                placeholder="wss://agent.deepgram.com/v1/agent/converse"
+                            />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Deepgram Voice Agent WebSocket endpoint for full agent provider. Change
                             for EU region (wss://api.eu.deepgram.com/v1/agent/converse).
                         </p>
                     </div>
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">
-                                REST API Base URL
-                                <span className="text-xs text-muted-foreground ml-2">
-                                    (base_url)
-                                </span>
-                            </label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>REST API Base URL</strong> — used by Deepgram in
-                                        pipeline mode (separate STT/TTS HTTP calls), not the Voice
-                                        Agent WS.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                US: <code>https://api.deepgram.com</code>
-                                            </li>
-                                            <li>
-                                                EU: <code>https://api.eu.deepgram.com</code>
-                                            </li>
-                                        </ul>
-                                    </>
-                                }
-                                link="https://developers.deepgram.com/reference/deepgram-api-overview"
-                                linkText="API reference"
+                        <Field
+                            label={<>REST API Base URL
+                            <span className="text-xs text-muted-foreground ml-2">
+                                (base_url)
+                            </span></>}
+                            help={
+                                <>
+                                    <strong>REST API Base URL</strong> — used by Deepgram in
+                                    pipeline mode (separate STT/TTS HTTP calls), not the Voice
+                                    Agent WS.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            US: <code>https://api.deepgram.com</code>
+                                        </li>
+                                        <li>
+                                            EU: <code>https://api.eu.deepgram.com</code>
+                                        </li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://developers.deepgram.com/reference/deepgram-api-overview"
+                            helpLinkText="API reference"
+                        >
+                            <TextInput
+                                type="text"
+                                value={config.base_url || 'https://api.deepgram.com'}
+                                onChange={e => handleChange('base_url', e.target.value)}
+                                placeholder="https://api.deepgram.com"
                             />
-                        </div>
-                        <input
-                            type="text"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.base_url || 'https://api.deepgram.com'}
-                            onChange={e => handleChange('base_url', e.target.value)}
-                            placeholder="https://api.deepgram.com"
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Deepgram REST API endpoint for STT/TTS in pipeline mode. Change for EU
                             region (https://api.eu.deepgram.com) or proxy.
@@ -198,69 +191,67 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                 <h4 className="font-semibold mb-3">Models & Voice</h4>
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">STT Model</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Listen (STT) Model</strong> — the intentionally
-                                        supported Voice Agent model surface.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>flux-general-en</code> — conversational
-                                                English with built-in EOT detection
-                                            </li>
-                                            <li>
-                                                <code>flux-general-multi</code> — conversational
-                                                multilingual with a selected language hint
-                                            </li>
-                                            <li>
-                                                <code>nova-3</code> — recommended general default
-                                            </li>
-                                            <li>
-                                                <code>nova-2-phonecall</code> — legacy telephony
-                                                compatibility option
-                                            </li>
-                                        </ul>
-                                        Switching away from a <code>flux-*</code> model clears
-                                        Flux-only tuning fields.
-                                    </>
-                                }
-                                link="https://developers.deepgram.com/docs/voice-agent-stt-models"
-                                linkText="Voice Agent models"
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={selectedModel}
-                            onChange={e => {
-                                const nextModel = e.target.value;
-                                const isFluxModel = nextModel.startsWith('flux-');
-                                if (isFluxModel) {
-                                    handleChange('model', nextModel);
-                                } else {
-                                    onChange({
-                                        ...config,
-                                        model: nextModel,
-                                        eot_threshold: null,
-                                        eager_eot_threshold: null,
-                                        keyterms: null,
-                                    });
-                                }
-                            }}
+                        <Field
+                            label="STT Model"
+                            help={
+                                <>
+                                    <strong>Listen (STT) Model</strong> — the intentionally
+                                    supported Voice Agent model surface.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>flux-general-en</code> — conversational
+                                            English with built-in EOT detection
+                                        </li>
+                                        <li>
+                                            <code>flux-general-multi</code> — conversational
+                                            multilingual with a selected language hint
+                                        </li>
+                                        <li>
+                                            <code>nova-3</code> — recommended general default
+                                        </li>
+                                        <li>
+                                            <code>nova-2-phonecall</code> — legacy telephony
+                                            compatibility option
+                                        </li>
+                                    </ul>
+                                    Switching away from a <code>flux-*</code> model clears
+                                    Flux-only tuning fields.
+                                </>
+                            }
+                            helpLink="https://developers.deepgram.com/docs/voice-agent-stt-models"
+                            helpLinkText="Voice Agent models"
                         >
-                            <optgroup label="Flux — Conversational (built-in turn detection)">
-                                {modelOptions('deepgram', 'flux_stt').map(model => <option key={model.value} value={model.value} disabled={listenLanguagesForModel(model.value)?.includes(agentLanguage) === false}>{model.label}</option>)}
-                            </optgroup>
-                            <optgroup label="Nova — Streaming Recognition">
-                                {modelOptions('deepgram', 'stt').map(model => <option key={model.value} value={model.value} disabled={DEEPGRAM_ENGLISH_ONLY_MODELS.has(model.value) && agentLanguage !== 'en'}>{model.label}</option>)}
-                            </optgroup>
-                            {legacyModel && (
-                                <option value={selectedModel}>
-                                    Current legacy/custom value — {selectedModel}
-                                </option>
-                            )}
-                        </select>
+                            <Select
+                                value={selectedModel}
+                                onChange={e => {
+                                    const nextModel = e.target.value;
+                                    const isFluxModel = nextModel.startsWith('flux-');
+                                    if (isFluxModel) {
+                                        handleChange('model', nextModel);
+                                    } else {
+                                        onChange({
+                                            ...config,
+                                            model: nextModel,
+                                            eot_threshold: null,
+                                            eager_eot_threshold: null,
+                                            keyterms: null,
+                                        });
+                                    }
+                                }}
+                            >
+                                <optgroup label="Flux — Conversational (built-in turn detection)">
+                                    {modelOptions('deepgram', 'flux_stt').map(model => <option key={model.value} value={model.value} disabled={listenLanguagesForModel(model.value)?.includes(agentLanguage) === false}>{model.label}</option>)}
+                                </optgroup>
+                                <optgroup label="Nova — Streaming Recognition">
+                                    {modelOptions('deepgram', 'stt').map(model => <option key={model.value} value={model.value} disabled={DEEPGRAM_ENGLISH_ONLY_MODELS.has(model.value) && agentLanguage !== 'en'}>{model.label}</option>)}
+                                </optgroup>
+                                {legacyModel && (
+                                    <option value={selectedModel}>
+                                        Current legacy/custom value — {selectedModel}
+                                    </option>
+                                )}
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Flux for conversational turn-taking; Nova-3 for the general
                             compatibility path.
@@ -287,94 +278,86 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">
-                                STT Language
-                                <span className="text-xs text-muted-foreground ml-2">
-                                    (stt_language)
-                                </span>
-                            </label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>STT Language</strong> — default BCP-47 language tag
-                                        passed to Deepgram for transcription in pipeline mode.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>en-US</code>, <code>en-GB</code>,{' '}
-                                                <code>es</code>, <code>fr</code>, <code>de</code>,{' '}
-                                                <code>multi</code>, etc.
-                                            </li>
-                                            <li>Must be supported by the selected STT model</li>
-                                        </ul>
-                                        Pipelines/contexts can override this per-call.
-                                    </>
-                                }
-                                link="https://developers.deepgram.com/docs/models-languages-overview"
-                                linkText="Language support"
+                        <Field
+                            label={<>STT Language
+                            <span className="text-xs text-muted-foreground ml-2">
+                                (stt_language)
+                            </span></>}
+                            help={
+                                <>
+                                    <strong>STT Language</strong> — default BCP-47 language tag
+                                    passed to Deepgram for transcription in pipeline mode.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>en-US</code>, <code>en-GB</code>,{' '}
+                                            <code>es</code>, <code>fr</code>, <code>de</code>,{' '}
+                                            <code>multi</code>, etc.
+                                        </li>
+                                        <li>Must be supported by the selected STT model</li>
+                                    </ul>
+                                    Pipelines and agents can override this per-call.
+                                </>
+                            }
+                            helpLink="https://developers.deepgram.com/docs/models-languages-overview"
+                            helpLinkText="Language support"
+                        >
+                            <TextInput
+                                type="text"
+                                value={config.stt_language || 'en-US'}
+                                onChange={e => handleChange('stt_language', e.target.value)}
+                                placeholder="en-US"
                             />
-                        </div>
-                        <input
-                            type="text"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.stt_language || 'en-US'}
-                            onChange={e => handleChange('stt_language', e.target.value)}
-                            placeholder="en-US"
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Default language for STT in pipeline mode (can be overridden per
-                            pipeline/context).
+                            pipeline or agent).
                         </p>
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">
-                                Agent Language
-                                <span className="text-xs text-muted-foreground ml-2">
-                                    (agent_language)
-                                </span>
-                            </label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Agent Language</strong> — language for the full
-                                        Voice Agent conversation (Listen + Speak).
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                Must match the language of your selected TTS voice
-                                            </li>
-                                            <li>
-                                                Aura voices encode language in their model suffix
-                                            </li>
-                                        </ul>
-                                    </>
-                                }
-                                link="https://developers.deepgram.com/docs/configure-voice-agent"
-                                linkText="Configure Voice Agent"
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={configuredAgentLanguage}
-                            onChange={e => handleChange('agent_language', e.target.value)}
+                        <Field
+                            label={<>Agent Language
+                            <span className="text-xs text-muted-foreground ml-2">
+                                (agent_language)
+                            </span></>}
+                            help={
+                                <>
+                                    <strong>Agent Language</strong> — language for the full
+                                    Voice Agent conversation (Listen + Speak).
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            Must match the language of your selected TTS voice
+                                        </li>
+                                        <li>
+                                            Aura voices encode language in their model suffix
+                                        </li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://developers.deepgram.com/docs/configure-voice-agent"
+                            helpLinkText="Configure Voice Agent"
                         >
-                            {agentLanguages.map(({ value, label }) => (
-                                <option
-                                    key={value}
-                                    value={value}
-                                >
-                                    {label}
-                                </option>
-                            ))}
-                            {!agentLanguages.some(
-                                ({ value }) => value === configuredAgentLanguage
-                            ) && (
-                                <option value={configuredAgentLanguage}>
-                                    Current legacy value — {configuredAgentLanguage}
-                                </option>
-                            )}
-                        </select>
+                            <Select
+                                value={configuredAgentLanguage}
+                                onChange={e => handleChange('agent_language', e.target.value)}
+                            >
+                                {agentLanguages.map(({ value, label }) => (
+                                    <option
+                                        key={value}
+                                        value={value}
+                                    >
+                                        {label}
+                                    </option>
+                                ))}
+                                {!agentLanguages.some(
+                                    ({ value }) => value === configuredAgentLanguage
+                                ) && (
+                                    <option value={configuredAgentLanguage}>
+                                        Current legacy value — {configuredAgentLanguage}
+                                    </option>
+                                )}
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Supported languages shared by the selected listen model and TTS family. Locale variants are preserved and
                             normalized to their base language at runtime.
@@ -388,78 +371,77 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                        <label htmlFor="deepgram-think-model" className="text-sm font-medium">Managed Reasoning Model</label>
-                        <select id="deepgram-think-model" className="w-full p-2 rounded border border-input bg-background" value={config.think_model ?? providerDefault('deepgram', 'think_model')} onChange={event => handleChange('think_model', event.target.value)}>
-                            {config.think_model && !modelIds('deepgram', 'llm').includes(config.think_model) && <option value={config.think_model}>{config.think_model} (configured)</option>}
-                            {modelOptions('deepgram', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
-                        </select>
+                        <Field label="Managed Reasoning Model" htmlFor="deepgram-think-model">
+                            <Select id="deepgram-think-model" value={config.think_model ?? providerDefault('deepgram', 'think_model')} onChange={event => handleChange('think_model', event.target.value)}>
+                                {config.think_model && !modelIds('deepgram', 'llm').includes(config.think_model) && <option value={config.think_model}>{config.think_model} (configured)</option>}
+                                {modelOptions('deepgram', 'llm').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">Deepgram-managed OpenAI models only. New calls use this setting; test tool calls before rollout.</p>
                     </div>
                     <div className="space-y-2">
-                        <label htmlFor="deepgram-tts-version" className="text-sm font-medium">TTS API Version</label>
-                        <select id="deepgram-tts-version" className="w-full p-2 rounded border border-input bg-background" value={selectedVersion} onChange={event => onChange({ ...config, tts_version: event.target.value,
-                            ...(event.target.value === 'v1' && config.tts_expressivity != null ? { tts_expressivity: null } : {}) })}>
-                            <option value="v1">Aura (v1)</option><option value="v2">Flux (v2, opt-in)</option>
-                        </select>
+                        <Field label="TTS API Version" htmlFor="deepgram-tts-version">
+                            <Select id="deepgram-tts-version" value={selectedVersion} onChange={event => onChange({ ...config, tts_version: event.target.value,
+                                ...(event.target.value === 'v1' && config.tts_expressivity != null ? { tts_expressivity: null } : {}) })}>
+                                <option value="v1">Aura (v1)</option><option value="v2">Flux (v2, opt-in)</option>
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">Select a matching voice and language after changing versions. Flux supports raw audio and requires a real-call acceptance test. Early Access languages need numbers and dates written out; non-English voices are unavailable on the Australia endpoint.</p>
-                        <label htmlFor="deepgram-tts-speed" className="text-sm font-medium">Speaking Rate</label>
-                        <input id="deepgram-tts-speed" type="number" min={selectedVersion === 'v2' ? 0.5 : 0.7} max={1.5} step={0.05} value={config.tts_speed ?? ''} onChange={event => handleChange('tts_speed', event.target.value === '' ? null : Number(event.target.value))} className="w-full p-2 rounded border border-input bg-background" />
-                        {selectedVersion === 'v2' && <><label htmlFor="deepgram-tts-expressivity" className="text-sm font-medium">Flux Expressivity (-2 to 2)</label><input id="deepgram-tts-expressivity" type="number" min={-2} max={2} step={1} value={config.tts_expressivity ?? ''} onChange={event => handleChange('tts_expressivity', event.target.value === '' ? null : Number(event.target.value))} className="w-full p-2 rounded border border-input bg-background" /></>}
+                        <Field label="Speaking Rate" htmlFor="deepgram-tts-speed">
+                            <TextInput id="deepgram-tts-speed" type="number" min={selectedVersion === 'v2' ? 0.5 : 0.7} max={1.5} step={0.05} value={config.tts_speed ?? ''} onChange={event => handleChange('tts_speed', event.target.value === '' ? null : Number(event.target.value))} />
+                        </Field>
+                        {selectedVersion === 'v2' && <><label htmlFor="deepgram-tts-expressivity" className="text-sm font-medium">Flux Expressivity (-2 to 2)</label><TextInput id="deepgram-tts-expressivity" type="number" min={-2} max={2} step={1} value={config.tts_expressivity ?? ''} onChange={event => handleChange('tts_expressivity', event.target.value === '' ? null : Number(event.target.value))} /></>}
                     </div>
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">
-                                Default Voice Model
-                                <span className="text-xs text-muted-foreground ml-2">
-                                    (tts_model)
-                                </span>
-                            </label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Speak (TTS) Voice</strong> — Deepgram Aura voice
-                                        that synthesizes the agent's replies. Agents can override
-                                        this per agent (Agents page); this value is the fallback
-                                        when an agent doesn't set its own voice.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>aura-2-*</code> — newest generation, best
-                                                naturalness
-                                            </li>
-                                            <li>
-                                                <code>aura-*</code> — legacy, still supported
-                                            </li>
-                                            <li>
-                                                Voice locale (<code>-en</code>, <code>-es</code>,
-                                                etc.) must match Agent Language
-                                            </li>
-                                            <li>⭐ featured, 🔄 codeswitching ES↔EN</li>
-                                        </ul>
-                                    </>
-                                }
-                                link="https://developers.deepgram.com/docs/tts-models"
-                                linkText="All Aura voices"
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={configuredVoice}
-                            onChange={e => handleChange('tts_model', e.target.value)}
+                        <Field
+                            label={<>Default Voice Model
+                            <span className="text-xs text-muted-foreground ml-2">
+                                (tts_model)
+                            </span></>}
+                            help={
+                                <>
+                                    <strong>Speak (TTS) Voice</strong> — Deepgram Aura voice
+                                    that synthesizes the agent's replies. Agents can override
+                                    this per agent (Agents page); this value is the fallback
+                                    when an agent doesn't set its own voice.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>aura-2-*</code> — newest generation, best
+                                            naturalness
+                                        </li>
+                                        <li>
+                                            <code>aura-*</code> — legacy, still supported
+                                        </li>
+                                        <li>
+                                            Voice locale (<code>-en</code>, <code>-es</code>,
+                                            etc.) must match Agent Language
+                                        </li>
+                                        <li>⭐ featured, 🔄 codeswitching ES↔EN</li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://developers.deepgram.com/docs/tts-models"
+                            helpLinkText="All Aura voices"
                         >
-                            {voiceLanguageMismatch && (
-                                <option value={configuredVoice}>
-                                    {config.tts_model
-                                        ? 'Current configured value'
-                                        : 'Current effective fallback'}{' '}
-                                    — {configuredVoice}
-                                </option>
-                            )}
-                            {agentLanguages.map(language => (
-                                <optgroup key={language.value} label={language.label} hidden={agentLanguage !== language.value} disabled={agentLanguage !== language.value}>
-                                    {familyVoices.filter(voice => (voice.language ?? voice.id.split('-').slice(-1)[0]) === language.value).map(voice => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
-                                </optgroup>
-                            ))}
-                        </select>
+                            <Select
+                                value={configuredVoice}
+                                onChange={e => handleChange('tts_model', e.target.value)}
+                            >
+                                {voiceLanguageMismatch && (
+                                    <option value={configuredVoice}>
+                                        {config.tts_model
+                                            ? 'Current configured value'
+                                            : 'Current effective fallback'}{' '}
+                                        — {configuredVoice}
+                                    </option>
+                                )}
+                                {agentLanguages.map(language => (
+                                    <optgroup key={language.value} label={language.label} hidden={agentLanguage !== language.value} disabled={agentLanguage !== language.value}>
+                                        {familyVoices.filter(voice => (voice.language ?? voice.id.split('-').slice(-1)[0]) === language.value).map(voice => <option key={voice.id} value={voice.id}>{voice.label}</option>)}
+                                    </optgroup>
+                                ))}
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             ⭐ = Featured, 🔄 = Codeswitching (ES↔EN). EN (53), ES (17), DE (7), FR
                             (2), IT (10), NL (9), JA (5).
@@ -482,146 +464,138 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Input Encoding</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Input Encoding</strong> — audio codec of frames
-                                        coming FROM Asterisk into the agent.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>mulaw</code> — standard US telephony (G.711
-                                                μ-law)
-                                            </li>
-                                            <li>
-                                                <code>alaw</code> — standard EU telephony (G.711
-                                                A-law)
-                                            </li>
-                                            <li>
-                                                <code>linear16</code> — uncompressed PCM, higher
-                                                quality
-                                            </li>
-                                        </ul>
-                                        Must match Asterisk's channel codec.
-                                    </>
-                                }
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.input_encoding || 'mulaw'}
-                            onChange={e => handleChange('input_encoding', e.target.value)}
+                        <Field
+                            label="Input Encoding"
+                            help={
+                                <>
+                                    <strong>Input Encoding</strong> — audio codec of frames
+                                    coming FROM Asterisk into the agent.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>mulaw</code> — standard US telephony (G.711
+                                            μ-law)
+                                        </li>
+                                        <li>
+                                            <code>alaw</code> — standard EU telephony (G.711
+                                            A-law)
+                                        </li>
+                                        <li>
+                                            <code>linear16</code> — uncompressed PCM, higher
+                                            quality
+                                        </li>
+                                    </ul>
+                                    Must match Asterisk's channel codec.
+                                </>
+                            }
                         >
-                            <option value="linear16">Linear16 (PCM)</option>
-                            <option value="mulaw">μ-law</option>
-                            <option value="alaw">A-law</option>
-                        </select>
+                            <Select
+                                value={config.input_encoding || 'mulaw'}
+                                onChange={e => handleChange('input_encoding', e.target.value)}
+                            >
+                                <option value="linear16">Linear16 (PCM)</option>
+                                <option value="mulaw">μ-law</option>
+                                <option value="alaw">A-law</option>
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Audio format from Asterisk. Use μ-law for standard telephony.
                         </p>
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Input Sample Rate (Hz)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Input Sample Rate</strong> — sample rate of audio
-                                        coming FROM Asterisk.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>8000</code> Hz — standard telephony (G.711)
-                                            </li>
-                                            <li>
-                                                <code>16000</code> Hz — wideband (G.722, Opus)
-                                            </li>
-                                        </ul>
-                                        Must match the codec on the Asterisk channel.
-                                    </>
+                        <Field
+                            label="Input Sample Rate (Hz)"
+                            help={
+                                <>
+                                    <strong>Input Sample Rate</strong> — sample rate of audio
+                                    coming FROM Asterisk.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>8000</code> Hz — standard telephony (G.711)
+                                        </li>
+                                        <li>
+                                            <code>16000</code> Hz — wideband (G.722, Opus)
+                                        </li>
+                                    </ul>
+                                    Must match the codec on the Asterisk channel.
+                                </>
+                            }
+                        >
+                            <TextInput
+                                type="number"
+                                value={config.input_sample_rate_hz || 8000}
+                                onChange={e =>
+                                    handleChange('input_sample_rate_hz', parseInt(e.target.value))
                                 }
                             />
-                        </div>
-                        <input
-                            type="number"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.input_sample_rate_hz || 8000}
-                            onChange={e =>
-                                handleChange('input_sample_rate_hz', parseInt(e.target.value))
-                            }
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Sample rate from Asterisk. Standard telephony uses 8000 Hz.
                         </p>
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Output Encoding</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Output Encoding</strong> — codec Deepgram returns
-                                        TTS audio in.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>mulaw</code> @ 8 kHz — passes straight to
-                                                G.711 telephony (no transcoding)
-                                            </li>
-                                            <li>
-                                                <code>linear16</code> — uncompressed PCM, needs
-                                                resample/encode
-                                            </li>
-                                        </ul>
-                                        Match telephony for lowest latency.
-                                    </>
-                                }
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.output_encoding || 'mulaw'}
-                            onChange={e => handleChange('output_encoding', e.target.value)}
+                        <Field
+                            label="Output Encoding"
+                            help={
+                                <>
+                                    <strong>Output Encoding</strong> — codec Deepgram returns
+                                    TTS audio in.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>mulaw</code> @ 8 kHz — passes straight to
+                                            G.711 telephony (no transcoding)
+                                        </li>
+                                        <li>
+                                            <code>linear16</code> — uncompressed PCM, needs
+                                            resample/encode
+                                        </li>
+                                    </ul>
+                                    Match telephony for lowest latency.
+                                </>
+                            }
                         >
-                            <option value="mulaw">μ-law</option>
-                            <option value="linear16">Linear16</option>
-                            <option value="alaw">A-law</option>
-                        </select>
+                            <Select
+                                value={config.output_encoding || 'mulaw'}
+                                onChange={e => handleChange('output_encoding', e.target.value)}
+                            >
+                                <option value="mulaw">μ-law</option>
+                                <option value="linear16">Linear16</option>
+                                <option value="alaw">A-law</option>
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Audio format from Deepgram TTS. μ-law matches telephony directly.
                         </p>
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Output Sample Rate (Hz)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Output Sample Rate</strong> — sample rate of TTS
-                                        audio coming FROM Deepgram.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>8000</code> Hz — narrowband, telephony native
-                                            </li>
-                                            <li>
-                                                <code>16000</code> / <code>24000</code> Hz — higher
-                                                fidelity, requires downsampling for G.711
-                                            </li>
-                                        </ul>
-                                    </>
+                        <Field
+                            label="Output Sample Rate (Hz)"
+                            help={
+                                <>
+                                    <strong>Output Sample Rate</strong> — sample rate of TTS
+                                    audio coming FROM Deepgram.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>8000</code> Hz — narrowband, telephony native
+                                        </li>
+                                        <li>
+                                            <code>16000</code> / <code>24000</code> Hz — higher
+                                            fidelity, requires downsampling for G.711
+                                        </li>
+                                    </ul>
+                                </>
+                            }
+                        >
+                            <TextInput
+                                type="number"
+                                value={config.output_sample_rate_hz || 8000}
+                                onChange={e =>
+                                    handleChange('output_sample_rate_hz', parseInt(e.target.value))
                                 }
                             />
-                        </div>
-                        <input
-                            type="number"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.output_sample_rate_hz || 8000}
-                            onChange={e =>
-                                handleChange('output_sample_rate_hz', parseInt(e.target.value))
-                            }
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Sample rate from Deepgram. 8000 Hz for telephony, 16000 Hz for higher
                             quality.
@@ -629,65 +603,61 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Target Encoding</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Target Encoding</strong> — final codec written to
-                                        the Asterisk channel (after any internal transcoding).
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                Should match your Asterisk dialplan codec (usually{' '}
-                                                <code>mulaw</code> for US, <code>alaw</code> for EU)
-                                            </li>
-                                        </ul>
-                                    </>
-                                }
-                            />
-                        </div>
-                        <select
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.target_encoding || 'mulaw'}
-                            onChange={e => handleChange('target_encoding', e.target.value)}
+                        <Field
+                            label="Target Encoding"
+                            help={
+                                <>
+                                    <strong>Target Encoding</strong> — final codec written to
+                                    the Asterisk channel (after any internal transcoding).
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            Should match your Asterisk dialplan codec (usually{' '}
+                                            <code>mulaw</code> for US, <code>alaw</code> for EU)
+                                        </li>
+                                    </ul>
+                                </>
+                            }
                         >
-                            <option value="mulaw">μ-law</option>
-                            <option value="linear16">Linear16</option>
-                            <option value="alaw">A-law</option>
-                        </select>
+                            <Select
+                                value={config.target_encoding || 'mulaw'}
+                                onChange={e => handleChange('target_encoding', e.target.value)}
+                            >
+                                <option value="mulaw">μ-law</option>
+                                <option value="linear16">Linear16</option>
+                                <option value="alaw">A-law</option>
+                            </Select>
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Final format for playback to caller. Match your Asterisk codec.
                         </p>
                     </div>
 
                     <div className="space-y-2">
-                        <div className="flex items-center gap-1.5">
-                            <label className="text-sm font-medium">Target Sample Rate (Hz)</label>
-                            <HelpTooltip
-                                content={
-                                    <>
-                                        <strong>Target Sample Rate</strong> — final sample rate
-                                        written to the Asterisk channel.
-                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                            <li>
-                                                <code>8000</code> Hz for G.711 (μ-law / A-law)
-                                            </li>
-                                            <li>
-                                                <code>16000</code> Hz for wideband channels
-                                            </li>
-                                        </ul>
-                                    </>
+                        <Field
+                            label="Target Sample Rate (Hz)"
+                            help={
+                                <>
+                                    <strong>Target Sample Rate</strong> — final sample rate
+                                    written to the Asterisk channel.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li>
+                                            <code>8000</code> Hz for G.711 (μ-law / A-law)
+                                        </li>
+                                        <li>
+                                            <code>16000</code> Hz for wideband channels
+                                        </li>
+                                    </ul>
+                                </>
+                            }
+                        >
+                            <TextInput
+                                type="number"
+                                value={config.target_sample_rate_hz || 8000}
+                                onChange={e =>
+                                    handleChange('target_sample_rate_hz', parseInt(e.target.value))
                                 }
                             />
-                        </div>
-                        <input
-                            type="number"
-                            className="w-full p-2 rounded border border-input bg-background"
-                            value={config.target_sample_rate_hz || 8000}
-                            onChange={e =>
-                                handleChange('target_sample_rate_hz', parseInt(e.target.value))
-                            }
-                        />
+                        </Field>
                         <p className="text-xs text-muted-foreground">
                             Final sample rate for playback. 8000 Hz for standard telephony.
                         </p>
@@ -702,75 +672,69 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
                 </div>
 
-                <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                        <label className="text-sm font-medium">System Instructions</label>
-                        <HelpTooltip
-                            content={
-                                <>
-                                    <strong>System Instructions</strong> — system prompt sent to the
-                                    Voice Agent's Think (LLM) stage. Defines persona, scope, and
-                                    behavior.
-                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                        <li>
-                                            Keep it concise — long prompts add latency on every turn
-                                        </li>
-                                        <li>
-                                            Use the prompt to declare tools, refusal policies, and
-                                            language
-                                        </li>
-                                    </ul>
-                                </>
-                            }
-                            link="https://developers.deepgram.com/docs/configure-voice-agent"
-                            linkText="Agent config"
-                        />
-                    </div>
-                    <textarea
-                        className="w-full p-2 rounded border border-input bg-background min-h-[100px] font-mono text-sm"
+                <Field
+                    label="System Instructions"
+                    help={
+                        <>
+                            <strong>System Instructions</strong> — system prompt sent to the
+                            Voice Agent's Think (LLM) stage. Defines persona, scope, and
+                            behavior.
+                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                <li>
+                                    Keep it concise — long prompts add latency on every turn
+                                </li>
+                                <li>
+                                    Use the prompt to declare tools, refusal policies, and
+                                    language
+                                </li>
+                            </ul>
+                        </>
+                    }
+                    helpLink="https://developers.deepgram.com/docs/configure-voice-agent"
+                    helpLinkText="Agent config"
+                    className="space-y-2"
+                >
+                    <TextArea
+                        className="min-h-[100px] font-mono"
                         value={config.instructions || ''}
                         onChange={e => handleChange('instructions', e.target.value)}
                         placeholder="You are a helpful assistant..."
                     />
-                </div>
+                </Field>
 
-                <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                        <label className="text-sm font-medium">Greeting</label>
-                        <HelpTooltip
-                            content={
-                                <>
-                                    <strong>Greeting</strong> — first utterance the agent speaks
-                                    when the call connects, before any user input.
-                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                        <li>
-                                            Spoken via the configured TTS voice immediately on
-                                            session start
-                                        </li>
-                                        <li>
-                                            Leave empty for a silent open (agent waits for caller to
-                                            speak)
-                                        </li>
-                                    </ul>
-                                </>
-                            }
-                        />
-                    </div>
-                    <input
+                <Field
+                    label="Greeting"
+                    help={
+                        <>
+                            <strong>Greeting</strong> — first utterance the agent speaks
+                            when the call connects, before any user input.
+                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                <li>
+                                    Spoken via the configured TTS voice immediately on
+                                    session start
+                                </li>
+                                <li>
+                                    Leave empty for a silent open (agent waits for caller to
+                                    speak)
+                                </li>
+                            </ul>
+                        </>
+                    }
+                    className="space-y-2"
+                >
+                    <TextInput
                         type="text"
-                        className="w-full p-2 rounded border border-input bg-background"
                         value={config.greeting || ''}
                         onChange={e => handleChange('greeting', e.target.value)}
                         placeholder="Hello, how can I help you?"
                     />
-                </div>
+                </Field>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="flex items-center space-x-2">
-                        <input
-                            type="checkbox"
+                        <Toggle
+                            role="checkbox"
                             id="enabled"
-                            className="rounded border-input"
                             checked={config.enabled ?? true}
                             onChange={e => handleChange('enabled', e.target.checked)}
                         />
@@ -789,10 +753,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
 
                     <div className="flex items-center space-x-2">
-                        <input
-                            type="checkbox"
+                        <Toggle
+                            role="checkbox"
                             id="continuous_input"
-                            className="rounded border-input"
                             checked={config.continuous_input ?? true}
                             onChange={e => handleChange('continuous_input', e.target.checked)}
                         />
@@ -815,10 +778,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
 
                     <div className="flex items-center space-x-2">
-                        <input
-                            type="checkbox"
+                        <Toggle
+                            role="checkbox"
                             id="vad_turn_detection"
-                            className="rounded border-input"
                             checked={config.vad_turn_detection ?? true}
                             onChange={e => handleChange('vad_turn_detection', e.target.checked)}
                         />
@@ -874,104 +836,96 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         </p>
                         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">
-                                        EndOfTurn Threshold (eot_threshold)
-                                    </label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>EndOfTurn Threshold</strong> — confidence
-                                                Flux requires to commit "the caller is done
-                                                speaking" and let the agent respond.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li>
-                                                        Range <code>0.5</code>–<code>0.9</code>,
-                                                        default <code>0.7</code>
-                                                    </li>
-                                                    <li>
-                                                        Higher = wait longer, fewer early cut-offs
-                                                        but more lag
-                                                    </li>
-                                                    <li>
-                                                        Lower = snappier turn-taking, risk of
-                                                        interrupting the caller
-                                                    </li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://developers.deepgram.com/docs/configure-voice-agent"
-                                        linkText="Flux tuning"
-                                    />
-                                </div>
-                                <input
-                                    type="number"
-                                    step="0.05"
-                                    min={0.5}
-                                    max={0.9}
-                                    className="w-full p-2 rounded border border-input bg-background"
-                                    value={config.eot_threshold ?? ''}
-                                    onChange={e =>
-                                        handleChange(
-                                            'eot_threshold',
-                                            e.target.value === ''
-                                                ? null
-                                                : parseFloat(e.target.value)
-                                        )
+                                <Field
+                                    label="EndOfTurn Threshold (eot_threshold)"
+                                    help={
+                                        <>
+                                            <strong>EndOfTurn Threshold</strong> — confidence
+                                            Flux requires to commit "the caller is done
+                                            speaking" and let the agent respond.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li>
+                                                    Range <code>0.5</code>–<code>0.9</code>,
+                                                    default <code>0.7</code>
+                                                </li>
+                                                <li>
+                                                    Higher = wait longer, fewer early cut-offs
+                                                    but more lag
+                                                </li>
+                                                <li>
+                                                    Lower = snappier turn-taking, risk of
+                                                    interrupting the caller
+                                                </li>
+                                            </ul>
+                                        </>
                                     }
-                                    placeholder="0.7 (default)"
-                                />
+                                    helpLink="https://developers.deepgram.com/docs/configure-voice-agent"
+                                    helpLinkText="Flux tuning"
+                                >
+                                    <TextInput
+                                        type="number"
+                                        step="0.05"
+                                        min={0.5}
+                                        max={0.9}
+                                        value={config.eot_threshold ?? ''}
+                                        onChange={e =>
+                                            handleChange(
+                                                'eot_threshold',
+                                                e.target.value === ''
+                                                    ? null
+                                                    : parseFloat(e.target.value)
+                                            )
+                                        }
+                                        placeholder="0.7 (default)"
+                                    />
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     Valid range 0.5–0.9. Higher = wait longer before declaring end
                                     of turn.
                                 </p>
                             </div>
                             <div className="space-y-2">
-                                <div className="flex items-center gap-1.5">
-                                    <label className="text-sm font-medium">
-                                        EagerEndOfTurn Threshold (eager_eot_threshold)
-                                    </label>
-                                    <HelpTooltip
-                                        content={
-                                            <>
-                                                <strong>EagerEndOfTurn Threshold</strong> — earlier,
-                                                lower-confidence signal that lets the LLM start
-                                                "thinking ahead" before the final EOT fires.
-                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                    <li>
-                                                        Range <code>0.3</code>–<code>0.9</code>;
-                                                        must be strictly less than{' '}
-                                                        <code>eot_threshold</code>
-                                                    </li>
-                                                    <li>Empty = disabled (no eager processing)</li>
-                                                    <li>
-                                                        Trades extra LLM cost for lower perceived
-                                                        latency
-                                                    </li>
-                                                </ul>
-                                            </>
-                                        }
-                                        link="https://developers.deepgram.com/docs/configure-voice-agent"
-                                        linkText="Flux tuning"
-                                    />
-                                </div>
-                                <input
-                                    type="number"
-                                    step="0.05"
-                                    min={0.3}
-                                    max={0.9}
-                                    className="w-full p-2 rounded border border-input bg-background"
-                                    value={config.eager_eot_threshold ?? ''}
-                                    onChange={e =>
-                                        handleChange(
-                                            'eager_eot_threshold',
-                                            e.target.value === ''
-                                                ? null
-                                                : parseFloat(e.target.value)
-                                        )
+                                <Field
+                                    label="EagerEndOfTurn Threshold (eager_eot_threshold)"
+                                    help={
+                                        <>
+                                            <strong>EagerEndOfTurn Threshold</strong> — earlier,
+                                            lower-confidence signal that lets the LLM start
+                                            "thinking ahead" before the final EOT fires.
+                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                <li>
+                                                    Range <code>0.3</code>–<code>0.9</code>;
+                                                    must be strictly less than{' '}
+                                                    <code>eot_threshold</code>
+                                                </li>
+                                                <li>Empty = disabled (no eager processing)</li>
+                                                <li>
+                                                    Trades extra LLM cost for lower perceived
+                                                    latency
+                                                </li>
+                                            </ul>
+                                        </>
                                     }
-                                    placeholder="empty = disabled"
-                                />
+                                    helpLink="https://developers.deepgram.com/docs/configure-voice-agent"
+                                    helpLinkText="Flux tuning"
+                                >
+                                    <TextInput
+                                        type="number"
+                                        step="0.05"
+                                        min={0.3}
+                                        max={0.9}
+                                        value={config.eager_eot_threshold ?? ''}
+                                        onChange={e =>
+                                            handleChange(
+                                                'eager_eot_threshold',
+                                                e.target.value === ''
+                                                    ? null
+                                                    : parseFloat(e.target.value)
+                                            )
+                                        }
+                                        placeholder="empty = disabled"
+                                    />
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     Valid range 0.3–0.9. Must be strictly less than eot_threshold.
                                     Empty = disabled.
@@ -979,50 +933,46 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             </div>
                         </div>
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">
-                                    Keyterms (comma-separated)
-                                </label>
-                                <HelpTooltip
-                                    content={
-                                        <>
-                                            <strong>Keyterms</strong> — domain vocabulary (brand
-                                            names, jargon, place names) to bias Flux STT toward.
-                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li>
-                                                    Comma-separated, e.g.{' '}
-                                                    <code>NEMT, dispatcher, Medicaid</code>
-                                                </li>
-                                                <li>
-                                                    Useful for proper nouns that generic models
-                                                    mis-transcribe
-                                                </li>
-                                                <li>Empty to skip</li>
-                                            </ul>
-                                        </>
-                                    }
-                                    link="https://developers.deepgram.com/docs/keyterm"
-                                    linkText="Keyterm prompting"
-                                />
-                            </div>
-                            <input
-                                type="text"
-                                className="w-full p-2 rounded border border-input bg-background"
-                                value={
-                                    Array.isArray(config.keyterms)
-                                        ? config.keyterms.join(', ')
-                                        : (config.keyterms ?? '')
+                            <Field
+                                label="Keyterms (comma-separated)"
+                                help={
+                                    <>
+                                        <strong>Keyterms</strong> — domain vocabulary (brand
+                                        names, jargon, place names) to bias Flux STT toward.
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li>
+                                                Comma-separated, e.g.{' '}
+                                                <code>NEMT, dispatcher, Medicaid</code>
+                                            </li>
+                                            <li>
+                                                Useful for proper nouns that generic models
+                                                mis-transcribe
+                                            </li>
+                                            <li>Empty to skip</li>
+                                        </ul>
+                                    </>
                                 }
-                                onChange={e => {
-                                    const raw = e.target.value;
-                                    const list = raw
-                                        .split(',')
-                                        .map(s => s.trim())
-                                        .filter(s => s.length > 0);
-                                    handleChange('keyterms', list.length > 0 ? list : null);
-                                }}
-                                placeholder="e.g. NEMT, ride, dispatcher"
-                            />
+                                helpLink="https://developers.deepgram.com/docs/keyterm"
+                                helpLinkText="Keyterm prompting"
+                            >
+                                <TextInput
+                                    type="text"
+                                    value={
+                                        Array.isArray(config.keyterms)
+                                            ? config.keyterms.join(', ')
+                                            : (config.keyterms ?? '')
+                                    }
+                                    onChange={e => {
+                                        const raw = e.target.value;
+                                        const list = raw
+                                            .split(',')
+                                            .map(s => s.trim())
+                                            .filter(s => s.length > 0);
+                                        handleChange('keyterms', list.length > 0 ? list : null);
+                                    }}
+                                    placeholder="e.g. NEMT, ride, dispatcher"
+                                />
+                            </Field>
                             <p className="text-xs text-muted-foreground">
                                 Domain vocabulary to bias Flux STT toward. Leave empty to skip.
                             </p>
@@ -1032,9 +982,8 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
 
                 <div className="space-y-2 border border-amber-300/40 rounded-lg p-3 bg-amber-500/5">
                     <label className="flex items-center gap-2 text-sm font-medium">
-                        <input
-                            type="checkbox"
-                            className="rounded border-input"
+                        <Toggle
+                            role="checkbox"
                             checked={showOutputAutodetectExpert}
                             onChange={e => setShowOutputAutodetectExpert(e.target.checked)}
                         />
@@ -1048,9 +997,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                             : 'Advanced output-detection value is shown and locked until expert mode is enabled.'}
                     </p>
                     <label className="flex items-center gap-2 text-sm font-medium">
-                        <input
-                            type="checkbox"
-                            className="rounded border-input disabled:cursor-not-allowed disabled:opacity-50"
+                        <Toggle
+                            role="checkbox"
+                            className="disabled:cursor-not-allowed disabled:opacity-50"
                             checked={config.allow_output_autodetect ?? false}
                             onChange={e =>
                                 handleChange('allow_output_autodetect', e.target.checked)

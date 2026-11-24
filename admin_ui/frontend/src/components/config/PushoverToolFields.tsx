@@ -1,3 +1,5 @@
+import { Field } from '@/components/ui/Field';
+import { TextArea } from '@/components/ui';
 import { useState } from 'react';
 import axios from 'axios';
 import { HTTPTemplateEditor, type TemplateReview } from './HTTPTemplateGuidance';
@@ -99,19 +101,15 @@ export function PushoverToolFields({
         <fieldset disabled={busy} className="min-w-0 space-y-3">
             {value.phase === 'in_call' && (
                 <div>
-                    <FormLabel
-                        htmlFor="pushover-description"
-                        tooltip="The AI sees this description. Explain when to invoke this named tool; the agent prompt can add instructions."
-                    >
-                        Tool description / when to use
-                    </FormLabel>
-                    <textarea
-                        id="pushover-description"
-                        className="w-full rounded border border-input bg-background p-3"
-                        value={value.description || ''}
-                        onChange={e => change('description', e.target.value)}
-                        placeholder="Notify Sales before transferring a caller to Sales."
-                    />
+                    <Field label="Tool description / when to use" htmlFor="pushover-description" help="The AI sees this description. Explain when to invoke this named tool; the agent prompt can add instructions.">
+                        <TextArea
+                            id="pushover-description"
+                            className="p-3"
+                            value={value.description || ''}
+                            onChange={e => change('description', e.target.value)}
+                            placeholder="Notify Sales before transferring a caller to Sales."
+                        />
+                    </Field>
                 </div>
             )}
             <FormInput

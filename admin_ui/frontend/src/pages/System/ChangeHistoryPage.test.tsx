@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
@@ -76,6 +76,7 @@ describe('Change History', () => {
             .mockResolvedValueOnce(page([]));
         open();
         expect(screen.getByRole('status')).toHaveTextContent('Loading revisions');
+        await waitFor(() => expect(fail).toBeDefined());
         fail();
         expect(await screen.findByRole('alert')).toHaveTextContent('Could not load change history');
         await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -120,6 +121,21 @@ it('keeps the revision open and identifies conflicting fields, who and when',asy
     expect(screen.getByRole('region',{name:'Revision 18'})).toBeVisible();
 });
 
+it('wraps uninterrupted conflict paths and values without cutting off the information',async()=>{
+    const path='providers.'+'desk'.repeat(60)+'.model';
+    const expected='original_'.repeat(35), current='replacement_'.repeat(35);
+    get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[{path:'voice',before:'a',after:'b'}]}} : page());
+    vi.mocked(axios.post).mockRejectedValue({response:{status:409,data:{reason:'Field changed',
+        conflicts:[{path,target:'yaml',expected,current}]}}});
+    open('/changes?rev=18');
+    await userEvent.click(await screen.findByRole('button',{name:'Undo revision'}));
+    const conflict=await screen.findByRole('alert');
+    expect(conflict).toHaveClass('[overflow-wrap:anywhere]');
+    expect(within(conflict).getByText(path)).toBeVisible();
+    expect(within(conflict).getByText(expected).closest('dl')).toHaveClass('grid-cols-[auto_minmax(0,1fr)]');
+    expect(within(conflict).getByText(current)).toBeVisible();
+});
+
 it('explains formatting-only revisions without submitting an undo',async()=>{
     get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[],undo_blocked_reason:'No field changes are available to undo.'}} : page());
     open('/changes?rev=18');
@@ -152,6 +168,22 @@ it('shows the save-time recommendation without querying current service state', 
     expect(within(recommendation).getByRole('listitem')).toHaveTextContent('ai_engine (hot_reload)');
     expect(get.mock.calls.map(([url]) => url).every(url => url.startsWith('/api/changes'))).toBe(true);
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('keeps recent revisions visible while a background refresh fails and retries in place', async()=>{
+    const {QueryContext, QueryStore} = await import('../../lib/query');
+    const store = new QueryStore();
+    get.mockResolvedValueOnce(page([row])).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(page([row]));
+    const mount=()=>render(<QueryContext.Provider value={store}><MemoryRouter><ChangeHistoryPage/></MemoryRouter></QueryContext.Provider>);
+    const first=mount();
+    await screen.findByRole('link',{name:`View revision ${row.rev}`});
+    first.unmount();
+    mount();
+    expect(screen.getByRole('link',{name:`View revision ${row.rev}`})).toBeVisible();
+    const retry=await screen.findByRole('button',{name:'Retry'});
+    expect(screen.getByRole('link',{name:`View revision ${row.rev}`})).toBeVisible();
+    await userEvent.click(retry);
+    await waitFor(()=>expect(screen.queryByRole('alert')).toBeNull());
 });
 
 it('badges verified recovery identity only, including historical identical display names',async()=>{

@@ -51,3 +51,25 @@ describe('Kokoro environment settings', () => {
     expect((screen.getByRole('option', { name: 'jf_alpha (ja-JP)' }) as HTMLOptionElement).selected).toBe(true);
   });
 });
+
+it('saves the labeled local prompt and voice preamble fields without changing their text', async () => {
+  render(<MemoryRouter><EnvPage /></MemoryRouter>);
+  const prompt = await screen.findByRole('textbox', { name: /System Prompt/i });
+  fireEvent.change(prompt, {target:{value:'System instruction.\nSecond line.'}});
+  fireEvent.change(screen.getByRole('textbox', {name:/Voice Preamble/i}), {target:{value:'Speak clearly.'}});
+  fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/env', {
+    AAVA_OUTBOUND_PBX_TYPE:'freepbx', LOCAL_LLM_SYSTEM_PROMPT:'System instruction.\nSecond line.', LOCAL_LLM_VOICE_PREAMBLE:'Speak clearly.',
+  }, expect.anything()));
+});
+
+it('saves the labeled TLS verification option as a string', async () => {
+  window.history.replaceState(null, '', '/env#ai-engine');
+  savedEnv = {ASTERISK_ARI_WEBSOCKET_SCHEME:'wss'};
+  render(<MemoryRouter><EnvPage /></MemoryRouter>);
+  const verify = await screen.findByRole('checkbox', {name:'Verify SSL Certificate'});
+  expect(verify).toBeChecked();
+  fireEvent.click(verify);
+  fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
+  await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/env', {AAVA_OUTBOUND_PBX_TYPE:'freepbx', ASTERISK_ARI_SSL_VERIFY:'false'}, expect.anything()));
+});

@@ -43,6 +43,8 @@ def test_current_application_declares_all_routes(tmp_path,monkeypatch):
     assert {path for (_, path), access in routes.items() if access == "public"} <= PUBLIC_PATHS
 
     assert routes["GET","/api/support/call-logs"] == "cap(calls.content)"
+    assert routes["POST","/api/alerts/{id}/acknowledge"] == "admin"
+    assert routes["POST","/api/home/checklist/dismiss"] == "admin"
 
 
 def test_reviewed_routes_detect_new_missing_and_reclassified_permissions():

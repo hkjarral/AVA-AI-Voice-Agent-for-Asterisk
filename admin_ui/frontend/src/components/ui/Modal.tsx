@@ -8,6 +8,7 @@ interface ModalProps {
     title: string;
     children: React.ReactNode;
     footer?: React.ReactNode;
+    headerActions?: React.ReactNode;
     size?: 'sm' | 'md' | 'lg' | 'xl' | 'full';
     allowFullscreen?: boolean;
     busy?: boolean;
@@ -23,6 +24,7 @@ export const Modal = ({
     title,
     children,
     footer,
+    headerActions,
     size = 'md',
     allowFullscreen = false,
     busy = false,
@@ -111,17 +113,18 @@ export const Modal = ({
             <div
                 ref={modalRef}
                 tabIndex={-1}
-                className={`bg-card border border-border shadow-lg w-full flex flex-col ${drawer ? 'h-full' : 'rounded-lg max-h-[92vh]'} animate-in zoom-in-95 duration-200 focus:outline-none ${sizeClasses[effectiveSize]}`}
+                className={`bg-surface-1 border border-border shadow-lg w-full flex flex-col ${drawer ? 'h-full' : 'rounded-xl max-h-[92vh]'} animate-in zoom-in-95 duration-200 focus:outline-none ${sizeClasses[effectiveSize]}`}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}
                 aria-busy={busy}
             >
-                <div className="flex items-center justify-between p-6 border-b border-border">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-6 border-b border-border">
                     <h2 id={titleId} className="text-lg font-semibold tracking-tight">
                         {title}
                     </h2>
-                    <div className="flex items-center gap-2">
+                    <div className="flex max-w-full flex-wrap items-center gap-2">
+                        {headerActions}
                         {allowFullscreen && (
                             <button
                                 type="button"
@@ -155,7 +158,7 @@ export const Modal = ({
                 </div>
 
                 {footer && (
-                    <fieldset disabled={busy} className="min-w-0 p-6 border-t border-border bg-muted/10 flex justify-end gap-3">
+                    <fieldset disabled={busy} className="min-w-0 p-6 border-t border-border bg-surface-2 flex justify-end gap-3">
                         {footer}
                     </fieldset>
                 )}

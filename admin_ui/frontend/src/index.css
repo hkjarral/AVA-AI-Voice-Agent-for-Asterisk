@@ -4,6 +4,18 @@
 
 @layer base {
   :root {
+    --accent-brand: 42 91% 57%;
+    --accent-brand-foreground: 44 100% 5%;
+    --accent-brand-text: 40 94% 25%;
+    --accent-brand-muted: 44 100% 92%;
+    --success: 143 74% 26%;
+    --success-muted: 140 84% 93%;
+    --danger: 0 74% 38%;
+    --danger-muted: 0 94% 94%;
+    --info: 224 76% 43%;
+    --info-muted: 214 95% 93%;
+    --surface-1: 0 0% 100%;
+    --surface-2: 240 8% 95%;
     --background: 0 0% 100%;
     --foreground: 240 10% 3.9%;
     --card: 0 0% 100%;
@@ -15,7 +27,7 @@
     --secondary: 240 4.8% 95.9%;
     --secondary-foreground: 240 5.9% 10%;
     --muted: 240 4.8% 95.9%;
-    --muted-foreground: 240 3.8% 46.1%;
+    --muted-foreground: 240 4% 41%;
     --accent: 240 4.8% 95.9%;
     --accent-foreground: 240 5.9% 10%;
     /* red-700 (was red-500 60.2%): red-500 on white is only 3.76:1; this darkens
@@ -36,6 +48,18 @@
   }
 
   .dark {
+    --accent-brand: 42 91% 57%;
+    --accent-brand-foreground: 44 100% 5%;
+    --accent-brand-text: 42 91% 57%;
+    --accent-brand-muted: 43 64% 10%;
+    --success: 158 64% 52%;
+    --success-muted: 160 56% 11%;
+    --danger: 0 91% 72%;
+    --danger-muted: 354 44% 13%;
+    --info: 214 100% 74%;
+    --info-muted: 218 62% 15%;
+    --surface-1: 240 9% 7%;
+    --surface-2: 240 10% 10%;
     --background: 240 10% 3.9%;
     --foreground: 0 0% 98%;
     --card: 240 10% 3.9%;

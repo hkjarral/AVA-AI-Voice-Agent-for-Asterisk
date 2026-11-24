@@ -104,7 +104,7 @@ const HelpTooltip: React.FC<HelpTooltipProps> = ({
                 aria-label={ariaLabel}
                 aria-expanded={isOpen}
                 aria-describedby={isOpen ? tooltipId : undefined}
-                className="inline-flex items-center justify-center text-muted-foreground hover:text-foreground transition-colors"
+                className="inline-flex items-center justify-center text-muted-foreground hover:text-brand-text transition-colors focus-visible:outline-brand-text"
                 onFocus={() => setIsOpen(true)}
                 onBlur={event => {
                     if (!event.currentTarget.parentElement?.contains(event.relatedTarget)) {
@@ -130,7 +130,7 @@ const HelpTooltip: React.FC<HelpTooltipProps> = ({
                     id={tooltipId}
                     role="tooltip"
                     ref={popoverRef}
-                    className={`absolute z-50 w-64 p-3 text-sm bg-popover border border-border rounded-md shadow-lg ${popoverPositionClasses}`}
+                    className={`absolute z-50 w-64 p-3 text-sm bg-surface-1 border border-border rounded-md shadow-lg ${popoverPositionClasses}`}
                     style={{ left: `${horizontalOffset}px` }}
                 >
                     <div className="text-foreground mb-2">{content}</div>
@@ -139,14 +139,14 @@ const HelpTooltip: React.FC<HelpTooltipProps> = ({
                             href={link}
                             target="_blank"
                             rel="noopener noreferrer"
-                            className="inline-flex items-center text-xs text-primary hover:underline"
+                            className="inline-flex items-center text-xs text-brand-text hover:underline"
                         >
                             {linkText}
                             <ExternalLink className="w-3 h-3 ml-1" />
                         </a>
                     )}
                     <div
-                        className={`absolute w-2 h-2 bg-popover transform rotate-45 ${arrowPositionClasses}`}
+                        className={`absolute w-2 h-2 bg-surface-1 transform rotate-45 ${arrowPositionClasses}`}
                         style={{ left: `calc(${-horizontalOffset}px + 0.25rem)` }}
                     />
                 </div>

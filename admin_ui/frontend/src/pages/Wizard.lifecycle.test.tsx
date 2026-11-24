@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/Wizard.json';
 import '@testing-library/jest-dom/vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
@@ -190,6 +191,7 @@ describe('Wizard recovery and cleanup', () => {
         await act(async () => { pending.resolve({ data: { completed: true } }); });
         fireEvent.click(screen.getByRole('button', { name: 'Finish Setup' }));
         await flush();
+        expect({ endpoint:'/api/wizard/save', body:vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/wizard/save')![1] }).toEqual(savedPayload);
         expect(axios.post).toHaveBeenCalledWith('/api/wizard/save', expect.objectContaining({ provider: 'openai_realtime' }));
     });
 

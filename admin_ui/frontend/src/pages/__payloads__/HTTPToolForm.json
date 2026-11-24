@@ -1,0 +1,13 @@
+{
+  "lookup": {
+    "kind": "generic_http_lookup",
+    "phase": "pre_call",
+    "enabled": true,
+    "url": "https://example.com",
+    "method": "POST",
+    "headers": {
+      "Content-Type": "application/json"
+    },
+    "body_template": "{}"
+  }
+}

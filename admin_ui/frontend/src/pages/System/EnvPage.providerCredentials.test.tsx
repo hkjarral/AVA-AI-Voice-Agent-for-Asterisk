@@ -65,6 +65,7 @@ describe('EnvPage provider credential audit', () => {
         vi.mocked(axios.post).mockResolvedValue({ data: {} });
         render(<MemoryRouter><EnvPage /></MemoryRouter>);
         const save = await screen.findByRole('button', { name: 'Save Changes' });
+        fireEvent.change(screen.getByLabelText('ARI Port'), {target:{value:'8089'}});
         fireEvent.click(save);
         await waitFor(() => expect(axios.post).toHaveBeenCalled());
         const body = vi.mocked(axios.post).mock.calls[0][1];
@@ -76,6 +77,7 @@ describe('EnvPage provider credential audit', () => {
         fireEvent.click(save);
         await waitFor(() => expect(axios.post).toHaveBeenLastCalledWith('/api/config/env', expect.objectContaining({ OPENAI_API_KEY: 'synthetic-new' }), expect.anything()));
         await screen.findByRole('button', { name: 'Replace OpenAI API Key' });
+        fireEvent.change(screen.getByLabelText('ARI Port'), {target:{value:'8090'}});
         fireEvent.click(save);
         await waitFor(() => expect(vi.mocked(axios.post).mock.calls).toHaveLength(3));
         expect(vi.mocked(axios.post).mock.calls[2][1]).not.toHaveProperty('OPENAI_API_KEY');

@@ -1,3 +1,4 @@
+import { Field, TextInput } from '@/components/ui';
 import { useId } from 'react';
 
 interface Props {
@@ -31,16 +32,16 @@ export default function ConnectionRecoveryFields({ config, onChange }: Props) {
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
                 {fields.map(field => (
                     <div className="space-y-2" key={field.key}>
-                        <label className="text-sm font-medium" htmlFor={`${id}-${field.key}`}>{field.label}</label>
-                        <input
-                            id={`${id}-${field.key}`}
-                            type="number"
-                            min={field.min} max={field.max} step={field.step}
-                            value={(config[field.key] ?? field.fallback) as number | string}
-                            onChange={e => update(field.key, e.target.value)}
-                            className="w-full rounded-md border bg-background px-3 py-2"
-                            placeholder={field.key === 'connect_total_timeout_sec' ? 'Unset (existing deadlines)' : undefined}
-                        />
+                        <Field label={field.label} htmlFor={`${id}-${field.key}`}>
+                            <TextInput
+                                id={`${id}-${field.key}`}
+                                type="number"
+                                min={field.min} max={field.max} step={field.step}
+                                value={(config[field.key] ?? field.fallback) as number | string}
+                                onChange={e => update(field.key, e.target.value)}
+                                placeholder={field.key === 'connect_total_timeout_sec' ? 'Unset (existing deadlines)' : undefined}
+                            />
+                        </Field>
                     </div>
                 ))}
             </div>

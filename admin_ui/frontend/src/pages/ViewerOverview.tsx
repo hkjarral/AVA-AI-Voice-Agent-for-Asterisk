@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import { Link, useSearchParams } from 'react-router-dom';
+import Home from './home/Home';
 
 type View = 'Dashboard' | 'Agents' | 'Providers';
 const endpoints: Record<View, string> = {
@@ -10,6 +12,12 @@ const endpoints: Record<View, string> = {
 type Row = { name: string; status: string };
 
 export default function ViewerOverview({ page }: { page: View }) {
+    const [params] = useSearchParams();
+    if (page === 'Dashboard' && params.get('view') !== 'topology') return <Home />;
+    return <Overview page={page} />;
+}
+
+function Overview({ page }: { page: View }) {
     const [rows, setRows] = useState<Row[] | null>(null);
     const [failed, setFailed] = useState(false);
     useEffect(() => {
@@ -22,10 +30,16 @@ export default function ViewerOverview({ page }: { page: View }) {
                 if (controller.signal.aborted) return;
                 if (page === 'Agents') {
                     setRows(
-                        data.map((agent: { slug: string; display_name: string; is_active: boolean }) => ({
-                            name: agent.display_name || agent.slug,
-                            status: agent.is_active ? 'Active' : 'Inactive',
-                        }))
+                        data.map(
+                            (agent: {
+                                slug: string;
+                                display_name: string;
+                                is_active: boolean;
+                            }) => ({
+                                name: agent.display_name || agent.slug,
+                                status: agent.is_active ? 'Active' : 'Inactive',
+                            })
+                        )
                     );
                 } else {
                     const components: Record<string, { state?: string; status?: string }> =
@@ -45,7 +59,14 @@ export default function ViewerOverview({ page }: { page: View }) {
     }, [page]);
     return (
         <section>
-            <h1 className="mb-4 text-3xl font-bold">{page}</h1>
+            {page === 'Dashboard' && (
+                <Link to="/" className="text-sm text-brand-text underline">
+                    Back to Home
+                </Link>
+            )}
+            <h1 className="mb-4 text-3xl font-bold">
+                {page === 'Dashboard' ? 'Live System Topology' : page}
+            </h1>
             {failed ? (
                 <p role="alert">Could not load {page.toLowerCase()}.</p>
             ) : !rows ? (

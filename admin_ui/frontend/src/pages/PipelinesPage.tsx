@@ -1,15 +1,17 @@
+import {useResourceConfig} from '../hooks/useResourceConfig';
+import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
+import {SaveBar} from '../components/ui/SaveBar';
+import {Button, PageHeader, Select, Skeleton} from '../components/ui';
 import { providerDefault } from '../config/providerCatalog';
-import { useState, useEffect } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { usePendingAction } from '../hooks/usePendingAction';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
-import yaml from 'js-yaml';
-import { sanitizeConfigForSave } from '../utils/configSanitizers';
-import { getCachedConfig, loadConfigYaml } from '../utils/configCache';
+import { loadConfigYaml } from '../utils/configCache';
 import { Plus, Settings, Trash2, Copy, ArrowRight, Workflow, AlertTriangle, AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
 import { IconButton } from '../components/ui/IconButton';
-import { YamlErrorBanner, YamlErrorInfo } from '../components/ui/YamlErrorBanner';
+import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Modal } from '../components/ui/Modal';
@@ -23,12 +25,47 @@ import AudioEnvironmentOverrideWarning from '../components/config/AudioEnvironme
 const PipelinesPage = () => {
     const { confirm } = useConfirmDialog();
     const { pendingAction, isPending, runAction } = usePendingAction();
-    const [config, setConfig] = useState<any>(() => getCachedConfig()?.config ?? {});
-    const [loading, setLoading] = useState(() => getCachedConfig() == null);
-    const [error, setError] = useState<string | null>(null);
-    const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
+    const directory = useResourceConfig('pipelines');
+    const config = directory.query.data?.config ?? {};
+    const yamlError = directory.query.data?.yamlError;
+    const error = directory.query.error ? 'Could not refresh configuration. Try again.' : null;
+    const editorDocument = useRef(config);
     const [editingPipeline, setEditingPipeline] = useState<string | null>(null);
-    const [pipelineForm, setPipelineForm] = useState<any>({});
+    const editorGeneration = useRef(0);
+    const selected = useRef(editingPipeline);
+    selected.current = editingPipeline;
+    const form = useSettingsForm<any>({
+        initial: () => ({}), load: async () => ({}), active: !!editingPipeline, save: handleSavePipeline,
+    });
+    const pipelineForm = form.value ?? {};
+    const setPipelineForm = form.setValue;
+    const activeDocument = useRef(config);
+    const active = useSettingsForm<string>({
+        initial: () => '', load: async () => '',
+        active: !editingPipeline && !!directory.query.data && !yamlError,
+        canSave: value => Boolean(activeDocument.current.pipelines?.[value]),
+        save: name => writeSettings({...activeDocument.current,active_pipeline:name},activeDocument.current),
+    });
+    const serverSelection = config.active_pipeline || '';
+    useEffect(() => {
+        if (!active.dirty && !active.saving && active.value !== serverSelection) active.begin(serverSelection);
+    }, [active.dirty,active.saving,active.value,active.begin,serverSelection]);
+    async function openEditor(open:()=>void) {
+        if (active.saving || isPending()) return;
+        if (active.dirty) {
+            if (!await confirm({title:'Discard active pipeline change?',description:'Opening this editor discards your unsaved selection.',confirmText:'Discard changes',variant:'destructive'})) return;
+            active.begin(serverSelection);
+        }
+        open();
+    }
+    const [lastSave,setLastSave] = useState<SaveResult>();
+    async function closeEditor() {
+        if (form.saving) return;
+        if (form.dirty && !await confirm({title:'Discard changes?',description:'Your unsaved pipeline settings will be discarded.',confirmText:'Discard changes',variant:'destructive'})) return;
+        form.begin({});
+        setEditingPipeline(null);
+    }
+
     const [isNewPipeline, setIsNewPipeline] = useState(false);
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
@@ -87,60 +124,36 @@ const PipelinesPage = () => {
         return compactModelLabel(llmLabel) || 'default model';
     };
 
-    useEffect(() => {
-        // Cache-first: seed from the shared cache (no flash on revisit). The write
-        // interceptor invalidates the cache on every save, so a background
-        // revalidate is unnecessary and could clobber in-progress form edits.
-        fetchConfig();
-    }, []);
 
-    const fetchConfig = async (force = false) => {
-        try {
-            const r = await loadConfigYaml(force);
-            setConfig(r.config);
-            setYamlError(r.yamlError);
-            setError(null);
-            return r.config;
-        } catch (err) {
-            console.error('Failed to load config', err);
-            const status = (err as any)?.response?.status;
-            if (status === 401) {
-                setError('Not authenticated. Please refresh and log in again.');
-            } else {
-                setError('Failed to load configuration. Check backend logs and try again.');
-            }
-            setYamlError(null);
-            return null;
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handlePipelineAudioResetComplete = async (pipelineName: string) => {
-        const refreshed = await fetchConfig(true);
+    const handlePipelineAudioResetComplete = async (pipelineName: string,generation:number) => {
+        const fresh = await loadConfigYaml(true);
+        await directory.query.refetch();
+        const refreshed = fresh.yamlError ? undefined : fresh.config;
         await refetch();
-        if (refreshed && editingPipeline === pipelineName) {
+        if (refreshed && selected.current === pipelineName && editorGeneration.current===generation) {
             const pipelineData = refreshed.pipelines?.[pipelineName];
             if (pipelineData) {
                 const { tools: _legacyTools, ...rest } = pipelineData;
-                setPipelineForm({ name: pipelineName, ...rest });
+                editorDocument.current = refreshed;
+                form.begin({ name: pipelineName, ...rest });
             }
         }
     };
 
-    const saveConfig = async (newConfig: any) => {
-        try {
-            const sanitized = sanitizeConfigForSave(newConfig);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
-            setConfig(sanitized);
-            await refetch();
-            return true;
-        } catch (err) {
-            console.error('Failed to save config', err);
-            toast.error('Failed to save configuration');
+    async function writeSettings(next: any, base: any): Promise<SaveResult> {
+        const result = await directory.write(next, base);
+        await refetch();
+        setLastSave(result);
+        return result;
+    }
+
+    async function saveConfig(next: any) {
+        try { await writeSettings(next, config); return true; }
+        catch (err) {
+            toast.error('Failed to save configuration', {description:err instanceof Error ? err.message : undefined});
             return false;
         }
-    };
+    }
 
     const handleReloadAIEngine = async (force: boolean = false) => {
         setRestartingEngine(true);
@@ -183,14 +196,18 @@ const PipelinesPage = () => {
         setEditingPipeline(name);
         const existing = config.pipelines?.[name] || {};
         const { tools: _legacyTools, ...rest } = (existing && typeof existing === 'object') ? existing : {};
-        setPipelineForm({ name, ...rest });
+        editorGeneration.current++;
+        editorDocument.current = config;
+        form.begin({ name, ...rest });
         setIsNewPipeline(false);
     };
 
     const handleAddPipeline = () => {
         if (isPending()) return;
+        editorGeneration.current++;
+        editorDocument.current = config;
         setEditingPipeline('new_pipeline');
-        setPipelineForm({
+        form.begin({
             name: '',
             stt: 'local_stt',
             llm: 'openai_llm',
@@ -213,9 +230,11 @@ const PipelinesPage = () => {
             cloneName = `${name}_copy_${suffix}`;
             suffix++;
         }
+        editorGeneration.current++;
+        editorDocument.current = config;
         setEditingPipeline('new_pipeline');
         const { tools: _legacyTools, ...rest } = (sourceData && typeof sourceData === 'object') ? sourceData : {};
-        setPipelineForm({ ...rest, name: cloneName });
+        form.begin({ ...rest, name: cloneName });
         setIsNewPipeline(true);
     };
 
@@ -234,7 +253,7 @@ const PipelinesPage = () => {
 
         let confirmMessage = `Are you sure you want to delete pipeline "${name}"?`;
         if (usingContexts.length > 0) {
-            confirmMessage = `Pipeline "${name}" is used by ${usingContexts.length} context(s): ${usingContexts.join(', ')}.\n\nThose contexts will fall back to the default pipeline.\n\nAre you sure you want to delete it?`;
+            confirmMessage = `Pipeline "${name}" is used by ${usingContexts.length} ${usingContexts.length === 1 ? 'agent' : 'agents'}: ${usingContexts.join(', ')}.\n\nAffected agents will fall back to the default pipeline.\n\nAre you sure you want to delete it?`;
         }
 
         const confirmed = await confirm({
@@ -249,14 +268,14 @@ const PipelinesPage = () => {
         await saveConfig({ ...config, pipelines: newPipelines });
     });
 
-    const handleSavePipeline = () => runAction('save', async () => {
+    async function handleSavePipeline(): Promise<SaveResult> {
         if (!pipelineForm.name) {
             toast.error('Pipeline name is required');
-            return;
+            throw new Error('Pipeline name is required');
         }
 
         const pipelineName = isNewPipeline ? pipelineForm.name : editingPipeline;
-        if (!pipelineName) return;
+        if (!pipelineName) throw new Error('Choose a pipeline.');
 
         const normalizedForm = {
             ...pipelineForm,
@@ -273,28 +292,28 @@ const PipelinesPage = () => {
         // Validate required components
         if (!normalizedForm.stt || !normalizedForm.llm || !normalizedForm.tts) {
             toast.error('STT, LLM, and TTS providers are required');
-            return;
+            throw new Error('STT, LLM, and TTS providers are required');
         }
 
         // Validate provider existence
         const providers = config.providers || {};
         if (!providers[normalizedForm.stt]) {
             toast.error(`STT provider '${normalizedForm.stt}' does not exist`);
-            return;
+            throw new Error(`STT provider '${normalizedForm.stt}' does not exist`);
         }
         if (!providers[normalizedForm.llm]) {
             toast.error(`LLM provider '${normalizedForm.llm}' does not exist`);
-            return;
+            throw new Error(`LLM provider '${normalizedForm.llm}' does not exist`);
         }
         if (!providers[normalizedForm.tts]) {
             toast.error(`TTS provider '${normalizedForm.tts}' does not exist`);
-            return;
+            throw new Error(`TTS provider '${normalizedForm.tts}' does not exist`);
         }
 
         // Block full agents in modular slots
         if (isFullAgentProvider(providers[normalizedForm.stt], normalizedForm.stt) || isFullAgentProvider(providers[normalizedForm.llm], normalizedForm.llm) || isFullAgentProvider(providers[normalizedForm.tts], normalizedForm.tts)) {
             toast.error('Full-agent providers cannot be used in modular pipeline slots. Please select modular providers with a single capability.');
-            return;
+            throw new Error('Full-agent providers cannot be used in modular pipeline slots. Please select modular providers with a single capability.');
         }
 
         // Basic compatibility check: ensure provider capabilities match roles
@@ -303,15 +322,15 @@ const PipelinesPage = () => {
         const ttsCaps = providers[normalizedForm.tts]?.capabilities || [];
         if (sttCaps.length && !sttCaps.includes('stt')) {
             toast.error(`Provider '${normalizedForm.stt}' is not marked as STT-capable.`);
-            return;
+            throw new Error(`Provider '${normalizedForm.stt}' is not marked as STT-capable.`);
         }
         if (llmCaps.length && !llmCaps.includes('llm')) {
             toast.error(`Provider '${normalizedForm.llm}' is not marked as LLM-capable.`);
-            return;
+            throw new Error(`Provider '${normalizedForm.llm}' is not marked as LLM-capable.`);
         }
         if (ttsCaps.length && !ttsCaps.includes('tts')) {
             toast.error(`Provider '${normalizedForm.tts}' is not marked as TTS-capable.`);
-            return;
+            throw new Error(`Provider '${normalizedForm.tts}' is not marked as TTS-capable.`);
         }
 
         // Check for disabled providers
@@ -327,7 +346,7 @@ const PipelinesPage = () => {
 
         if (disabledComponents.length > 0) {
             toast.error('Cannot save pipeline - disabled providers', { description: `The following are disabled: ${disabledComponents.join(', ')}` });
-            return;
+            throw new Error('Cannot save pipeline - disabled providers');
         }
 
         const newConfig = { ...config, pipelines: { ...config.pipelines } };
@@ -401,10 +420,20 @@ const PipelinesPage = () => {
 
         newConfig.pipelines[pipelineName] = mergedPipeline;
 
-        if (await saveConfig(newConfig)) setEditingPipeline(null);
-    });
+        try {
+            const result = await writeSettings(newConfig,editorDocument.current);
+            setEditingPipeline(null);
+            return result;
+        } catch (err) {
+            const message = err instanceof Error && !axios.isAxiosError?.(err) ? err.message : 'Failed to save configuration';
+            toast.error('Failed to save configuration');
+            throw new Error(message);
+        }
+    }
 
-    if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    const generation = editorGeneration.current;
+    if (directory.query.loading) return <Skeleton label="Loading configuration…"/>;
+    if (!directory.query.data) return <div role="alert" className="p-6">Could not load configuration. <button onClick={()=>void directory.query.refetch()}>Retry</button></div>;
     if (yamlError) {
         return (
             <div className="space-y-4 p-6">
@@ -415,7 +444,7 @@ const PipelinesPage = () => {
                         Pipeline editing is disabled while `config/ai-agent.yaml` has YAML errors. Fix the YAML and reload.
                     </div>
                     <button
-                        onClick={() => window.location.reload()}
+                        onClick={() => void directory.query.refetch()}
                         className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
                     >
                         Reload
@@ -426,7 +455,7 @@ const PipelinesPage = () => {
     }
 
     return (
-        <fieldset disabled={!!pendingAction} aria-busy={!!pendingAction} className="min-w-0 space-y-6">
+        <fieldset disabled={!!pendingAction || form.saving || active.saving} aria-busy={!!pendingAction || form.saving || active.saving} className="min-w-0 space-y-6">
             {restartRequired && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
@@ -443,19 +472,19 @@ const PipelinesPage = () => {
                         ) : (
                             <RefreshCw className="w-3 h-3 mr-1.5" />
                         )}
-                        {restartingEngine ? 'Restarting...' : 'Reload AI Engine'}
+                        {restartingEngine ? 'Restarting...' : 'Restart AI Engine'}
                     </button>
                 </div>
             )}
 
             {error && (
-                <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
+                <div role="alert" className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
                         {error}
                     </div>
                     <button
-                        onClick={() => window.location.reload()}
+                        onClick={() => void directory.query.refetch()}
                         className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
                     >
                         Reload
@@ -465,42 +494,36 @@ const PipelinesPage = () => {
 
             <AudioEnvironmentOverrideWarning />
 
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Pipelines</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Define data flow pipelines (Input → Processors → Output).
-                    </p>
-                </div>
-                <button
-                    onClick={handleAddPipeline}
+            <PageHeader title="Pipelines" description={<>Define data flow pipelines (Input → Processors → Output).</>}
+                actions={<div className="flex flex-wrap items-center gap-2">
+                    {!editingPipeline && <SaveBar dirty={active.dirty} saving={active.saving} error={active.error} lastResult={active.lastResult ?? lastSave}
+                        onSave={()=>void active.save()} onReset={()=>active.begin(serverSelection)}/>}
+                    <button
+                    onClick={()=>void openEditor(handleAddPipeline)}
                     className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
                 >
                     <Plus className="w-4 h-4 mr-2" />
                     Add Pipeline
-                </button>
-            </div>
+                </button></div>}/>
 
             <ConfigSection title="Active Pipeline" description="Select the pipeline to use for incoming calls.">
                 <ConfigCard>
                     <div className="flex items-center space-x-4">
-                        <select
+                        <Select
                             className="flex h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50"
-                            value={config.active_pipeline || ''}
-                            onChange={(e) => { const name = e.target.value; void runAction('active', () => saveConfig({ ...config, active_pipeline: name })); }}
+                            aria-label="Active pipeline"
+                            value={active.value || ''}
+                            onChange={e => {
+                                if (!active.dirty) activeDocument.current = config;
+                                active.setValue(e.target.value);
+                            }}
                         >
                             <option value="" disabled>Select a pipeline...</option>
                             {Object.keys(config.pipelines || {}).map((name) => (
                                 <option key={name} value={name}>{name}</option>
                             ))}
-                        </select>
-                        <button
-                            onClick={() => runAction('active', () => saveConfig({ ...config, active_pipeline: config.active_pipeline }))}
-                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-secondary text-secondary-foreground hover:bg-secondary/80 h-10 px-4 py-2"
-                        >
-                            {pendingAction === 'active' && <Loader2 aria-hidden="true" className="w-4 h-4 mr-2 animate-spin" />}
-                            Set Active
-                        </button>
+                        </Select>
+
                     </div>
                 </ConfigCard>
             </ConfigSection>
@@ -525,7 +548,7 @@ const PipelinesPage = () => {
                                 <div className="flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
                                     <IconButton
                                         icon={Copy}
-                                        onClick={() => handleClonePipeline(name)}
+                                        onClick={() => void openEditor(()=>handleClonePipeline(name))}
                                         className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
                                         label={`Clone pipeline ${name}`}
                                         title="Clone pipeline"
@@ -533,7 +556,7 @@ const PipelinesPage = () => {
                                     <IconButton
                                         icon={Settings}
                                         label={`Edit pipeline ${name}`}
-                                        onClick={() => handleEditPipeline(name)}
+                                        onClick={() => void openEditor(()=>handleEditPipeline(name))}
                                         className="p-2 hover:bg-accent rounded-md text-muted-foreground hover:text-foreground"
                                     />
                                     <IconButton
@@ -602,8 +625,13 @@ const PipelinesPage = () => {
 
             <Modal
                 isOpen={!!editingPipeline}
-                busy={!!pendingAction}
-                onClose={() => { if (!isPending()) setEditingPipeline(null); }}
+                headerActions={isNewPipeline ? <div className="flex flex-wrap items-center gap-2">
+                    {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
+                    <Button loading={form.saving} onClick={()=>void form.save()}>Create pipeline</Button>
+                </div> : <SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error}
+                    onReset={()=>{form.reset();}} onSave={()=>{void form.save();}}/>}
+                busy={!!pendingAction || form.saving}
+                onClose={()=>{if (!isPending()) void closeEditor();}}
                 title={isNewPipeline ? 'Add Pipeline' : 'Edit Pipeline'}
                 size="xl"
                 footer={
@@ -612,23 +640,15 @@ const PipelinesPage = () => {
                             <AudioResetButton
                                 scope="pipeline"
                                 target={editingPipeline}
-                                onResetComplete={() => handlePipelineAudioResetComplete(editingPipeline)}
+                                onResetComplete={() => handlePipelineAudioResetComplete(editingPipeline,generation)}
                                 className="mr-auto"
                             />
                         )}
                         <button
-                            onClick={() => { if (!isPending()) setEditingPipeline(null); }}
+                            onClick={()=>{if (!isPending()) void closeEditor();}}
                             className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
                         >
                             Cancel
-                        </button>
-                        <button
-                            onClick={handleSavePipeline}
-                            aria-busy={pendingAction === 'save'}
-                            className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                        >
-                            {pendingAction === 'save' && <Loader2 aria-hidden="true" className="w-4 h-4 mr-2 animate-spin" />}
-                            Save Changes
                         </button>
                     </>
                 }

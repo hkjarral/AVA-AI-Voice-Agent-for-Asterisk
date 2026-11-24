@@ -1,10 +1,12 @@
+import { Select } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { History } from 'lucide-react';
 import ImportRecoveryPanel, {type ImportIncident} from './ImportRecoveryPanel';
 import { EmptyState } from '../../components/ui/EmptyState';
-import LoadingSpinner from '../../components/ui/LoadingSpinner';
+import {Skeleton} from '../../components/ui/Skeleton';
+import {useQuery} from '../../lib/query';
 
 type RevisionState = 'pending' | 'committed' | 'failed';
 type Revision = {
@@ -29,31 +31,16 @@ const statusStyle: Record<RevisionState, string> = {
 };
 
 function useRead<T>(url: string) {
-    const [attempt, setAttempt] = useState(0);
-    const [result, setResult] = useState<{ url: string; attempt: number; data: T | null }>();
-    useEffect(() => {
-        const controller = new AbortController();
-        async function load() {
-            try {
-                const { data } = await axios.get<T>(url, { signal: controller.signal });
-                if (!controller.signal.aborted) setResult({ url, attempt, data });
-            } catch {
-                if (!controller.signal.aborted) setResult({ url, attempt, data: null });
-            }
-        }
-        void load();
-        return () => controller.abort();
-    }, [url, attempt]);
+    const result = useQuery('changes/' + url, async () => (await axios.get<T>(url)).data);
     return {
-        data: result?.url === url && result.attempt === attempt ? result.data : undefined,
-        retry: () => setAttempt(value => value + 1),
+        data: result.error && result.data === undefined ? null : result.data,
+        refreshFailed: !!result.error && result.data !== undefined,
+        retry: result.refetch,
     };
 }
 
-function Loading({ children }: { children: string }) {
-    return <div role="status" className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
-        <span aria-hidden="true"><LoadingSpinner size="sm" /></span>{children}
-    </div>;
+function Loading({children}: {children: string}) {
+    return <Skeleton label={children}/>;
 }
 
 function ReadError({ message, retry }: { message: string; retry: () => void }) {
@@ -127,12 +114,12 @@ function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: num
             <button type="button" className={button} disabled={busy} aria-busy={busy} onClick={() => void submit()}>
                 {busy ? 'Undoing…' : group.length > 1 ? `Undo ${group.length} revisions` : 'Undo revision'}
             </button>}
-        {failure && <div role="alert" className="space-y-2 rounded border border-destructive/40 p-3">
+        {failure && <div role="alert" className="min-w-0 space-y-2 rounded border border-destructive/40 p-3 [overflow-wrap:anywhere]">
             <p>{failure.reason}</p>
             {failure.conflicts.length > 0 && <ul className="space-y-2">{failure.conflicts.map((conflict, i) => <li key={i}>
                 <p><code>{conflict.path}</code> · {conflict.target}</p>
                 {hasMarker(conflict.expected, 'secret') || hasMarker(conflict.current, 'secret') ? <p>Changed</p> :
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-2"><dt>Expected</dt><dd>{displayValue(conflict.expected)}</dd>
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2"><dt>Expected</dt><dd>{displayValue(conflict.expected)}</dd>
                         <dt>Current</dt><dd>{displayValue(conflict.current)}</dd></dl>}
                 <p>{conflict.actor_id ? <span>{conflict.actor_id}</span> : 'Attribution unavailable'}
                     {conflict.ts && <> · <time dateTime={conflict.ts}>{new Date(conflict.ts).toLocaleString()}</time></>}
@@ -143,7 +130,7 @@ function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: num
 }
 
 function RevisionDetail({ rev, onUndone, readOnly }: { readOnly: boolean; rev: number; onUndone: (rev: number) => void }) {
-    const { data, retry } = useRead<Detail>(`/api/changes/${rev}`);
+    const { data, retry, refreshFailed } = useRead<Detail>(`/api/changes/${rev}`);
     const heading = useRef<HTMLHeadingElement>(null);
     useEffect(() => { heading.current?.focus(); }, [rev]);
     return <section aria-labelledby="revision-heading" className="space-y-4 rounded-lg border bg-card p-5">
@@ -151,6 +138,7 @@ function RevisionDetail({ rev, onUndone, readOnly }: { readOnly: boolean; rev: n
             <h2 id="revision-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">Revision {rev}</h2>
             <Link to="/changes" className="text-sm text-primary underline underline-offset-4">Close details</Link>
         </header>
+        {refreshFailed && <ReadError message="Could not refresh this revision." retry={retry}/>}
         {data === undefined ? <Loading>Loading revision details</Loading> : !data || !Array.isArray(data.changes) ?
             <ReadError message="Could not load this revision." retry={retry} /> : <>
                 <p className="font-medium">{data.summary}</p>
@@ -188,7 +176,7 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
     const params = new URLSearchParams({ limit: '25' });
     if (filter) params.set('state', filter);
     if (cursors.length) params.set('before', String(cursors[cursors.length - 1]));
-    const { data, retry } = useRead<Page>(`/api/changes?${params}`);
+    const { data, retry, refreshFailed } = useRead<Page>(`/api/changes?${params}`);
     const selected = search.get('rev') || '';
     const selectedRev = /^[1-9]\d*$/.test(selected) && Number.isSafeInteger(Number(selected)) ? Number(selected) : null;
     const setPage = (next: number[]) => {
@@ -205,11 +193,11 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
         <header className="flex flex-wrap items-end justify-between gap-4">
             <h1 className="text-3xl font-bold tracking-tight">Change History</h1>
             <label className="flex items-center gap-2 text-sm font-medium">Status
-                <select className="rounded-md border border-border bg-background px-3 py-2" value={filter}
+                <Select className="border-border" value={filter}
                     onChange={event => { setFilter(event.target.value); setPage([]); }}>
                     <option value="">All statuses</option>
                     <option value="committed">Committed</option><option value="pending">Pending</option><option value="failed">Failed</option>
-                </select>
+                </Select>
             </label>
         </header>
         {!readOnly && data?.import_recovery?.map(incident => <ImportRecoveryPanel key={incident.group_id} incident={incident}
@@ -220,6 +208,7 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
             setUndoNotice(`Undo saved as revision ${rev}.`);
             setFilter(''); setCursors([]); setSearch({rev: String(rev)}); retry();
         }} />}
+        {refreshFailed && <ReadError message="Could not refresh change history." retry={retry}/>}
         {data === undefined ? <Loading>Loading revisions</Loading> : !data || !Array.isArray(data.revisions) ?
             <ReadError message="Could not load change history." retry={retry} /> :
             data.revisions.length === 0 ?

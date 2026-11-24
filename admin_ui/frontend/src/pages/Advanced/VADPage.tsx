@@ -1,25 +1,22 @@
+import { Field, Select } from '@/components/ui';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
-import yaml from 'js-yaml';
-import { Save, AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
-import { YamlErrorBanner, YamlErrorInfo } from '../../components/ui/YamlErrorBanner';
+import {PageHeader} from '../../components/ui/PageHeader';
+import {SaveBar} from '../../components/ui/SaveBar';
+import {useYamlSettings} from '../../hooks/useYamlSettings';
+import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
+import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput, FormSwitch } from '../../components/ui/FormComponents';
-import { sanitizeConfigForSave } from '../../utils/configSanitizers';
-import { getCachedConfig, loadConfigYaml } from '../../utils/configCache';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
 
 const VAD_UTTERANCE_EXPERT_STORAGE_KEY = 'aava.ui.vad.utteranceExpert';
 
 const VADPage = () => {
     const { confirm } = useConfirmDialog();
-    const [config, setConfig] = useState<any>(() => getCachedConfig()?.config ?? {});
-    const [loading, setLoading] = useState(() => getCachedConfig() == null);
-    const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
-    const [saving, setSaving] = useState(false);
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [applyMethod, setApplyMethod] = useState<string>('restart');
@@ -42,46 +39,11 @@ const VADPage = () => {
         }
     }, [showUtteranceExpert]);
 
-    useEffect(() => {
-        // Cache-first: seed from the shared cache (no flash on revisit). The write
-        // interceptor invalidates the cache on every save, so a background
-        // revalidate is unnecessary and could clobber in-progress form edits.
-        fetchConfig();
-    }, []);
 
-    const fetchConfig = async (force = false) => {
-        try {
-            const r = await loadConfigYaml(force);
-            setConfig(r.config);
-            setYamlError(r.yamlError);
-        } catch (err) {
-            console.error('Failed to load config', err);
-            setYamlError(null);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    const handleSave = async () => {
-        setSaving(true);
-        try {
-            const sanitized = sanitizeConfigForSave(config);
-            const response = await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
-            const method = response.data?.recommended_apply_method || 'restart';
-            setApplyMethod(method);
-            await refetch();
-            if (method === 'hot_reload') {
-                toast.success('VAD configuration saved. Changes can be applied via hot-reload.');
-            } else {
-                toast.success('VAD configuration saved. Restart AI Engine to apply changes.');
-            }
-        } catch (err) {
-            console.error('Failed to save config', err);
-            toast.error('Failed to save configuration');
-        } finally {
-            setSaving(false);
-        }
-    };
+    const {form, config, yamlError, setConfig} = useYamlSettings(response => {
+        setApplyMethod(response.recommended_apply_method || 'restart');
+        void refetch();
+    });
 
     const handleApplyAIEngine = async (force: boolean = false) => {
         setRestartingEngine(true);
@@ -173,8 +135,9 @@ const VADPage = () => {
         }
     }, [config?.vad]);
 
-    if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    if (form.loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
 
+    if (!form.value && form.error != null) return <div role="alert">Could not load configuration. <button onClick={form.reload}>Retry</button></div>;
     if (yamlError) return (
         <div className="space-y-6">
             <YamlErrorBanner error={yamlError} />
@@ -215,22 +178,10 @@ const VADPage = () => {
                 </div>
             )}
 
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Voice Activity Detection</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Configure how the system detects speech and silence.
-                    </p>
-                </div>
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                >
-                    <Save className="w-4 h-4 mr-2" />
-                    {saving ? 'Saving...' : 'Save Changes'}
-                </button>
-            </div>
+            <PageHeader title="Voice Activity Detection" description="Configure how the system detects speech and silence." actions={
+                <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
+                    onSave={form.save} onReset={form.reset}/>
+            }/>
 
             <ConfigSection title="Primary Detection" description="Main VAD settings for speech detection.">
                 <ConfigCard>
@@ -244,16 +195,17 @@ const VADPage = () => {
                                 onChange={(e) => updateVADConfig('enhanced_enabled', e.target.checked)}
                             />
                             <div className="space-y-2">
-                                <label className="text-sm font-medium leading-none">VAD Mode</label>
-                                <select
-                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                                    value={effectiveVadMode}
-                                    onChange={(e) => updateVADConfig('vad_mode', e.target.value)}
-                                >
-                                    <option value="auto">Auto (per-provider)</option>
-                                    <option value="local">Always Local VAD</option>
-                                    <option value="provider">Always Provider VAD</option>
-                                </select>
+                                <Field label="VAD Mode">
+                                    <Select
+                                        className="flex h-9 bg-transparent py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                        value={effectiveVadMode}
+                                        onChange={(e) => updateVADConfig('vad_mode', e.target.value)}
+                                    >
+                                        <option value="auto">Auto (per-provider)</option>
+                                        <option value="local">Always Local VAD</option>
+                                        <option value="provider">Always Provider VAD</option>
+                                    </Select>
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     {effectiveVadMode === 'local'
                                         ? 'Local Enhanced + WebRTC VAD active for all providers.'

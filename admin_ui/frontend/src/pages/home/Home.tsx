@@ -1,0 +1,205 @@
+import { useEffect, useState } from 'react';
+import axios, { type AxiosRequestConfig } from 'axios';
+import { Link } from 'react-router-dom';
+import { topologyPage } from '../../components/layout/nav';
+import { Search } from 'lucide-react';
+import { useAuth } from '../../auth/AuthContext';
+import { openAskAva } from '../../components/assistant/AskAvaDrawer';
+import { Button, Card, PageHeader, Skeleton, TextInput } from '../../components/ui';
+import { focusRing } from '../../components/ui/fieldControl';
+import { useQuery, useQueryStore } from '../../lib/query';
+import { AlertsCard } from './AlertsCard';
+import { AgentsHealthCard } from './AgentsHealthCard';
+import { AttentionBanner } from './AttentionBanner';
+import { ChecklistCard } from './ChecklistCard';
+import { MetricTiles } from './MetricTiles';
+import { RecentCallsCard } from './RecentCallsCard';
+import { SystemSummaryCard } from './SystemSummaryCard';
+import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats } from './types';
+
+function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean, options?: AxiosRequestConfig) {
+    return useQuery<T>('home/' + key, async () => {
+        const {data} = await axios.get<T>(url, options);
+        if (!data || typeof data !== 'object' || !usable(data)) {
+            throw new Error('Unexpected Home response');
+        }
+        return data;
+    }, {
+        staleMs: 15_000,
+        enabled: allowed,
+    });
+}
+
+export default function Home() {
+    const { isAdmin, capabilities } = useAuth();
+    const config = isAdmin || capabilities.includes('config.read');
+    const calls = isAdmin || capabilities.includes('calls.read');
+    const [question, setQuestion] = useState('');
+    const [cursors, setCursors] = useState<string[]>(['']);
+    const [job, setJob] = useState('');
+    const [error, setError] = useState('');
+    const cursor = cursors[cursors.length - 1];
+    const store = useQueryStore();
+    const alerts = useHomeQuery<{ alerts: Alert[]; attention: Alert | null }>(
+        'alerts',
+        '/api/alerts?limit=6',
+        config, value => Array.isArray(value.alerts)
+    );
+    const checklist = useHomeQuery<Checklist>('checklist', '/api/home/checklist', config,
+        value => Array.isArray(value.items) && typeof value.dismissed === 'boolean');
+    const agents = useHomeQuery<{ agents: Agent[]; next_after: string | null }>(
+        'agents/' + cursor,
+        '/api/home/agents?limit=12' + (cursor ? '&after=' + encodeURIComponent(cursor) : ''),
+        config && calls, value => Array.isArray(value.agents) && value.agents.every(agent => Array.isArray(agent?.outcomes))
+    );
+    const stats = useHomeQuery<Stats>('stats', '/api/v1/calls/stats?window_hours=24', calls,
+        value => [value.total,value.completed,value.transferred,value.window_hours].every(Number.isFinite));
+    const latency = useHomeQuery<Latency>('latency', '/api/calls/latency?hours=24', calls,
+        value => Array.isArray(value.stacks) && Number.isFinite(value.window_hours));
+    const recent = useHomeQuery<{ calls: Call[] }>('recent', '/api/v1/calls?limit=5', calls,
+        value => Array.isArray(value.calls));
+    const health = useHomeQuery<Health>('system', '/api/v1/health', config,
+        value => typeof value.state === 'string' && Array.isArray(value.components) &&
+            value.components.every(component => typeof component?.name === 'string' && typeof component.state === 'string'),
+        {timeout: 10_000});
+    const activity = useHomeQuery<Activity>('activity', '/api/home/activity', calls,
+        value => value.buckets === null || Array.isArray(value.buckets));
+    useEffect(() => {
+        const timer = window.setInterval(() => {
+            if (!document.hidden) store.invalidate(['home']);
+        }, 60_000);
+        return () => window.clearInterval(timer);
+    }, [store]);
+    async function update(kind: 'alerts' | 'checklist', url: string) {
+        if (!isAdmin || job) return;
+        setJob(kind);
+        setError('');
+        try {
+            await axios.post(url);
+            store.invalidate(
+                kind === 'alerts' ? ['home/alerts', 'home/system'] : ['home/checklist']
+            );
+        } catch {
+            setError(
+                kind === 'alerts'
+                    ? 'Could not acknowledge this alert.'
+                    : 'Could not dismiss the checklist.'
+            );
+        } finally {
+            setJob('');
+        }
+    }
+    const reads = [
+        ...(calls ? [stats, latency, recent, activity] : []),
+        ...(config ? [alerts, checklist, health] : []),
+        ...(calls && config ? [agents] : []),
+    ];
+    const failed = reads.filter(q => q.error);
+    const loading = reads.some(q => q.loading && !q.data);
+    return (
+        <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
+            <PageHeader title="Home" actions={config && (
+                <Link to={topologyPage.path} className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`}>
+                    {topologyPage.label}
+                </Link>
+            )}/>
+            {calls && (
+                <Card title="Ask AVA">
+                    <form
+                        className="flex items-center gap-2"
+                        onSubmit={e => {
+                            e.preventDefault();
+                            if (question.trim())
+                                openAskAva({ question: question.trim(), submit: true });
+                        }}
+                    >
+                        <Search
+                            className="hidden text-muted-foreground sm:block"
+                            size={18}
+                            aria-hidden="true"
+                        />
+                        <TextInput
+                            aria-label="Ask AVA"
+                            placeholder="Ask about your calls or system"
+                            value={question}
+                            maxLength={4000}
+                            onChange={e => setQuestion(e.target.value)}
+                        />
+                        <Button type="submit" disabled={!question.trim()}>
+                            Ask
+                        </Button>
+                    </form>
+                </Card>
+            )}
+            {loading && <Skeleton lines={3} />}
+            {failed.length > 0 && (
+                <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
+                    Some Home data could not be refreshed.{' '}
+                    <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => failed.forEach(q => void q.refetch())}
+                    >
+                        Retry
+                    </Button>
+                </div>
+            )}
+            {error && (
+                <p role="alert" className="text-sm text-danger">
+                    {error}
+                </p>
+            )}
+            {config && <AttentionBanner alert={alerts.data?.attention} />}
+            {(checklist.data || alerts.data) && config && (
+                <div className="grid gap-4 lg:grid-cols-2 lg:[&>:only-child]:col-span-2">
+                    {checklist.data && (
+                        <ChecklistCard
+                            value={checklist.data}
+                            canEdit={isAdmin}
+                            busy={Boolean(job)}
+                            dismiss={() => void update('checklist', '/api/home/checklist/dismiss')}
+                        />
+                    )}
+                    {alerts.data && (
+                        <AlertsCard
+                            rows={alerts.data.alerts}
+                            canEdit={isAdmin}
+                            busy={Boolean(job)}
+                            acknowledge={id =>
+                                void update(
+                                    'alerts',
+                                    '/api/alerts/' + encodeURIComponent(id) + '/acknowledge'
+                                )
+                            }
+                        />
+                    )}
+                </div>
+            )}
+            {calls && (stats.data || latency.data || activity.data) && (
+                <MetricTiles stats={stats.data} latency={latency.data} activity={activity.data} />
+            )}
+            <div className="grid gap-4 lg:grid-cols-2">
+                {config && calls && agents.data && (
+                    <AgentsHealthCard
+                        agents={agents.data.agents}
+                        previous={
+                            cursors.length > 1
+                                ? () => setCursors(prev => prev.slice(0, -1))
+                                : undefined
+                        }
+                        next={
+                            agents.data.next_after
+                                ? () => setCursors(prev => [...prev, agents.data!.next_after!])
+                                : undefined
+                        }
+                    />
+                )}
+                {calls && recent.data && <RecentCallsCard calls={recent.data.calls} />}
+            </div>
+            {config && (health.data || !!health.error) && (
+                <SystemSummaryCard health={health.data} failed={!!health.error} isAdmin={isAdmin}
+                    onRecovered={() => store.invalidate(['home/system'])}/>
+            )}
+        </div>
+    );
+}

@@ -96,7 +96,7 @@ describe('ProvidersPage provider save contracts', () => {
             expect(screen.getByRole('dialog')).toBeInTheDocument();
         }
         edit(/Prefix Padding/, '450');
-        edit(/Provider Output Encoding/, 'ulaw');
+        edit(/^Provider Output Encoding/, 'ulaw');
         expect(dialog.getByLabelText('Provider Output Sample Rate (Hz)')).toHaveValue(8000);
         edit(/Playback speed/, '1.25');
         edit(/Reasoning effort/, 'none');
@@ -106,6 +106,7 @@ describe('ProvidersPage provider save contracts', () => {
         save();
         expect(mocks.toastError).toHaveBeenCalledWith(expect.stringMatching(/pronunciation replacements/i));
         expect(axios.post).not.toHaveBeenCalledWith('/api/config/yaml', expect.anything());
+        await waitFor(()=>expect(dialog.getByRole('button',{name:'Save Changes'})).toBeEnabled());
         edit(/Pronunciation replacements/, '{"Acme":"Ack-mee"}');
         vi.mocked(axios.post).mockRejectedValueOnce(new Error('Save rejected'));
         save();
@@ -236,6 +237,7 @@ describe('ProvidersPage provider save contracts', () => {
         const dialog = await screen.findByRole('dialog', {
             name: 'Edit Provider: openai_realtime',
         });
+        fireEvent.change(within(dialog).getByPlaceholderText(/^Acme /), {target:{value:'Synthetic desk'}});
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
 
         await waitFor(() => {
@@ -424,6 +426,7 @@ describe('ProvidersPage provider save contracts', () => {
         const dialog = await screen.findByRole('dialog', {
             name: 'Edit Provider: deepgram',
         });
+        fireEvent.change(within(dialog).getByPlaceholderText(/^Acme /), {target:{value:'Synthetic desk'}});
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
 
         await waitFor(() => {
@@ -473,6 +476,7 @@ describe('ProvidersPage provider save contracts', () => {
         const dialog = await screen.findByRole('dialog', {
             name: 'Edit Provider: deepgram',
         });
+        fireEvent.change(within(dialog).getByPlaceholderText(/^Acme /), {target:{value:'Synthetic desk'}});
         fireEvent.click(within(dialog).getByRole('button', { name: 'Save Changes' }));
 
         await waitFor(() => {

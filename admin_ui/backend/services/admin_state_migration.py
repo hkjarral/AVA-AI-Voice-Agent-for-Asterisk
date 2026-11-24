@@ -160,7 +160,7 @@ def _migrate(directory):
              (origins, directory / origins.name)]
     legacy_config = origins.parent
     usage = legacy_config / USAGE_DB
-    pairs.extend([(legacy_config / "accounts.db", directory / "accounts.db"), (usage, directory / USAGE_DB)])
+    pairs.extend((legacy_config / name, directory / name) for name in ("accounts.db", "alerts.db", USAGE_DB))
     if legacy_config != directory:
         for service in ("assistant", "gateway"):
             legacy = _credential_directory(legacy_config, service)

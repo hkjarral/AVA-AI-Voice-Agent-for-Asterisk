@@ -1,3 +1,4 @@
+import { Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback } from 'react';
 import { Plus, Trash2, AlertTriangle, Info, Loader2, ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import axios from 'axios';
@@ -191,8 +192,8 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                     </p>
                 </div>
                 <label className="flex items-center gap-2 cursor-pointer shrink-0 mt-1">
-                    <input
-                        type="checkbox"
+                    <Toggle
+                        role="checkbox"
                         checked={!!enabled}
                         onChange={(e) => toggle(e.target.checked)}
                         className="w-4 h-4 rounded border-border accent-primary"
@@ -327,79 +328,79 @@ export const CustomModelsPanel = ({ onChanged }: Props) => {
                     </div>
 
                     <FormField label="Type">
-                        <select
+                        <Select
                             value={form.type}
                             onChange={(e) => setForm(f => ({ ...f, type: e.target.value as ModelType }))}
-                            className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                            className="border-border"
                         >
                             <option value="llm">LLM (GGUF, llama.cpp)</option>
                             <option value="tts">TTS</option>
                             <option value="stt">STT</option>
-                        </select>
+                        </Select>
                     </FormField>
 
                     <FormField label="Display name" required>
-                        <input
+                        <TextInput
                             type="text"
                             value={form.name}
                             onChange={(e) => setForm(f => ({ ...f, name: e.target.value }))}
                             placeholder="e.g. Qwen3-4B Instruct Q4_K_M"
-                            className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                            className="border-border"
                             maxLength={120}
                         />
                     </FormField>
 
                     <FormField label="Download URL" required hint="HTTPS direct link to the model file (HuggingFace resolve URL works well)">
-                        <input
+                        <TextInput
                             type="url"
                             value={form.download_url}
                             onChange={(e) => setForm(f => ({ ...f, download_url: e.target.value }))}
                             placeholder="https://huggingface.co/bartowski/Qwen_Qwen3-4B-Instruct-2507-GGUF/resolve/main/..."
-                            className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                            className="border-border"
                         />
                     </FormField>
 
                     {form.type === 'tts' && (
                         <FormField label="Config URL (optional)" hint="Companion .json config for Piper-style TTS voices">
-                            <input
+                            <TextInput
                                 type="url"
                                 value={form.config_url}
                                 onChange={(e) => setForm(f => ({ ...f, config_url: e.target.value }))}
-                                className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                                className="border-border"
                             />
                         </FormField>
                     )}
 
                     {form.type === 'llm' && (
                         <FormField label="Chat format (optional)" hint="Hint for llama.cpp's prompt formatter — chatml, llama-3, mistral-instruct, gemma, etc.">
-                            <input
+                            <TextInput
                                 type="text"
                                 value={form.chat_format}
                                 onChange={(e) => setForm(f => ({ ...f, chat_format: e.target.value }))}
                                 placeholder="chatml"
-                                className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                                className="border-border"
                             />
                         </FormField>
                     )}
 
                     <FormField label="Expected SHA256 (optional)" hint="64-char hex; verified after download to detect corruption">
-                        <input
+                        <TextInput
                             type="text"
                             value={form.expected_sha256}
                             onChange={(e) => setForm(f => ({ ...f, expected_sha256: e.target.value }))}
                             placeholder="a1b2c3..."
-                            className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm font-mono"
+                            className="border-border font-mono"
                             maxLength={64}
                         />
                     </FormField>
 
                     <FormField label="Notes (optional)">
-                        <textarea
+                        <TextArea
                             value={form.notes}
                             onChange={(e) => setForm(f => ({ ...f, notes: e.target.value }))}
                             rows={2}
                             maxLength={500}
-                            className="w-full px-3 py-2 rounded-md border border-border bg-background text-sm"
+                            className="border-border"
                         />
                     </FormField>
 

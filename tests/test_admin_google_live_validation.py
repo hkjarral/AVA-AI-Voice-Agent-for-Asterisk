@@ -63,6 +63,11 @@ def _fake_async_client_for(response):
     return FakeAsyncClient
 
 
+@pytest.fixture(autouse=True)
+def _private_admin_evidence(tmp_path, monkeypatch):
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+
+
 def _install_wizard_import_stubs(monkeypatch):
     """Install minimal import stubs needed to load wizard.py in isolation."""
     settings = types.ModuleType("settings")

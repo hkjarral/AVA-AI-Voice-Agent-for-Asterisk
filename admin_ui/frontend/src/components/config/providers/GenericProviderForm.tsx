@@ -1,3 +1,4 @@
+import { TextInput, Toggle } from '@/components/ui';
 import { modelIds, providerVoices } from '../../../config/providerCatalog';
 import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
@@ -369,7 +370,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                         {config.type === 'full' ? (
                             CAPABILITIES.map(cap => (
                                 <label key={cap.value} className="flex items-center space-x-2 opacity-70 cursor-not-allowed">
-                                    <input type="checkbox" className="rounded border-input" checked disabled />
+                                    <Toggle role="checkbox" checked disabled />
                                     <span className="text-sm">{cap.label}</span>
                                 </label>
                             ))
@@ -379,9 +380,9 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                 const lockChange = !isNew && (config.capabilities || []).length === 1;
                                 return (
                                     <label key={cap.value} className={`flex items-center space-x-2 ${lockChange ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'}`}>
-                                        <input
-                                            type="checkbox"
-                                            className="rounded border-input text-primary focus:ring-primary"
+                                        <Toggle
+                                            role="checkbox"
+                                            className="text-primary"
                                             checked={selected}
                                             disabled={lockChange}
                                             onChange={() => handleCapabilityChange(cap.value)}
@@ -429,7 +430,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                     Groq does not support function/tool calling reliably and will return errors if tools are enabled.
                                 </p>
                                 <p className="text-sm">
-                                    Tools are allowlisted per <strong>Context</strong>. If this provider is backed by Groq, keep context tools empty.
+                                    Tools are allowlisted for each <strong>agent</strong>. If this provider is backed by Groq, leave agent tools empty.
                                 </p>
                             </div>
                         </div>
@@ -597,18 +598,19 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                         return (
                             <div key={index} className="flex gap-3 items-start">
                                 <div className="flex-1">
-                                    <input
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 text-sm rounded border border-input bg-background font-mono"
+                                        className="font-mono"
+                                        aria-label={`Configuration key ${index + 1}`}
                                         placeholder={selectedSubtype ? 'Additional key' : 'Key (e.g. model)'}
                                         value={field.key}
                                         onChange={(e) => handleFieldChange(index, 'key', e.target.value)}
                                     />
                                 </div>
                                 <div className="flex-1 flex items-center gap-2">
-                                    <input
+                                    <TextInput
                                         type="text"
-                                        className="w-full p-2 text-sm rounded border border-input bg-background"
+                                        aria-label={`Value for ${field.key || `configuration key ${index + 1}`}`}
                                         placeholder="Value (e.g. gpt-4o)"
                                         value={field.value}
                                         onChange={(e) => handleFieldChange(index, 'value', e.target.value)}

@@ -1,16 +1,17 @@
+import { TextInput, Toggle } from '@/components/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import axios from 'axios';
 import { toast } from 'sonner';
-import yaml from 'js-yaml';
-import { Plus, Save, Play, RefreshCw, AlertCircle, Settings2, Trash2 } from 'lucide-react';
-import { YamlErrorBanner, YamlErrorInfo } from '../components/ui/YamlErrorBanner';
+import {PageHeader} from '../components/ui/PageHeader';
+import {SaveBar} from '../components/ui/SaveBar';
+import {useYamlSettings} from '../hooks/useYamlSettings';
+import { Plus, Play, RefreshCw, AlertCircle, Settings2, Trash2 } from 'lucide-react';
+import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Modal } from '../components/ui/Modal';
 import { FormInput, FormLabel } from '../components/ui/FormComponents';
-import { sanitizeConfigForSave } from '../utils/configSanitizers';
-import { getCachedConfig, loadConfigYaml } from '../utils/configCache';
 
 type MCPStatus = {
     enabled: boolean;
@@ -56,11 +57,6 @@ const _parseArgLine = (raw: string): string[] => {
 
 const MCPPage = () => {
     const { confirm } = useConfirmDialog();
-    const [config, setConfig] = useState<any>(() => getCachedConfig()?.config ?? {});
-    const [loading, setLoading] = useState(() => getCachedConfig() == null);
-    const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
-    const [saving, setSaving] = useState(false);
-    const [reloadingEngine, setReloadingEngine] = useState(false);
     const [status, setStatus] = useState<MCPStatus | null>(null);
     const [statusLoading, setStatusLoading] = useState(false);
     const [editing, setEditing] = useState(false);
@@ -68,23 +64,8 @@ const MCPPage = () => {
     const [testRunning, setTestRunning] = useState<Record<string, boolean>>({});
 
     useEffect(() => {
-        fetchAll();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        void fetchStatus();
     }, []);
-
-    const fetchAll = async (force = false) => {
-        try {
-            const r = await loadConfigYaml(force);
-            setConfig(r.config);
-            setYamlError(r.yamlError);
-        } catch (err) {
-            console.error('Failed to load config', err);
-            setYamlError(null);
-        } finally {
-            setLoading(false);
-        }
-        await fetchStatus();
-    };
 
     const fetchStatus = async () => {
         setStatusLoading(true);
@@ -99,35 +80,18 @@ const MCPPage = () => {
         }
     };
 
+    const {form, config, yamlError, setConfig} = useYamlSettings(async () => {
+        try {
+            const response = await axios.post('/api/system/containers/ai_engine/reload');
+            if (response.data?.restart_required) toast.warning('AI Engine needs a full restart for some MCP changes.');
+        } catch {
+            toast.warning('MCP settings were saved. AI Engine reload failed.');
+        } finally {
+            await fetchStatus();
+        }
+    });
     const mcpConfig = config.mcp || {};
     const servers: Record<string, any> = mcpConfig.servers || {};
-
-    const handleSave = async () => {
-        setSaving(true);
-        try {
-            const sanitized = sanitizeConfigForSave(config);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
-            try {
-                setReloadingEngine(true);
-                const res = await axios.post('/api/system/containers/ai_engine/reload');
-                if (res.data?.restart_required) {
-                    toast.warning('MCP configuration saved, but a full AI Engine restart is required for some changes.');
-                } else {
-                    toast.success('MCP configuration saved and AI Engine reloaded.');
-                }
-            } catch (err: any) {
-                toast.warning('MCP configuration saved', { description: `AI Engine reload failed: ${err.response?.data?.detail || err.message}` });
-            } finally {
-                setReloadingEngine(false);
-                await fetchStatus();
-            }
-        } catch (err) {
-            console.error('Failed to save config', err);
-            toast.error('Failed to save configuration');
-        } finally {
-            setSaving(false);
-        }
-    };
 
     const updateMcp = (patch: any) => {
         setConfig({ ...config, mcp: { ...(config.mcp || {}), ...patch } });
@@ -289,7 +253,8 @@ const MCPPage = () => {
 
     const serverEntries = useMemo(() => Object.entries(servers || {}), [servers]);
 
-    if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    if (form.loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    if (!form.value && form.error != null) return <div role="alert">Could not load configuration. <button onClick={form.reload}>Retry</button></div>;
     if (yamlError) {
         return (
             <div className="space-y-4 p-6">
@@ -312,14 +277,8 @@ const MCPPage = () => {
 
     return (
         <div className="space-y-6">
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">MCP Servers</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Configure MCP-backed tools (Model Context Protocol). Changes require an AI Engine reload.
-                    </p>
-                </div>
-                <div className="flex gap-2">
+            <PageHeader title="MCP Servers" description="Configure tools that connect through Model Context Protocol. Saving reloads AI Engine." actions={
+                <div className="flex flex-wrap gap-2">
                     <button
                         onClick={fetchStatus}
                         disabled={statusLoading}
@@ -328,23 +287,10 @@ const MCPPage = () => {
                         <RefreshCw className={`w-4 h-4 mr-2 ${statusLoading ? 'animate-spin' : ''}`} />
                         Refresh Status
                     </button>
-                    <button
-                        onClick={handleSave}
-                        disabled={saving}
-                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                    >
-                        <Save className="w-4 h-4 mr-2" />
-                        {saving ? 'Saving...' : (reloadingEngine ? 'Reloading...' : 'Save & Reload')}
-                    </button>
+                    <SaveBar dirty={form.dirty} saving={form.saving} error={form.error} lastResult={form.lastResult}
+                        onSave={form.save} onReset={form.reset}/>
                 </div>
-            </div>
-
-            <div className="bg-yellow-500/10 border border-yellow-500/20 text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
-                <div className="flex items-center">
-                    <AlertCircle className="w-5 h-5 mr-2" />
-                    AI Engine reload applies MCP config changes when there are no active calls. “Test” runs in the AI Engine container context.
-                </div>
-            </div>
+            }/>
 
             <ConfigSection title="Global MCP Settings" description="Enable or disable MCP tooling globally.">
                 <ConfigCard>
@@ -353,22 +299,17 @@ const MCPPage = () => {
                             <p className="font-medium">Enable MCP</p>
                             <p className="text-sm text-muted-foreground">When enabled, MCP servers can register tools into the agent tool registry.</p>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                            <input
-                                type="checkbox"
-                                className="sr-only peer"
-                                checked={!!mcpConfig.enabled}
-                                onChange={(e) => updateMcp({ enabled: e.target.checked })}
-                            />
-                            <div className="w-11 h-6 bg-gray-600 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
+                        <Toggle role="checkbox" aria-label="Enable MCP"
+                            checked={!!mcpConfig.enabled}
+                            onChange={(e) => updateMcp({ enabled: e.target.checked })}
+                        />
                     </div>
                 </ConfigCard>
             </ConfigSection>
 
             <ConfigSection
                 title="Configured MCP Servers"
-                description="Servers defined in YAML. Add servers and tool overrides; use Contexts to enable MCP tools per context."
+                description="Servers defined in YAML. Add servers and tool overrides; use Agents to enable MCP tools for each agent."
             >
                 <div className="flex justify-end">
                     <button
@@ -474,15 +415,10 @@ const MCPPage = () => {
                                 <p className="font-medium">Enabled</p>
                                 <p className="text-sm text-muted-foreground">Disabled servers are ignored by the AI Engine.</p>
                             </div>
-                            <label className="relative inline-flex items-center cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    className="sr-only peer"
-                                    checked={!!serverForm.enabled}
-                                    onChange={(e) => setServerForm({ ...serverForm, enabled: e.target.checked })}
-                                />
-                                <div className="w-11 h-6 bg-gray-600 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
-                            </label>
+                            <Toggle role="checkbox" aria-label="Enable server"
+                                checked={!!serverForm.enabled}
+                                onChange={(e) => setServerForm({ ...serverForm, enabled: e.target.checked })}
+                            />
                         </div>
 
                         <FormInput
@@ -557,9 +493,10 @@ const MCPPage = () => {
                                         <p className="text-sm font-medium">Enabled</p>
                                         <p className="text-xs text-muted-foreground">Auto-restart on crash</p>
                                     </div>
-                                    <input
-                                        type="checkbox"
+                                    <Toggle
+                                        role="checkbox"
                                         className="h-4 w-4"
+                                        aria-label="Restart server on crash"
                                         checked={!!serverForm.restart.enabled}
                                         onChange={(e) => setServerForm({ ...serverForm, restart: { ...serverForm.restart, enabled: e.target.checked } })}
                                     />
@@ -588,8 +525,9 @@ const MCPPage = () => {
                             <div className="space-y-2">
                                 {serverForm.env.map((row, idx) => (
                                     <div key={idx} className="grid grid-cols-5 gap-2 items-center">
-                                        <input
-                                            className="col-span-2 p-2 rounded-md border border-input bg-transparent text-sm"
+                                        <TextInput
+                                            className="col-span-2 bg-transparent"
+                                            aria-label={`Environment variable name ${idx + 1}`}
                                             placeholder="KEY"
                                             value={row.key}
                                             onChange={(e) => {
@@ -598,8 +536,9 @@ const MCPPage = () => {
                                                 setServerForm({ ...serverForm, env: next });
                                             }}
                                         />
-                                        <input
-                                            className="col-span-2 p-2 rounded-md border border-input bg-transparent text-sm"
+                                        <TextInput
+                                            className="col-span-2 bg-transparent"
+                                            aria-label={`Environment variable value ${idx + 1}`}
                                             placeholder={row.redacted ? "<redacted>" : "${ENV_VAR}"}
                                             value={row.value}
                                             onChange={(e) => {
