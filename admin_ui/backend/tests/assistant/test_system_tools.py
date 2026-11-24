@@ -13,6 +13,8 @@ READ = FakePrincipal("config.read")
 
 @pytest.mark.asyncio
 async def test_status_hub_provider_readiness_expiry_and_component_shape(monkeypatch):
+    from services import connection_check
+    monkeypatch.setattr(connection_check, "run_checks", AsyncMock(return_value=[]))
     now = [0]
     hub = StatusHub(monotonic_clock=lambda: now[0])
     monkeypatch.setattr(live_status, "status_hub", hub)

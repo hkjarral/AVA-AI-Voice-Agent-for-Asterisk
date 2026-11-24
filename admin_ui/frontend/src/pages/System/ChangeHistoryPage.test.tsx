@@ -190,3 +190,13 @@ it('badges verified recovery identity only, including historical identical displ
     get.mockResolvedValue({data:{next_before:null,revisions:[{...row,actor_id:'admin',actor_principal_id:'recovery'}, {...row,rev:19,actor_id:'admin',actor_principal_id:'1234'}, {...row,rev:20,actor_id:'admin'}]}});
     open();expect(await screen.findAllByText('admin')).toHaveLength(3);expect(screen.getAllByText('Recovery administrator')).toHaveLength(1);
 });
+
+it('opens Asterisk setup for a PBX revision without offering a field undo', async () => {
+    const pbxRow = { ...row, target: 'pbx_setup', summary: 'Asterisk setup applied' };
+    get.mockImplementation(async url => url === '/api/changes/18' ? { data: {
+        ...pbxRow, changes: [], undo_link: '/asterisk#pbx-setup', undo_blocked_reason: 'Review this change in Asterisk setup.',
+    } } : page([pbxRow]));
+    open('/changes?rev=18');
+    expect(await screen.findByRole('link', {name:'Review Asterisk setup'})).toHaveAttribute('href','/asterisk#pbx-setup');
+    expect(screen.queryByRole('button', {name:'Undo revision'})).not.toBeInTheDocument();
+});

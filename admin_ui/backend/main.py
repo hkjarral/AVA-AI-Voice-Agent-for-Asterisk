@@ -142,6 +142,11 @@ async def _lifespan(_app):
         await asyncio.to_thread(migrate_admin_state, directory)
         from services.call_ava import initialize as initialize_call_ava
         await asyncio.to_thread(initialize_call_ava)
+        from services.pbx_journal import mark_interrupted
+        try:
+            await asyncio.to_thread(mark_interrupted)
+        except Exception:
+            logging.getLogger(__name__).warning("Asterisk setup recovery journal is unavailable")
     from services.engine_pairing import ensure_pairing
     pairing = await asyncio.to_thread(ensure_pairing)
     if pairing != "paired":
@@ -329,9 +334,11 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, call_ava, engine_pairing, proposals, users, v1
+from api import assistant, call_ava, engine_pairing, pbx, pbx_audio, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
+include_admin_router(pbx_audio.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
+include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])

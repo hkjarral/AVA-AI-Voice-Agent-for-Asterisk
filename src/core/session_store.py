@@ -28,6 +28,9 @@ class SessionStore:
     """
     
     def __init__(self):
+        from .pbx_selftest import SelfTests
+        self.pbx_selftests = SelfTests()
+
         # Core session storage
         self._sessions_by_call_id: Dict[str, CallSession] = {}
         self._sessions_by_channel_id: Dict[str, CallSession] = {}

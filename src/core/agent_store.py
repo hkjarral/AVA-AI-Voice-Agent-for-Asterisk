@@ -54,6 +54,13 @@ class EngineAgentStore:
         c.row_factory = sqlite3.Row
         return c
 
+    def has_active_slug(self, slug: str) -> bool:
+        """Check the exact stored identity for a local diagnostic route."""
+        if not self.available():
+            return False
+        with closing(self._conn()) as conn:
+            return conn.execute("SELECT 1 FROM agents WHERE slug=? AND is_active=1", (slug,)).fetchone() is not None
+
     def resolve(self, name: str, prefer: str = "slug") -> Optional[ContextConfig]:
         """Resolve a dialplan context/agent name to a ContextConfig.
 

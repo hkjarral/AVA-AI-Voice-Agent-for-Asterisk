@@ -22,6 +22,8 @@ _ITEMS = (
     ("pbx","Connect Asterisk","ARI connection and authentication","/wizard"),
     ("provider","Connect a provider","Validated provider credential or a ready local stack","/providers"),
     ("agent","Activate an agent","At least one active agent","/agents"),
+    ("dialplan","Load the dialplan","Managed dialplan observed in Asterisk","/asterisk"),
+    ("test_agent","Verify a test call","A PBX self-test reached the agent","/asterisk"),
     ("test_call","Complete a call","A call completed successfully","/history"),
     ("chat","Connect chat (optional)","Chat notifications","/"),
 )
@@ -273,16 +275,21 @@ def _local(component):
 
 async def read():
     from api.live_status import get_live_status
-    snapshot,agent,dismissed = await asyncio.gather(get_live_status(), asyncio.to_thread(_agents),
-                                asyncio.to_thread(_dismissed), return_exceptions=True)
+    from services.connection_check import run_checks
+    snapshot, agent, dismissed, checks = await asyncio.gather(
+        get_live_status(), asyncio.to_thread(_agents), asyncio.to_thread(_dismissed), run_checks(),
+        return_exceptions=True,
+    )
     components = snapshot.get("components",{}) if isinstance(snapshot,dict) else {}
-    engine=components.get("ai_engine") or {}
-    ari=(engine.get("details") or {}).get("ari_connected") if engine.get("freshness")=="fresh" and engine.get("state") in {"ready","degraded"} else None
+    observed = {check.id: {"pass": True, "fail": False}.get(check.status)
+                for check in checks} if isinstance(checks, list) else {}
     if isinstance(dismissed,Exception):
         raise RuntimeError("Checklist preferences are unavailable.")
     local = _local(components.get("local_ai_server") or {})
     provider, completed = await asyncio.to_thread(_setup_progress, local)
-    facts = {"pbx":ari, "provider":provider, "agent":agent, "test_call":completed, "chat":None}
+    facts = {"pbx": observed.get("asterisk_connected"), "dialplan": observed.get("dialplan_loaded"),
+             "test_agent": observed.get("test_call"), "provider": provider, "agent": agent,
+             "test_call": completed, "chat": None}
     return {"dismissed":dismissed, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
             "state":"done" if facts[ident] is True else ("todo" if facts[ident] is False else "unknown")}
             for ident,label,detail,href in _ITEMS]}

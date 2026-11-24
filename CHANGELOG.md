@@ -29,6 +29,73 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
 
+- Administrators can preview and assign an optional internal test extension to an active Agent. Setup checks the loaded dialplan for collisions, preserves the extension on repeat setup and can remove it through the same reviewed workflow.
+
+- The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.
+
+- PBX recovery stops the interrupted run’s writing helper, verifies its removal and cleans the exact staging files recorded before publication.
+
+- Require the administrator’s own session for Asterisk plan creation. Setup and host status now distinguish a busy operation from an abandoned CLI run, and show private manual recovery steps when the journal is damaged.
+
+- The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
+
+- Asterisk setup undo removes unchanged setup credentials, preserves later operator edits and reports when previous values were replaced.
+
+- A failed engine recreation can roll back on an idle PBX when Docker confirms the engine has exited. Recovery reports live calls and unverifiable activity separately.
+
+- The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.
+
+- Add a local Asterisk route and audio self-test for active Agents, with a separate administrator confirmation of two-way audio. The diagnostic checks the loaded routes and idle state before originating, and reports route, returned audio and cleanup independently.
+
+- The wizard and Asterisk page share a consent-based setup panel with guided instructions, verified progress, journal recovery and ownership-bound undo. Route, test audio and human two-way audio confirmation have separate results. Configuration viewers can read the connection checks.
+
+- Administrators can reopen the verified recovery file list and instructions after refreshing the Asterisk page.
+
+- The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.
+
+- The host CLI can inspect, apply, and undo managed Asterisk setup with the same confirmation and recovery checks as Admin.
+
+- Admin shows guided configuration, managed targets, and interrupted setup. Applying, recovering, or undoing a reviewed change requires an administrator session.
+
+- Asterisk setup binds approval to a specific preview, verifies each applied change and can recover or undo it from a private local journal.
+
+- The privileged Asterisk console has a distinct system identity for its audit receipts.
+
+- Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
+
+- Asterisk setup distinguishes verified stale or busy rejections from a failed connection after a write.
+
+- Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.
+
+- Interrupted Asterisk setup can identify the committed Change History receipt for its exact run.
+
+- Record managed PBX paths, file hashes and masked configuration in Change History, link reversal to Asterisk setup, and exclude private rollback files from downloads.
+
+- PBX diagnostics can verify the selected agent route and a returned audio marker over AudioSocket or supported RTP. The preview identifies removed agent routes before application.
+
+- PBX setup now checks candidate ARI credentials against the engine’s configured endpoint through a signed, loopback-only Admin request. The five-second check leaves the live ARI session untouched and distinguishes a refused login from an unavailable PBX.
+
+- Preview managed PBX configuration changes, preserve operator edits for explicit confirmation, and mask credentials before displaying the plan.
+
+- Connection checks can report a recently observed managed dialplan block for the same Asterisk target without launching a helper on dashboard refresh. Other workers and stale observations remain unknown.
+
+- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
+
+- If syncing the directory fails after an atomic replacement, the helper reports the published hash and uncertain durability. Reload and read-back failures preserve the same rollback evidence.
+
+- The wizard detection service discovers Asterisk’s reported config directory and returns automatic or guided eligibility with a specific reason. Saved credentials require independently verified engine login.
+
+- The isolated helper identifies Asterisk configuration through its control socket, reports expected permissions, checks effective access after consent, and restores approved blocks using privately journalled pre-images.
+
+- PBX discovery refuses to bind the Docker control socket or a configuration directory containing the Admin socket source, including installations with custom socket paths.
+
+- Connection checks now distinguish listener, login and reachability observations, and identify checks that still need PBX evidence. The dashboard checklist preserves successful calls separately from the PBX self-test.
+
+- PBX helper requests use the running Admin image, a fixed isolated entrypoint and an attached private stream. Detection mounts configuration read-only and helper logging is disabled.
+
+- Bound Asterisk control-socket operations and verify their replies with command-specific parsers.
+
+- Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
 - Ask AVA, typed Agent tests and connection checks explain the loopback requirement on split-host installations. Admin restores its existing public key on an empty replacement trust volume. Agent file imports now require the ETag from the reviewed preview.
 
 - Signed Admin requests now authenticate the body fingerprint before accepting uploads. The engine rejects pre-start timestamps and verifies IPv4-mapped loopback connections.

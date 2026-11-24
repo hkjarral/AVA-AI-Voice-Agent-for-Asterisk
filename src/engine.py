@@ -101,6 +101,7 @@ from .providers.google_live import GoogleLiveProvider
 from .providers.grok import GrokProvider
 from .providers.elevenlabs_agent import ElevenLabsAgentProvider
 from .providers.elevenlabs_config import ElevenLabsAgentConfig
+from .core.pbx_selftest import reserved as pbx_selftest_channel
 from .core import SessionStore, PlaybackManager, ConversationCoordinator
 from .core.vad_manager import EnhancedVADManager, VADResult
 from .core.upstream_speech_evidence import UpstreamSpeechEvidence
@@ -4361,6 +4362,9 @@ class Engine:
         if phone is not None:
             await self.phone_gate.end(phone.call_id, hangup=True)
             await asyncio.gather(phone.task, return_exceptions=True)
+        diagnostics = getattr(getattr(self, "session_store", None), "pbx_selftests", None)
+        if diagnostics:
+            await diagnostics.close()
         sessions = await self.session_store.get_all_sessions()
         active_count = len(sessions)
 
@@ -4973,6 +4977,10 @@ class Engine:
         channel_name = channel.get('name', '')
         args = event.get('args', [])
         
+        if pbx_selftest_channel(channel_id):
+            self._pre_stasis_channels.discard(channel_id)
+            self.session_store.pbx_selftests.stasis(channel)
+            return
         from src.core.call_ava import RESERVED
         if args and args[0] == RESERVED:
             if args != [RESERVED]:
@@ -10417,7 +10425,7 @@ class Engine:
             phone_gate = getattr(self, "phone_gate", None)
             if channel_id and phone_gate is not None and await phone_gate.end(channel_id):
                 return
-            if not channel_id:
+            if not channel_id or pbx_selftest_channel(channel_id):
                 return
             logger.info("Stasis ended", channel_id=channel_id)
             # AMD hop intentionally exits Stasis; do not treat as terminal.
@@ -10502,7 +10510,7 @@ class Engine:
             phone_gate = getattr(self, "phone_gate", None)
             if channel_id and phone_gate is not None and await phone_gate.end(channel_id):
                 return
-            if not channel_id:
+            if not channel_id or pbx_selftest_channel(channel_id):
                 return
             # Remove from pre-stasis tracking if present
             self._pre_stasis_channels.discard(channel_id)
@@ -11976,6 +11984,9 @@ class Engine:
 
     async def _audiosocket_handle_uuid(self, conn_id: str, uuid_str: str) -> bool:
         """Bind inbound AudioSocket connection to the caller channel via UUID."""
+        diagnostics = getattr(getattr(self, "session_store", None), "pbx_selftests", None)
+        if diagnostics is not None and diagnostics.bind_socket(conn_id, uuid_str) is True:
+            return True
         try:
             caller_channel_id = self.uuidext_to_channel.get(uuid_str)
 
@@ -12042,6 +12053,9 @@ class Engine:
         audio_bytes = frame.payload
         frame_format = frame.encoding
         frame_rate = frame.sample_rate
+        diagnostics = getattr(getattr(self, "session_store", None), "pbx_selftests", None)
+        if diagnostics is not None and diagnostics.receive(conn_id, audio_bytes, frame_rate) is True:
+            return
         # Track every frame for diagnostics
         if not hasattr(self, '_audiosocket_frame_count'):
             self._audiosocket_frame_count = {}
@@ -14248,6 +14262,9 @@ class Engine:
             if getattr(self, "rtp_server", None)
             else 16000
         )
+        if pbx_selftest_channel(caller_channel_id):
+            self.session_store.pbx_selftests.receive(caller_channel_id, pcm_16k, sample_rate)
+            return
         await self._on_transport_pcm(
             caller_channel_id,
             pcm_16k,
@@ -22814,6 +22831,13 @@ class Engine:
             return web.json_response({"error": exc.code}, status=exc.status)
         return await service.handle(self, request, raw_body)
 
+    async def _pbx_ari_probe_handler(self, request):
+        from .core.pbx_probe import ARIProbe
+        return await self._guarded_admin_request(request, ARIProbe())
+
+    async def _pbx_selftest_handler(self, request):
+        return await self._guarded_admin_request(request, self.session_store.pbx_selftests)
+
     async def _agent_test_turn_handler(self, request):
         if not hasattr(self, "_agent_test_turns"):
             from .core.agent_test_turn import AgentTestTurns
@@ -22842,6 +22866,9 @@ class Engine:
             from .audio.transports.browser_test import register_browser_audio
             from .core.browser_audio_adapters import BrowserAudioAdapter
             register_browser_audio(app, self, lambda subject, key, output: BrowserAudioAdapter(self, subject, key, output))
+            app.router.add_post('/pbx/ari-probe', self._pbx_ari_probe_handler)
+            app.router.add_post('/pbx/selftest', self._pbx_selftest_handler)
+            app.router.add_get('/pbx/selftest/{id}', self._pbx_selftest_handler)
             app.router.add_get('/mcp/status', self._mcp_status_handler)
             app.router.add_post('/mcp/test/{server_id}', self._mcp_test_handler)
             # Read-only tool catalog for Admin UI: includes built-in, HTTP, and MCP tool wrappers
@@ -25348,6 +25375,11 @@ class Engine:
 
     async def _health_handler(self, request):
         """Return JSON with engine/provider status."""
+        if getattr(request, "query", {}).get("section") == "connection":
+            if not self._is_request_authorized(request):
+                return web.json_response({"error": "forbidden"}, status=403)
+            from src.core.connection_sockets import engine_evidence
+            return web.json_response(engine_evidence(self))
         try:
             await self._refresh_websocket_modules()
             # Gather pipeline details

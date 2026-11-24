@@ -17,6 +17,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
 from services.principal import get_principal
+from services import archive_privacy
 from agents_store import AgentsStore
 from api.log_events import parse_log_line
 from api.logs import _compute_related_ids, _event_matches_call, _read_container_logs_sync
@@ -543,6 +544,8 @@ async def call_preview(call_id: str = Query(min_length=1, max_length=160)):
 
 
 def _zip_response(buffer: io.BytesIO, filename: str, *, deprecated: bool = False):
+    with zipfile.ZipFile(buffer) as ready:
+        archive_privacy.check_members(ready)
     buffer.seek(0)
     headers = {"Content-Disposition": f'attachment; filename="{filename}"'}
     if deprecated:
@@ -688,6 +691,9 @@ def _system_bundle_sync(request: SystemBundleRequest, *, deprecated: bool = Fals
         if request.include_config:
             try:
                 from api.config import _read_merged_config_dict, public_config
+                import settings
+                for source in (settings.CONFIG_PATH, settings.LOCAL_CONFIG_PATH):
+                    archive_privacy.allowed_source(source)
 
                 archive.writestr("config/current_config.sanitized.json", _json_bytes(sanitize_value(public_config(_read_merged_config_dict()))))
             except Exception:
