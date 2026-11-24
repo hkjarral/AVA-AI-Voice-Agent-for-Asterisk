@@ -1,3 +1,4 @@
+import { Field, Select } from '@/components/ui';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -194,16 +195,17 @@ const VADPage = () => {
                                 onChange={(e) => updateVADConfig('enhanced_enabled', e.target.checked)}
                             />
                             <div className="space-y-2">
-                                <label className="text-sm font-medium leading-none">VAD Mode</label>
-                                <select
-                                    className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
-                                    value={effectiveVadMode}
-                                    onChange={(e) => updateVADConfig('vad_mode', e.target.value)}
-                                >
-                                    <option value="auto">Auto (per-provider)</option>
-                                    <option value="local">Always Local VAD</option>
-                                    <option value="provider">Always Provider VAD</option>
-                                </select>
+                                <Field label="VAD Mode">
+                                    <Select
+                                        className="flex h-9 bg-transparent py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+                                        value={effectiveVadMode}
+                                        onChange={(e) => updateVADConfig('vad_mode', e.target.value)}
+                                    >
+                                        <option value="auto">Auto (per-provider)</option>
+                                        <option value="local">Always Local VAD</option>
+                                        <option value="provider">Always Provider VAD</option>
+                                    </Select>
+                                </Field>
                                 <p className="text-xs text-muted-foreground">
                                     {effectiveVadMode === 'local'
                                         ? 'Local Enhanced + WebRTC VAD active for all providers.'

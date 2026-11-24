@@ -17,7 +17,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/MicrosoftBookingSettings.tsx': 2,
     'components/config/PipelineForm.tsx': 5,
     'pages/Advanced/RawYamlPage.recovery.test.tsx': 1,
-    'pages/Advanced/VADPage.tsx': 1,
     'pages/AgentsPage.tsx': 4,
     'pages/CallHistoryPage.tsx': 14,
     'pages/ConfigPages.pendingActions.test.tsx': 1,
