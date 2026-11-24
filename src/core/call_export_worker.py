@@ -19,8 +19,7 @@ class ExportUnavailable(Exception):
 
 
 def _record_error(exc):
-    # Only public, fixed class names reach local status. Connectivity, target
-    # schema, and unknown failures retain the entire batch for a later retry.
+    # Only fixed categories reach public status. Exception text can contain caller data.
     if isinstance(exc, (ValueError, TypeError, OverflowError, KeyError)):
         return "InvalidRecord"
     original = getattr(exc, "orig", None)
@@ -29,7 +28,7 @@ def _record_error(exc):
     for kind in type(exc).__mro__:
         if kind.__module__.startswith(("sqlite3", "sqlalchemy.")) and kind.__name__ in ("DataError", "IntegrityError"):
             return kind.__name__
-    return None
+    return "RecordDeliveryError"
 
 
 def export_enabled(env) -> bool:
@@ -81,7 +80,7 @@ async def _in_export_thread(remote_slot, deliver, *args):
     # A stalled driver must never hold the default executor (also used by call saves)
     # or prevent process shutdown. The thread owns and closes its DB connection.
     if not remote_slot.acquire(blocking=False):
-        raise TimeoutError
+        raise ExportUnavailable
     loop = asyncio.get_running_loop()
     finished = loop.create_future()
 
@@ -106,32 +105,30 @@ async def _in_export_thread(remote_slot, deliver, *args):
             pass  # Engine exited while the database driver was closing.
 
     threading.Thread(target=send, name="ava-call-export", daemon=True).start()
-    await asyncio.wait_for(finished, timeout=DELIVERY_TIMEOUT_SECONDS)
+    try:
+        await asyncio.wait_for(finished, timeout=DELIVERY_TIMEOUT_SECONDS)
+    except TimeoutError:
+        if finished.cancelled():
+            raise ExportUnavailable from None  # Driver still occupies the only slot.
+        raise
 
 
 async def _send_claimed(store, claimed, send):
-    """Use one transaction for a healthy batch. Split only record-specific failures."""
+    """Keep shared outages retryable and count only isolated per-version failures."""
     keys = {}
     for call_id, version in claimed:
         keys.setdefault(call_id, []).append((call_id, version))
-    payloads = {}
-    failed = False
+    payloads, failures = {}, {}
     for call_id, versions in keys.items():
-        version = versions[-1][1]
         try:
             row, turns, latest = await store.read_export_record(call_id)
             if latest is None:
                 raise ValueError
-            version = latest
             if row is not None:
                 row["record_version"] = latest
             payloads[call_id] = (row, turns, latest)
         except Exception as exc:
-            category = _record_error(exc)
-            if not category:
-                raise
-            await store.fail_export_key(call_id, version, category)
-            failed = True
+            failures[call_id] = (max(version for _, version in versions), _record_error(exc))
 
     async def transmit(ids):
         records, timing, deletions = [], {}, []
@@ -143,26 +140,41 @@ async def _send_claimed(store, claimed, send):
                 records.append(record)
                 timing[key] = turns
         await send(records, timing, deletions)
-        await store.ack_export([item for key in ids for item in keys[key]])
-        await store.set_export_state("last_success_at", time.time())
 
+    delivered = []
     if len(payloads) > 1:
         try:
             await transmit(payloads)
-            return failed
-        except Exception as exc:
-            if not _record_error(exc):
+            delivered.extend(payloads)
+        except ExportUnavailable:
+            raise  # Schema/connection setup failed before any record was handled.
+        except Exception:
+            pass  # The driver class alone cannot distinguish an outage from one bad row.
+    if not delivered:
+        for key, (_, _, version) in payloads.items():
+            try:
+                await transmit([key])
+                delivered.append(key)
+            except ExportUnavailable:
                 raise
-    for call_id in payloads:
-        try:
-            await transmit([call_id])
-        except Exception as exc:
-            category = _record_error(exc)
-            if not category:
-                raise
-            await store.fail_export_key(call_id, payloads[call_id][2], category)
-            failed = True
-    return failed
+            except Exception as exc:
+                failures[key] = (version, _record_error(exc))
+    if not delivered:
+        raise ExportUnavailable
+
+    retrying_record = False
+    for key, (version, category) in failures.items():
+        quarantined = await store.fail_export_key(key, version, category)
+        if not quarantined:
+            retrying_record = True
+    if retrying_record:
+        # Leave one successful, idempotent delivery in the queue. Even across a
+        # restart, the next attempt can distinguish continued per-record failure
+        # from the database having gone offline since this attempt.
+        delivered.pop()
+    await store.ack_export([item for key in delivered for item in keys[key]])
+    await store.set_export_state("last_success_at", time.time())
+    return retrying_record
 
 
 async def run_export_loop(store, env=None, *, deliver=_deliver, sleep=asyncio.sleep):

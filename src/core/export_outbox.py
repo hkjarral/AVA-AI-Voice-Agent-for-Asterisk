@@ -171,6 +171,9 @@ def delivery_failure(db, call_id, version, category):
     db.execute("""INSERT INTO export_failures VALUES(?,?,1,?)
         ON CONFLICT(call_id,record_version) DO UPDATE SET attempts=attempts+1,error_class=excluded.error_class""",
         (call_id, version, category))
+    attempts = db.execute("SELECT attempts FROM export_failures WHERE call_id=? AND record_version=?",
+                          (call_id, version)).fetchone()[0]
+    return attempts >= MAX_DELIVERY_FAILURES
 
 
 def _record_source_gap(db, stamps):

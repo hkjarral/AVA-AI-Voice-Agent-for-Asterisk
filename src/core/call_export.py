@@ -178,6 +178,33 @@ class CallExporter:
             elif dialect in ("mysql", "mariadb"):
                 options["connect_args"] = {"connect_timeout": 5, "read_timeout": 20, "write_timeout": 20}
             self.engine = sa.create_engine(target, **options)
+            if dialect in ("postgres", "postgresql"):
+                @sa.event.listens_for(self.engine, "do_connect")
+                def connect_postgres(driver, record, args, params):
+                    try:
+                        return driver.connect(*args, **params)
+                    except driver.loaded_dbapi.OperationalError as exc:
+                        reason = str(exc).lower()
+                        if "unsupported startup parameter" not in reason or "options" not in reason:
+                            raise
+                    # Never relax an option explicitly supplied by the operator.
+                    fallback = dict(params)
+                    if user_options:
+                        fallback["options"] = user_options
+                    else:
+                        fallback.pop("options", None)
+                    connection = driver.connect(*args, **fallback)
+                    record.info["export_local_timeouts"] = True
+                    return connection
+
+                @sa.event.listens_for(self.engine, "begin")
+                def set_transaction_timeouts(connection):
+                    if connection.info.get("export_local_timeouts"):
+                        # Transaction poolers may assign a different backend on
+                        # each BEGIN, so a one-time session SET is insufficient.
+                        connection.exec_driver_sql("SET LOCAL statement_timeout = 15000")
+                        connection.exec_driver_sql("SET LOCAL lock_timeout = 5000")
+
             if dialect in ("mysql", "mariadb"):
                 @sa.event.listens_for(self.engine, "engine_connect")
                 def set_statement_timeout(connection):

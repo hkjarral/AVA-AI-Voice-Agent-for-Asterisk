@@ -105,7 +105,7 @@ def observe(store, target, document, digest, names=(), *, actor=None, summary=No
             left = SECRET if path in old else MISSING
             right = SECRET if path in flat else MISSING
         changes.append({"path":path, "before":left, "after":right})
-    if upgraded and not changes:
+    if not changes and (upgraded or target == "yaml:base"):
         store.advance_schema_baseline(target, old_hash, digest, flat)
         return None
     changes = redact(changes, target=target, secret_names=names)

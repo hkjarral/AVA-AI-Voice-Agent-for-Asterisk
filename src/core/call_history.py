@@ -7,6 +7,7 @@ Stores call records in SQLite for historical analysis and debugging.
 import asyncio
 import json
 import logging
+import math
 import os
 import sqlite3
 import threading
@@ -34,6 +35,42 @@ def _utc_stamp(raw):
         return parsed.isoformat(timespec="microseconds")
     except (TypeError, ValueError, OverflowError):
         return None
+
+
+def _history_json(value, fallback):
+    """Encode optional evidence without stringifying private runtime objects."""
+    try:
+        return json.dumps(value, allow_nan=False)
+    except Exception:
+        pass
+
+    active = set()
+
+    def clean(item, depth):
+        if depth >= 64:
+            return None
+        if item is None or isinstance(item, (str, bool, int)):
+            return item
+        if isinstance(item, float):
+            return item if math.isfinite(item) else None
+        if not isinstance(item, (dict, list, tuple)) or id(item) in active:
+            return None
+        active.add(id(item))
+        try:
+            if isinstance(item, dict):
+                return {key: clean(child, depth + 1) for key, child in item.items()
+                        if key is None or isinstance(key, (str, bool, int))
+                        or isinstance(key, float) and math.isfinite(key)}
+            return [clean(child, depth + 1) for child in item]
+        finally:
+            active.remove(id(item))
+
+    try:
+        safe = clean(value, 0)
+        return json.dumps(safe if safe is not None else fallback, allow_nan=False)
+    except Exception:
+        # Even a custom container or oversized integer cannot discard the call.
+        return json.dumps(fallback)
 
 
 def _migrate_v1(conn: sqlite3.Connection) -> None:
@@ -635,7 +672,7 @@ class CallHistoryStore:
                         provider_name=(record.provider_name or "unknown").lower(),
                         call_metadata=call_metadata,
                         call_metadata_updates=call_metadata_updates,
-                        diagnostics_snapshot=record.diagnostics_snapshot or {},
+                        diagnostics_snapshot=record.diagnostics_snapshot if record.diagnostics_snapshot is not None else {},
                         calendly_erasure_required=0,
                     )
                     for key in ("start_time", "end_time", "created_at"):
@@ -645,19 +682,28 @@ class CallHistoryStore:
                         "call_metadata", "call_metadata_updates", "tool_calls", "pre_call_tool_calls",
                         "post_call_tool_calls", "diagnostics_snapshot",
                     ):
-                        values[key] = json.dumps(values[key])
+                        fallback = [] if key in {"conversation_history", "call_metadata_updates", "tool_calls",
+                                                 "pre_call_tool_calls", "post_call_tool_calls"} else {}
+                        values[key] = _history_json(values[key], fallback)
                     cursor.execute(self._insert_record_sql, values)
                     if cursor.rowcount == 0:  # An erased call cannot be recreated by a late save.
                         return False
                     if turns and self._has_call_turns:
-                        cursor.executemany("""
-                            INSERT INTO call_turns(call_id, turn_index, total_ms, stt_ms, llm_ms, tts_ms, stack)
-                            VALUES (?, ?, ?, ?, ?, ?, ?)
-                        """, (
-                            (record.call_id, turn["turn_index"], turn["total_ms"], turn.get("stt_ms"),
-                             turn.get("llm_ms"), turn.get("tts_ms"), turn["stack"])
-                            for turn in turns[:MAX_CALL_TURNS]
-                        ))
+                        cursor.execute("SAVEPOINT save_turns")
+                        try:
+                            cursor.executemany("""
+                                INSERT INTO call_turns(call_id, turn_index, total_ms, stt_ms, llm_ms, tts_ms, stack)
+                                VALUES (?, ?, ?, ?, ?, ?, ?)
+                            """, (
+                                (record.call_id, turn["turn_index"], turn["total_ms"], turn.get("stt_ms"),
+                                 turn.get("llm_ms"), turn.get("tts_ms"), turn["stack"])
+                                for turn in turns[:MAX_CALL_TURNS]
+                            ))
+                        except Exception:
+                            cursor.execute("ROLLBACK TO save_turns")
+                            logger.warning("Omitted invalid call turn measurements")
+                        finally:
+                            cursor.execute("RELEASE save_turns")
                     self._best_effort_export(conn, enqueue_export, record.call_id, 1)
                     conn.commit()
                     return True
@@ -718,7 +764,7 @@ class CallHistoryStore:
                     entries.append(record)
                     cur.execute(
                         f"UPDATE call_records SET {column} = ?{self._version_update} WHERE call_id = ?",
-                        (json.dumps(entries), call_id),
+                        (_history_json(entries, []), call_id),
                     )
                     self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                     conn.commit()
@@ -791,7 +837,7 @@ class CallHistoryStore:
 
                     cur.execute(
                         f"UPDATE call_records SET {column} = ?{self._version_update} WHERE call_id = ?",
-                        (json.dumps(entries), call_id),
+                        (_history_json(entries, []), call_id),
                     )
                     self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                     conn.commit()
@@ -885,8 +931,8 @@ class CallHistoryStore:
         finally:
             conn.execute("RELEASE capture_export")
 
-    async def fail_export_key(self, call_id, version, category):
-        await self._export_transaction(export_outbox.delivery_failure, call_id, version, category)
+    async def fail_export_key(self, call_id, version, category) -> bool:
+        return await self._export_transaction(export_outbox.delivery_failure, call_id, version, category)
 
     async def _export_transaction(self, operation, *args):
         def run():
@@ -1088,7 +1134,7 @@ class CallHistoryStore:
                 else:
                     return False
                 conn.execute(f"UPDATE call_records SET diagnostics_snapshot=?{self._version_update} WHERE call_id=?",
-                             (json.dumps(snapshot), call_id))
+                             (_history_json(snapshot, {}), call_id))
                 if self._export_requested:
                     self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                 return True

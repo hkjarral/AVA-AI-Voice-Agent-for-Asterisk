@@ -87,7 +87,11 @@ class StageRecorder:
             return "reply_audio_first_sent"
         return None
 
-    def audio_written(self, event: str, payload: bytes, encoding: str, start: int = 0) -> bool:
+    def current_audio_event(self):
+        return None if self.awaiting_provider_audio else self.pending_audio(self.turn_purpose)
+
+    @staticmethod
+    def has_audio(payload: bytes, encoding: str, start: int = 0) -> bool:
         """Digital silence includes both signed zero codes in G.711."""
         size = len(payload) - start
         if size <= 0:
@@ -100,7 +104,10 @@ class StageRecorder:
             silent = payload.count(0, start) == size
         else:
             return False
-        if silent:
+        return not silent
+
+    def audio_written(self, event: str, payload: bytes, encoding: str, start: int = 0) -> bool:
+        if not self.has_audio(payload, encoding, start):
             return False
         self.mark(event, source="engine")
         return True

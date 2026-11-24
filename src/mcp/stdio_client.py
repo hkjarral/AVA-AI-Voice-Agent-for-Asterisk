@@ -141,9 +141,13 @@ class MCPStdioClient:
             raise MCPError(f"MCP server '{self.server_id}' missing command")
 
         # Per-server credentials are supplied explicitly in the MCP configuration.
-        # Generic language, executable and temporary paths suffice for stdio startup.
+        # Preserve the operator’s explicit proxy and certificate trust settings.
         launch_keys = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
-                       "SYSTEMROOT", "SystemRoot", "WINDIR", "PATHEXT", "USERPROFILE")
+                       "SYSTEMROOT", "SystemRoot", "WINDIR", "PATHEXT", "USERPROFILE",
+                       "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY",
+                       "http_proxy", "https_proxy", "all_proxy", "no_proxy",
+                       "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE",
+                       "NODE_EXTRA_CA_CERTS")
         env = {key: os.environ[key] for key in launch_keys if key in os.environ}
         env.update(self.env)
 

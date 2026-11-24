@@ -259,21 +259,29 @@ def test_hangup_cause_attaches_after_accepted_agent_hangup():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(("result", "status"), [
-    ({"status": "confirmation_required"}, "pending"), ({"status": "pending"}, "pending"),
-    ({"status": "skipped"}, "skipped"), ("booked", "ok"),
-    ({"content": [{"type": "text", "text": "done"}], "isError": False}, "ok"),
-    ({"isError": True}, "failed"), ({}, "unknown"),
+@pytest.mark.parametrize(("name", "result", "status"), [
+    ("lookup", {"status": "confirmation_required"}, "pending"), ("lookup", {"status": "pending"}, "pending"),
+    ("lookup", {"status": "skipped"}, "skipped"), ("lookup", "booked", "ok"),
+    ("mcp_lookup", {"content": [{"type": "text", "text": "done"}], "isError": False}, "ok"),
+    ("mcp_lookup", {"isError": True}, "failed"), ("lookup", {}, "unknown"),
+    ("transfer_call", {"status": "queue_fallback", "queue": "fixture"}, "pending"),
+    ("blind_transfer", {"status": "queue_fallback"}, "pending"),  # canonical name for transfer_call
+    ("cancel_transfer", {"status": "no_transfer"}, "skipped"),
+    ("request_transcript", {"status": "disabled"}, "skipped"),
+    ("lookup", {"status": "error", "error": "fixture"}, "failed"),
+    ("lookup", {"status": "success", "error": "secondary diagnostic"}, "ok"),
+    ("mcp_lookup", {"status": "success", "isError": True}, "failed"),
+    ("lookup", {"status": "success", "success": False}, "failed"),
 ])
-async def test_stage_result_uses_actual_tool_contract(result, status):
+async def test_stage_result_uses_actual_tool_contract(name, result, status):
     from src.core.call_stages import compute_stages
     from src.tools.execution_history import execute_in_call_tool, record_in_call_tool_result
     engine, session = await call()
     ctx = ToolExecutionContext(call_id="call", session_store=engine.session_store, tool_call_id="tool")
     tool = SimpleNamespace(execute=AsyncMock(return_value=result))
-    assert await execute_in_call_tool(tool, {}, ctx, "lookup") == result
+    assert await execute_in_call_tool(tool, {}, ctx, name) == result
     await record_in_call_tool_result(session_store=engine.session_store, call_id="call", tool_call_id="tool",
-                                     tool_name="lookup", parameters={}, result=result)
+                                     tool_name=name, parameters={}, result=result)
     block = session.stage_events.to_dict()
     assert block["tools"][0]["status"] == status
     observed = compute_stages({"diagnostics_snapshot": {"stage_events": block}})[6]

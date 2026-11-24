@@ -29,9 +29,16 @@ Transcript and phone-number policies each accept `include`, `mask` or `omit` and
 A failed connection leaves the queued keys in SQLite. The System page reports the backlog, last delivery, errors, detected gaps and progress through a privacy re-export. After configuring authenticated CLI access, run `agent export backfill --since 2026-01-01T00:00:00Z --until 2026-02-01T00:00:00Z` to queue a range. The start is inclusive and the end is exclusive. Supplying the same range again is safe.
 
 
-When a record fails validation or violates a reporting table constraint three
-times, the engine quarantines that version and continues with other calls. The
-System page shows the counts by error class. Correct the data or reporting table,
-then backfill the call's time range to retry. A new version is eligible immediately.
-Connection and statement failures use bounded retries and keep records queued.
+When a batch fails during delivery, the engine retries its calls individually. If every
+call fails, the entire batch stays queued and the worker backs off. If another call
+succeeds while one version repeatedly fails, the engine quarantines that version on
+the third isolated failure and clears the active error once the other calls are delivered.
+The System page shows quarantine counts by error class. Correct the data or reporting
+table, then backfill the call's time range to retry. A new version is eligible immediately.
+
+PostgreSQL connections request a 15-second statement timeout and a 5-second lock timeout.
+If a transaction pooler rejects the exporter's startup options, the exporter reconnects
+and applies both limits with `SET LOCAL` at the start of each transaction. Explicit
+operator-supplied startup options must also be accepted by the pooler.
+
 Masked telephone numbers of five or six digits retain only the final two digits.

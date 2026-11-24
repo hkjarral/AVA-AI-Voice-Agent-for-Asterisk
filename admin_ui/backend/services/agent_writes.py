@@ -148,7 +148,7 @@ def _affected_slugs(store, slug):
 
 def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None):
     """Commit the Agent transaction once, including when audit storage is unavailable."""
-    from services.config_writers import _history_gap, record_writes, writer_lock
+    from services.config_writers import _confirmed_unrecorded, _history_gap, record_writes, writer_lock
     from services.config_state import observe
 
     if store._writing_agents:
@@ -170,20 +170,21 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
         store._writing_agents = True
         committed = False
         try:
-            if history is not None:
-                try:
-                    slugs = _affected_slugs(store, slug) if slug else None
-                    before = _documents(store, slugs)
+            before = None
+            try:
+                slugs = _affected_slugs(store, slug) if slug else None
+                before = _documents(store, slugs)
+                if history is not None:
                     for key, document in before.items():
                         target = f"agent:{key}"
                         if scanned_at is not None and document and history.baseline(target) is None:
                             observe(history, target, {}, snapshot_hash({}))
                         observe(history, target, document, snapshot_hash(document))
-                except Exception as exc:
-                    _history_gap(path, exc)
-                    if undo_of is not None:
-                        raise
-                    history = None
+            except Exception as exc:
+                _history_gap(path, exc)
+                if undo_of is not None:
+                    raise
+                history = None
 
             result = mutate()
             def persist():
@@ -206,7 +207,16 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                 revisions = record_writes(store=history, entries=entries, persist=persist, actor=actor,
                                           summary=summary, approved_by=approved_by, undo_of=undo_of)
             else:
+                lost = []
+                if history is None and before is not None:
+                    try:
+                        after = _documents(store, slugs)
+                        lost = [f"agent:{key}" for key in before.keys() | after.keys()
+                                if _canonical(before.get(key, {})) != _canonical(after.get(key, {}))]
+                    except Exception as exc:
+                        _history_gap(path, exc)
                 persist()
+                _confirmed_unrecorded(path, lost)
                 revisions = {}
                 if history is not None and slug:
                     try:

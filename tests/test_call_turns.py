@@ -39,15 +39,15 @@ async def test_batched_turns_and_duplicate_save(store):
     assert (await store.get(call.id)).record_version == 1
 
 
-async def test_cap_no_samples_and_atomic_failure(store):
+async def test_cap_no_samples_and_isolated_turn_failure(store):
     large, empty, invalid = record(), record(), record()
     assert await store.save(large, turns(220))
     assert [row["turn_index"] for row in await store.get_turns(large.call_id)] == list(range(200))
     assert await store.save(empty)
     assert await store.get_turns(empty.call_id) == []
-    # A child insert failure cannot publish a partial call.
-    assert not await store.save(invalid, turns(1) * 2)
-    assert await store.get(invalid.id) is None
+    # A failed child batch is atomic while its parent remains available.
+    assert await store.save(invalid, turns(1) * 2)
+    assert (await store.get(invalid.id)).record_version == 1
     assert await store.get_turns(invalid.call_id) == []
 
 

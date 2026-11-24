@@ -1204,6 +1204,7 @@ class Engine:
 
         # 6) Start ARI reconnect supervisor (initial connect happens in the background).
         # This avoids a startup race after host reboot where Asterisk/ARI isn't ready yet.
+        self.ari_client.add_event_handler("PlaybackStarted", self._on_playback_started)
         self.ari_client.add_event_handler("PlaybackFinished", self._on_playback_finished)
         if not self._ari_listener_task or self._ari_listener_task.done():
             self._ari_listener_task = asyncio.create_task(self.ari_client.start_listening())
@@ -15907,6 +15908,7 @@ class Engine:
                                 call_id,
                                 out_chunk,
                                 "streaming-response",
+                                stage_event=session.stage_events.current_audio_event(),
                             )
                         except Exception:
                             logger.error(
@@ -16040,7 +16042,10 @@ class Engine:
                             # downstream_mode="file" - use file playback instead of streaming
                             logger.info("Using file playback (downstream_mode=file)", call_id=call_id)
                             try:
-                                playback_id = await self.playback_manager.play_audio(call_id, bytes(buf), "streaming-response")
+                                playback_id = await self.playback_manager.play_audio(
+                                    call_id, bytes(buf), "streaming-response",
+                                    stage_event=session.stage_events.current_audio_event(),
+                                )
                                 logger.info("File playback started (forced by downstream_mode)", 
                                            call_id=call_id, playback_id=playback_id, buf_ms=buf_ms)
                             except Exception:
@@ -16129,7 +16134,10 @@ class Engine:
                                 # downstream_mode="file" - use file playback instead of streaming
                                 logger.info("Using file playback (downstream_mode=file)", call_id=call_id)
                                 try:
-                                    playback_id = await self.playback_manager.play_audio(call_id, out_chunk, "streaming-response")
+                                    playback_id = await self.playback_manager.play_audio(
+                                        call_id, out_chunk, "streaming-response",
+                                        stage_event=session.stage_events.current_audio_event(),
+                                    )
                                     if playback_id:
                                         logger.info("File playback started (forced by downstream_mode)", 
                                                    call_id=call_id, playback_id=playback_id)
@@ -16152,7 +16160,10 @@ class Engine:
                             # CRITICAL: Remove orphan queue so subsequent chunks trigger fresh playback
                             self._provider_stream_queues.pop(call_id, None)
                             try:
-                                playback_id = await self.playback_manager.play_audio(call_id, out_chunk, "streaming-response")
+                                playback_id = await self.playback_manager.play_audio(
+                                    call_id, out_chunk, "streaming-response",
+                                    stage_event=session.stage_events.current_audio_event(),
+                                )
                                 if not playback_id:
                                     logger.error("Fallback file playback failed", call_id=call_id, size=len(out_chunk))
                             except Exception:
@@ -16414,7 +16425,10 @@ class Engine:
                     micro_fallback_ms = int(getattr(self.config.streaming, 'micro_fallback_ms', 300)) if hasattr(self.config, 'streaming') else 300
                     if buf and buf_ms < micro_fallback_ms:
                         try:
-                            playback_id = await self.playback_manager.play_audio(call_id, bytes(buf), "streaming-response")
+                            playback_id = await self.playback_manager.play_audio(
+                                call_id, bytes(buf), "streaming-response",
+                                stage_event=rec.pending_audio(closing_purpose),
+                            )
                             logger.info("MICRO SEGMENT FILE FALLBACK (end)", call_id=call_id, buf_ms=buf_ms, playback_id=playback_id)
                         except Exception:
                             logger.error("File fallback failed at segment end", call_id=call_id, exc_info=True)
@@ -22938,6 +22952,11 @@ class Engine:
                 "Provider-failure hangup failed",
                 call_id=call_id, channel_id=channel_id, exc_info=True,
             )
+
+    async def _on_playback_started(self, event: Dict[str, Any]):
+        playback = event.get("playback") or {}
+        if playback.get("id") and playback.get("state") in (None, "playing"):
+            await self.playback_manager.on_playback_started(playback["id"], playback.get("target_uri"))
 
     async def _on_playback_finished(self, event: Dict[str, Any]):
         """Delegate ARI PlaybackFinished to PlaybackManager for gating and cleanup."""
