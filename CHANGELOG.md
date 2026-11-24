@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
+
 - Home distinguishes verified provider credentials from throttling and denied access, including when the setup Wizard runs with Pydantic 1.
 
 - If a proxy returns a sign-in page or an endpoint returns an incomplete response, Home keeps the other sections visible and offers a retry.
