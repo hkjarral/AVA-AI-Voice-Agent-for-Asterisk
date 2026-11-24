@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can review chat activity in Change History. Message text capture is off by default, and disabling it removes previously captured text.
+
 - Named operators can link their own chat accounts from My chat, see existing links and confirm removal. Linking codes expire after ten minutes.
 
 - Existing chat links retain their account association when the request-limits schema is installed.

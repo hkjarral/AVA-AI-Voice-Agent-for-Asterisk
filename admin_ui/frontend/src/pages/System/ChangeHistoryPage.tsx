@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import { History } from 'lucide-react';
+import AssistantActivity from '../../components/chat/AssistantActivity';
 import ImportRecoveryPanel, {type ImportIncident} from './ImportRecoveryPanel';
 import { EmptyState } from '../../components/ui/EmptyState';
 import {Skeleton} from '../../components/ui/Skeleton';
@@ -168,6 +169,7 @@ function RevisionDetail({ rev, onUndone, readOnly }: { readOnly: boolean; rev: n
 }
 
 export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean} = {}) {
+    const [showActivity, setShowActivity] = useState(false);
     const [search, setSearch] = useSearchParams();
     const [filter, setFilter] = useState('');
     const [undoNotice, setUndoNotice] = useState('');
@@ -200,6 +202,12 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
                 </Select>
             </label>
         </header>
+        {!readOnly && <div className="space-y-3">
+            <button type="button" className="rounded border px-3 py-2 text-sm" aria-expanded={showActivity} onClick={() => setShowActivity(v => !v)}>
+                {showActivity ? 'Hide assistant activity' : 'Show assistant activity'}
+            </button>
+            {showActivity && <AssistantActivity />}
+        </div>}
         {!readOnly && data?.import_recovery?.map(incident => <ImportRecoveryPanel key={incident.group_id} incident={incident}
             onRetry={retry} onAccepted={rev => { setRecoveryNotice(`Accepted current files in revision ${rev}.`); retry(); }} />)}
         {recoveryNotice && <p role="status">{recoveryNotice}</p>}

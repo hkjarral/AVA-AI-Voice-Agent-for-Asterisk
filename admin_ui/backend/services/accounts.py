@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 14
+_SCHEMA_VERSION = 15
 
 
 class AccountStore:
@@ -236,6 +236,12 @@ class AccountStore:
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(13,?)", (self._now(),))
             db.execute("CREATE TABLE IF NOT EXISTS chat_request_usage(account_id TEXT NOT NULL,channel TEXT NOT NULL,at REAL NOT NULL)")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(14,?)", (self._now(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS assistant_actions(
+                id INTEGER PRIMARY KEY AUTOINCREMENT,at TEXT NOT NULL,account_id TEXT,channel TEXT NOT NULL,
+                kind TEXT NOT NULL,result TEXT NOT NULL,message_text TEXT,revision INTEGER,call_id TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS assistant_activity_settings(
+                id INTEGER PRIMARY KEY CHECK(id=1),capture_text INTEGER NOT NULL CHECK(capture_text IN (0,1)))""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(15,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

@@ -4,6 +4,7 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("PUT", "/api/chat/activity/settings"): "Administrator changes opt-in retention of linked chat troubleshooting text.",
     ("DELETE", "/api/chat/links/{link_id}"): "Administrator removes one external chat association.",
     ("DELETE", "/api/chat/groups/{channel}/{group_id}"): "Administrator removes a chat group audience.",
     ("PUT", "/api/chat/groups"): "Administrator registers a chat group audience.",

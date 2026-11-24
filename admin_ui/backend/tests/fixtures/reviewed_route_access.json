@@ -86,6 +86,9 @@
     "POST /internal/chat/message"
   ],
   "session(config.approve)": [
+    "GET /api/chat/activity",
+    "GET /api/chat/activity/settings",
+    "PUT /api/chat/activity/settings",
     "GET /api/chat/links",
     "GET /api/chat/groups",
     "DELETE /api/chat/links/{link_id}",
