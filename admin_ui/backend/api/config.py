@@ -1,3 +1,4 @@
+from services.save_receipt import attach_receipt, collect_receipt
 from services.route_policy import cap, policy
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
 from services.private_inputs import PrivateInputRoute
@@ -1852,11 +1853,13 @@ def _save_editor_config(content):
 @router.post("/yaml")
 async def update_yaml_config(update: ConfigUpdate):
     try:
-        if update.repair_revision is None:
-            result = await asyncio.to_thread(_save_editor_config, update.content)
-        else:
-            result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
-        return await reconcile_apply_result_with_engine_state(result)
+        with collect_receipt() as receipt:
+            if update.repair_revision is None:
+                result = await asyncio.to_thread(_save_editor_config, update.content)
+            else:
+                result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
+            result = await reconcile_apply_result_with_engine_state(result)
+        return attach_receipt(result, receipt)
     except HTTPException:
         raise
     except yaml.YAMLError as exc:
@@ -1944,7 +1947,9 @@ async def update_env(env_data: Dict[str, Any]):
     def save():
         with _CONFIG_UPDATE_LOCK:
             return _update_env_locked(env_data)
-    return await asyncio.to_thread(save)
+    with collect_receipt() as receipt:
+        result = await asyncio.to_thread(save)
+    return attach_receipt(result, receipt)
 
 
 def _update_env_locked(env_data):

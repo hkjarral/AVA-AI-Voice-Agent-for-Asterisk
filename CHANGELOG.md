@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
+
 - Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
 
 - Add contrast-tested brand, surface and status colors for light and dark themes.

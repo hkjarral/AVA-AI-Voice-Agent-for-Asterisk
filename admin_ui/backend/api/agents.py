@@ -5,7 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from fastapi.responses import JSONResponse
 from services.principal import Principal, get_principal
 from services.viewer_projection import display_id
-from pydantic import BaseModel, field_validator, model_validator
+from services.save_receipt import attach_receipt, collect_receipt
+from pydantic import BaseModel, Field, field_validator, model_validator
 from typing import Literal
 from agent_appearance import normalize_avatar
 from agents_store import AgentsStore, has_agent_routing as _engine_ok, slugify
@@ -214,6 +215,10 @@ class AgentOut(BaseModel):
     email_recipient: str | None = None
     email_from: str | None = None
     email_enabled: bool | None = None
+
+class AgentSaveResponse(AgentOut):
+    save_receipt: dict | None = Field(default=None, exclude_if=lambda value: value is None)
+
 
 class AgentSummaryResponse(BaseModel):
     active_agents: int
@@ -500,11 +505,13 @@ def create_agent(body: AgentIn, request: Request):
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
-@router.patch("/agents/{slug}", response_model=AgentOut)
+@router.patch("/agents/{slug}", response_model=AgentSaveResponse)
 def patch_agent(slug: str, body: AgentPatch):
     store = _store_for_agent_write()
-    return audit_mutation(store, lambda: _patch_agent(store, slug, body), slug=slug,
-                         actor=current_actor(), summary="Agent updated")[0]
+    with collect_receipt() as receipt:
+        result, _ = audit_mutation(store, lambda: _patch_agent(store, slug, body), slug=slug,
+                                   actor=current_actor(), summary="Agent updated")
+    return attach_receipt(result, receipt)
 
 
 def _patch_agent(store, slug, body):
