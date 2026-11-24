@@ -21,6 +21,7 @@ from ..audio.resampler import (
     resample_audio,
 )
 from ..config import LLMConfig
+from .realtime_stage import NativeAudioTurn
 from .base import AIProviderInterface, ProviderCapabilities
 
 # Tool calling support
@@ -575,6 +576,7 @@ class DeepgramProvider(AIProviderInterface):
         self.tool_adapter = DeepgramToolAdapter(tool_registry)
         logger.info("🛠️ Deepgram provider initialized with tool support")
         self._allowed_tools: Optional[List[str]] = None
+        self._stage_audio = NativeAudioTurn(hosted_greeting=True)
         self._in_audio_burst: bool = False
         self._first_output_chunk_logged: bool = False
         self._closing: bool = False
@@ -824,6 +826,7 @@ class DeepgramProvider(AIProviderInterface):
         # Fail closed before opening a remote session. The engine's provider-
         # start failure lifecycle will announce and hang up; no WebSocket or
         # receiver task should exist for an invalid language/voice pairing.
+        self._stage_audio = NativeAudioTurn(hosted_greeting=True)
         self.call_id = call_id
         raw_voice = (context or {}).get("voice")
         self._session_voice = raw_voice.strip() if isinstance(raw_voice, str) and raw_voice.strip() else None
@@ -2005,6 +2008,7 @@ class DeepgramProvider(AIProviderInterface):
                                     # Deepgram Voice Agent doesn't send UserStoppedSpeaking,
                                     # so we use ConversationText with role="user" as speech end signal
                                     if role == "user" and text:
+                                        self._stage_audio.requested("model_reply")
                                         self._turn_start_time = time.time()
                                         self._turn_first_audio_received = False
                                         # The same end edge for the engine's
@@ -2034,6 +2038,8 @@ class DeepgramProvider(AIProviderInterface):
                                             if session:
                                                 if role == "user":
                                                     session.stage_events.mark("user_transcript_first_final", source="provider")
+                                                elif role == "assistant" and self._stage_audio.text_purpose(self._in_audio_burst) == "model_reply":
+                                                    session.stage_events.mark("model_output_first", source="provider")
                                                 # Add to conversation history
                                                 session.conversation_history.append({
                                                     "role": role,  # "user" or "assistant"
@@ -2256,6 +2262,9 @@ class DeepgramProvider(AIProviderInterface):
                             'encoding': 'mulaw',
                             'sample_rate': rate,
                         }
+                    if not self._in_audio_burst:
+                        self._stage_audio.start_audio()
+                    audio_event["stage_purpose"] = self._stage_audio.active
                     if not self._first_output_chunk_logged:
                         logger.info(
                             "Deepgram AgentAudio first chunk",
@@ -2361,6 +2370,8 @@ class DeepgramProvider(AIProviderInterface):
             return False
         inject_message = {"type": "InjectAgentMessage", "content": text}
         try:
+            if stage := getattr(self, "_stage_audio", None):
+                stage.requested("announcement")
             await self.websocket.send(json.dumps(inject_message))
             return True
         except websockets.exceptions.ConnectionClosed as e:

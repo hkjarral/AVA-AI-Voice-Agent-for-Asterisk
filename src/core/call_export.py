@@ -1,6 +1,7 @@
 """SQLAlchemy reporting sink. Import only from the optional export worker or test route."""
 import os
 import re
+import socket
 import tempfile
 import uuid
 from datetime import datetime, timezone
@@ -15,7 +16,7 @@ from ..logging_config import sanitize_secrets
 Policy = Literal["include", "mask", "omit"]
 SCHEMA_VERSION = 1
 _MASK = "[redacted]"
-_PHONE = re.compile(r"(?<!\d)\+?\d(?:[\s().-]*\d){6,}(?!\d)")
+_PHONE = re.compile(r"(?<!\d)\+?\d(?:[\s().-]*\d){4,}(?!\d)")
 # The remaining fields are deliberately absent from restricted exports: opaque
 # tool payloads, enrichment and diagnostics can duplicate an entire conversation.
 _REPORT_LABELS = ("provider_name", "pipeline_name", "context_name", "routing_method", "voice",
@@ -78,7 +79,9 @@ def _number(value, policy):
     if policy == "include":
         return str(value)
     digits = "".join(re.findall(r"\d", str(value)))
-    return "***" + digits[-4:] if len(digits) > 4 else "***"
+    if len(digits) <= 4:
+        return "***"
+    return "***" + (digits[-2:] if len(digits) <= 6 else digits[-4:])
 
 
 def _phone_safe(text, policy, known=()):
@@ -164,9 +167,27 @@ class CallExporter:
                 raise ValueError
             target = target.set(drivername=drivers[dialect])
             options = {"hide_parameters": True, "pool_pre_ping": True}
-            if dialect != "sqlite":
-                options["connect_args"] = {"connect_timeout": 5}
+            if dialect in ("postgres", "postgresql"):
+                user_options = target.query.get("options", "")
+                options["connect_args"] = {"connect_timeout": 5,
+                    "keepalives": 1, "keepalives_idle": 5, "keepalives_interval": 3, "keepalives_count": 3,
+                    "options": f"{user_options} -c statement_timeout=15000 -c lock_timeout=5000".strip()}
+                if hasattr(socket, "TCP_USER_TIMEOUT"):
+                    options["connect_args"]["tcp_user_timeout"] = 20000
+            elif dialect in ("mysql", "mariadb"):
+                options["connect_args"] = {"connect_timeout": 5, "read_timeout": 20, "write_timeout": 20}
             self.engine = sa.create_engine(target, **options)
+            if dialect in ("mysql", "mariadb"):
+                @sa.event.listens_for(self.engine, "engine_connect")
+                def set_statement_timeout(connection):
+                    # SQLAlchemy has detected the actual server family by this point,
+                    # including MariaDB reached via a mysql:// URL.
+                    with connection.connection.dbapi_connection.cursor() as cursor:
+                        timeout = ("max_statement_time=15" if connection.dialect.is_mariadb
+                                   else "max_execution_time=15000")
+                        cursor.execute("SET SESSION " + timeout)
+                        cursor.execute("SET SESSION innodb_lock_wait_timeout=5")
+
         except (ValueError, sa.exc.ArgumentError):
             raise ValueError("Invalid or unsupported export database URL") from None
 

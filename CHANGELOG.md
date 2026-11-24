@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.
+- Call export quarantines individual invalid records, bounds database waits, and preserves call history during queue failures. MCP subprocesses inherit launch settings and explicitly configured variables. Masked reporting retains at most two digits of short telephone numbers.
+
 ### Security
 
 - Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.

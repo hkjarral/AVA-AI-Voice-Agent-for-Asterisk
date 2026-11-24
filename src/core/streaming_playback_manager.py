@@ -23,6 +23,7 @@ from src.audio.resampler import (
     pcm16le_to_mulaw,
     resample_audio,
 )
+from src.core.stage_events import StageAudioChunk
 from src.core.session_store import SessionStore
 from src.audio.transports.output import OutputFrame, create_output_transport
 from src.core.models import CallSession, GreetingMediaState, PlaybackRef
@@ -1422,6 +1423,10 @@ class StreamingPlaybackManager:
             if isinstance(chunk, _TransportBoundary):
                 stream_info["transport_pending_boundary"] = chunk
                 break
+            if isinstance(chunk, StageAudioChunk):
+                stream_info["pending_stage"] = session.stage_events.pending_audio(chunk.stage_purpose)
+                # The first paced frame may still contain an earlier turn's tail.
+                stream_info["stage_skip_bytes"] = len(pending)
             stream_info["transport_pending_item_key"] = getattr(chunk, "audio_item_key", None)
             processed_chunk = await self._process_audio_chunk(call_id, chunk)
             session = await self.session_store.get_by_call_id(call_id)
@@ -1797,7 +1802,10 @@ class StreamingPlaybackManager:
         if not filler:
             if emitting_info.get("pending_stage"):
                 rec = session.stage_events
-                if rec.audio_written(emitting_info["pending_stage"], frame, target_fmt):
+                skip = emitting_info.get("stage_skip_bytes", 0)
+                if skip:
+                    emitting_info["stage_skip_bytes"] = max(0, skip - len(frame))
+                if rec.audio_written(emitting_info["pending_stage"], frame, target_fmt, skip):
                     emitting_info["pending_stage"] = None
             if guard:
                 guard.phase = 'done'

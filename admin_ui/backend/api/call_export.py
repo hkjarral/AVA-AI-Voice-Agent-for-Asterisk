@@ -3,6 +3,7 @@ import asyncio
 from datetime import datetime
 import json
 import uuid
+from typing import Annotated, Literal
 
 from dotenv import dotenv_values
 from fastapi import APIRouter, HTTPException, Request
@@ -34,6 +35,8 @@ class ExportStatus(BaseModel):
     gap_since_ts: float | None = None
     gap_until_ts: float | None = None
     privacy_reexport: PrivacyProgress | None = None
+    quarantine_errors: dict[Literal["InvalidRecord", "IntegrityError", "DataError"],
+                            Annotated[int, Field(ge=0)]] = Field(default_factory=dict)
 
 
 class RangeRequest(BaseModel):

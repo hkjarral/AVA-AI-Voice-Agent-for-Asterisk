@@ -17,7 +17,7 @@ import json
 import ipaddress
 import sqlite3
 from weakref import WeakValueDictionary
-from collections import deque
+from collections import OrderedDict, deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable
@@ -901,6 +901,7 @@ class Engine:
         # Event handlers
         self.ari_client.on_event("StasisStart", self._handle_stasis_start)
         self.ari_client.on_event("StasisEnd", self._handle_stasis_end)
+        self.ari_client.on_event("ChannelHangupRequest", self._record_channel_hangup)
         self.ari_client.on_event("ChannelDestroyed", self._handle_channel_destroyed)
         self.ari_client.on_event("ChannelDtmfReceived", self._handle_dtmf_received)
         self.ari_client.on_event("ChannelVarset", self._handle_channel_varset)
@@ -10651,6 +10652,47 @@ class Engine:
         except Exception as exc:
             logger.error("Error handling StasisEnd", error=str(exc), exc_info=True)
 
+    async def _record_channel_hangup(self, event: dict):
+        """Correlate ARI release evidence only with the call's owning channel."""
+        try:
+            channel = event.get("channel") or {}
+            channel_id = channel.get("id")
+            if not channel_id or not getattr(self, "session_store", None):
+                return
+            owner = await self.session_store.get_by_channel_id(channel_id)
+            recent = getattr(self, "_recent_stage_hangups", {}).get(channel_id)
+            if owner is not None and owner.caller_channel_id != channel_id:
+                return
+            if owner is None and (not recent or time.monotonic() - recent[0] > 120):
+                return
+            code = event.get("cause")
+            cause = str(code) if type(code) is int and 0 < code < 128 else None
+            source_channel = (channel.get("channelvars") or {}).get("CHANNEL(hangupsource)")
+            name = channel.get("name") or ""
+            side = "unknown"
+            if name.startswith(("PJSIP/", "SIP/", "IAX2/")) and (
+                source_channel == name or
+                (event.get("type") == "ChannelHangupRequest" and event.get("soft") is False and code == 16)
+            ):
+                side = "caller"
+            elif code in (34, 38, 41, 42, 44, 47, 102):
+                # Network/resource failure or PBX timer expiry. Normal clearing
+                # alone doesn't identify the initiator of the channel release.
+                side = "pbx"
+            if not cause and side == "unknown":
+                return
+            if owner is not None:
+                owner.stage_events.hangup(side=side, cause=cause, source="asterisk")
+                observation = owner.stage_events.hangup_observation
+            else:
+                observed = recent[1] + round((time.monotonic() - recent[0]) * 1000)
+                observation = dict(side=side, cause=cause, source="asterisk", at_ms=observed)
+            if recent:
+                from src.core.call_history import get_call_history_store_async
+                await (await get_call_history_store_async()).update_stage_hangup(recent[2], observation)
+        except Exception:
+            logger.debug("Channel hangup evidence unavailable", exc_info=True)
+
     async def _handle_channel_destroyed(self, event: dict):
         """Clean up when a channel is destroyed."""
         try:
@@ -10711,15 +10753,7 @@ class Engine:
                         reason="websocket-destroyed-before-stasis",
                     )
             await self._handle_outbound_channel_destroyed(event)
-            store = getattr(self, "session_store", None)
-            if store is not None:
-                owner = await store.get_by_call_id(channel_id)
-                if owner and owner.caller_channel_id == channel_id:
-                    cause = event.get("cause")
-                    owner.stage_events.hangup(side="unknown", cause=str(cause) if isinstance(cause, int) else None, source="asterisk")
-            # Preserve Asterisk's terminal evidence even when StasisEnd has
-            # already started cleanup. The application's default caller_hangup
-            # outcome alone cannot distinguish a phone action from SIP timeout.
+            await self._record_channel_hangup(event)
             logger.info(
                 "Channel destroyed",
                 channel_id=channel_id,
@@ -11932,6 +11966,7 @@ class Engine:
                 duration_seconds=0.0,
                 outcome="abandoned",
                 error_message="Call ended before session registration",
+                diagnostics_snapshot={"stage_events": {"v": 1, "events": {}, "pre_registration": True}},
             )
             saved = await store.save(record)
             if saved:
@@ -12049,6 +12084,20 @@ class Engine:
             ]
             saved = await store.save(record, turns=turns)
             if saved:
+                initial_hangup = (snapshot.get("stage_events") or {}).get("hangup")
+                if initial_hangup:
+                    # Keep only clocks for recently persisted owner IDs. ARI may
+                    # deliver the release cause after StasisEnd removed the session.
+                    recent = getattr(self, "_recent_stage_hangups", None)
+                    if recent is None:
+                        self._recent_stage_hangups = recent = OrderedDict()
+                    recent[session.caller_channel_id] = (time.monotonic(), session.stage_events.elapsed_ms(), call_id)
+                    recent.move_to_end(session.caller_channel_id)
+                    while recent and (len(recent) > 1024 or time.monotonic() - next(iter(recent.values()))[0] > 120):
+                        recent.popitem(last=False)
+                    latest_hangup = session.stage_events.hangup_observation
+                    if latest_hangup != initial_hangup:
+                        await store.update_stage_hangup(call_id, latest_hangup)
                 logger.debug("Call history record saved", call_id=call_id, record_id=record.id)
 
                 # CallHistoryStore.save(...) is dedupe-by-call_id; when a record already exists,
@@ -14425,8 +14474,7 @@ class Engine:
                     if source == "websocket":
                         session.stage_events.mark("caller_frame_first_received", source="engine", detail="websocket")
                     elif source == "externalmedia" and getattr(self, "rtp_server", None):
-                        binding = self.rtp_server.get_session_info(caller_channel_id)
-                        if binding and binding.get("ssrc") == ssrc and self.rtp_server.has_remote_endpoint(caller_channel_id):
+                        if self.rtp_server.owns_media_source(caller_channel_id, ssrc):
                             session.stage_events.mark("caller_frame_first_received", source="engine", detail="externalmedia")
 
             # Capture the decoded caller stream before any TTS/VAD/provider
@@ -14458,8 +14506,7 @@ class Engine:
                 and source == "externalmedia" and pcm_16k and len(pcm_16k) % 2 == 0 and pcm_sample_rate > 0
             ):
                 rtp = getattr(self, "rtp_server", None)
-                info = rtp.get_session_info(caller_channel_id) if rtp else None
-                if info and info.get("ssrc") == ssrc and rtp.has_remote_endpoint(caller_channel_id):
+                if rtp and rtp.owns_media_source(caller_channel_id, ssrc):
                     self.streaming_playback_manager.note_greeting_media_rx(
                         session, "externalmedia", session.external_media_id or session.media_channel_id,
                     )
@@ -15612,10 +15659,8 @@ class Engine:
                 chunk: bytes = event.get("data") or b""
                 if not chunk:
                     return
-                stage_purpose = event.get("stage_purpose")
-                if not session.stage_events.seen_model_output:
-                    if stage_purpose == "model_reply" and event.get("_handoff_real_audio", True):
-                        session.stage_events.mark("model_output_first", source="provider")
+                if session.stage_events.awaiting_provider_audio:
+                    session.stage_events.observe_provider_audio(event)
                 if call_id in (getattr(self, "_deferred_transfer_watchdogs", None) or {}):
                     # Reply audio started after the tool result was sent; its
                     # AgentAudioDone owns the commit unless a barge-in cuts it.
@@ -15890,12 +15935,6 @@ class Engine:
                     if getattr(self.streaming_playback_manager, 'continuous_stream', False):
                         if call_id not in self._segment_tts_active:
                             await self.streaming_playback_manager.start_segment_gating(call_id)
-                            # A persistent stream can still contain a previous turn's
-                            # bytes. Clear its pending observation before accepting
-                            # another turn of potentially different provenance.
-                            prior = self.streaming_playback_manager.active_streams.get(call_id)
-                            if prior and prior.get("pending_stage"):
-                                prior["pending_stage"] = None
                             self._segment_tts_active.add(call_id)
                             # Safety net: verify gating was actually set; if not, apply directly
                             try:
@@ -15989,7 +16028,6 @@ class Engine:
                                 call_id,
                                 q,
                                 playback_type=playback_type,
-                                stage_purpose=stage_purpose,
                                 source_encoding=(
                                     fmt_info.get("playback_encoding")
                                     or fmt_info.get("encoding")
@@ -16019,7 +16057,10 @@ class Engine:
                         )
                         logger.info("COALESCE START", call_id=call_id, coalesced_ms=buf_ms, coalesced_bytes=len(buf))
                         try:
-                            q.put_nowait(bytes(buf))
+                            buffered = bytes(buf)
+                            if session.stage_events.awaiting_turn_audio:
+                                buffered = session.stage_events.tag_turn_audio(buffered)
+                            q.put_nowait(buffered)
                             # Account for the initial coalesced enqueue
                             try:
                                 self._enqueued_bytes[call_id] = int(self._enqueued_bytes.get(call_id, 0)) + len(buf)
@@ -16079,7 +16120,6 @@ class Engine:
                                     call_id,
                                     q,
                                     playback_type=playback_type,
-                                    stage_purpose=stage_purpose,
                                     source_encoding=src_encoding,
                                     source_sample_rate=src_rate,
                                     target_encoding=target_encoding,
@@ -16144,15 +16184,24 @@ class Engine:
                         self._provider_bytes[call_id] = int(self._provider_bytes.get(call_id, 0)) + (len(chunk) if isinstance(chunk, (bytes, bytearray)) else sum(len(f) for f in (out_chunk if isinstance(out_chunk, list) else [out_chunk])))
                         if isinstance(out_chunk, list):
                             for frame in out_chunk:
+                                if session.stage_events.awaiting_turn_audio:
+                                    frame = session.stage_events.tag_turn_audio(frame)
                                 q.put_nowait(frame)
                                 self._enqueued_bytes[call_id] = int(self._enqueued_bytes.get(call_id, 0)) + len(frame)
                         else:
+                            if session.stage_events.awaiting_turn_audio:
+                                out_chunk = session.stage_events.tag_turn_audio(out_chunk)
                             q.put_nowait(out_chunk)
                             self._enqueued_bytes[call_id] = int(self._enqueued_bytes.get(call_id, 0)) + len(out_chunk)
                     except asyncio.QueueFull:
                         logger.debug("Provider streaming queue full; dropping chunk", call_id=call_id)
                         await self._provider_audio_queue_overflow(call_id, session)
             elif etype in ("AgentAudioDone", "GoogleAudioGenerationComplete"):
+                rec = session.stage_events
+                # Capture the closing buffer's turn before reopening ingress.
+                closing_purpose = rec.turn_purpose if not rec.awaiting_provider_audio else None
+                rec.awaiting_turn_audio = not (rec.seen_greeting_audio and rec.seen_reply_audio)
+                rec.awaiting_provider_audio = rec.awaiting_turn_audio or not rec.seen_model_output
                 generation_only = etype == "GoogleAudioGenerationComplete"
                 google_audio_provider = self._google_long_audio_provider(session)
                 media_already_complete = False
@@ -16404,7 +16453,11 @@ class Engine:
                             )
                             logger.info("COALESCE START (end)", call_id=call_id, coalesced_ms=buf_ms, coalesced_bytes=len(buf))
                             try:
-                                q2.put_nowait(bytes(buf))
+                                ended_audio = bytes(buf)
+                                if rec.pending_audio(closing_purpose):
+                                    from src.core.stage_events import StageAudioChunk
+                                    ended_audio = StageAudioChunk(ended_audio, closing_purpose)
+                                q2.put_nowait(ended_audio)
                                 # Account for the coalesced enqueue at segment end
                                 try:
                                     self._enqueued_bytes[call_id] = int(self._enqueued_bytes.get(call_id, 0)) + len(buf)

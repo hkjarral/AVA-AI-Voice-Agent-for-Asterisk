@@ -66,3 +66,9 @@ def test_a_later_success_does_not_turn_missing_earlier_evidence_into_a_failure()
     assert stages[1].status == "unknown"
     assert stages[3].status == "ok"
     assert explain(case["record"])["failing_stage"] is None
+
+
+def test_deep_json_cannot_escape_stages_or_shared_explanation():
+    malformed = {"diagnostics_snapshot": "[" * 2000 + "]" * 2000}
+    assert all(stage.status == "unknown" for stage in compute_stages(malformed))
+    assert not explain(malformed)["legacy"]

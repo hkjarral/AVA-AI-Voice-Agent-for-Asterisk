@@ -98,3 +98,14 @@ async def test_compare_uses_recent_confirmed_success_and_redacts_revision_values
         await store.delete((await store.get_by_call_id("good")).id)
         assert client.get("/api/calls/original/compare").json()["other_call_id"] is None
         assert client.get("/api/calls/missing/compare").status_code == 404
+
+
+def test_support_keeps_unspecified_recorded_failure_with_complete_observations():
+    record = json.loads((Path(__file__).resolve().parents[3] /
+        "tests/fixtures/call_stage_cases/complete-no-tools.json").read_text())["record"]
+    record.update(outcome="error", error_message="Synthetic call error")
+    analysis = support._analysis(SimpleNamespace(**record), [], "")
+    assert analysis["status"] == "issues_found"
+    assert analysis["failing_stage"] is None
+    assert "error" in analysis["headline"].lower()
+    assert "completed" not in analysis["recommendation"].lower()

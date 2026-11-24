@@ -122,6 +122,7 @@ class GrokProvider(AIProviderInterface):
         self._call_id: Optional[str] = None
         self._session_voice: Optional[str] = None  # Per-call voice override from agent/context
         self._pending_response: bool = False
+        self._stage_buffer_purpose = None
         self._stage_turn = RealtimeStageTurn()
         self._current_response_id: Optional[str] = None  # Track active response for cancellation
         # xAI can finish generating audio well before telephony playback drains.  Retain
@@ -439,6 +440,7 @@ class GrokProvider(AIProviderInterface):
 
         await self.stop_session()
         self._call_id = call_id
+        self._stage_buffer_purpose = None
         self._stage_turn = RealtimeStageTurn()
         self._pending_response = False
         self._in_audio_burst = False
@@ -2589,8 +2591,10 @@ class GrokProvider(AIProviderInterface):
             async with self._pacer_lock:
                 if not self._outbuf:
                     self._stage_buffer_response_id = response_id
+                    self._stage_buffer_purpose = self._stage_turn.active_purpose if response_id and response_id == self._stage_turn.response_id else None
                 elif getattr(self, "_stage_buffer_response_id", None) != response_id:
                     self._stage_buffer_response_id = None
+                    self._stage_buffer_purpose = None
                 self._outbuf.extend(outbound)
             await self._ensure_pacer_started()
         else:
@@ -2609,7 +2613,7 @@ class GrokProvider(AIProviderInterface):
                     await self.on_event(
                         {
                             "type": "AgentAudio",
-                            "stage_purpose": self._stage_turn.purpose(response_id),
+                            "stage_purpose": self._stage_turn.active_purpose if response_id and response_id == self._stage_turn.response_id else None,
                             "audio_item_id": self._assistant_audio_item_id,
                             "audio_content_index": self._assistant_audio_content_index,
                             "data": outbound,
@@ -3142,7 +3146,7 @@ class GrokProvider(AIProviderInterface):
             while self.websocket and self.websocket.state.name == "OPEN" and self._pacer_running:
                 chunk = b""
                 async with self._pacer_lock:
-                    stage_buffer_response_id = getattr(self, "_stage_buffer_response_id", None)
+                    stage_purpose = self._stage_buffer_purpose
                     if len(self._outbuf) >= chunk_bytes:
                         chunk = bytes(self._outbuf[:chunk_bytes])
                         del self._outbuf[:chunk_bytes]
@@ -3179,7 +3183,7 @@ class GrokProvider(AIProviderInterface):
                     await self.on_event(
                         {
                             "type": "AgentAudio", "_handoff_real_audio": handoff_real_audio,
-                            "stage_purpose": self._stage_turn.purpose(stage_buffer_response_id) if handoff_real_audio else None,
+                            "stage_purpose": stage_purpose if handoff_real_audio else None,
                             "data": chunk,
                             "streaming_chunk": True,
                             "call_id": call_id,

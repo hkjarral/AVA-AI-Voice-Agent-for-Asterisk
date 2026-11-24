@@ -95,6 +95,7 @@ class SessionStore:
         *,
         deferred_action_id: str = "",
         deferred_origin: Optional[dict] = None,
+        stage_status: Optional[str] = None,
     ) -> bool:
         """Append history and bind its deferred action origin atomically."""
         async with self._lock:
@@ -106,7 +107,9 @@ class SessionStore:
             session.tool_calls.append(record)
             invocation = record.get("tool_call_id")
             status = record.get("status")
-            if invocation and status in ("success", "failure", "failed", "error"):
+            if invocation and stage_status in ("ok", "failed", "pending", "skipped", "unknown"):
+                session.stage_events.tool_finished(invocation, stage_status)
+            elif invocation and status in ("success", "failure", "failed", "error"):
                 session.stage_events.tool_finished(invocation, "ok" if status == "success" else "failed")
             pending = getattr(session, "pending_deferred_transfer", None)
             if (

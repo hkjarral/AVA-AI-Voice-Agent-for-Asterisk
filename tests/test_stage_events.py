@@ -71,4 +71,5 @@ def test_transfer_and_hangup_preserve_first_evidence(recorder):
     assert [(s["state"], s["at_ms"], s["source"]) for s in data["transfer"]["observations"]] == [
         ("requested", 250, "engine"), ("pbx_accepted", 500, "asterisk"),
     ]
-    assert data["hangup"] == {"side": "agent", "cause": None, "source": "engine", "at_ms": 750}
+    assert data["hangup"] == {"side": "agent", "cause": "16", "source": "engine", "at_ms": 750,
+                              "cause_source": "asterisk", "cause_at_ms": 1000}

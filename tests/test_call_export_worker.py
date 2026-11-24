@@ -293,3 +293,74 @@ async def test_one_hour_reporting_outage_drains_latest_sanitized_calls(tmp_path,
         assert all(value not in str(dict(row)) for value in (number, phrase, tool_payload))
     assert rows[1]["record_version"] == 2
     assert json.loads(rows[1]["post_call_tool_calls"]) == [{"name": "synthetic_followup", "status": "completed"}]
+
+
+@pytest.mark.asyncio
+async def test_one_invalid_record_is_quarantined_across_restarts_and_explicit_backfill_retries(tmp_path, monkeypatch):
+    import sqlite3
+    from src.core.call_export_worker import _deliver
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    path, target = tmp_path / "calls.db", tmp_path / "report.db"
+    store = CallHistoryStore(str(path))
+    for key in ("bad-row", "good-row"):
+        assert await store.save(record(key))
+    env = {"AAVA_EXPORT_ENABLED": "true", "AAVA_EXPORT_DB_URL": "postgresql://fixture/db",
+           "CALL_HISTORY_DB_PATH": str(path)}
+    def sink(settings, install_path, rows, turns, deleted):
+        # Exercise a real reporting DB and its transaction rollback.
+        _deliver(dict(settings, url=f"sqlite:///{target}"), install_path, rows, turns, deleted)
+    with sqlite3.connect(target) as db:
+        from src.core.call_export import CallExporter
+        exporter = CallExporter(f"sqlite:///{target}", install_id="fixture", transcripts="mask", numbers="mask")
+        exporter.ensure_schema()
+        exporter.close()
+        db.execute("""CREATE TRIGGER reject_one BEFORE INSERT ON ava_calls WHEN NEW.call_id='bad-row'
+                      BEGIN SELECT RAISE(ABORT,'private synthetic driver detail'); END""")
+    async def once(_):
+        raise asyncio.CancelledError
+    for _ in range(3):
+        with pytest.raises(asyncio.CancelledError):
+            await run_export_loop(CallHistoryStore(str(path)), env, deliver=sink, sleep=once)
+    status = await store.get_export_status()
+    assert status["quarantine_errors"] == {"IntegrityError": 1}
+    assert "private synthetic" not in str(status)
+    assert await store.claim_export_batch() == []
+    with sqlite3.connect(target) as db:
+        assert db.execute("SELECT call_id FROM ava_calls").fetchall() == [("good-row",)]
+        db.execute("DROP TRIGGER reject_one")
+    now = datetime.now(timezone.utc).timestamp()
+    await store.enqueue_range(now-100, now+100)
+    with pytest.raises(asyncio.CancelledError):
+        await run_export_loop(store, env, deliver=sink, sleep=once)
+    assert (await store.get_export_status())["quarantine_errors"] == {}
+    with sqlite3.connect(target) as db:
+        assert {key for key, in db.execute("SELECT call_id FROM ava_calls")} == {"good-row","bad-row"}
+
+
+@pytest.mark.asyncio
+async def test_unresponsive_driver_sets_status_without_spawning_more_remote_workers(tmp_path, monkeypatch):
+    from src.core import call_export_worker as worker
+    monkeypatch.setattr(worker, "DELIVERY_TIMEOUT_SECONDS", 0.02, raising=False)
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    store = CallHistoryStore(str(tmp_path / "calls.db"))
+    assert await store.save(record("waiting"))
+    count = 0
+    release = threading.Event()
+    def pending(*_):
+        nonlocal count
+        count += 1
+        release.wait(1)
+    observations = []
+    async def tick(_):
+        observations.append(await store.get_export_status())
+        if len(observations) == 2:
+            raise asyncio.CancelledError()
+    try:
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(run_export_loop(store, {"AAVA_EXPORT_ENABLED": "true",
+                                   "AAVA_EXPORT_DB_URL":"postgresql://fixture/report"},
+                                   deliver=pending, sleep=tick), 0.6)
+        assert all(s["last_error"] and s["backlog"] == 1 for s in observations)
+        assert count == 1 and not observations[-1]["quarantine_errors"]
+    finally:
+        release.set()

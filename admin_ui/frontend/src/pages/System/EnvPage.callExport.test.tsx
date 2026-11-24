@@ -14,7 +14,7 @@ it('shows the saved credential marker, observed gap and privacy rewrite, and tes
     vi.mocked(axios.get).mockImplementation(async url => {
         if (url === '/api/config/env') return { data: { AAVA_EXPORT_DB_URL: {set:true}, AAVA_EXPORT_ENABLED: 'true' } };
         if (url === '/api/config/env/status') return { data: { apply_plan: [], pending_restart: false } };
-        if (url === '/api/system/export/status') return { data: { enabled:true, ready:true, backlog:7, last_gap_at:1700000000,
+        if (url === '/api/system/export/status') return { data: { enabled:true, ready:true, backlog:7, quarantine_errors:{IntegrityError:2}, last_gap_at:1700000000,
             gap_since_ts:1699000000, gap_until_ts:1700000000, privacy_reexport:{enqueued:2,initial_count:9,scanning:true} } };
         return { data: {} };
     });
@@ -23,6 +23,7 @@ it('shows the saved credential marker, observed gap and privacy rewrite, and tes
     expect(await screen.findByRole('button',{name:'Replace Export database URL'})).toBeInTheDocument();
     expect(screen.getByLabelText('Transcripts')).toHaveValue('mask');
     expect(await screen.findByText(/2 of 9/)).toBeInTheDocument();
+    expect(screen.getByText(/quarantined.*2.*IntegrityError/i)).toBeInTheDocument();
     expect(screen.getByText(/recorded gap/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Test saved connection'}));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/export/test', {}, expect.anything()));

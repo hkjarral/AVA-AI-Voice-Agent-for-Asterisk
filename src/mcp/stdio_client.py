@@ -140,10 +140,14 @@ class MCPStdioClient:
         if not self.command:
             raise MCPError(f"MCP server '{self.server_id}' missing command")
 
-        env = os.environ.copy()
+        # Per-server credentials are supplied explicitly in the MCP configuration.
+        # Generic language, executable and temporary paths suffice for stdio startup.
+        launch_keys = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR", "TMP", "TEMP",
+                       "SYSTEMROOT", "SystemRoot", "WINDIR", "PATHEXT", "USERPROFILE")
+        env = {key: os.environ[key] for key in launch_keys if key in os.environ}
         env.update(self.env)
 
-        logger.info("Starting MCP stdio server", server=self.server_id, command=self.command)
+        logger.info("Starting MCP stdio server", server=self.server_id)
         self._proc = await asyncio.create_subprocess_exec(
             *self.command,
             cwd=self.cwd,

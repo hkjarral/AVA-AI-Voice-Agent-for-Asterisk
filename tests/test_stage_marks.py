@@ -30,7 +30,8 @@ async def test_registration_and_pre_session_record(monkeypatch):
     store = SimpleNamespace(_enabled=True, save=AsyncMock(return_value=True))
     monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=store))
     await engine._persist_abandoned_call_history("before")
-    assert not (store.save.await_args.args[0].diagnostics_snapshot or {}).get("stage_events")
+    from src.core.call_stages import explain
+    assert explain(vars(store.save.await_args.args[0]))["legacy"] is False
 
 
 @pytest.mark.asyncio
@@ -74,7 +75,7 @@ async def test_first_valid_frame_with_media_guard_disabled(monkeypatch, transpor
     engine._pipeline_forced = {}
     engine.audio_capture = Mock()
     engine.conn_to_channel = {"conn": "call", "old": "call"}
-    engine.rtp_server = SimpleNamespace(get_session_info=lambda _: {"ssrc": 123}, has_remote_endpoint=lambda _: True)
+    engine.rtp_server = SimpleNamespace(owns_media_source=lambda _, ssrc: ssrc == 123)
     rig.session.media_rx_confirmed = True  # TALK_DETECT already fired.
     for valid in (False, True):
         if transport == "audiosocket":
@@ -254,4 +255,246 @@ def test_hangup_cause_attaches_after_accepted_agent_hangup():
     rec.hangup(side="agent", source="engine", cause=None)
     rec.hangup(side="unknown", source="asterisk", cause="16")
     row = rec.to_dict()["hangup"]
+    assert (row["side"], row["cause"], row["cause_source"]) == ("agent", "16", "asterisk")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("result", "status"), [
+    ({"status": "confirmation_required"}, "pending"), ({"status": "pending"}, "pending"),
+    ({"status": "skipped"}, "skipped"), ("booked", "ok"),
+    ({"content": [{"type": "text", "text": "done"}], "isError": False}, "ok"),
+    ({"isError": True}, "failed"), ({}, "unknown"),
+])
+async def test_stage_result_uses_actual_tool_contract(result, status):
+    from src.core.call_stages import compute_stages
+    from src.tools.execution_history import execute_in_call_tool, record_in_call_tool_result
+    engine, session = await call()
+    ctx = ToolExecutionContext(call_id="call", session_store=engine.session_store, tool_call_id="tool")
+    tool = SimpleNamespace(execute=AsyncMock(return_value=result))
+    assert await execute_in_call_tool(tool, {}, ctx, "lookup") == result
+    await record_in_call_tool_result(session_store=engine.session_store, call_id="call", tool_call_id="tool",
+                                     tool_name="lookup", parameters={}, result=result)
+    block = session.stage_events.to_dict()
+    assert block["tools"][0]["status"] == status
+    observed = compute_stages({"diagnostics_snapshot": {"stage_events": block}})[6]
+    assert observed.status == {"failed": "failed", "unknown": "unknown"}.get(status, "ok")
+
+
+@pytest.mark.asyncio
+async def test_destroyed_after_stasis_cleanup_updates_only_owner_row(tmp_path, monkeypatch):
+    from src.core.call_history import CallHistoryStore
+    from src.core.call_stages import compute_stages
+    engine, session = await call()
+    engine._pre_stasis_channels = set()
+    engine._outbound_awaiting_amd_channel_ids = set()
+    engine.pending_audiosocket_channels = {}
+    engine._handle_outbound_channel_destroyed = AsyncMock()
+    history = CallHistoryStore(str(tmp_path / "history.db"))
+    monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=history))
+    async def cleanup(channel):
+        if channel == "call" and await engine.session_store.get_by_call_id(channel):
+            await engine._persist_call_history(session, channel)
+            await engine.session_store.remove_call(channel)
+    engine._cleanup_call = cleanup
+    await engine._handle_stasis_end({"channel": {"id": "call"}})
+    assert await history.get_by_call_id("call")
+    await engine._handle_channel_destroyed({"channel": {"id": "helper"}, "cause": 34})
+    channel = {"id": "call", "name": "PJSIP/example-0001",
+               "channelvars": {"CHANNEL(hangupsource)": "PJSIP/example-0001"}}
+    await engine._handle_channel_destroyed({"channel": channel, "cause": 16})
+    row = await history.get_by_call_id("call")
+    hangup = row.diagnostics_snapshot["stage_events"]["hangup"]
+    assert (hangup["side"], hangup["cause"]) == ("caller", "16")
+    assert compute_stages(vars(row))[-1].status == "ok"
+
+
+@pytest.mark.asyncio
+async def test_pbx_resource_failure_is_pbx_observation():
+    engine, session = await call()
+    engine._pre_stasis_channels = set()
+    engine.pending_audiosocket_channels = {}
+    engine._handle_outbound_channel_destroyed = AsyncMock()
+    engine._cleanup_call = AsyncMock()
+    await engine._handle_channel_destroyed({"channel": {"id": "call"}, "cause": 34})
+    assert session.stage_events.to_dict()["hangup"]["side"] == "pbx"
+
+
+@pytest.mark.asyncio
+async def test_continuous_provider_turns_keep_stage_label_with_buffered_audio(monkeypatch):
+    import asyncio
+    from tests.test_google_long_audio_playback import bare_engine
+    rig = await make_stream(monkeypatch, kind="streaming-response", delay=0)
+    engine, _ = bare_engine(SimpleNamespace(_call_id="call"))
+    engine.session_store = rig.manager.session_store
+    engine.streaming_playback_manager = rig.manager
+    queue = engine._provider_stream_queues["call"] = asyncio.Queue()
+    rig.manager.frame_remainders["call"] = b""
+    rig.info["sentinel_seen"] = False
+    for purpose, payload in [("greeting", rig.frame * 2), ("model_reply", rig.frame)]:
+        await engine.on_provider_event(dict(type="AgentAudio", call_id="call", data=payload,
+                                           encoding="ulaw", sample_rate=8000, stage_purpose=purpose))
+        if purpose == "greeting":
+            await engine.on_provider_event(dict(type="AgentAudioDone", call_id="call"))
+    assert queue.qsize() == 2
+    jitter = rig.manager.jitter_buffers["call"]
+    while not queue.empty():
+        jitter.put_nowait(queue.get_nowait())
+    for expected in [False, False, True]:
+        assert await rig.tick() == "sent"
+        assert rig.session.stage_events.seen_greeting_audio
+        assert rig.session.stage_events.seen_reply_audio is expected
+    assert rig.session.stage_events.seen_model_output
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("family", ["deepgram", "google_live", "google_live_3_8", "elevenlabs", "openai_realtime", "grok", "local"])
+async def test_full_agent_native_audio_purposes_and_caller_evidence(family, monkeypatch):
+    import base64
+    import json
+    from src.config import GoogleProviderConfig, GrokProviderConfig, LLMConfig, LocalProviderConfig, OpenAIRealtimeProviderConfig
+    from src.providers.deepgram import DeepgramProvider
+    from src.providers.elevenlabs_agent import ElevenLabsAgentProvider, ElevenLabsAgentConfig
+    from src.providers.google_live import GoogleLiveProvider
+    from src.providers.grok import GrokProvider
+    from src.providers.local import LocalProvider
+    from src.providers.openai_realtime import OpenAIRealtimeProvider
+    from tests.test_deepgram_wideband_override import _EventWebSocket
+    import asyncio
+    from src.core.stage_events import StageRecorder
+    from tests.test_google_long_audio_playback import bare_engine
+    rig = await make_stream(monkeypatch, kind="streaming-response", delay=0)
+    engine, _ = bare_engine(SimpleNamespace(_call_id="call"))
+    session = rig.session
+    session.stage_events = StageRecorder(clock=lambda: 10.0)
+    engine.session_store = rig.manager.session_store
+    engine.streaming_playback_manager = rig.manager
+    engine._consume_attended_transfer_screening_audio = lambda *_: True
+    engine._observe_no_input_audio = AsyncMock()
+    engine._update_transport_profile = AsyncMock()
+    engine._pipeline_forced = {}
+    engine.conn_to_channel = {"conn":"call"}
+    engine.audio_capture = Mock()
+    engine.config.barge_in = SimpleNamespace(enabled=False)
+    await Engine._save_session(engine, session, new=True)
+    await engine._audiosocket_handle_audio("conn", AudioSocketAudioFrame(bytes(320), 0x10, "slin", 8000))
+    rig.manager.frame_remainders["call"] = b""
+    queue = engine._provider_stream_queues["call"] = asyncio.Queue()
+    audio = base64.b64encode(b"\x01\x02" * 640).decode()
+    received = []
+    async def events(event):
+        received.append(event)
+        await engine.on_provider_event(event)
+    if family == "deepgram":
+        provider = DeepgramProvider({}, LLMConfig(), events)
+        provider.call_id = "call"
+        provider._session_store = engine.session_store
+        provider.websocket = _EventWebSocket([])
+        provider.websocket._messages = iter([b"\x21" * 320, json.dumps({"type": "AgentAudioDone"}),
+            json.dumps({"type": "ConversationText", "role": "user", "content": "hello"}), b"\x21" * 320])
+        await provider._receive_loop()
+    elif family.startswith("google_live"):
+        model = "gemini-3.8-live" if family.endswith("3_8") else "gemini-2.5-flash-native-audio-preview-09-2025"
+        provider = GoogleLiveProvider(GoogleProviderConfig(greeting="Hello", playback_prefill_ms=0,
+                                     llm_model=model,
+                                     long_audio_playback_enabled=False), events)
+        provider._call_id = "call"
+        provider._session_store = engine.session_store
+        provider.websocket = SimpleNamespace(state=SimpleNamespace(name="OPEN"), send=AsyncMock())
+        await provider._send_greeting()
+        await provider._handle_audio_output(audio)
+        await provider._handle_server_content({"serverContent": {"turnComplete": True, "interactionStatus": "IDLE"}})
+        await provider._handle_server_content({"serverContent": {"inputTranscription": {"text": "hello"}}})
+        await provider._handle_audio_output(audio)
+        await provider._handle_server_content({"serverContent": {"turnComplete": True, "interactionStatus": "IDLE"}})
+    elif family == "elevenlabs":
+        provider = ElevenLabsAgentProvider(ElevenLabsAgentConfig(), events)
+        provider._call_id = "call"
+        provider._schedule_audio_idle_completion = Mock()
+        await provider._handle_audio({"audio": audio})
+        await provider._handle_agent_response_complete({})
+        await provider._handle_user_transcript({"user_transcript": "hello"})
+        await provider._handle_audio({"audio": audio})
+    elif family == "local":
+        provider = LocalProvider(LocalProviderConfig(), events)
+        provider._schedule_agent_audio_done = Mock()
+        provider._stage_greeting_request_id = "synthetic"
+        await provider._emit_agent_audio("call", b"\x21"*320, encoding="ulaw", sample_rate=8000,
+                                         source_mode="tts", request_id="synthetic")
+        await events({"type":"AgentAudioDone", "call_id":"call"})
+        provider.websocket = _EventWebSocket([{"type":"stt_result","call_id":"call","text":"hello","is_final":True}])
+        await provider._receive_loop()
+        await provider._emit_agent_audio("call", b"\x21"*320, encoding="ulaw", sample_rate=8000, source_mode="full")
+    else:
+        provider = (OpenAIRealtimeProvider(OpenAIRealtimeProviderConfig(api_key="test"), events) if family == "openai_realtime"
+                    else GrokProvider(GrokProviderConfig(api_key="test"), events))
+        provider._call_id = "call"
+        provider._egress_pacer_enabled = False
+        provider.websocket = SimpleNamespace(state=SimpleNamespace(name="OPEN"), send=AsyncMock())
+        await provider._send_json({"type": "response.create", "response": {"instructions": "Please greet the user with the following: hello"}})
+        await provider._handle_event({"type":"response.created","response":{"id":"greet"}})
+        await provider._handle_output_audio(audio, response_id="greet")
+        await events({"type":"AgentAudioDone", "call_id":"call"})
+        await provider._emit_transcript("hello", is_final=True, role="user")
+        await provider._handle_event({"type":"input_audio_buffer.committed","item_id":"user"})
+        await provider._handle_event({"type":"response.created","response":{"id":"reply"}})
+        await provider._handle_output_audio(audio, response_id="reply")
+    assert [e.get("stage_purpose") for e in received if e.get("type") == "AgentAudio"] == ["greeting", "model_reply"]
+    while not queue.empty():
+        rig.manager.jitter_buffers["call"].put_nowait(queue.get_nowait())
+    for _ in range(100):
+        await rig.tick()
+        if session.stage_events.seen_reply_audio:
+            break
+    assert set(session.stage_events.to_dict()["events"]) == {
+        "session_registered", "caller_frame_first_received", "user_transcript_first_final",
+        "greeting_audio_first_sent", "model_output_first", "reply_audio_first_sent",
+    }
+    if family == "google_live":
+        from pathlib import Path
+        await engine._record_channel_hangup({"type": "ChannelHangupRequest", "soft": False,
+            "cause": 16, "channel": {"id": "call", "name":"PJSIP/synthetic-01"}})
+        store = SimpleNamespace(_enabled=True, save=AsyncMock(return_value=True))
+        monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=store))
+        await engine._persist_call_history(session, session.call_id)
+        record = store.save.await_args.args[0]
+        projection = {"call_id": record.call_id, "outcome": record.outcome,
+                      "diagnostics_snapshot": {"stage_events": record.diagnostics_snapshot["stage_events"]}}
+        fixture = Path(__file__).parent / "fixtures/call_stage_cases/handler-google-continuous.json"
+        assert json.loads(fixture.read_text())["record"] == projection
+
+
+def test_unnumbered_burst_keeps_its_identity_on_overlap_and_skips_announcements():
+    from src.providers.realtime_stage import NativeAudioTurn
+    turn = NativeAudioTurn(hosted_greeting=True)
+    turn.start_audio()
+    turn.requested("model_reply")
+    assert turn.active == "greeting"
+    turn.requested("announcement")
+    turn.start_audio()
+    assert turn.active is None
+    turn.requested("announcement")
+    turn.start_audio()
+    assert turn.active is None
+    turn.requested("model_reply")
+    turn.start_audio()
+    assert turn.active == "model_reply"
+
+
+@pytest.mark.asyncio
+async def test_buffered_greeting_tail_cannot_prove_a_silent_reply(monkeypatch):
+    from src.core.stage_events import StageAudioChunk
+    rig = await make_stream(monkeypatch, kind="streaming-response", delay=0)
+    rig.manager.frame_remainders["call"] = rig.frame[:12]
+    jitter = rig.manager.jitter_buffers["call"]
+    jitter.put_nowait(StageAudioChunk(b"\xff" * 2 * len(rig.frame), "model_reply"))
+    assert await rig.tick() == "sent"
+    assert not rig.session.stage_events.seen_reply_audio
+
+
+def test_earlier_pbx_cause_survives_later_accepted_agent_hangup():
+    from src.core.stage_events import StageRecorder
+    recorder = StageRecorder()
+    recorder.hangup(side="unknown", cause="16", source="asterisk")
+    recorder.hangup(side="agent", cause=None, source="engine")
+    row = recorder.hangup_observation
     assert (row["side"], row["cause"], row["cause_source"]) == ("agent", "16", "asterisk")
