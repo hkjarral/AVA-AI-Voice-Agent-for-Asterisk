@@ -60,8 +60,13 @@ def test_no_secret_in_get_responses(tmp_path):
     assert receipt.is_file(), f"Scan worker exited with code {result.returncode}"
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
+    assert set(report.get("agent_file_checks", [])) == {
+        "administrator export", "viewer export", "refused inspect", "refused import",
+        "safe preview", "inactive import", "read-only model gate", "viewer model gate refusal",
+        "safe saved-test refusal", "safe draft-test refusal", "viewer inspect refusal", "viewer import refusal",
+    }
     assert result.returncode == 0
-    print(report["summary"], report["offline"])
+    print(report["summary"], report["offline"], f"{len(report['agent_file_checks'])} Agent file, typed-test and model-gate checks")
 
 
 def _isolate(root):
@@ -515,7 +520,10 @@ def _agent_fixture(label):
 async def _scan_agent_rows(app, token, report):
     from agents_store import AgentsStore
     with AgentsStore() as store:
-        store.create(**_agent_fixture("row_fixture"))
+        store.create(**_agent_fixture("row_fixture"), tools_json=json.dumps({
+            "hangup_call": {"label": PUBLIC, "headers": {"X-API-Key": SHAPES["header-apikey"]},
+                            "url": "https://fixture.invalid/" + SHAPES["webhook-path"]},
+        }))
     route = "/api/agents/row_fixture"
     cases = [("list","GET","/api/agents",None,200), ("detail","GET",route,None,200),
              ("create","POST","/api/agents",_agent_fixture("row_created"),201),
@@ -530,6 +538,59 @@ async def _scan_agent_rows(app, token, report):
         except Exception as exc:
             report["errors"].append(f"Agent row {name}: {_case_failure(exc)}")
     return len(cases)
+
+
+async def _scan_agent_files(app, token, report):
+    from copy import deepcopy
+    from agents_store import AgentsStore
+
+    checked = report["agent_file_checks"] = []
+    async def send(path, expected, payload=None):
+        status, body = await _request(app, path, token, method="POST" if payload is not None else "GET", payload=payload)
+        _assert_clean(body)
+        assert status == expected, f"Agent file {path}: HTTP {status}"
+        return json.loads(body)
+
+    doc = await send("/api/agents/row_fixture/export", 200)
+    item = doc["agent"]
+    assert doc["format"] == "ava-agent" and doc["format_version"] == 1
+    assert item["slug"] == "row_fixture" and item["prompt"] == item["greeting"] == PUBLIC
+    assert item["tools"] == [{"name": "hangup_call", "settings": {"label": PUBLIC}}]
+    assert "«secret" not in json.dumps(doc, ensure_ascii=False)
+    checked.append("administrator export")
+
+    for label, path in (("saved", "/api/agents/row_fixture/test/turn"), ("draft", "/api/agents/test/turn")):
+        error = await send(path, 422, {"messages": [{"role": "tool", "content": SHAPES["body-bearer"]}]})
+        assert error == {"error": "invalid_request", "reason": "The conversation or selected route is invalid."}
+        checked.append(f"safe {label}-test refusal")
+
+    doc["agent"]["display_name"] = "Release file import"
+    doc["agent"]["slug"] = "release_file_import"
+    doc["agent"]["tools"].append({"name": "unavailable_fixture_tool", "settings": {}})
+    unsafe = deepcopy(doc)
+    unsafe["agent"]["tools"][0]["settings"]["api_key"] = "CANARY-INLINE"
+    with AgentsStore() as agents:
+        before = {row["slug"] for row in agents.list_all()}
+    for label, path in (("inspect", "/api/agents/import/inspect"), ("import", "/api/agents/import")):
+        error = await send(path, 422, unsafe)
+        assert error == {"detail": "Agent file contains a private field, credential or stored-value marker."}
+        checked.append("refused " + label)
+
+    preview = await send("/api/agents/import/inspect", 200, doc)
+    assert preview["slug"] == "release_file_import" and preview["display_name"] == "Release file import"
+    assert preview["missing_tools"] == ["unavailable_fixture_tool"] and preview["is_active"] is False
+    assert PUBLIC not in json.dumps(preview)
+    with AgentsStore() as agents:
+        assert {row["slug"] for row in agents.list_all()} == before
+    checked.append("safe preview")
+    created = await send("/api/agents/import", 201, doc)
+    revision = created.pop("revision")
+    assert isinstance(revision, int) and revision > 0 and created == preview
+    with AgentsStore() as agents:
+        installed = agents.get_by_slug(preview["slug"])
+        assert not installed["is_active"] and installed["prompt"] == PUBLIC
+        assert {row["slug"] for row in agents.list_all()} == before | {preview["slug"]}
+    checked.append("inactive import")
 
 
 async def _scan_business_data(app, token, report, record_id):
@@ -575,9 +636,15 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     status, body = await _request(app, "/api/auth/login", form=form)
     assert status == 200, "Synthetic viewer login failed"
     credential = json.loads(body)["access_token"]
+    for label, path in (("inspect", "/api/agents/import/inspect"), ("import", "/api/agents/import")):
+        status, body = await _request(app, path, credential, method="POST", payload={"api_key": "CANARY-INLINE"})
+        _assert_clean(body)
+        assert status == 403
+        report["agent_file_checks"].append("viewer " + label + " refusal")
     policies = {r.path: policy_of(r.route) for r in iter_route_contexts(app.routes) if "GET" in (r.methods or ())}
     dynamic = {
         f"/api/calls/{record.id}": "/api/calls/{record_id}", "/api/calls/release-scan/stages": "/api/calls/{call_id}/stages",
+        "/api/agents/row_fixture/export": "/api/agents/{slug}/export",
         "/api/agents/row_fixture": "/api/agents/{slug}", f"/api/changes/{revision}": "/api/changes/{rev}",
         "/api/v1/calls/release-scan": "/api/v1/calls/{id}", "/api/v1/calls/release-scan/stages": "/api/v1/calls/{id}/stages",
         "/api/v1/agents/row_fixture": "/api/v1/agents/{slug}", f"/api/v1/changes/{revision}": "/api/v1/changes/{rev}",
@@ -616,6 +683,15 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
                 assert status in (401,403)
             else:
                 assert status == OFFLINE_STATUS.get(path, 200)
+            if path == "/api/agents/row_fixture/export":
+                item = json.loads(body)["agent"]
+                assert item["slug"] == "row_fixture" and item["note"] == "Restricted Agent projection."
+                assert PUBLIC.encode() not in body and item["greeting"] is item["prompt"] is None
+                assert item["tools"] == [] and item["advanced"] == {}
+                report["agent_file_checks"].append("viewer export")
+            if path == "/api/assistant/gate":
+                assert status == 403
+                report["agent_file_checks"].append("viewer model gate refusal")
             if path in {"/api/alerts", "/api/v1/health"}:
                 alerts_page = json.loads(body)["alerts"]
                 assert {row["kind"] for row in alerts_page} == {"agent_failing", "history_gap"}
@@ -729,6 +805,7 @@ async def _scan(root, report):
 
     await _scan_business_data(app, token, report, record.id)
     agent_requests = await _scan_agent_rows(app, token, report)
+    await _scan_agent_files(app, token, report)
     from services.service_identities import issue_service_token
     assistant_token = issue_service_token("assistant")
     paths = {route.path for route in iter_route_contexts(app.routes)
@@ -773,6 +850,10 @@ async def _scan(root, report):
             assert status == OFFLINE_STATUS.get(path, 200)
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
+            if path == "/api/assistant/gate":
+                assert json.loads(body) == {"open": False, "reason": "assistant_off_or_unavailable",
+                                            "provider": None, "model": None, "last_run": None}
+                report["agent_file_checks"].append("read-only model gate")
             if path == "/api/assistant/tools":
                 offered = {item["function"]["name"] for item in json.loads(body)["tools"]}
                 assert "get_call_stages" in offered and "get_call_logs" not in offered
