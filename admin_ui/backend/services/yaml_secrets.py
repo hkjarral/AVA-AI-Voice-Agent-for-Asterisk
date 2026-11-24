@@ -469,6 +469,14 @@ def restore_config(edited, current):
         for source in sources:
             source_owners.setdefault(source, set()).add(owner)
 
+    def mcp_server_label(owner):
+        if len(owner) == 5 and owner[0] == _AGENT_ROWS and owner[2:4] == ("mcp_json", "servers"):
+            servers = edited[_AGENT_ROWS][owner[1]]["mcp_json"]["servers"]
+            if isinstance(servers, dict) and owner[-1] in servers:
+                # A submitted server name can itself contain private text.
+                return f"MCP server {list(servers).index(owner[-1]) + 1}"
+        return None
+
     def bind(path, destinations):
         bindings.append((_owner(path), _retained_field(path), destinations))
 
@@ -510,6 +518,8 @@ def restore_config(edited, current):
             if not hmac.compare_digest(tag, _mac("marker:" + payload)) or _PREFIX in value[cursor:match.start()]:
                 raise ValueError("Invalid secret placeholder. Reload the configuration.")
             if origin != _name(path):
+                if label := mcp_server_label(owner):
+                    raise ValueError(f"{label} cannot retain a moved credential. Re-enter it or reload the agent.")
                 if _field_shape(origin) != _field_shape(_name(path)):
                     raise ValueError("A moved credential belongs to a different field.")
                 if entry is None or _fingerprint(entry[1]) != fingerprint:
@@ -552,7 +562,8 @@ def restore_config(edited, current):
 
     result = _walk(edited, restore)
     target_destinations = {owner: _fingerprint(_destination(result, owner)) for owner in {entry[0] for entry in bindings}}
-    refused = sorted({field for owner, field, allowed in bindings if target_destinations[owner] not in allowed})
+    refused = sorted({(f"{label} {field}" if (label := mcp_server_label(owner)) else field)
+                      for owner, field, allowed in bindings if target_destinations[owner] not in allowed})
     if refused:
         raise CredentialDestinationError("Re-enter the stored value for the new destination in " + ", ".join(refused) + ".")
     return result

@@ -7,7 +7,7 @@ selected pre-call outputs may enter this namespace.
 
 from __future__ import annotations
 
-from src.core.credential_fields import is_private_metadata_key
+from src.core.credential_fields import rejected_call_metadata_key
 
 import json
 import re
@@ -73,7 +73,7 @@ def validate_call_metadata_key(key: Any) -> str:
     # Split camel/Pascal-case boundaries before checking credential tokens so
     # names such as ``customerAccessToken`` and ``crmPassword`` receive the
     # same treatment as their snake_case equivalents.
-    if is_private_metadata_key(normalized):
+    if rejected_call_metadata_key(normalized):
         raise CallMetadataValidationError(
             f"'{normalized}' looks credential-related and cannot be persisted"
         )
@@ -214,6 +214,31 @@ def normalize_call_metadata_updates(raw: Any) -> list[Dict[str, str]]:
             item["updated_at"] = updated_at
         normalized.append(item)
     return normalized
+
+
+def history_metadata(values, updates):
+    """Retain valid enrichment when one field or provenance entry is malformed."""
+    try:
+        return validate_call_metadata_document(values), normalize_call_metadata_updates(updates), False
+    except (CallMetadataValidationError, UnicodeError):
+        pass
+    kept = {}
+    if isinstance(values, Mapping):
+        for key, value in values.items():
+            if len(kept) >= MAX_CALL_METADATA_FIELDS:
+                break
+            try:
+                kept = validate_call_metadata_document({**kept, key: value})
+            except (CallMetadataValidationError, UnicodeError):
+                continue
+    provenance = []
+    if isinstance(updates, list):
+        for item in updates[-MAX_CALL_METADATA_UPDATES:]:
+            try:
+                provenance.extend(normalize_call_metadata_updates([item]))
+            except (CallMetadataValidationError, UnicodeError):
+                continue
+    return kept, provenance, True
 
 
 def call_metadata_json_path(key: Any) -> str:

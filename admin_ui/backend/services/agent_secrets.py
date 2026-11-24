@@ -1,5 +1,6 @@
 """Apply the YAML credential policy to serialized operator agent settings."""
 import json
+import re
 from services.yaml_secrets import _AGENT_ROWS, has_markers, mask_config, restore_config
 from src.tools.runtime_config import dump_agent_tool_configs
 from src.tools.telephony.hangup_policy import dump_agent_hangup_policy
@@ -11,6 +12,7 @@ _POLICY = {'tool_configs_json': dump_agent_tool_configs, 'hangup_policy_json': d
 _OPAQUE = '__ava_stored_json__'
 _PRIVATE = 'opaque_credential'
 _ABSENT = object()
+_JSON_UNICODE = re.compile(r"\\u([0-9a-fA-F]{4})")
 
 
 def _unique(pairs):
@@ -32,6 +34,16 @@ def _decoded(text):
     except (ValueError, TypeError, RecursionError):
         return _ABSENT
     return value
+
+
+def _invalid_text_has_marker(text):
+    if has_markers(text):
+        return True
+    # A truncated editor document can still contain its ASCII-escaped placeholder.
+    # Decode code units only for detection. Never repair or persist invalid input.
+    if "\\u" in text:
+        return has_markers(_JSON_UNICODE.sub(lambda match: chr(int(match[1], 16)), text))
+    return False
 
 
 def _document(row_id, column, value):
@@ -109,8 +121,10 @@ def restore_agent_fields(fields, current=None):
             result[column] = old_text
             continue
         if edited is _ABSENT:
-            if has_markers(text):
+            if _invalid_text_has_marker(text):
                 raise ValueError('Invalid stored agent JSON marker. Reload the agent.')
+            if column in ('extra_json', 'mcp_json') and old_text is not None and text != old_text:
+                raise ValueError(f'Enter valid JSON to replace {column}.')
             continue
         if isinstance(edited, dict) and _OPAQUE in edited and has_markers(edited[_OPAQUE]):
             if (old_text is not None and len(edited) == 1 and

@@ -77,6 +77,8 @@ def test_opaque_stored_strings_survive_echo_but_require_full_replacement(agent_a
     assert original.status_code==200 and store.get_by_slug('agent')[column]==bad
     reply=client.patch('/api/agents/agent',json={column:json.dumps({**public,'new':'partial'})})
     assert reply.status_code==422 and store.get_by_slug('agent')[column]==bad
+    assert client.patch('/api/agents/agent',json={column:'broken replacement'}).status_code==422
+    assert store.get_by_slug('agent')[column]==bad
     assert client.patch('/api/agents/agent',json={column:'{"public": 1}'}).status_code==200
     assert json.loads(store.get_by_slug('agent')[column])=={'public':1}
     assert client.patch('/api/agents/agent',json={column:None}).status_code==200
@@ -196,3 +198,44 @@ def test_legacy_json_the_browser_cannot_represent_is_opaque(agent_api, legacy):
     assert 'fixture-private-old' not in public and '__ava_stored_json__' in public
     assert client.patch('/api/agents/agent',json={'extra_json':public}).status_code==200
     assert store.get_by_slug('agent')['extra_json']==legacy
+
+
+@pytest.mark.parametrize("column", ["extra_json", "mcp_json"])
+@pytest.mark.parametrize("representation", ["escaped", "literal", "unmarked"])
+def test_invalid_json_patch_preserves_parseable_agent_and_other_fields(agent_api, column, representation):
+    client, store = agent_api
+    raw = '{ "headers" : { "Authorization" : "fixture-original-credential" } }'
+    row = create(client, **{column: raw}).json()
+    displayed = row[column]
+    edited = {"escaped": displayed[:-1],
+              "literal": json.dumps(json.loads(displayed), ensure_ascii=False)[:-1],
+              "unmarked": '{"invalid":'}[representation]
+    before = store.get_by_slug("agent")
+    response = client.patch("/api/agents/agent", json={column: edited, "is_active": False, "prompt": "Changed"})
+    assert response.status_code == 422
+    assert "fixture-original-credential" not in response.text
+    assert store.get_by_slug("agent") == before
+    assert before[column].encode() == raw.encode()
+
+
+@pytest.mark.parametrize("prefix", ["«secret:", r"\u00absecret:", r"\u00AB\u0073ecret:"])
+def test_invalid_new_document_with_marker_is_never_persisted(agent_api, prefix):
+    client, store = agent_api
+    response = create(client, extra_json='{"unfinished":"' + prefix)
+    assert response.status_code == 422
+    assert store.get_by_slug("agent") is None
+
+
+def test_renamed_mcp_server_refusal_identifies_position_without_echoing_identifier(agent_api):
+    client, store = agent_api
+    original = {"servers": {"public": {"command": "first"},
+                            "reader": {"command": "second", "env": {"TOKEN": "fixture-credential"}}}}
+    row = create(client, mcp_json=json.dumps(original)).json()
+    edited = json.loads(row["mcp_json"])
+    edited["servers"]["fixture-untrusted-name"] = edited["servers"].pop("reader")
+    before = store.get_by_slug("agent")
+    response = client.patch("/api/agents/agent", json={"mcp_json": json.dumps(edited)})
+    assert response.status_code == 422
+    assert "MCP server 2" in response.json()["detail"]
+    assert "fixture-" not in response.text
+    assert store.get_by_slug("agent") == before

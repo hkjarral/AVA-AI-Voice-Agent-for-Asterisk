@@ -576,7 +576,8 @@ async def _scan(root, report):
     config.PROVIDER_SECRETS_ROOT = str(root / "credential-files" / "providers")
     now = datetime.now(timezone.utc)
     record = CallRecord(call_id="release-scan", start_time=now, end_time=now,
-                        call_metadata={"label": PUBLIC, "link": "ssh://user:CANARY-call@fixture.invalid/x"},
+                        call_metadata={"label": PUBLIC, "order_key": "CANARY-order-key",
+                                       "link": "ssh://user:CANARY-call@fixture.invalid/x"},
                         external_metadata={"nested": [{"session_token": "CANARY-vici"}]})
     assert await get_call_history_store().save(record)
     record = await get_call_history_store().get_by_call_id("release-scan")

@@ -48,6 +48,11 @@ def _tokenize_camel_case(value: str) -> str:
     return "".join(tokenized)
 
 
+def rejected_call_metadata_key(key):
+    """Keep the established validation contract for operator-defined business fields."""
+    return bool(_CREDENTIAL_RE.search(_tokenize_camel_case(key)))
+
+
 def is_private_metadata_key(key):
     normalized = _tokenize_camel_case(str(key).replace("-", "_"))
     return is_secret_key(normalized) or bool(_CREDENTIAL_RE.search(normalized))
