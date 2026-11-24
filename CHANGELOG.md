@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
+
 ### Added
 
 - Shared, sourced provider model/voice catalogs with generated Admin UI data,

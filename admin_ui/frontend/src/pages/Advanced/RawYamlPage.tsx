@@ -4,6 +4,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { getCachedConfig, loadConfigYaml } from '../../utils/configCache';
+import { Modal } from '../../components/ui/Modal';
 import { Save, AlertCircle, Download, Upload } from 'lucide-react';
 
 const RawYamlPage = () => {
@@ -22,6 +23,47 @@ const RawYamlPage = () => {
     } | null>(() => getCachedConfig()?.yamlError ?? null);
     const [dirty, setDirty] = useState(false);
     const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
+    const [exportOpen, setExportOpen] = useState(false);
+    const [exportPassword, setExportPassword] = useState('');
+    const [exportError, setExportError] = useState('');
+    const [exporting, setExporting] = useState(false);
+    const closeExport = () => {
+        setExportOpen(false);
+        setExportPassword('');
+        setExportError('');
+        setExportIncludeSecrets(false);
+    };
+
+    const downloadBackup = async (event: React.FormEvent) => {
+        event.preventDefault();
+        if (exporting || !exportPassword) return;
+        setExporting(true);
+        setExportError('');
+        try {
+            const response = await axios.post('/api/config/export', {password: exportPassword}, {
+                params: {include_secrets: exportIncludeSecrets}, responseType: 'blob',
+            });
+            const url = URL.createObjectURL(response.data);
+            const link = document.createElement('a');
+            link.href = url;
+            link.download = `config-backup-${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.zip`;
+            document.body.appendChild(link);
+            link.click();
+            link.remove();
+            setTimeout(() => URL.revokeObjectURL(url), 0);
+            closeExport();
+            toast.success('Configuration exported successfully');
+        } catch (error) {
+            const status = (error as {response?: {status: number}}).response?.status;
+            setExportError(status === 401 ? 'Incorrect current password. Try again.'
+                : status === 429 ? 'Too many failed attempts. Try again after the lockout expires.'
+                : 'The backup could not be downloaded. Try again.');
+            setExportPassword('');
+        } finally {
+            setExporting(false);
+        }
+    };
+
     const fileInputRef = useRef<HTMLInputElement>(null);
 
     useEffect(() => {
@@ -135,37 +177,8 @@ const RawYamlPage = () => {
                         <Upload className="w-4 h-4 mr-2" />
                         Import
                     </button>
-                    <label className="inline-flex items-center gap-1.5 text-xs text-muted-foreground cursor-pointer select-none h-9">
-                        <input
-                            type="checkbox"
-                            checked={exportIncludeSecrets}
-                            onChange={e => setExportIncludeSecrets(e.target.checked)}
-                            className="accent-primary"
-                        />
-                        Include secrets (.env)
-                        {exportIncludeSecrets && (
-                            <span className="text-amber-600 dark:text-amber-400 font-medium ml-1">— export will contain API keys</span>
-                        )}
-                    </label>
                     <button
-                        onClick={async () => {
-                            try {
-                                const exportUrl = exportIncludeSecrets ? '/api/config/export?include_secrets=true' : '/api/config/export';
-                                const response = await axios.get(exportUrl, { responseType: 'blob' });
-                                const blobUrl = window.URL.createObjectURL(new Blob([response.data]));
-                                const link = document.createElement('a');
-                                link.href = blobUrl;
-                                const date = new Date().toISOString().slice(0, 19).replace(/:/g, '-');
-                                link.setAttribute('download', `config-backup-${date}.zip`);
-                                document.body.appendChild(link);
-                                link.click();
-                                link.remove();
-                                toast.success('Configuration exported successfully');
-                            } catch (err: any) {
-                                console.error(err);
-                                toast.error('Failed to export configuration');
-                            }
-                        }}
+                        onClick={() => setExportOpen(true)}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
                     >
                         <Download className="w-4 h-4 mr-2" />
@@ -181,6 +194,26 @@ const RawYamlPage = () => {
                     </button>
                 </div>
             </div>
+
+            <Modal isOpen={exportOpen} onClose={closeExport} title="Export configuration" size="sm" busy={exporting}>
+                <form onSubmit={downloadBackup} className="space-y-4">
+                    <label className="block text-sm font-medium">Current password
+                        <input type="password" autoComplete="current-password" required
+                            value={exportPassword} onChange={e => setExportPassword(e.target.value)}
+                            className="mt-1 w-full rounded-md border border-input bg-background px-3 py-2" />
+                    </label>
+                    <label className="flex items-center gap-2 text-sm">
+                        <input type="checkbox" checked={exportIncludeSecrets}
+                            onChange={e => setExportIncludeSecrets(e.target.checked)} />
+                        Include credentials from .env
+                    </label>
+                    <p className="text-xs text-muted-foreground">The ZIP can contain credentials stored in configuration files. Keep it private.</p>
+                    {exportError && <p role="alert" className="text-sm text-destructive">{exportError}</p>}
+                    <button disabled={exporting || !exportPassword} className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50">
+                        {exporting ? 'Preparing backup…' : 'Download backup'}
+                    </button>
+                </form>
+            </Modal>
 
             {error && (
                 <div className="p-4 bg-destructive/10 text-destructive rounded-md border border-destructive/20 flex items-center gap-2">

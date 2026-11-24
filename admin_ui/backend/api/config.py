@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException, UploadFile, File
+from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode, SequenceNode, ScalarNode
@@ -22,9 +22,10 @@ from copy import deepcopy
 from email.message import EmailMessage
 from contextlib import contextmanager
 from pathlib import Path
-from pydantic import BaseModel, StrictBool
+from pydantic import BaseModel, StrictBool, SecretStr
 from typing import Dict, Any, Optional, Union
 import settings
+import auth
 from services.secret_keys import is_secret_key, redact_mapping
 
 PROJECT_SOURCE_ROOT = Path(settings.PROJECT_ROOT)
@@ -2748,9 +2749,29 @@ async def test_provider_connection(request: ProviderTestRequest):
     except Exception as e:
         return {"success": False, "message": "Provider test failed. Check the saved connection settings."}
 
-@router.get("/export")
-async def export_configuration(include_secrets: bool = False):
-    """Export configuration as a ZIP file"""
+class BackupExportRequest(BaseModel):
+    password: SecretStr
+
+
+@router.get("/export", include_in_schema=False)
+async def retired_export():
+    # The frontend SPA otherwise intercepts unmatched GETs with a 404.
+    raise HTTPException(405, "Use POST to export a backup.", headers={"Allow": "POST"})
+
+
+@router.post("/export")
+async def export_configuration(
+    payload: BackupExportRequest,
+    request: Request,
+    include_secrets: bool = False,
+    current_user: auth.UserInDB = Depends(auth.get_current_user),
+):
+    """Reauthenticate the signed-in operator before reading any backup contents."""
+    account, address = auth.password_attempt_keys(request, current_user.username)
+    if not auth.verify_password(payload.password.get_secret_value(), current_user.hashed_password):
+        auth.record_failed_password(account, address)
+        raise HTTPException(401, "Incorrect current password.", headers={"X-AVA-Reauthentication": "required"})
+
     try:
         import zipfile
         import io
@@ -2831,10 +2852,11 @@ async def export_configuration(include_secrets: bool = False):
         
         # Return as downloadable file
         from fastapi.responses import StreamingResponse
+        logger.info("config_export actor=%s", current_user.username)
         return StreamingResponse(
             zip_buffer, 
             media_type="application/zip",
-            headers={"Content-Disposition": f"attachment; filename=config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"}
+            headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename=config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"}
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))

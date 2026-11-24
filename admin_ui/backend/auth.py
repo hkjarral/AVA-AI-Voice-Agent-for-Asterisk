@@ -225,10 +225,8 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
 
 # --- Routes ---
 
-@router.post("/login", response_model=Token)
-async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
-    # This async handler checks credentials and updates both counters in one event-loop turn.
-    username_key = form_data.username.lower()
+def password_attempt_keys(request: Request, username: str) -> tuple[str, str]:
+    username_key = username.lower()
     address_key = request.client.host if request.client else ""
     retry_after = max(
         _username_throttle.retry_after(username_key),
@@ -241,10 +239,20 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
             headers={"Retry-After": str(retry_after)},
         )
 
+    return username_key, address_key
+
+
+def record_failed_password(username_key: str, address_key: str) -> None:
+    _username_throttle.record_failure(username_key)
+    _address_throttle.record_failure(address_key)
+
+
+@router.post("/login", response_model=Token)
+async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
+    username_key, address_key = password_attempt_keys(request, form_data.username)
     user = get_user(form_data.username)
     if not user or not verify_password(form_data.password, user.hashed_password):
-        _username_throttle.record_failure(username_key)
-        _address_throttle.record_failure(address_key)
+        record_failed_password(username_key, address_key)
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Incorrect username or password",
