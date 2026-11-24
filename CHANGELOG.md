@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Named users can sign in, see their current capabilities and change their own passwords. Disabled accounts and old sessions after a password reset are refused on the next request. Existing recovery sessions remain compatible.
+
 - Add a private SQLite store for named operator accounts, explicit capability grants and revocable sessions. The existing recovery administrator stays in the host credentials file.
 
 - Add read tools for call stages, history, active sessions, comparisons, statistics, latency and scoped logs.

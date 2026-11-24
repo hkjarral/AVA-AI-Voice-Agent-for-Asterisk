@@ -5,11 +5,13 @@ import sqlite3
 from pathlib import Path
 import json
 import secrets
+from services.accounts import AccountStore, ROLE_CAPABILITIES
+from services.principal import named_user, session
 from datetime import datetime, timedelta
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 from passlib.context import CryptContext
 from jose import JWTError, jwt
 from services.proxy_peer import raw_http_peer
@@ -62,11 +64,16 @@ class TokenData(BaseModel):
 
 class User(BaseModel):
     username: str
+    role: str = "admin"
+    capabilities: list[str] = Field(default_factory=lambda: sorted(ROLE_CAPABILITIES["admin"]))
+    is_recovery: bool = True
     disabled: Optional[bool] = None
     must_change_password: Optional[bool] = False
 
 class UserInDB(User):
     hashed_password: str
+    account_id: str = "recovery"
+    token_version: int = 0
     must_change_password: Optional[bool] = False
 
 class ChangePasswordRequest(BaseModel):
@@ -210,33 +217,12 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     return encoded_jwt
 
 async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)):
-    credentials_exception = HTTPException(
-        status_code=status.HTTP_401_UNAUTHORIZED,
-        detail="Could not validate credentials",
-        headers={"WWW-Authenticate": "Bearer"},
-    )
-    try:
-        payload = jwt.decode(token, SECRET_KEY, algorithms=[ALGORITHM])
-        username: str = payload.get("sub")
-        if username is None:
-            raise credentials_exception
-        token_data = TokenData(username=username)
-    except JWTError:
-        raise credentials_exception
-
-    user = get_user(token_data.username)
-    if user is None:
-        raise credentials_exception
-
-    # 403 gate: block protected endpoints until the user changes their one-time password.
-    # _EXEMPT_PATHS allows the user to reach change-password and me to complete the rotation.
-    if user.must_change_password and request.url.path not in _EXEMPT_PATHS:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Password change required before using the API",
-        )
-
+    principal, user = await session(request, token)
+    if (not principal.is_admin and request.url.path not in _EXEMPT_PATHS
+            and not getattr(request.state, "ava_policy_admitted", False)):
+        raise HTTPException(403, "Administrator access required")
     return user
+
 
 async def config_actor_dependency(user=Depends(get_current_user)):
     from services.config_actor import actor_from_user, actor_scope
@@ -258,7 +244,15 @@ def check_password_budget(retry_after: int) -> None:
 
 def _verify_login(username: str, password: str):
     user = get_user(username)
+    if user is None:
+        snapshot = AccountStore().credential_snapshot(username=username)
+        if snapshot:
+            account, password_hash = snapshot
+            if not any(name.casefold() == username.casefold() for name in load_users()):
+                user = named_user(account, password_hash)
+                user.disabled = account.disabled
     matched = verify_password(password, user.hashed_password if user else _dummy_password_hash)
+    matched = matched and bool(user) and not user.disabled
     return user, matched
 
 
@@ -282,7 +276,7 @@ async def verify_export_password(request: Request, user: UserInDB, password: str
 
 @router.post("/login", response_model=Token)
 async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
-    username = form_data.username.lower()
+    username = form_data.username.casefold()
     address = client_address(raw_http_peer(request), ", ".join(request.headers.getlist("x-forwarded-for")),
                              os.getenv("AAVA_TRUSTED_PROXIES", ""))
     pair = f"{username}\0{address}"
@@ -328,15 +322,9 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning("Could not remember a successful login origin")
 
-    # Check if user needs to change password
-    users = load_users()
-    user_dict = users.get(user.username, {})
-    must_change = user_dict.get("must_change_password", False)
-    
-    access_token_expires = timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES)
-    access_token = create_access_token(
-        data={"sub": user.username}, expires_delta=access_token_expires
-    )
+    must_change = user.must_change_password
+    claims = {"sub": user.username} if user.is_recovery else {"sub": "u:" + user.account_id, "tv": user.token_version}
+    access_token = create_access_token(data=claims, expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     return {"access_token": access_token, "token_type": "bearer", "must_change_password": must_change}
 
 @router.post("/change-password")
@@ -346,6 +334,15 @@ async def change_password(
     current_user: UserInDB = Depends(get_current_user)
 ):
     await verify_session_password(http_request, current_user, request.old_password, changing=True)
+    if not current_user.is_recovery:
+        try:
+            await asyncio.to_thread(lambda: AccountStore().set_password(current_user.account_id, request.new_password,
+                                                                        expected_hash=current_user.hashed_password))
+        except KeyError:
+            raise HTTPException(404, "User not found") from None
+        except ValueError as exc:
+            raise HTTPException(409, str(exc)) from None
+        return {"status": "success", "message": "Password updated successfully"}
     new_hash = await asyncio.to_thread(get_password_hash, request.new_password)
     users = load_users()
     user_dict = users.get(current_user.username)

@@ -138,6 +138,13 @@ class AccountStore:
         with closing(self._connect()) as db:
             return [recovery_account(), *(_account(row) for row in db.execute("SELECT * FROM accounts ORDER BY username_key"))]
 
+    def credential_snapshot(self, *, account_id=None, username=None):
+        """Account and password hash from one read for internal session validation."""
+        with closing(self._connect()) as db:
+            row = (self._named(db, account_id) if account_id is not None else
+                   db.execute("SELECT * FROM accounts WHERE username_key=?", (username.casefold(),)).fetchone())
+        return (_account(row), row["password_hash"]) if row is not None else None
+
     def verify(self, username, password):
         import auth
         with closing(self._connect()) as db:
@@ -177,13 +184,15 @@ class AccountStore:
                        (desired_role, json.dumps(sorted(grants)), self._now(), account_id))
             return _account(self._named(db, account_id))
 
-    def set_password(self, account_id, password):
+    def set_password(self, account_id, password, *, expected_hash=None):
         import auth
         if not isinstance(password, str) or not password:
             raise ValueError("A password is required")
         digest = auth.get_password_hash(password)
         with self.transaction() as db:
-            self._editable(db, account_id)
+            row = self._editable(db, account_id)
+            if expected_hash is not None and row["password_hash"] != expected_hash:
+                raise ValueError("Password changed during this request")
             db.execute("UPDATE accounts SET password_hash=?,token_version=token_version+1,updated_at=? WHERE id=?",
                        (digest, self._now(), account_id))
             return _account(self._named(db, account_id))
