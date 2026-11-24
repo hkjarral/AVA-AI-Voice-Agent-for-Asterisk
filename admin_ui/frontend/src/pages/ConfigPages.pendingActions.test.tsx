@@ -183,5 +183,5 @@ it('preserves the active pipeline deletion guard', async () => {
     await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('Cannot delete pipeline "active"', expect.any(Object)));
     expect(mocks.confirm).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'Delete pipeline active' })).toBeEnabled();
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Delete pipeline active' })).toBeEnabled());
 });
