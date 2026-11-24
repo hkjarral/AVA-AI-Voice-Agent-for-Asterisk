@@ -203,3 +203,16 @@ async def test_service_denies_delegated_planning_before_helper_or_cache(kind,is_
     with pytest.raises(pbx_setup.Refused):
         await pbx_setup.preview(principal,runtime=setup_runtime)
     probe.assert_not_awaited()
+
+
+def test_extension_fields_are_strict_and_cannot_supply_occupancy_evidence(access, monkeypatch):
+    signin, admin, viewer = access
+    preview = AsyncMock(side_effect=pbx_setup.Refused('extension_occupied'))
+    monkeypatch.setattr(pbx_setup, 'preview', preview)
+    body = {'test_extension': {'number': '001', 'agent': 'desk'}}
+    assert signin(viewer).post('/api/pbx/plan', json=body).status_code == 403
+    client = signin(admin)
+    assert client.post('/api/pbx/plan', json={'test_extension': {**body['test_extension'], 'result':'free'}}).status_code == 422
+    assert client.post('/api/pbx/plan', json={'test_extension': {'number':1,'agent':'desk'}}).status_code == 422
+    assert client.post('/api/pbx/plan', json=body).status_code == 409
+    preview.assert_awaited_once_with(admin, **body)

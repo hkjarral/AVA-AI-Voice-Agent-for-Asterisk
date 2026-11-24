@@ -10,7 +10,7 @@ import re
 import stat
 import time
 
-from . import blocks, ctl
+from . import blocks, ctl, extensions
 
 CONFIG_DIR = Path("/etc/asterisk")
 FILE_LIMIT = 2 * 1024 * 1024
@@ -26,7 +26,7 @@ _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
     r"Stasis\([a-zA-Z0-9_.-]{1,64}\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
-_KEYS = {"cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
+_KEYS = {"check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
 
@@ -64,6 +64,8 @@ def _validate(req):
             raise OperationError("invalid_request")
     if set(req) != keys | {"op"}:
         raise OperationError("invalid_request")
+    if "number" in keys and (type(req["number"]) is not str or not extensions.NUMBER.fullmatch(req["number"])):
+        raise OperationError("invalid_request")
     if "target" in keys and req["target"] not in ("ari", "dialplan"):
         raise OperationError("invalid_request")
     if "bytes_b64" in keys and (type(req["bytes_b64"]) is not str or len(req["bytes_b64"]) > INPUT_LIMIT):
@@ -93,10 +95,22 @@ def _validate(req):
                 raise OperationError("invalid_request")
         else:
             headers = re.findall(r"(?m)^\[([A-Za-z0-9_-]{1,64})\][ \t]*\r?$", value)
-            if {"from-internal", "from-internal-custom"}.intersection(headers):
+            if "from-internal" in headers:
                 raise OperationError("unverified_dialplan_body")
             if set(headers) != set(req["contexts"]) or len(headers) != len(req["contexts"]):
                 raise OperationError("invalid_request")
+            if extensions.CONTEXT in headers:
+                parts = re.split(r"(?m)(?=^\[)", value)
+                shared = [part for part in parts if part.startswith("[" + extensions.CONTEXT + "]")]
+                if len(shared) != 1 or shared[0].splitlines()[0] != "[" + extensions.CONTEXT + "]":
+                    raise OperationError("unverified_dialplan_body")
+                try:
+                    routes = extensions.routes(value)
+                except ValueError:
+                    raise OperationError("unverified_dialplan_body") from None
+                if not routes or any(dest not in headers for dest, _ in routes.values()):
+                    raise OperationError("unverified_dialplan_body")
+                value = "".join(part for part in parts if not part.startswith("[" + extensions.CONTEXT + "]"))
             # Accept the existing agent generator's operational shape. Optional
             # test-extension routes are separately gated by D3's collision check.
             if "ava-selftest" in headers:
@@ -350,7 +364,12 @@ def _mutate(rx, kind, req):
         if kind == "ari" and previous["user_listed"] and (b"[" + req["username"].encode() + b"]") not in managed.splitlines():
             raise OperationError("existing_resource")
         if kind == "dialplan":
+            for number in extensions.routes(req["body"]):
+                if extensions.check(rx, number, current, target["path"])["result"] not in ("free", "managed"):
+                    raise OperationError("existing_resource")
             for name, entries in previous["contexts"].items():
+                if name == extensions.CONTEXT:
+                    continue
                 if entries is not None and b"[" + name.encode() + b"]" not in managed.splitlines():
                     raise OperationError("existing_resource")
         new = blocks.apply_block(current, req["body"].encode())
@@ -398,6 +417,12 @@ def dispatch(req):
                 except (OperationError, OSError):
                     rows.append({"target": kind, "writable": False, "reason": "unverified_target"})
             return {"targets": rows}
+        if op == "check_extension":
+            directory = ctl.parse_config_directory(rx(ctl.Command.SETTINGS))
+            marker, target, _, current = _target("dialplan", directory)
+            if not marker or not _freepbx_header() or target["block_state"] == "damaged":
+                raise OperationError("automatic_unavailable")
+            return extensions.check(rx, req["number"], current, target["path"])
         if op == "read_target":
             directory = ctl.parse_config_directory(rx(ctl.Command.SETTINGS))
             if not _freepbx_header():

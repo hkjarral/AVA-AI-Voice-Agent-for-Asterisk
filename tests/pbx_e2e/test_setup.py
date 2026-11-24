@@ -350,3 +350,49 @@ async def test_no_includes_is_guided_and_read_only_until_manual_include(tmp_path
         )
         command("asterisk", "-rx", "dialplan reload")
         assert (await runtime.helper(d, req))["contexts"]["fixture_manual"]
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_optional_extension_loaded_collisions_ownership_and_removal(tmp_path, monkeypatch):
+    from services import pbx_setup as setup
+    from services.principal import Principal
+
+    private = tmp_path / 'private'
+    private.mkdir(mode=0o700)
+    monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(private))
+    principal = Principal('user', 'fixture-admin', 'fixture-admin', frozenset({'config.read'}), True)
+    seed = ('\n[from-internal]\ninclude => from-internal-custom\ninclude => fixture-generated\n'
+            '[from-internal-custom]\nexten => 700,1,NoOp(Operator)\n'
+            '[fixture-generated]\nexten => 811,1,NoOp(Extension)\n'
+            'exten => 812,1,NoOp(Ring group)\nexten => 813/100,1,NoOp(CID)\n'
+            'exten => _82X,1,NoOp(Pattern)\n')
+    with fixture('yes') as command:
+        runtime = FixtureRuntime(command, tmp_path, monkeypatch)
+        try:
+            command('sh','-c','printf "%s" "$1" >> /etc/asterisk/extensions_custom.conf','fixture',seed)
+            command('asterisk','-rx','dialplan reload')
+            original = command('sha256sum','/etc/asterisk/extensions_custom.conf')
+            async def preview(number):
+                return await setup.preview(principal, runtime=runtime, test_extension={'number': number, 'agent': 'desk'})
+            for number in ('700','811','812','813','825'):
+                with pytest.raises(setup.Refused, match='extension_occupied'):
+                    await preview(number)
+            plan = await preview('091')
+            run = await setup.apply(plan.plan_id, principal, consent=True, runtime=runtime)
+            assert run.outcome == 'applied', run.model_dump()
+            assert 'Goto(from-ai-agent-desk,s,1)' in command('asterisk','-rx','dialplan show 091@from-internal')
+            assert await setup.installed_extensions(await runtime.detect(), runtime) == [{'number':'091','agent':'desk'}]
+            repeat = await setup.preview(principal, runtime=runtime)
+            assert (await setup.apply(repeat.plan_id, principal, consent=True, runtime=runtime)).outcome == 'already_up_to_date'
+            remove = await setup.preview(principal, runtime=runtime, test_extension=None)
+            assert (await setup.apply(remove.plan_id, principal, consent=True, runtime=runtime)).outcome == 'applied'
+            assert 'no existence of 091@from-internal extension' in command('asterisk','-rx','dialplan show 091@from-internal')
+            assert 'NoOp(Operator)' in command('asterisk','-rx','dialplan show 700@from-internal')
+            again = await preview('099')
+            assert (await setup.apply(again.plan_id, principal, consent=True, runtime=runtime)).outcome == 'applied'
+            assert (await setup.undo(principal, runtime=runtime)).outcome == 'applied'
+            assert command('sha256sum','/etc/asterisk/extensions_custom.conf') == original
+            assert '0 active channels' in command('asterisk','-rx','core show channels count')
+        finally:
+            runtime.close()

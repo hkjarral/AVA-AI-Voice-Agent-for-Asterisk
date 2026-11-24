@@ -43,7 +43,7 @@ def exchange(tmp_path,monkeypatch,reply,*,command=None,arg=None,timeout=1):
 
 def test_framing_and_closed_set(tmp_path,monkeypatch):
     assert {c.value for c in ctl.Command} == {'core show version','core show settings','core show channels count',
-        'http show status','dialplan reload','module reload res_ari.so','dialplan show','ari show users','ari show apps'}
+        'http show status','dialplan reload','module reload res_ari.so','dialplan show','dialplan show {number}@from-internal','ari show users','ari show apps'}
     def reply(client):
         client.sendall(b'fixture/123/20.20.1\n')
         payload = client.recv(512)
@@ -52,6 +52,8 @@ def test_framing_and_closed_set(tmp_path,monkeypatch):
     text, payload = exchange(tmp_path,monkeypatch,reply,command=ctl.Command.DIALPLAN_SHOW,arg='Desk-01')
     assert payload == b'cli quit after dialplan show Desk-01\x00'
     assert text == 'recorded context output\n'
+    _, payload = exchange(tmp_path,monkeypatch,reply,command=ctl.Command.EXTENSION_SHOW,arg='00081')
+    assert payload == b'cli quit after dialplan show 00081@from-internal\x00'
 
 
 def test_global_deadline_on_slow_peer(tmp_path,monkeypatch):

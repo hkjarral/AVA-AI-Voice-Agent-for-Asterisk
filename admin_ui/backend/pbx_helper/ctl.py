@@ -18,6 +18,7 @@ class Command(Enum):
     HTTP_STATUS = "http show status"
     DIALPLAN_RELOAD = "dialplan reload"
     ARI_RELOAD = "module reload res_ari.so"
+    EXTENSION_SHOW = "dialplan show {number}@from-internal"
     DIALPLAN_SHOW = "dialplan show"
     ARI_USERS = "ari show users"
     ARI_APPS = "ari show apps"
@@ -40,11 +41,16 @@ def run(command: Command, arg: str | None = None, *, timeout_s: float = 10) -> s
     if command is Command.DIALPLAN_SHOW:
         if type(arg) is not str or not _NAME.fullmatch(arg):
             raise ValueError("invalid_argument")
+    elif command is Command.EXTENSION_SHOW:
+        if type(arg) is not str or not re.fullmatch(r"[0-9]{1,16}", arg):
+            raise ValueError("invalid_argument")
     elif arg is not None:
         raise ValueError("unexpected_argument")
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or not 0 < timeout_s <= 60:
         raise ValueError("invalid_timeout")
     line = command.value if arg is None else f"{command.value} {arg}"
+    if command is Command.EXTENSION_SHOW:
+        line = command.value.format(number=arg)
     frame = ("cli quit after " + line).encode("ascii") + b"\0"
     deadline = time.monotonic() + timeout_s
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as conn:

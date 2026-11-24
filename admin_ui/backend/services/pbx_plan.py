@@ -9,6 +9,7 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, PrivateAttr, SecretStr
 
+from pbx_helper import extensions
 from pbx_helper.blocks import _span, apply_block, find_block, remove_block
 from pbx_helper.ops import BODY_LIMIT, FILE_LIMIT
 
@@ -224,6 +225,12 @@ def _target(row, directory, raw, current, body, recorded):
     if row.target == "dialplan" and current.kind == "present":
         before_names = {name.decode("ascii") for name in _SECTION.findall(current.body) if name.isascii()}
         after_names = {name.decode("ascii") for name in _SECTION.findall(encoded) if name.isascii()}
+        if not conflict:
+            before_routes = extensions.routes(current.body.decode(errors="replace"))
+            after_routes = extensions.routes(body)
+            for number, (dest, _) in before_routes.items():
+                if number not in after_routes or after_routes[number][0] != dest:
+                    warnings.append(f"Remove the managed route from extension {number} to {dest}.")
         removed = sorted(before_names - after_names)
         if removed:
             if conflict:

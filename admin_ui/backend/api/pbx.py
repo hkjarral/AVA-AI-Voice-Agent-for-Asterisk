@@ -19,6 +19,16 @@ class Empty(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Extension(Empty):
+    number: str = Field(pattern=r"^[0-9]{1,16}$", strict=True)
+    agent: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$", strict=True)
+
+
+class PlanRequest(Empty):
+    test_extension: Extension | None = None
+    extension_target: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+
+
 class Confirmation(Empty):
     consent: StrictBool
 
@@ -92,6 +102,7 @@ class Status(BaseModel):
     detection: pbx_detect.Detection | None = None
     open_run: OpenRun | None = None
     guided_files: list[GuidedFile] = Field(default_factory=list)
+    test_extensions: list[Extension] | None = None
     guided_credentials: str | None = None
     undo_targets: list[ManagedTarget] = Field(default_factory=list)
     undo_proof: str | None = None
@@ -147,6 +158,8 @@ async def status_snapshot(*, include_recovery=False):
     try:
         undo_targets, proof = await asyncio.to_thread(_ownership_snapshot)
         status = Status(detection=detection, undo_targets=undo_targets, undo_proof=proof)
+        if detection.mode == "automatic":
+            status.test_extensions = await pbx_setup.installed_extensions(detection, Runtime())
         if detection.mode in ("guided_same_host", "guided_remote"):
             runtime = Runtime()
             app = await runtime.app()
@@ -170,12 +183,16 @@ async def detect(principal=Depends(get_principal)):
 
 @router.post("/plan", response_model=pbx_setup.PreviewResult)
 @policy(SESSION_APPROVAL)
-async def plan(body: Empty, principal=Depends(get_principal)):
+async def plan(body: PlanRequest, principal=Depends(get_principal)):
     try:
         if await asyncio.to_thread(pbx_journal.open_run):
             raise HTTPException(409, "Finish the open setup operation before creating a plan.")
-        return await pbx_setup.preview(principal)
-    except (pbx_setup.Refused, pbx_plan.PlanError):
+        return await pbx_setup.preview(principal, **body.model_dump(exclude_unset=True))
+    except pbx_setup.Refused as exc:
+        if str(exc).startswith("extension_"):
+            raise HTTPException(409, "The extension is occupied or could not be verified in the loaded internal dialplan.") from None
+        raise HTTPException(409, "Automatic setup could not verify the plan. Run detection again.") from None
+    except pbx_plan.PlanError:
         raise HTTPException(409, "Automatic setup could not verify the plan. Run detection again.") from None
     except HTTPException:
         raise

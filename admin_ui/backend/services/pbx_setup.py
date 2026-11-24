@@ -15,6 +15,7 @@ import time
 
 from pydantic import BaseModel, ConfigDict, SecretStr
 
+from pbx_helper import extensions
 from pbx_helper.blocks import apply_block, find_block, remove_block
 from pbx_helper.ops import FILE_LIMIT
 from services import pbx_journal as journal, pbx_plan
@@ -57,6 +58,8 @@ class Candidate:
     agents: tuple
     app: str
     expires: float
+    prior_extensions: dict
+    planned_extensions: dict
 
 
 class Candidates:
@@ -173,7 +176,74 @@ def ownership_proof(owned):
     return _sha(json.dumps(entries, separators=(",", ":")).encode())
 
 
-async def preview(principal, *, runtime=None):
+KEEP_EXTENSION = object()
+
+
+def _managed_routes(raw):
+    block = find_block(raw)
+    if block.kind == "damaged":
+        raise Refused("extension_unverified")
+    try:
+        routes = extensions.routes(block.body.decode("utf8", errors="replace"))
+    except ValueError:
+        raise Refused("extension_unverified") from None
+    return {number: dest for number, (dest, _) in routes.items()}
+
+
+async def _check_extensions(runtime, detection, expected, prior):
+    for number in expected:
+        result = await runtime.helper(detection, {"op": "check_extension", "number": number})
+        wanted = {"result": "managed", "context": prior[number]} if number in prior else {"result": "free"}
+        if result != wanted:
+            raise Refused("extension_occupied" if result.get("result") == "occupied" else "extension_unverified")
+
+
+def _select_extension(agents, prior, selection, target):
+    active = {pbx_plan.context_name(slug): slug for slug in _active(agents)}
+    if target == "ava-system-phone" or (target and selection is KEEP_EXTENSION):
+        raise Refused("extension_target_unavailable")
+    if selection is None:
+        if target and prior and pbx_plan.context_name(target) not in prior.values():
+            raise Refused("extension_target_unavailable")
+        return {}, None
+    if selection is KEEP_EXTENSION:
+        if not prior:
+            return {}, None
+        if len(prior) != 1:
+            raise Refused("extension_target_unavailable")
+        number, context = next(iter(prior.items()))
+        selection = {"number": number, "agent": active.get(context)}
+    if not isinstance(selection, dict) or set(selection) != {"number", "agent"}:
+        raise Refused("extension_target_unavailable")
+    number, slug = selection["number"], selection["agent"]
+    if (not isinstance(number, str) or not extensions.NUMBER.fullmatch(number)
+            or slug not in active.values() or slug == "ava-system-phone" or target not in (None, slug)):
+        raise Refused("extension_target_unavailable")
+    return {number: pbx_plan.context_name(slug)}, pbx_plan.ExtensionCheck(number, slug, "free")
+
+
+async def installed_extensions(detection, runtime):
+    if detection.mode != "automatic":
+        return None
+    try:
+        row = _relative(detection, "dialplan")
+        raw = _bound_preimage(row, await runtime.helper(detection, {"op": "read_target", "target": "dialplan"}))
+        previous = _managed_routes(raw)
+        owned = _ownership().get("dialplan")
+        if owned and row.body_sha256 != owned[1]["written_body_sha256"]:
+            return None
+        if not previous:
+            return []
+        if not owned:
+            return None
+        await _check_extensions(runtime, detection, previous, previous)
+        agents = {pbx_plan.context_name(slug): slug for slug in _active(await runtime.agents())}
+        return [{"number": number, "agent": agents[context]} for number, context in previous.items()]
+    except Exception:
+        return None
+
+
+async def preview(principal, *, runtime=None, test_extension=KEEP_EXTENSION, extension_target=None):
     _actor(principal, write=True)
     runtime = _runtime(runtime)
     d = await runtime.detect()
@@ -194,12 +264,19 @@ async def preview(principal, *, runtime=None):
             continue
         reply = await runtime.helper(d, {"op": "read_target", "target": target.target})
         materials[target.target] = _bound_preimage(target, reply)
+    prior = _managed_routes(materials["dialplan"])
+    if prior and previous.get("dialplan") != find_block(materials["dialplan"]).body_sha256:
+        raise Refused("extension_unverified")
+    planned, check = _select_extension(agents, prior, test_extension, extension_target)
+    await _check_extensions(runtime, d, prior | planned, prior)
     try:
         plan = pbx_plan.build_plan(
             d,
             agents,
             pbx_plan.PlanOptions(
                 preimages=materials,
+                test_extension=check.number if check else None,
+                extension_check=check,
                 loaded_ari_users=facts.get("ari_users"),
                 password=password,
                 app=app,
@@ -222,6 +299,8 @@ async def preview(principal, *, runtime=None):
         _active(agents),
         app,
         time.monotonic() + 600,
+        prior,
+        planned,
     )
     return PreviewResult(plan_id=_candidates.add(candidate), plan=plan)
 
@@ -277,8 +356,10 @@ def _expected(body):
         if raw.startswith("["):
             context = raw[1:-1]
             sections[context] = []
-        elif raw.strip().startswith(("exten =>", "same =>")):
-            sections[context].append(raw.rsplit(",", 1)[-1])
+        elif raw.strip().startswith("exten =>"):
+            sections[context].append(raw.split(",", 2)[2])
+        elif raw.strip().startswith("same =>"):
+            sections[context].append(raw.split(",", 1)[1])
     return sections
 
 
@@ -288,7 +369,7 @@ def _verify(detected, expected, source=None):
         and set(detected) == set(expected)
         and all(
             _verify_route(detected[k], v, source) if v is not None else detected[k] is None
-            for k, v in expected.items()
+            for k, v in expected.items() if k != extensions.CONTEXT
         )
     )
 
@@ -557,6 +638,7 @@ async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtim
                 or _env_hash(await runtime.read_env()) != item.env_hash
             ):
                 raise Refused("preview_changed")
+            await _check_extensions(runtime, d, item.prior_extensions | item.planned_extensions, item.prior_extensions)
             await _idle(runtime, d)
             await _access(runtime, d)
             row = journal.create(plan_id, principal.id, action="apply")
@@ -564,6 +646,8 @@ async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtim
                 await _capture(runtime, d, row, item)
                 for target in item.plan.targets:
                     await _write(runtime, d, row, target)
+                    if target.target == "dialplan":
+                        await _check_extensions(runtime, d, item.prior_extensions | item.planned_extensions, item.planned_extensions)
                 if item.plan.ari_username:
                     _step(row, "engine_login", "running")
                     if (
@@ -953,6 +1037,7 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
                     app=await runtime.app(),
                 )
                 _step(row, "capture", "running")
+                previous_routes = {}
                 for kind in ("dialplan", "ari"):
                     if kind not in owned:
                         continue
@@ -966,6 +1051,9 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
                         and current.body_sha256 != owned[kind][1]["written_body_sha256"]
                     ):
                         raise Refused("managed_body_changed")
+                    if kind == "dialplan":
+                        previous_routes = _managed_routes(raw)
+                        await _check_extensions(runtime, d, previous_routes, previous_routes)
                     journal.save_preimage(row, kind, raw, path=owned[kind][1]["path"], existed=True)
                     row["targets"][kind].update(
                         written_sha256=_sha(remove_block(raw)),
@@ -1010,6 +1098,7 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
                     and not _verify(state.get("contexts"), {k: None for k in row["contexts"]})
                 ):
                     raise Refused("removal_unverified")
+                await _check_extensions(runtime, d, previous_routes, {})
                 left = []
                 replaced_at_setup = False
                 if "env" in owned:
