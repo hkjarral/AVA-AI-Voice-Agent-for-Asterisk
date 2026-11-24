@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Extend the configuration write-path checks to direct imports of the private file persistence helpers.
+
 - Undo changes from the history detail screen, see which revisions belong together, and inspect the conflicting fields when another edit intervenes.
 
 - Restore individual configuration fields through authenticated Change History endpoints. Conflicts identify later edits, grouped agent updates reverse together, and secret changes explain why undo is unavailable.

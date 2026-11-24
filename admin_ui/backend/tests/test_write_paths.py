@@ -17,6 +17,8 @@ BACKEND = Path(__file__).resolve().parents[1]
     "from shutil import copy2 as restore\nrestore('backup', '/other/ai-agent.local.yaml')",
     "from services.fs import atomic_write_lines as save\nsave('somewhere', [])",
     "from services import fs as files\nwrite = files.upsert_env_vars\nwrite(name, values)",
+    "from services.env_writes import _persist_env as direct\ndirect(destination, document, False)",
+    "from services import config_writers as history\nhistory._persist_yaml(destination, base, document)",
     "from agents_store import AgentsStore as DB\nwith DB() as data:\n data._update('x', greeting='y')",
     "from agents_store import AgentsStore\nmodify = AgentsStore()._delete\nmodify('x')",
     "statement = 'UPDATE agents SET greeting=?'\ndatabase.execute(statement, ['y'])",
@@ -258,6 +260,9 @@ class WriteVisitor(ast.NodeVisitor):
                                         _AGENT_DML.search(self.string(_arg(node, 0, 'sql')))):
             if self.file not in {'agents_store.py', 'services/agent_writes.py'} and not migration:
                 problem = 'agent mutation outside the grouped writer'
+        elif (method == '_persist_env' and self.file != 'services/env_writes.py' or
+              method == '_persist_yaml' and self.file != 'services/config_writers.py'):
+            problem = 'private persistence must run inside the journal writer'
         elif scope not in _OWNERS.get(self.file, ()):
             if method in {'upsert_env_vars', 'remove_env_vars'} and '.env_writes.' not in qualified:
                 problem = 'use the revisioned environment writer'
