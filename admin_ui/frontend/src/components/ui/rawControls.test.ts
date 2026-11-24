@@ -15,7 +15,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'pages/HelpPage.tsx': 1,
     'pages/PipelinesPage.tsx': 1,
     'pages/ProvidersPage.tsx': 10,
-    'pages/System/ChangeHistoryPage.tsx': 1,
     'pages/System/EnvPage.tsx': 3,
     'pages/System/TerminalPage.tsx': 1,
     'pages/System/UpdatesPage.tsx': 11,

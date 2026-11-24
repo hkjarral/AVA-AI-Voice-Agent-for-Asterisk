@@ -1,3 +1,4 @@
+import { Select } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
@@ -189,11 +190,11 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
         <header className="flex flex-wrap items-end justify-between gap-4">
             <h1 className="text-3xl font-bold tracking-tight">Change History</h1>
             <label className="flex items-center gap-2 text-sm font-medium">Status
-                <select className="rounded-md border border-border bg-background px-3 py-2" value={filter}
+                <Select className="border-border" value={filter}
                     onChange={event => { setFilter(event.target.value); setPage([]); }}>
                     <option value="">All statuses</option>
                     <option value="committed">Committed</option><option value="pending">Pending</option><option value="failed">Failed</option>
-                </select>
+                </Select>
             </label>
         </header>
         {!readOnly && data?.import_recovery?.map(incident => <ImportRecoveryPanel key={incident.group_id} incident={incident}
