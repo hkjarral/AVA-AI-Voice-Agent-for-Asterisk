@@ -27,13 +27,13 @@ from pydantic import BaseModel, StrictBool, SecretStr
 from typing import Dict, Any, Optional, Union
 import settings
 import auth
-from services.secret_keys import is_secret_key, redact_mapping
-from services.yaml_secrets import (CredentialDestinationError, credential_references, has_markers, mask_config, mask_yaml_secrets, recover_flat_override,
-                                   repair_revision, restore_config, restore_yaml_secrets)
-
 PROJECT_SOURCE_ROOT = Path(settings.PROJECT_ROOT)
 if str(PROJECT_SOURCE_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_SOURCE_ROOT))
+
+from services.secret_keys import is_secret_env_value, is_secret_key, redact_mapping
+from services.yaml_secrets import (CredentialDestinationError, credential_references, has_markers, mask_config, mask_yaml_secrets, recover_flat_override,
+                                   repair_revision, restore_config, restore_yaml_secrets)
 
 try:
     # The production Admin image copies the shared module into /app.
@@ -1947,15 +1947,18 @@ async def update_env(env_data: Dict[str, Any]):
 def _update_env_locked(env_data):
     try:
         references = _credential_env_references()
+        from dotenv import dotenv_values
         path = Path(settings.ENV_PATH)
+        existing_values = dotenv_values(path, interpolate=False)
         changes = {}
         for key, value in env_data.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
                 raise HTTPException(400, "Invalid environment variable name")
-            if isinstance(value, dict) and (is_secret_key(key) or key in references):
+            private = is_secret_env_value(key, existing_values.get(key), references)
+            if isinstance(value, dict) and private:
                 if set(value) == {"set"} and type(value["set"]) is bool:
                     continue
-            if value == "__DELETE__" and (is_secret_key(key) or key in references):
+            if value == "__DELETE__" and private:
                 raise HTTPException(400, "Use JSON null to delete a credential")
             if value is not None and not isinstance(value, str):
                 raise HTTPException(400, "Expected a string, null, or a secret presence marker")
@@ -1966,7 +1969,6 @@ def _update_env_locked(env_data):
 
         if any(key.startswith("AAVA_EXPORT_") for key in env_data):
             from src.core.call_export_worker import export_enabled, export_settings
-            from dotenv import dotenv_values
             # Validate the effective file after all supplied edits, including
             # unchanged secret markers, replacements and explicit deletions.
             projected = {**dotenv_values(path), **{k: (None if v == "__DELETE__" else v) for k, v in env_data.items()}}
@@ -5030,35 +5032,40 @@ def _discover_accessible_calendars(creds_path: str) -> dict:
                 "error_message": "credentials_path could not be resolved."}
     try:
         _assert_creds_path_in_allowed_dir(norm_creds, creds_path)
-    except HTTPException as e:
-        return {"ok": False, "error_code": e.detail.get("error_code", "credentials_path_disallowed"),
-                "error_message": e.detail.get("message", str(e))}
+    except HTTPException:
+        return {"ok": False, "error_code": "credentials_path_disallowed",
+                "error_message": "The calendar credential path is outside the allowed directory."}
 
     try:
         creds = service_account.Credentials.from_service_account_file(
             norm_creds,
             scopes=["https://www.googleapis.com/auth/calendar"],
         )
-    except Exception as e:
-        return {"ok": False, "error_code": "invalid_credentials", "error_message": str(e)}
+    except Exception as exc:
+        logger.warning("Google Calendar discovery failed (%s, %s)", "invalid_credentials", type(exc).__name__)
+        return {"ok": False, "error_code": "invalid_credentials", "error_message": "The calendar credential file could not be parsed."}
 
     try:
         creds.refresh(Request())
-    except Exception as e:
-        return {"ok": False, "error_code": "auth_failed", "error_message": str(e)}
+    except Exception as exc:
+        logger.warning("Google Calendar discovery failed (%s, %s)", "auth_failed", type(exc).__name__)
+        return {"ok": False, "error_code": "auth_failed", "error_message": "Google Calendar could not authenticate the service account."}
 
     try:
         service = build("calendar", "v3", credentials=creds, cache_discovery=False)
         result = service.calendarList().list(maxResults=250).execute()
     except HttpError as e:
         status = getattr(getattr(e, "resp", None), "status", None)
+        status = status if type(status) is int and 100 <= status <= 599 else None
+        logger.warning("Google Calendar list request failed (HTTP %s)", status)
         return {
             "ok": False,
             "error_code": f"calendar_list_http_{status or 'unknown'}",
-            "error_message": str(e),
+            "error_message": "Google Calendar refused the calendar list request.",
         }
-    except Exception as e:
-        return {"ok": False, "error_code": "unknown", "error_message": str(e)}
+    except Exception as exc:
+        logger.warning("Google Calendar discovery failed (%s, %s)", "unknown", type(exc).__name__)
+        return {"ok": False, "error_code": "unknown", "error_message": "Google Calendar discovery failed."}
 
     calendars = []
     for c in result.get("items", []) or []:
@@ -5525,13 +5532,11 @@ def _ms_device_flow_worker(flow_id: str, tenant_id: str, client_id: str, account
     try:
         result = app.acquire_token_by_device_flow(flow)
         if not result or "access_token" not in result:
-            error = (result or {}).get("error") if isinstance(result, dict) else None
-            description = (result or {}).get("error_description") if isinstance(result, dict) else None
             with _ms_flow_lock():
                 _MS_DEVICE_FLOWS[flow_id]["status"] = "error"
                 _MS_DEVICE_FLOWS[flow_id]["error"] = {
                     "error_code": "authorization_failed",
-                    "message": description or error or "Microsoft device-code authorization failed.",
+                    "message": "Microsoft device-code authorization failed.",
                 }
             return
         # This cache is fresh for the explicitly authorized device flow. Persist
@@ -5594,12 +5599,12 @@ def _ms_device_flow_worker(flow_id: str, tenant_id: str, client_id: str, account
                 ],
             }
     except Exception as exc:
-        logger.error("Microsoft device-code flow failed", exc_info=True)
+        logger.warning("Microsoft device-code flow failed (%s)", type(exc).__name__)
         with _ms_flow_lock():
             _MS_DEVICE_FLOWS[flow_id]["status"] = "error"
             _MS_DEVICE_FLOWS[flow_id]["error"] = {
                 "error_code": "authorization_failed",
-                "message": str(exc),
+                "message": "Microsoft device-code authorization failed.",
             }
 
 
@@ -5640,7 +5645,7 @@ async def start_microsoft_calendar_device_flow(req: _MicrosoftDeviceStartRequest
             status_code=400,
             detail={
                 "error_code": "device_flow_start_failed",
-                "message": flow.get("error_description") if isinstance(flow, dict) else "Could not start Microsoft device-code flow.",
+                "message": "Could not start Microsoft device-code flow.",
             },
         )
 
@@ -5806,7 +5811,9 @@ async def verify_microsoft_calendar(req: _MicrosoftVerifyRequest):
             status_code=exc.status or 400,
             detail={
                 "error_code": exc.error_code,
-                "message": str(exc),
+                "message": ("Verify the signed-in account and correct user_principal_name."
+                            if exc.error_code == "account_identity_mismatch"
+                            else "Microsoft Graph could not verify the selected calendar."),
             },
         )
     if not isinstance(matched, dict) or not matched.get("id"):

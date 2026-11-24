@@ -5,7 +5,7 @@ import re
 from typing import Any, TypedDict
 from urllib.parse import quote, unquote
 
-from services.secret_keys import is_secret_key
+from services.secret_keys import is_secret_env_value
 from services.yaml_secrets import _stored_paths, field_classification
 
 
@@ -170,7 +170,7 @@ def diff(before: dict, after: dict) -> list[Change]:
 
 def _sensitive(document, target, secret_names):
     if target == 'env':
-        return {(k,) for k in document if is_secret_key(k) or k in secret_names}
+        return {(key,) for key, value in document.items() if is_secret_env_value(key, value, secret_names)}
     whole, embedded = _stored_paths(document)
     private = set(whole) | set(embedded)
     # Editor placeholders may expose environment references, but the journal
@@ -224,7 +224,7 @@ def _private_value(parts, value, target, secret_names):
     if value is _ABSENT:
         return False
     if target == 'env':
-        return is_secret_key(parts[0]) or parts[0] in secret_names
+        return is_secret_env_value(parts[0], value, secret_names)
     for i in range(1, len(parts)+1):
         if field_classification(parts[:i]) in ('credential', 'stored URL'):
             return True

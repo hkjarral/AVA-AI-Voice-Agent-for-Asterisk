@@ -54,3 +54,26 @@ async def test_journal_filter_cursor_and_redacted_detail_without_refresh(monkeyp
 async def test_change_bounds(tool, args):
     with pytest.raises(ToolError, match="bad_args"):
         await call_tool(READ, tool, args)
+
+
+@pytest.mark.asyncio
+async def test_engine_reporting_and_ordinary_connection_credentials_are_safe_through_read_tools(tmp_path, monkeypatch):
+    from services.env_writes import patch_env
+    path = tmp_path / ".env"
+    path.write_text("CACHE_URL=redis://worker:synthetic-old@fixture.invalid/0\n")
+    rev, _ = patch_env({"CACHE_URL": "redis://worker:synthetic-new@fixture.invalid/0",
+                        "AAVA_EXPORT_DB_URL": "sqlite:////fixture/private-report.db"},
+                       actor=SYSTEM, summary="Change fixture storage", path=path)
+    assert rev
+    status = await call_tool(READ, "list_changes", {"target": "env"})
+    assert status["revisions"][0]["rev"] == rev
+    response = await call_tool(READ, "get_change", {"rev": rev})
+    row = response["revision"]
+    assert row["has_secret_change"]
+    assert row["changes"] == [
+        {"path": "AAVA_EXPORT_DB_URL", "before": "[REDACTED]", "after": "[REDACTED]"},
+        {"path": "CACHE_URL", "before": {"secret": True}, "after": {"secret": True}},
+    ]
+    for artifact in tmp_path.glob("config_revisions.db*"):
+        assert b"synthetic-new" not in artifact.read_bytes()
+        assert b"synthetic-old" not in artifact.read_bytes()
