@@ -3,6 +3,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 import pytest
@@ -17,6 +18,7 @@ def routes(monkeypatch):
     store = SimpleNamespace(get_by_call_id=AsyncMock(return_value=row), latency_by_stack=AsyncMock(return_value=[]))
     monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(calls.router, prefix="/api")
     return TestClient(app), store, row
 
@@ -61,6 +63,7 @@ async def test_compare_uses_recent_confirmed_success_and_redacts_revision_values
     anchor = datetime(2026, 1, 15, tzinfo=timezone.utc)
     store = CallHistoryStore(str(tmp_path / "calls.db"))
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(calls.router, prefix="/api")
     monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
     monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))

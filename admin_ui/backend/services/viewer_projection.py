@@ -1,0 +1,22 @@
+"""Bounded display identifiers for read-only operator screens."""
+import re
+
+from services.credential_spans import credential_spans
+
+_IDENTIFIER = re.compile(r"[a-zA-Z][a-zA-Z0-9_.-]{0,63}")
+_PHONE_LIKE = re.compile(r"(?:\d[.\-]*){7}")
+_KEY_LIKE = re.compile(r"(?i)(?:^|[-_.])(?:sk|key|token|secret|password)[_.-]|^[a-f0-9]{32,}$")
+
+
+def display_id(value, fallback="unknown"):
+    if (not isinstance(value, str) or not _IDENTIFIER.fullmatch(value)
+            or _PHONE_LIKE.search(value) or _KEY_LIKE.search(value) or credential_spans(value, template=True)):
+        return fallback
+    return value
+
+
+def call_reference(value):
+    """Keep local UUIDs and conventional Asterisk uniqueids routable."""
+    if isinstance(value, str) and re.fullmatch(r"(?:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}|\d{9,12}\.\d{1,12})", value):
+        return value
+    return display_id(value)

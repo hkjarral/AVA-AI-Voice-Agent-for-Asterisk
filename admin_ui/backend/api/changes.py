@@ -10,7 +10,9 @@ import auth
 from services.apply_advice import public_steps
 from services.config_actor import current_actor
 from services.config_diff import has_secret_change, redact
-from services.revisions import IMPORT_FILE_STATES, RevisionStore
+from services.principal import Principal, get_principal
+from services.viewer_projection import display_id
+from services.revisions import IMPORT_FILE_STATES, JournalNotReady, RevisionStore
 
 router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
 _MAX_REV = 2**63 - 1
@@ -89,25 +91,66 @@ def _blocked(rows, aliases):
     return None
 
 
+def _viewer_summary(row):
+    kind, _, identifier = row.target.partition(":")
+    target = kind if kind in {"yaml", "env", "agent", "user", "api_token"} else "configuration"
+    if kind in {"agent", "yaml"} and identifier:
+        target += ":" + display_id(identifier)
+    actor = row.actor_type if row.actor_type in {"user", "assistant", "migration", "external", "system"} else "unknown"
+    return {"rev": row.rev, "ts": row.ts, "actor_type": actor, "actor_id": None,
+            "target": target, "summary": "Configuration change", "state": row.state,
+            "has_secret_change": row.has_secret_change, "approved_by": None, "undo_of": row.undo_of}
+
+
+def _viewer_fields(row):
+    # Paths can contain unrestricted mapping keys and values can contain prompts
+    # and caller identities. Expose the count and preserve the true secret flag.
+    return [{"path": f"Field {index}", "values_hidden": True}
+            for index in range(1, len(row.changes) + 1)]
+
+
 @router.get('')
 @policy(cap("config.read"))
 def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Query(None, ge=1, le=_MAX_REV),
                  target: str | None = Query(None, max_length=512),
-                 state: Literal['pending', 'committed', 'failed'] | None = None):
-    _refresh()
-    store = RevisionStore()
-    rows = store.list(limit=limit, before=before, target=target, state=state, collapse_imports=True)
+                 state: Literal['pending', 'committed', 'failed'] | None = None,
+                 principal: Principal = Depends(get_principal)):
+    if principal.is_admin:
+        _refresh()
+        store = RevisionStore()
+    else:
+        store = RevisionStore(read_only=True)
+        if not store.path.exists():
+            return {'revisions': [], 'next_before': None, 'history_incomplete': False}
+    try:
+        rows = store.list(limit=limit, before=before, target=target, state=state, collapse_imports=True)
+    except JournalNotReady:
+        raise HTTPException(503, 'Change history is not ready.') from None
     cursor = None
     if len(rows) == limit and store.list(limit=1, before=rows[-1].rev, target=target, state=state, collapse_imports=True):
         cursor = rows[-1].rev
     from services.config_writers import history_incomplete
-    return {'revisions': [_summary(row) for row in rows], 'next_before': cursor,
+    return {'revisions': [(_summary(row) if principal.is_admin else _viewer_summary(row)) for row in rows], 'next_before': cursor,
             'history_incomplete': history_incomplete(store.path)}
 
 
 @router.get('/{rev}')
 @policy(cap("config.read"))
-def change_detail(rev: int = Path(ge=1, le=_MAX_REV)):
+def read_change_detail(rev: int = Path(ge=1, le=_MAX_REV), principal: Principal = Depends(get_principal)):
+    if not principal.is_admin:
+        store = RevisionStore(read_only=True)
+        if not store.path.exists():
+            raise HTTPException(404, 'Revision not found')
+        try:
+            row = _require(store, rev)
+        except JournalNotReady:
+            raise HTTPException(503, 'Change history is not ready.') from None
+        return {**_viewer_summary(row), "changes": _viewer_fields(row), "group": [], "apply_steps": []}
+    return change_detail(rev)
+
+
+def change_detail(rev: int):
+    """Full redacted edit detail for the administrator and internal revision callers."""
     store = RevisionStore()
     row = _require(store, rev)
     members = store.group(rev) or [row]

@@ -23,6 +23,8 @@ BACKEND = Path(__file__).resolve().parents[1]
 REPO = BACKEND.parents[1]
 ASSET = "/assets/release-test1234.js"
 PUBLIC = "release-scan-public-control"
+PRIVATE_CALLER = "+12025550143"
+PRIVATE_TRANSCRIPT = "viewer-only fixture transcript control"
 PREFIX = b"CANARY-"
 
 # Each route still has its response scanned. These are exact outcomes for the
@@ -248,7 +250,7 @@ def _fixture(root):
     return names
 
 
-async def _request(app, path, token="", form=None, query=None, method=None, payload=None):
+async def _request(app, path, token="", form=None, query=None, method=None, payload=None, extra_headers=None):
     disconnected = asyncio.Event()
     encoded = json.dumps(payload).encode() if payload is not None else form or b""
     sent_request = False
@@ -273,6 +275,7 @@ async def _request(app, path, token="", form=None, query=None, method=None, payl
                 disconnected.set()
 
     request_headers = [(b"host", b"release.test"), (b"accept-encoding", b"identity")]
+    request_headers.extend((key.lower().encode(), value.encode()) for key, value in (extra_headers or {}).items())
     if token:
         request_headers.append((b"authorization", f"Bearer {token}".encode()))
     if form is not None:
@@ -558,6 +561,93 @@ async def _scan_business_data(app, token, report, record_id):
             report["errors"].append(f"Business data {path}: {_case_failure(exc)}")
 
 
+async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, query_samples, assistant):
+    from fastapi.routing import iter_route_contexts
+    from services.accounts import AccountStore
+    from services.route_policy import policy_of
+    from services.service_identities import issue_service_token
+
+    store = AccountStore()
+    password = secrets.token_urlsafe(24)
+    viewer = store.create("scan-viewer", password, "viewer")
+    administrator = store.create("scan-administrator", secrets.token_urlsafe(24), "admin")
+    form = urlencode({"username": viewer.username, "password": password}).encode()
+    status, body = await _request(app, "/api/auth/login", form=form)
+    assert status == 200, "Synthetic viewer login failed"
+    credential = json.loads(body)["access_token"]
+    policies = {r.path: policy_of(r.route) for r in iter_route_contexts(app.routes) if "GET" in (r.methods or ())}
+    dynamic = {
+        f"/api/calls/{record.id}": "/api/calls/{record_id}", "/api/calls/release-scan/stages": "/api/calls/{call_id}/stages",
+        "/api/agents/row_fixture": "/api/agents/{slug}", f"/api/changes/{revision}": "/api/changes/{rev}",
+        "/api/v1/calls/release-scan": "/api/v1/calls/{id}", "/api/v1/calls/release-scan/stages": "/api/v1/calls/{id}/stages",
+        "/api/v1/agents/row_fixture": "/api/v1/agents/{slug}", f"/api/v1/changes/{revision}": "/api/v1/changes/{rev}",
+    }
+    viewer_paths = sorted(paths | dynamic.keys() | {"/", "/index.html", ASSET})
+    for path in viewer_paths:
+        status = None
+        try:
+            template = dynamic.get(path, path)
+            rule = policies.get(template) if template in policies else policies["/{full_path:path}"]
+            params = schema.get(template, {}).get("get", {}).get("parameters", ())
+            query = {p["name"]:query_samples[p["name"]] for p in params if p["in"] == "query" and p.get("required")}
+            status, body = await _request(app, path, credential, query=query)
+            _assert_clean(body)
+            assert PRIVATE_CALLER.encode() not in body and PRIVATE_TRANSCRIPT.encode() not in body
+            if rule.kind in ("admin","service") or rule.kind == "cap" and not viewer.capabilities.issuperset(rule.names):
+                assert status == 403
+            elif rule.kind == "credential":
+                assert status in (401,403)
+            else:
+                assert status == OFFLINE_STATUS.get(path, 200)
+            if path == f"/api/calls/{record.id}":
+                assert json.loads(body)["call_id"] == record.call_id and "conversation_history" not in json.loads(body)
+            if path == "/api/v1/calls/release-scan":
+                assert json.loads(body)["call"]["call_id"] == record.call_id and b"conversation_history" not in body
+        except Exception as exc:
+            report["errors"].append(f"Viewer GET {path}: HTTP {status}, {_case_failure(exc)}")
+
+    gateway = issue_service_token("gateway")
+    inputs = {"list_calls": {}, "call_stats": {}, "list_active_calls": {}, "get_call": {"call_id": record.call_id},
+        "get_call_stages": {"call_id": record.call_id}, "compare_calls": {"call_id": record.call_id},
+        "get_call_logs": {"call_id": record.call_id}, "latency_by_stack": {}, "system_health": {}, "provider_health": {},
+        "list_agents": {}, "get_agent": {"slug": "row_fixture"}, "effective_settings": {"section": "llm"},
+        "list_changes": {}, "get_change": {"rev": revision}}
+    checked = 0
+    for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),
+                               ("gateway-admin", gateway, {"X-AVA-On-Behalf-Of": administrator.id})):
+        status, discovery = await _request(app, "/api/assistant/tools", token, extra_headers=headers)
+        assert status == 200
+        _assert_clean(discovery)
+        offered = {spec["function"]["name"] for spec in json.loads(discovery)["tools"]}
+        assert offered == (set(inputs) if mode == "gateway-admin" else set(inputs) - {"get_call_logs"})
+        for name, args in inputs.items():
+            status = None
+            try:
+                status, response = await _request(app, "/api/assistant/tools/" + name, token, payload=args, extra_headers=headers)
+                _assert_clean(response)
+                if mode != "gateway-admin":
+                    assert PRIVATE_CALLER.encode() not in response and PRIVATE_TRANSCRIPT.encode() not in response
+                assert status == (200 if name in offered else 403)
+                if name == "get_call":
+                    detail = json.loads(response)["call"]
+                    assert detail["call_id"] == record.call_id
+                    assert ("conversation_history" in detail) == (mode == "gateway-admin")
+                    if mode == "gateway-admin":
+                        assert detail["caller_number"] == PRIVATE_CALLER and PRIVATE_TRANSCRIPT.encode() in response
+                    else:
+                        assert detail["caller_number"].endswith("0143")
+                if name == "get_call_stages":
+                    assert json.loads(response)["found"] and len(json.loads(response)["stages"]) == 9
+                if name == "get_agent":
+                    assert json.loads(response)["agent"]["slug"] == "row_fixture"
+                if name == "get_change":
+                    assert json.loads(response)["revision"]["rev"] == revision
+            except Exception as exc:
+                report["errors"].append(f"{mode} tool {name}: HTTP {status}, {_case_failure(exc)}")
+            checked += 1
+    return len(viewer_paths), checked
+
+
 async def _scan(root, report):
     from fastapi.routing import iter_route_contexts
     from services import frontend_static
@@ -580,6 +670,7 @@ async def _scan(root, report):
     config.PROVIDER_SECRETS_ROOT = str(root / "credential-files" / "providers")
     now = datetime.now(timezone.utc)
     record = CallRecord(call_id="release-scan", start_time=now, end_time=now,
+                        caller_number=PRIVATE_CALLER, conversation_history=[{"role":"user","content":PRIVATE_TRANSCRIPT}],
                         call_metadata={"label": PUBLIC, "order_key": "CANARY-order-key",
                                        "link": "ssh://user:CANARY-call@fixture.invalid/x"},
                         external_metadata={"nested": [{"session_token": "CANARY-vici"}]})
@@ -611,6 +702,8 @@ async def _scan(root, report):
 
     await _scan_business_data(app, token, report, record.id)
     agent_requests = await _scan_agent_rows(app, token, report)
+    from services.service_identities import issue_service_token
+    assistant_token = issue_service_token("assistant")
     paths = {route.path for route in iter_route_contexts(app.routes)
              if "GET" in (route.methods or ()) and "{" not in route.path}
     schema = app.openapi()["paths"]
@@ -634,7 +727,8 @@ async def _scan(root, report):
         required = [p["name"] for p in schema.get(path, {}).get("get", {}).get("parameters", ())
                     if p["in"] == "query" and p.get("required")]
         try:
-            credential = os.environ["AAVA_SPEECH_API_KEY"] if path == "/v1/models" else token
+            credential = {"/v1/models": os.environ["AAVA_SPEECH_API_KEY"],
+                          "/api/assistant/tools": assistant_token}.get(path, token)
             query = {key: query_samples[key] for key in required}
             boundary = patch("docker.from_env", return_value=docker_client) if path == "/api/config/env/status" else nullcontext()
             with boundary:
@@ -643,6 +737,10 @@ async def _scan(root, report):
             assert status == OFFLINE_STATUS.get(path, 200)
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
+            if path == "/api/assistant/tools":
+                offered = {item["function"]["name"] for item in json.loads(body)["tools"]}
+                assert "get_call_stages" in offered and "get_call_logs" not in offered
+                assert (await _request(app, path, token))[0] == 403
             if path in {"/api/config", "/api/config/"}:
                 tool = json.loads(body)["in_call_tools"]["release_lookup"]
                 assert tool["url"] == {"origin": "https://hooks.example.invalid", "set": True}
@@ -676,7 +774,9 @@ async def _scan(root, report):
         report["errors"].append(f"Structural editor round-trip: {_case_failure(exc)}")
     actions = await _scan_configuration_actions(app, token, root, report)
     configured = await _scan_docker_success(app, token, docker_client, report)
+    viewer_count, tool_count = await _scan_viewer_and_tools(app, report, record, revision, paths, schema, query_samples, assistant_token)
     report["summary"] = (
+        f"{viewer_count} viewer responses and {tool_count} service-tool responses, "
         f"{len(paths)} fixed GET routes + 3 frontend probes, "
         f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} configured Docker/update probes, {agent_requests} agent requests, {actions} configuration requests, {editor_requests} structural editor requests"
     )

@@ -7,13 +7,15 @@ changing the browser contract.
 
 from __future__ import annotations
 
+from services.route_policy import AUTHENTICATED, cap, credential, policy
 import asyncio
 import json
 import logging
 import os
 from typing import Any, Dict
 
-from fastapi import APIRouter, Header, HTTPException, Request
+from services.principal import Principal, get_principal, stream_principal
+from fastapi import APIRouter, Depends, Header, HTTPException, Request
 from fastapi.responses import StreamingResponse
 
 from api import system as system_api
@@ -359,7 +361,22 @@ def encode_sse(event: str, data: dict, event_id: int | None = None) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _viewer_snapshot(snapshot):
+    from assistant.tools.system import _health_state
+    components = {name: {"state": _health_state(item.get("state"))}
+                  for name, item in (snapshot.get("components") or {}).items()
+                  if name in _PROBE_COMPONENTS | _PUSH_COMPONENTS and isinstance(item, dict)}
+    return {"summary": {"state": _health_state((snapshot.get("summary") or {}).get("state")),
+                        "component_count": len(components)}, "components": components}
+
+
 @router.get("/live-status")
+@policy(cap("config.read"))
+async def read_live_status(principal: Principal = Depends(get_principal)):
+    snapshot = await get_live_status()
+    return snapshot if principal.is_admin else _viewer_snapshot(snapshot)
+
+
 async def get_live_status():
     _ensure_probe_loop()
     snapshot = await status_hub.snapshot()
@@ -373,6 +390,7 @@ async def get_live_status():
 
 
 @publish_router.post("/live-status/publish")
+@policy(credential("engine_push"))
 async def publish_live_status(payload: Dict[str, Any], authorization: str | None = Header(default=None)):
     _require_push_auth(authorization)
     snapshot = await status_hub.upsert_components(normalize_push_payload(payload))
@@ -380,20 +398,29 @@ async def publish_live_status(payload: Dict[str, Any], authorization: str | None
 
 
 @router.get("/live-status/stream")
-async def stream_live_status(request: Request):
+@policy(AUTHENTICATED)
+async def stream_live_status(request: Request, principal: Principal = Depends(get_principal)):
     _ensure_probe_loop()
     queue = await status_hub.subscribe()
 
     async def events():
+        current = principal
         try:
             while True:
                 if await request.is_disconnected():
                     break
                 try:
                     event = await asyncio.wait_for(queue.get(), timeout=20.0)
-                    yield encode_sse(event["event"], event["data"], event.get("id"))
                 except asyncio.TimeoutError:
+                    event = None
+                current = await stream_principal(request, current)
+                if current is None:
+                    break
+                if event is None:
                     yield ": ping\n\n"
+                else:
+                    payload = event["data"] if current.is_admin else _viewer_snapshot(event["data"])
+                    yield encode_sse(event["event"], payload, event.get("id"))
         finally:
             await status_hub.unsubscribe(queue)
 

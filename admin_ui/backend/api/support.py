@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from services.route_policy import cap, policy
 import asyncio
 import hashlib
 import io
@@ -11,10 +12,11 @@ import zipfile
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, Tuple
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel, Field
 
+from services.principal import get_principal
 from agents_store import AgentsStore
 from api.log_events import parse_log_line
 from api.logs import _compute_related_ids, _event_matches_call, _read_container_logs_sync
@@ -509,7 +511,20 @@ async def _call_evidence(call_id: str):
     return call, since, until, filtered, events, meta
 
 
+@router.get("/support/call-logs")
+@policy(cap("calls.content"))
+async def call_logs(call_id: str = Query(min_length=1, max_length=160),
+                    limit: int = Query(default=50, ge=1, le=200), principal=Depends(get_principal)):
+    from assistant.dispatcher import ToolError, call_tool
+    try:
+        return await call_tool(principal, "get_call_logs", {"call_id": call_id, "limit": limit})
+    except ToolError as exc:
+        status = {"forbidden": 403, "bad_args": 422, "too_large": 413}.get(exc.code, 503)
+        raise HTTPException(status, exc.code) from None
+
+
 @router.get("/support/call-preview")
+@policy(cap("calls.content"))
 async def call_preview(call_id: str = Query(min_length=1, max_length=160)):
     call, _since, _until, log_text, events, log_meta = await _call_evidence(call_id)
     return {
@@ -537,6 +552,7 @@ def _zip_response(buffer: io.BytesIO, filename: str, *, deprecated: bool = False
 
 
 @router.post("/support/call-bundle")
+@policy(cap("calls.content"))
 async def call_bundle(request: CallBundleRequest):
     call, since, until, ai_logs, events, ai_meta = await _call_evidence(request.call_id)
     generated_at = datetime.now(timezone.utc)

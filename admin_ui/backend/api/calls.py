@@ -4,6 +4,8 @@ Call History API endpoints (Milestone 21).
 Provides REST API for viewing, searching, and managing call history records.
 """
 
+from services.route_policy import cap, policy
+from services.viewer_projection import display_id, call_reference
 import asyncio
 import csv
 import io
@@ -26,7 +28,8 @@ from typing import Any, Dict, List, Optional
 from pathlib import Path
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, JSONResponse
+from services.principal import Principal, get_principal
 from starlette.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from zoneinfo import ZoneInfo
@@ -315,13 +318,9 @@ def _agent_name_map() -> Dict[str, str]:
     agent_name=None. Build this once per request and pass it into the converters to
     avoid N+1 lookups."""
     try:
-        from agents_store import AgentsStore
-        with AgentsStore() as store:  # close the sqlite connection promptly
-            return {
-                a["slug"]: a.get("display_name")
-                for a in store.list_all()
-                if a.get("slug")
-            }
+        from services.agent_writes import _agent_reader
+        with _agent_reader() as db:
+            return dict(db.execute("SELECT slug, display_name FROM agents")) if db is not None else {}
     except (ImportError, OSError, sqlite3.Error):
         # Expected best-effort failures: agents_store unavailable (ImportError),
         # the agents.db dir/file is missing or unreadable (OSError), or the DB is
@@ -432,8 +431,43 @@ def _record_to_summary_response(record, agent_names: Optional[Dict[str, str]] = 
     )
 
 
+_VIEWER_CALL_FIELDS = {
+    "id", "call_id", "caller_number", "called_number", "start_time", "end_time", "duration_seconds",
+    "provider_name", "pipeline_name", "context_name", "routing_method", "agent_slug", "agent_name",
+    "outcome", "avg_turn_latency_ms", "total_turns", "barge_in_count", "created_at",
+}
+
+
+def _public_call(principal, record, names, *, detail=False):
+    from assistant.redaction import redact_for
+
+    # Project first: diagnostic payloads can contain arbitrary caller or provider text.
+    data = _record_to_summary_response(record, names).model_dump(include=_VIEWER_CALL_FIELDS)
+    for field in ("provider_name", "pipeline_name", "context_name", "agent_slug", "routing_method", "outcome"):
+        if data.get(field) is not None:
+            data[field] = display_id(data[field])
+    data["id"] = call_reference(data["id"])
+    data["call_id"] = call_reference(data["call_id"])
+    data["agent_name"] = data.get("agent_slug")
+    if detail and principal.has("calls.content"):
+        data["conversation_history"] = [
+            {"role": msg["role"], "content": msg["content"]}
+            for msg in record.conversation_history or []
+            if isinstance(msg, dict) and msg.get("role") in ("user", "assistant") and isinstance(msg.get("content"), str)
+        ]
+    return redact_for(principal, data, source=vars(record))
+
+
+def _require_filter_grants(principal, filters):
+    if not principal.has("calls.content") and any(filters.get(key) for key in (
+        "caller_number", "caller_name", "transcript_search", "call_metadata_key", "call_metadata_value",
+    )):
+        raise HTTPException(403, "Caller identity, transcript and metadata filters require call content access.")
+
+
 @router.get("/providers/health", response_model=ProviderHealthResponse)
-async def get_providers_health():
+@policy(cap("config.read"))
+async def get_providers_health(principal: Principal = Depends(get_principal)):
     """
     Aggregate call outcomes per provider from the last 24 hours.
 
@@ -458,6 +492,8 @@ async def get_providers_health():
         for r in records:
             # Normalize to lowercase so backend keys match frontend YAML config keys
             name = (r.provider_name or "unknown").lower()
+            if not principal.is_admin:
+                name = display_id(name)
             if name not in provider_stats:
                 provider_stats[name] = {"total": 0, "succeeded": 0, "failed": 0}
             provider_stats[name]["total"] += 1
@@ -545,7 +581,9 @@ def call_history_filters(
 
 
 @router.get("/calls", response_model=CallListResponse)
+@policy(cap("calls.read"))
 async def list_calls(
+    principal: Principal = Depends(get_principal),
     page: int = Query(1, ge=1, description="Page number"),
     page_size: int = Query(20, ge=1, le=100, description="Items per page"),
     order_by: str = Query("start_time", description="Column to order by"),
@@ -555,8 +593,11 @@ async def list_calls(
     """
     List call history records with pagination and filtering.
     """
-    store = await asyncio.to_thread(_get_call_history_store)
+    _require_filter_grants(principal, filters)
+    if not principal.has("calls.content") and order_by in ("caller_name", "caller_number", "called_number"):
+        raise HTTPException(403, "Sorting by caller identity requires call content access.")
 
+    store = await asyncio.to_thread(_get_call_history_store)
     # Get total count (with all filters for accurate pagination)
     total = await store.count(**filters)
 
@@ -573,7 +614,10 @@ async def list_calls(
 
     total_pages = (total + page_size - 1) // page_size if total > 0 else 1
 
-    agent_names = _agent_name_map()  # one best-effort lookup for the whole page
+    agent_names = await asyncio.to_thread(_agent_name_map) if principal.is_admin else {}
+    if not principal.is_admin:
+        return JSONResponse({"calls": [_public_call(principal, r, agent_names) for r in records],
+                             "total": total, "page": page, "page_size": page_size, "total_pages": total_pages})
     return CallListResponse(
         calls=[_record_to_summary_response(r, agent_names) for r in records],
         total=total,
@@ -584,7 +628,9 @@ async def list_calls(
 
 
 @router.get("/calls/stats", response_model=CallStatsResponse)
+@policy(cap("calls.read"))
 async def get_call_stats(
+    principal: Principal = Depends(get_principal),
     filters: Dict[str, Any] = Depends(call_history_filters),
 ):
     """
@@ -593,8 +639,8 @@ async def get_call_stats(
     Accepts the same filters as the call list so the summary cards describe
     exactly the calls the operator is looking at.
     """
+    _require_filter_grants(principal, filters)
     store = await asyncio.to_thread(_get_call_history_store)
-
     stats = await store.get_stats(**filters)
 
     # Fetch active calls from ai_engine health endpoint (Milestone 21)
@@ -624,11 +670,26 @@ async def get_call_stats(
     
     stats["active_calls"] = active_calls
     
+    if not principal.is_admin:
+        from assistant.redaction import redact_for
+        stats = dict(stats)
+        for key in ("providers", "pipelines", "contexts", "outcomes", "top_tools"):
+            counts = {}
+            for label, count in stats.get(key, {}).items():
+                safe = display_id(label)
+                counts[safe] = counts.get(safe, 0) + count
+            stats[key] = counts
+        stats["top_callers"] = [
+            {"number": redact_for(principal, {"caller_number": item["number"]})["caller_number"], "count": item["count"]}
+            for item in stats.get("top_callers", []) if isinstance(item, dict) and "number" in item and "count" in item
+        ]
+        stats = redact_for(principal, stats)
     return CallStatsResponse(**stats)
 
 
 @router.get("/calls/filters", response_model=FilterOptionsResponse)
-async def get_filter_options():
+@policy(cap("calls.read"))
+async def get_filter_options(principal: Principal = Depends(get_principal)):
     """
     Get distinct values for filter dropdowns.
     """
@@ -639,12 +700,16 @@ async def get_filter_options():
     contexts = await store.get_distinct_values("context_name")
     outcomes = await store.get_distinct_values("outcome")
     
-    return FilterOptionsResponse(
+    result = FilterOptionsResponse(
         providers=providers,
         pipelines=pipelines,
         contexts=contexts,
         outcomes=outcomes,
     )
+    if principal.is_admin:
+        return result
+    return {key: sorted({display_id(label) for label in labels}) for key, labels in result.model_dump().items()}
+
 
 
 @router.get("/calls/redaction-policy", response_model=ToolRedactionPolicyResponse)
@@ -676,13 +741,20 @@ async def get_tool_redaction_policy():
 
 
 @router.get("/calls/latency")
-async def get_call_latency(hours: int = Query(24, ge=1, le=24 * 365)):
+@policy(cap("calls.read"))
+async def get_call_latency(hours: int = Query(24, ge=1, le=24 * 365), principal: Principal = Depends(get_principal)):
     store = await asyncio.to_thread(_get_call_history_store)
     cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
-    return {"window_hours": hours, "stacks": await store.latency_by_stack(since_ts=cutoff.timestamp())}
+    result = {"window_hours": hours, "stacks": await store.latency_by_stack(since_ts=cutoff.timestamp())}
+    if principal.is_admin:
+        return result
+    for stack in result["stacks"]:
+        stack["stack"] = display_id(stack["stack"])
+    return result
 
 
 @router.get("/calls/{call_id}/stages")
+@policy(cap("calls.read"))
 async def get_call_stages(call_id: str):
     from src.core.call_stages import compute_stages, explain
 
@@ -695,7 +767,14 @@ async def get_call_stages(call_id: str):
 
 
 @router.get("/calls/{call_id}/compare")
-async def compare_call(call_id: str, comparison: str = Query("last_good", alias="with", pattern="^last_good$")):
+@policy(cap("calls.read"))
+async def read_call_comparison(call_id: str, comparison: str = Query("last_good", alias="with", pattern="^last_good$"),
+                               principal: Principal = Depends(get_principal)):
+    return await compare_call(call_id, comparison, viewer=None if principal.is_admin else principal)
+
+
+async def compare_call(call_id: str, comparison: str = "last_good", *, viewer: Principal | None = None):
+    """Compare stored evidence, projecting viewer data before it leaves the handler."""
     from src.core.call_stages import compute_stages
     from services.revisions import RevisionStore
 
@@ -716,6 +795,23 @@ async def compare_call(call_id: str, comparison: str = Query("last_good", alias=
         if before.status != after.status:
             differences.append({"field": after.name, "other": before.status, "this": after.status})
 
+    if viewer is not None:
+        from assistant.redaction import redact_for
+        from services.revisions import JournalNotReady
+        revisions = []
+        if viewer.has("config.read"):
+            try:
+                revisions = await asyncio.to_thread(RevisionStore(read_only=True).committed_between,
+                                                    other.start_time, record.start_time, record.context_name)
+            except JournalNotReady:
+                pass
+        for item in differences:
+            for key in ("this", "other"):
+                if item[key] is not None:
+                    item[key] = display_id(item[key])
+        return redact_for(viewer, {"other_call_id": call_reference(other.call_id), "basis": basis, "differences": differences,
+                                      "revisions_between": [{"rev": rev.rev, "ts": rev.ts} for rev in revisions]},
+                          source=[vars(record), vars(other)])
     def between():
         return RevisionStore().committed_between(other.start_time, record.start_time, record.context_name)
 
@@ -728,7 +824,8 @@ async def compare_call(call_id: str, comparison: str = Query("last_good", alias=
 
 
 @router.get("/calls/{record_id}", response_model=CallRecordResponse)
-async def get_call(record_id: str):
+@policy(cap("calls.read"))
+async def get_call(record_id: str, principal: Principal = Depends(get_principal)):
     """
     Get a single call record by ID.
     """
@@ -738,10 +835,14 @@ async def get_call(record_id: str):
     if not record:
         raise HTTPException(status_code=404, detail="Call record not found")
     
-    return _record_to_response(record, _agent_name_map())
+    names = await asyncio.to_thread(_agent_name_map) if principal.is_admin else {}
+    if not principal.is_admin:
+        return JSONResponse(_public_call(principal, record, names, detail=True))
+    return _record_to_response(record, names)
 
 
 @router.get("/calls/{record_id}/transcript")
+@policy(cap("calls.content"))
 async def get_call_transcript(record_id: str):
     """
     Get just the conversation history for a call.
@@ -974,6 +1075,7 @@ def _recording_info(call_id, start_time):
 
 
 @router.get("/calls/{record_id}/recording", response_model=RecordingInfoResponse)
+@policy(cap("calls.content"))
 async def get_call_recording_info(record_id: str):
     store = await asyncio.to_thread(_get_call_history_store)
     record = await store.get(record_id)
@@ -1044,16 +1146,19 @@ async def _stream_call_recording(record_id: str, download: bool = False):
 
 
 @router.get("/calls/{record_id}/recording/audio")
+@policy(cap("calls.content"))
 async def stream_call_recording_audio(record_id: str):
     return await _stream_call_recording(record_id)
 
 
 @router.get("/calls/{record_id}/recording.wav")
+@policy(cap("calls.content"))
 async def stream_call_recording(record_id: str):
     return await _stream_call_recording(record_id)
 
 
 @router.get("/calls/{record_id}/recording/download")
+@policy(cap("calls.content"))
 async def download_call_recording(record_id: str):
     """Download the same browser-playable WAV representation as playback."""
     return await _stream_call_recording(record_id, download=True)

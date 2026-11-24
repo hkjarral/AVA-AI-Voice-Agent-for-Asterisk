@@ -1,4 +1,6 @@
-from fastapi import APIRouter, HTTPException
+from services.principal import Principal, get_principal
+from services.route_policy import cap, policy
+from fastapi import APIRouter, Depends, HTTPException
 from services.private_inputs import PrivateInputRoute
 from api import call_export
 import asyncio
@@ -1736,6 +1738,15 @@ async def prune_docker_resources(request: PruneRequest):
 
 
 @router.get("/health")
+@policy(cap("config.read"))
+async def system_health_response(principal: Principal = Depends(get_principal)):
+    health = await get_system_health()
+    if principal.is_admin:
+        return health
+    return {name: {"status": "connected" if item.get("status") == "connected" else "error"}
+            for name, item in health.items() if name in {"ai_engine", "local_ai_server"} and isinstance(item, dict)}
+
+
 async def get_system_health():
     """
     Aggregate health status from Local AI Server and AI Engine.

@@ -1,4 +1,5 @@
 from fastapi import FastAPI, Depends
+from services.route_policy import ADMIN, PUBLIC, enforce, policy, router_policy
 from fastapi.middleware.cors import CORSMiddleware
 from services.frontend_static import mount_frontend
 import settings
@@ -6,6 +7,7 @@ from dotenv import load_dotenv
 import os
 import logging
 import secrets
+import sqlite3
 from pathlib import Path
 import shutil
 
@@ -131,11 +133,18 @@ import asyncio
 async def _lifespan(_app):
     from services.config_writers import refresh_history
     await asyncio.to_thread(refresh_history, startup=True)
+    from services.service_identities import ensure_service_token
+    for name in ("assistant", "gateway"):
+        try:
+            await asyncio.to_thread(ensure_service_token, name)
+        except (OSError, sqlite3.Error):
+            logging.getLogger(__name__).warning("Could not provision local %s credential", name)
     yield
 
 
 app = FastAPI(
     lifespan=_lifespan,
+    dependencies=[Depends(enforce)],
     title="Asterisk AI Voice Agent Admin API",
     description="""
 REST API for managing the Asterisk AI Voice Agent system.
@@ -167,9 +176,9 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
     version=__version__,
-    docs_url="/docs" if _enable_api_docs else None,
-    redoc_url="/redoc" if _enable_api_docs else None,
-    openapi_url="/openapi.json" if _enable_api_docs else None,
+    docs_url=None,
+    redoc_url=None,
+    openapi_url=None,
     openapi_tags=[
         {"name": "auth", "description": "Authentication and user management"},
         {"name": "config", "description": "Configuration management (YAML, .env, providers)"},
@@ -259,35 +268,71 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+def include_admin_router(router, **kwargs):
+    router_policy(router, ADMIN)
+    app.include_router(router, **kwargs)
+
+
+if _enable_api_docs:
+    from fastapi.openapi.docs import get_redoc_html, get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+
+    @app.get("/openapi.json", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_schema():
+        return app.openapi()
+
+    @app.get("/docs", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_docs():
+        return get_swagger_ui_html(openapi_url="/openapi.json", title="Admin API", oauth2_redirect_url="/docs/oauth2-redirect")
+
+    @app.get("/docs/oauth2-redirect", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_docs_redirect():
+        return get_swagger_ui_oauth2_redirect_html()
+
+    @app.get("/redoc", include_in_schema=False)
+    @policy(ADMIN)
+    def admin_redoc():
+        return get_redoc_html(openapi_url="/openapi.json", title="Admin API")
+
+
 # Include routers
 # Public routes
-app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
-app.include_router(speech.router)
+from api import assistant, users, v1
+from services.principal import get_principal
+include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
+include_admin_router(users.router, prefix="/api/users", tags=["users"])
+include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])
+include_admin_router(assistant.ask_router, tags=["assistant"])
+include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
+include_admin_router(speech.router)
 
 # Protected routes
-app.include_router(changes.router, prefix="/api/changes", tags=["changes"])
-app.include_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(system.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(live_status.publish_router, prefix="/api/system", tags=["system"])
-app.include_router(live_status.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(wizard.router, prefix="/api/wizard", tags=["wizard"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(logs.router, prefix="/api/logs", tags=["logs"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(local_ai.router, prefix="/api/local-ai", tags=["local-ai"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(mcp.router, dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(ollama.router, tags=["ollama"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(calls.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(outbound.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(vicidial.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(pushover.router, prefix="/api/pushover", tags=["pushover"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(changes.router, prefix="/api/changes", tags=["changes"])
+include_admin_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(system.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(live_status.publish_router, prefix="/api/system", tags=["system"])
+include_admin_router(live_status.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(wizard.router, prefix="/api/wizard", tags=["wizard"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(logs.router, prefix="/api/logs", tags=["logs"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(local_ai.router, prefix="/api/local-ai", tags=["local-ai"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(mcp.router, dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(ollama.router, tags=["ollama"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(calls.router, prefix="/api", tags=["calls"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(outbound.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(vicidial.router, prefix="/api", tags=["outbound"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(pushover.router, prefix="/api/pushover", tags=["pushover"], dependencies=[Depends(auth.config_actor_dependency)])
 from api import calendly
-app.include_router(calendly.router, prefix="/api/calendly", tags=["calendly"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(tools.router, prefix="/api/tools", tags=["tools"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(docs.router, tags=["documentation"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(custom_models.router, prefix="/api/custom-models", tags=["custom-models"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(agents.router, prefix="/api", tags=["agents"], dependencies=[Depends(auth.config_actor_dependency)])
-app.include_router(support.router, prefix="/api", tags=["support"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(calendly.router, prefix="/api/calendly", tags=["calendly"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(tools.router, prefix="/api/tools", tags=["tools"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(docs.router, tags=["documentation"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(custom_models.router, prefix="/api/custom-models", tags=["custom-models"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(agents.router, prefix="/api", tags=["agents"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(support.router, prefix="/api", tags=["support"], dependencies=[Depends(auth.config_actor_dependency)])
 
 @app.get("/health")
+@policy(PUBLIC)
 async def health_check():
     return {"status": "healthy"}
 

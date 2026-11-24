@@ -1,3 +1,4 @@
+from services.route_policy import cap, policy
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
 from services.private_inputs import PrivateInputRoute
 import yaml
@@ -5888,6 +5889,7 @@ async def get_provider_voice_catalog(kind: str):
 
 
 @router.get("/providers/meta")
+@policy(cap("config.read"))
 async def get_providers_voice_meta():
     """Per-provider voice metadata for the Agent form (v7.3.0).
 

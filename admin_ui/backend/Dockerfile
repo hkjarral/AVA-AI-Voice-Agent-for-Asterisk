@@ -1,4 +1,5 @@
 FROM python:3.11-slim-bookworm
+ENV ENABLE_API_DOCS=false
 
 WORKDIR /app
 

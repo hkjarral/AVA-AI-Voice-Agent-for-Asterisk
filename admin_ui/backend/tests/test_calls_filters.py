@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from pathlib import Path
 
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -39,6 +40,7 @@ def _client(monkeypatch) -> tuple[TestClient, _RecordingStore]:
     # Point the active-calls probe at a closed port so the stats call never waits on a real engine.
     monkeypatch.setenv("AI_ENGINE_HEALTH_URL", "http://127.0.0.1:9")
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(calls.router, prefix="/api")
     return TestClient(app), store
 
@@ -102,6 +104,7 @@ def test_voicemail_uncertainty_survives_history_api_serialization(monkeypatch):
     monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
     monkeypatch.setattr(calls, "_agent_name_map", lambda: {})
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(calls.router, prefix="/api")
     response = TestClient(app).get(f"/api/calls/{record.id}")
     assert response.status_code == 200

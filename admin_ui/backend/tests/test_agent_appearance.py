@@ -5,6 +5,7 @@ import sqlite3
 
 import pytest
 from PIL import Image, PngImagePlugin
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -60,6 +61,7 @@ def env(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "_yaml_path", lambda: str(config))
     monkeypatch.setattr(agents_api, "_contexts_dir", lambda: str(tmp_path / "contexts"))
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     return TestClient(app), db, config
 

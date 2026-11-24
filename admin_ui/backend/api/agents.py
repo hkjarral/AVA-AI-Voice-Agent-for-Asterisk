@@ -1,6 +1,10 @@
 """Agents CRUD + stats + dialplan generator (A2) + templates (A3) + migration status."""
+from services.route_policy import cap, policy
 import json, os, sqlite3, sys
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi.responses import JSONResponse
+from services.principal import Principal, get_principal
+from services.viewer_projection import display_id
 from pydantic import BaseModel, field_validator, model_validator
 from typing import Literal
 from agent_appearance import normalize_avatar
@@ -284,8 +288,21 @@ def _starter_target_from_config(config: dict) -> tuple[str, str | None]:
         return pipeline_profile_provider(active_pipeline), active_pipeline
     return default_target, None
 
+def _viewer_agents(slug=None):
+    from assistant.tools.agents import _rows
+    rows = _rows(slug=slug, limit=-1)
+    # The editor's display name and descriptions are unrestricted operator text.
+    # Only routing identifiers and operational flags belong in this view.
+    return [{"slug": display_id(row["slug"]), "display_name": display_id(row["slug"]),
+             "provider": display_id(row["provider"]) if row["provider"] else None,
+             "is_active": bool(row["is_active"]), "is_default": bool(row["is_default"])} for row in rows]
+
+
 @router.get("/agents", response_model=list[AgentOut])
-def list_agents():
+@policy(cap("config.read"))
+def list_agents(principal: Principal = Depends(get_principal)):
+    if not principal.is_admin:
+        return JSONResponse(_viewer_agents())
     return _store().list_all()
 
 @router.get("/agents/templates")
@@ -542,7 +559,13 @@ def delete_agent(slug: str, request: Request):
 # stats-batch, distribution, routing-methods) so the {slug} path param does not
 # shadow them. FastAPI matches in declaration order.
 @router.get("/agents/{slug}", response_model=AgentOut)
-def get_agent(slug: str):
+@policy(cap("config.read"))
+def get_agent(slug: str, principal: Principal = Depends(get_principal)):
+    if not principal.is_admin:
+        rows = _viewer_agents(slug)
+        if not rows:
+            raise HTTPException(404, "agent not found")
+        return JSONResponse(rows[0])
     row = _store().get_by_slug(slug)
     if not row:
         raise HTTPException(404, "agent not found")

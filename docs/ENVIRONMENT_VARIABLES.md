@@ -27,6 +27,10 @@ Set these in `.env`:
 
 ## Common operator variables
 
+### Admin API documentation
+
+The production Admin images disable Swagger, ReDoc and the full OpenAPI document by default. To enable them, set `ENABLE_API_DOCS=true` and recreate Admin UI. Requests to `/docs`, `/redoc` and `/openapi.json` require an administrator session. The scoped read API serves its own schema at `/api/v1/openapi.json`.
+
 ### Local transcription API
 
 Admin's optional `/v1/models` and `/v1/audio/transcriptions` facade uses separate

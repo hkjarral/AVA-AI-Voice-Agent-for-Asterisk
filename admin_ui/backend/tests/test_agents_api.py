@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from api import agents as agents_api
@@ -17,6 +18,7 @@ def client(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "_contexts_dir", lambda: str(contexts_dir))
     # stats endpoint reads a call-history DB path that won't exist in tests -> returns zeros
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     return TestClient(app)
 
@@ -425,6 +427,7 @@ def test_summary_counts(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "CALL_HISTORY_DB", hist)
 
     app = __import__("fastapi").FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     from fastapi.testclient import TestClient
     c = TestClient(app)
@@ -455,6 +458,7 @@ def test_stats_batch(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "CALL_HISTORY_DB", hist)
 
     app = __import__("fastapi").FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     from fastapi.testclient import TestClient
     c = TestClient(app)
@@ -490,6 +494,7 @@ def test_distribution(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "CALL_HISTORY_DB", hist)
 
     app = __import__("fastapi").FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     from fastapi.testclient import TestClient
     c = TestClient(app)
@@ -519,6 +524,7 @@ def test_routing_methods(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "CALL_HISTORY_DB", hist)
 
     app = __import__("fastapi").FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     from fastapi.testclient import TestClient
     c = TestClient(app)
@@ -549,6 +555,7 @@ def test_routing_methods_missing_column(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "CALL_HISTORY_DB", hist)
 
     app = __import__("fastapi").FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     from fastapi.testclient import TestClient
     c = TestClient(app)
@@ -579,6 +586,7 @@ def test_aggregate_endpoints_resilient_to_missing_table(tmp_path, monkeypatch):
     monkeypatch.setattr(agents_api, "CALL_HISTORY_DB", hist)
 
     app = __import__("fastapi").FastAPI()
+    authorize_admin(app)
     app.include_router(agents_api.router, prefix="/api")
     from fastapi.testclient import TestClient
     c = TestClient(app)

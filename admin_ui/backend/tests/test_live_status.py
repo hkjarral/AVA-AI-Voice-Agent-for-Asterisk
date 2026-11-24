@@ -4,6 +4,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -270,6 +271,7 @@ def test_live_status_endpoint_returns_snapshot(monkeypatch):
     monkeypatch.setattr(live_status, "_ensure_probe_loop", lambda: None)
 
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(live_status.router, prefix="/api/system")
     response = TestClient(app).get("/api/system/live-status")
 
@@ -298,6 +300,7 @@ def test_live_status_endpoint_returns_fully_hydrated_snapshot_without_probe(monk
     monkeypatch.setattr(live_status, "_ensure_probe_loop", lambda: None)
 
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(live_status.router, prefix="/api/system")
     response = TestClient(app).get("/api/system/live-status")
 
@@ -320,6 +323,7 @@ def test_live_status_endpoint_enriches_incomplete_push_snapshot(monkeypatch):
     monkeypatch.setattr(live_status, "_ensure_probe_loop", lambda: None)
 
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(live_status.router, prefix="/api/system")
     response = TestClient(app).get("/api/system/live-status")
 

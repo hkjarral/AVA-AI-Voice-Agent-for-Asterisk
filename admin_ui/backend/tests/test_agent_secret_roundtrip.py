@@ -1,5 +1,6 @@
 import json
 import pytest
+from admin_session_fixture import authorize_admin
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -15,6 +16,7 @@ def agent_api(tmp_path, monkeypatch):
     monkeypatch.setattr(agents, '_yaml_path', lambda: str(tmp_path/'base.yaml'))
     monkeypatch.setattr(agents, '_contexts_dir', lambda: str(tmp_path/'contexts'))
     app = FastAPI()
+    authorize_admin(app)
     app.include_router(agents.router, prefix='/api')
     return TestClient(app), AgentsStore(str(db))
 
