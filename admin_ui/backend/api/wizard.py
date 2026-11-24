@@ -28,7 +28,8 @@ import zipfile
 
 logger = logging.getLogger(__name__)
 from settings import ENV_PATH, CONFIG_PATH, LOCAL_CONFIG_PATH, ensure_env_file, PROJECT_ROOT
-from services.fs import upsert_env_vars, atomic_write_text
+from services.env_writes import upsert_env_vars
+from services.fs import atomic_write_text
 from services.saved_ari import ARI_PASSWORD_ENV, saved_ari_password
 from dotenv import dotenv_values
 from api.models_catalog import (
@@ -2087,7 +2088,8 @@ async def download_selected_models(selection: ModelSelection):
             _job_output(job.id, f"❌ Error: {e}")
     
     # Start download thread
-    thread = threading.Thread(target=run_downloads, daemon=True)
+    from contextvars import copy_context
+    thread = threading.Thread(target=copy_context().run, args=(run_downloads,), daemon=True)
     thread.start()
     
     total_mb = (
@@ -3169,12 +3171,10 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
 
         # Back up only after pure validation. A failed multi-file save must never
         # retain a previously verified marker once configuration writes begin.
-        if os.path.exists(ENV_PATH):
-            shutil.copy2(ENV_PATH, f"{ENV_PATH}.bak.{timestamp}")
         if os.path.exists(CONFIG_PATH):
             shutil.copy2(CONFIG_PATH, f"{CONFIG_PATH}.bak.{timestamp}")
         write_state("in_progress")
-        upsert_env_vars(ENV_PATH, env_updates, header="Setup Wizard")
+        upsert_env_vars(ENV_PATH, env_updates, header="Setup Wizard", backup=True)
 
         # 2. Update ai-agent.yaml - APPEND MODE
         # If provider already exists, just enable it and update greeting

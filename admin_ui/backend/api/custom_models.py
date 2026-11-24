@@ -26,7 +26,7 @@ from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel, Field
 
 from settings import PROJECT_ROOT, ENV_PATH
-from services.fs import upsert_env_vars
+from services.env_writes import upsert_env_vars
 
 logger = logging.getLogger(__name__)
 
@@ -72,7 +72,7 @@ def is_enabled() -> bool:
 
 def set_enabled(enabled: bool) -> None:
     """Persist the toggle to .env."""
-    upsert_env_vars(ENV_PATH, {ENABLE_ENV_KEY: "true" if enabled else "false"})
+    upsert_env_vars(ENV_PATH, {ENABLE_ENV_KEY: "true" if enabled else "false"}, summary="Custom model access updated")
 
 
 # ============== Storage ==============

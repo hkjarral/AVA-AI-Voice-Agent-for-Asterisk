@@ -83,7 +83,9 @@ def _install_wizard_import_stubs(monkeypatch):
     )
 
     fs = types.ModuleType("services.fs")
-    fs.upsert_env_vars = lambda *args, **kwargs: None
+    env_writes = types.ModuleType("services.env_writes")
+    env_writes.upsert_env_vars = lambda *args, **kwargs: None
+    monkeypatch.setitem(sys.modules, "services.env_writes", env_writes)
     fs.atomic_write_text = lambda *args, **kwargs: None
     monkeypatch.setitem(sys.modules, "services.fs", fs)
 

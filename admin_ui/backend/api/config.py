@@ -214,27 +214,9 @@ def _running_container_names() -> set:
 
 def _upsert_env_key(key: str, value: str) -> None:
     """Insert or update a single key in the project .env file."""
-    env_path = settings.ENV_PATH
-    lines: list[str] = []
-    if os.path.exists(env_path):
-        with open(env_path, "r") as f:
-            lines = f.readlines()
-
-    found = False
-    for i, line in enumerate(lines):
-        stripped = line.lstrip("# ").strip()
-        if stripped.startswith(f"{key}="):
-            lines[i] = f"{key}={value}\n"
-            found = True
-            break
-
-    if not found:
-        if lines and not lines[-1].endswith("\n"):
-            lines.append("\n")
-        lines.append(f"{key}={value}\n")
-
-    with open(env_path, "w") as f:
-        f.writelines(lines)
+    from services.config_actor import current_actor
+    from services.env_writes import write_env
+    write_env({key: value}, actor=current_actor(), summary="Credential file location updated")
 
 
 def _ai_engine_env_key(key: str) -> bool:
@@ -1965,22 +1947,7 @@ async def update_env(env_data: Dict[str, Any]):
 def _update_env_locked(env_data):
     try:
         references = _credential_env_references()
-        # Index complete dotenv bindings, including exported and multiline
-        # assignments. Removing a credential must remove each complete binding.
-        from collections import defaultdict
-        from dotenv.parser import parse_stream
-
         path = Path(settings.ENV_PATH)
-        original = path.read_text() if path.exists() else ""
-        lines = []
-        key_occurrences = defaultdict(list)
-        existing_values = {}
-        for binding in parse_stream(io.StringIO(original)):
-            if binding.key is not None:
-                key_occurrences[binding.key].append(len(lines))
-                existing_values[binding.key] = binding.value
-            lines.append(binding.original.string)
-
         changes = {}
         for key, value in env_data.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
@@ -2031,107 +1998,12 @@ def _update_env_locked(env_data):
         except Exception:
             pass
 
-        # Update existing keys or append new ones
-        new_lines = lines.copy()
-        
-        # Ensure we have a newline at the end if the file is not empty
-        if new_lines and not new_lines[-1].endswith('\n'):
-            new_lines[-1] += '\n'
+        from services.config_actor import current_actor
+        from services.env_writes import patch_env
 
-        # Track keys to delete (value is None or special marker)
-        keys_to_delete = set()
-        # Track keys being updated (to remove duplicate earlier occurrences)
-        keys_to_update = set()
-        
-        for key, value in env_data.items():
-            # Skip empty keys
-            if not key:
-                continue
-            
-            # Support deletion: None or special "__DELETE__" marker removes the key
-            # SECURITY: Actually remove the line to avoid leaking old secrets
-            if value is None or (value == "__DELETE__" and not (is_secret_key(key) or key in references)):
-                if key in key_occurrences:
-                    keys_to_delete.add(key)
-                continue
-            
-            str_value = str(value)
-            
-            # Only track as changed if value actually differs from existing
-            existing_val = existing_values.get(key)
-            # Normalize for comparison: strip quotes from incoming if present
-            cmp_value = str_value
-            if (cmp_value.startswith('"') and cmp_value.endswith('"')) or (cmp_value.startswith("'") and cmp_value.endswith("'")):
-                cmp_value = cmp_value[1:-1]
-            if existing_val == cmp_value and len(key_occurrences[key]) == 1:
-                continue
-            keys_to_update.add(key)
-            
-            # Check if value is already properly quoted (from UI round-trip)
-            # Don't double-quote values that are already quoted
-            already_quoted = (
-                (str_value.startswith('"') and str_value.endswith('"') and len(str_value) >= 2) or
-                (str_value.startswith("'") and str_value.endswith("'") and len(str_value) >= 2)
-            )
-            
-            if already_quoted:
-                # Value is already quoted, use as-is
-                line_content = f"{key}={str_value}\n"
-            else:
-                # Determine if quoting is needed
-                needs_quoting = (
-                    not str_value or  # Empty string
-                    ' ' in str_value or  # Spaces
-                    '#' in str_value or  # Comments
-                    '"' in str_value or  # Internal quotes need escaping
-                    "'" in str_value or  # Single quotes
-                    '$' in str_value or  # Variable expansion
-                    '`' in str_value or  # Command substitution
-                    '\\' in str_value    # Backslashes
-                )
-                
-                if needs_quoting:
-                    # Escape internal double quotes and backslashes, then wrap in quotes
-                    escaped_value = str_value.replace('\\', '\\\\').replace('"', '\\"')
-                    line_content = f'{key}="{escaped_value}"\n'
-                else:
-                    line_content = f"{key}={str_value}\n"
-            
-            occurrences = key_occurrences.get(key, [])
-            if occurrences:
-                # Update the LAST occurrence, mark earlier ones for removal
-                last_idx = occurrences[-1]
-                new_lines[last_idx] = line_content
-                # SECURITY: Remove all earlier occurrences (may contain old secrets)
-                for idx in occurrences[:-1]:
-                    new_lines[idx] = None  # Mark for removal
-            else:
-                # Append new key
-                new_lines.append(line_content)
-        
-        # SECURITY: Remove ALL occurrences of deleted keys (not just last)
-        for key in keys_to_delete:
-            for idx in key_occurrences.get(key, []):
-                new_lines[idx] = None  # Mark for removal
-        
-        # Filter out removed lines
-        new_lines = [line for line in new_lines if line is not None]
-
-        changed_keys = sorted(keys_to_update | keys_to_delete)
-        if changed_keys:
-            from datetime import datetime
-            from services.fs import atomic_write_text
-
-            if path.exists():
-                # Backups contain credentials. Create them privately even when
-                # the operator's project directory or process umask is public.
-                with tempfile.NamedTemporaryFile(
-                    "w", dir=path.parent, prefix=f"{path.name}.bak.{datetime.now():%Y%m%d_%H%M%S}.",
-                    delete=False,
-                ) as backup:
-                    backup.write(original)
-                _rotate_backups(settings.ENV_PATH)
-            atomic_write_text(settings.ENV_PATH, "".join(new_lines))
+        updates = {key: None if value == "__DELETE__" else value for key, value in env_data.items()}
+        _, result = patch_env(updates, actor=current_actor(), summary="Environment settings updated", backup=True)
+        changed_keys = result.changed_keys
 
         impacts_ai_engine = any(_ai_engine_env_key(k) or k in references for k in changed_keys)
         impacts_local_ai = any(_local_ai_env_key(k) for k in changed_keys)

@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+from collections import defaultdict
+import io
 import os
 import re
 import tempfile
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Dict, Iterable, List, Optional
 
 
@@ -13,14 +15,20 @@ def atomic_write_text(path: str, content: str, *, mode_from_existing: bool = Tru
     if mode_from_existing and os.path.exists(path):
         original_mode = os.stat(path).st_mode
 
-    with tempfile.NamedTemporaryFile("w", dir=dir_path, delete=False, suffix=".tmp") as f:
-        f.write(content)
-        temp_path = f.name
-
-    if original_mode is not None:
-        os.chmod(temp_path, original_mode)
-
-    os.replace(temp_path, path)
+    temp_path = None
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", dir=dir_path, delete=False, suffix=".tmp") as file:
+            temp_path = file.name
+            file.write(content)
+        if original_mode is not None:
+            os.chmod(temp_path, original_mode)
+        os.replace(temp_path, path)
+    finally:
+        if temp_path is not None:
+            try:
+                os.unlink(temp_path)
+            except FileNotFoundError:
+                pass
 
 
 def atomic_write_lines(path: str, lines: Iterable[str], *, mode_from_existing: bool = True) -> None:
@@ -31,94 +39,85 @@ def atomic_write_lines(path: str, lines: Iterable[str], *, mode_from_existing: b
     atomic_write_text(path, content, mode_from_existing=mode_from_existing)
 
 
-_ENV_KV_RE = re.compile(r"^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)\s*$")
-
-
 @dataclass(frozen=True)
 class EnvUpdateResult:
     updated_keys: List[str]
     added_keys: List[str]
+    removed_keys: List[str] = field(default_factory=list)
+
+    @property
+    def changed_keys(self):
+        return sorted(self.updated_keys + self.added_keys + self.removed_keys)
 
 
-def upsert_env_vars(
-    env_path: str,
-    updates: Dict[str, str],
-    *,
-    header: Optional[str] = None,
-) -> EnvUpdateResult:
-    """
-    Update or add env vars in a .env file while preserving unrelated lines/comments.
+def _env_line(key: str, value: str) -> str:
+    if not isinstance(value, str) or "\0" in value:
+        raise ValueError("Invalid environment setting value")
+    already_quoted = len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]
+    if already_quoted and "\n" not in value and "\r" not in value:
+        from dotenv.parser import parse_stream
+        bindings = list(parse_stream(io.StringIO(f"{key}={value}\n")))
+        if len(bindings) == 1 and bindings[0].key == key and not bindings[0].error:
+            return f"{key}={value}\n"
+    if not value or any(c.isspace() or c in "#\"'$`\\" for c in value):
+        value = '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
+    return f"{key}={value}\n"
 
-    Rules:
-    - Only rewrites lines that are simple KEY=VALUE assignments.
-    - Preserves comments and unknown lines verbatim.
-    - Ensures the file ends with a newline.
-    - Uses an atomic replace.
-    """
-    if not updates:
-        return EnvUpdateResult(updated_keys=[], added_keys=[])
 
-    existing_lines: List[str] = []
-    if os.path.exists(env_path):
-        with open(env_path, "r") as f:
-            existing_lines = f.readlines()
+def edit_env_text(original, updates, *, header=None):
+    """Apply a patch to complete dotenv bindings and preserve unrelated text."""
+    from dotenv.parser import parse_stream
 
-    # Track the last occurrence of each key so we update in place.
-    key_to_line_idx: Dict[str, int] = {}
-    for idx, line in enumerate(existing_lines):
-        if line.lstrip().startswith("#"):
-            continue
-        match = _ENV_KV_RE.match(line.rstrip("\n"))
-        if match:
-            key_to_line_idx[match.group(1)] = idx
-
-    new_lines = existing_lines[:]
-    updated: List[str] = []
-    added: List[str] = []
-
-    # Ensure trailing newline on last line if file not empty.
-    if new_lines and not new_lines[-1].endswith("\n"):
-        new_lines[-1] += "\n"
-
+    lines = []
+    occurrences = defaultdict(list)
+    values = {}
+    for binding in parse_stream(io.StringIO(original)):
+        if binding.key is not None:
+            occurrences[binding.key].append(len(lines))
+            values[binding.key] = binding.value
+        lines.append(binding.original.string)
+    replaced, added, removed = [], [], []
+    additions = []
     for key, value in updates.items():
-        if not key:
+        if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+            raise ValueError("Invalid environment variable name")
+        indices = occurrences.get(key, ())
+        if value is None:
+            if indices:
+                for index in indices:
+                    lines[index] = ""
+                removed.append(key)
             continue
-        line_content = f"{key}={value}\n"
-        if key in key_to_line_idx:
-            new_lines[key_to_line_idx[key]] = line_content
-            updated.append(key)
-        else:
+        line = _env_line(key, value)
+        if not indices:
+            additions.append(line)
             added.append(key)
+            continue
+        if len(indices) == 1 and values[key] == next(parse_stream(io.StringIO(line))).value:
+            continue
+        for index in indices[:-1]:
+            lines[index] = ""
+        lines[indices[-1]] = line
+        replaced.append(key)
 
-    if added:
+    text = "".join(lines)
+    if additions:
+        if text and not text.endswith("\n"):
+            text += "\n"
         if header:
-            new_lines.append("\n" if (new_lines and new_lines[-1].strip() != "") else "")
-            new_lines.append(f"# {header}\n")
-        for key in added:
-            new_lines.append(f"{key}={updates[key]}\n")
+            if text and not text.endswith("\n\n"):
+                text += "\n"
+            text += f"# {header}\n"
+        text += "".join(additions)
+    return text, EnvUpdateResult(sorted(replaced), sorted(added), sorted(removed))
 
-    atomic_write_lines(env_path, new_lines, mode_from_existing=True)
-    return EnvUpdateResult(updated_keys=sorted(set(updated)), added_keys=sorted(set(added)))
+
+def upsert_env_vars(env_path: str, updates: Dict[str, str], *, header: Optional[str] = None) -> EnvUpdateResult:
+    """Compatibility entry point for integrations using the filesystem service."""
+    from services.env_writes import upsert_env_vars as tracked_upsert
+    return tracked_upsert(env_path, updates, header=header)
 
 
 def remove_env_vars(env_path: str, keys: Iterable[str]) -> None:
-    key_set = {k for k in keys if k}
-    if not key_set:
-        return
-    if not os.path.exists(env_path):
-        return
-
-    with open(env_path, "r") as f:
-        lines = f.readlines()
-
-    def should_keep(line: str) -> bool:
-        if line.lstrip().startswith("#"):
-            return True
-        match = _ENV_KV_RE.match(line.rstrip("\n"))
-        if not match:
-            return True
-        return match.group(1) not in key_set
-
-    new_lines = [line for line in lines if should_keep(line)]
-    atomic_write_lines(env_path, new_lines, mode_from_existing=True)
-
+    from services.env_writes import upsert_env_vars as tracked_upsert
+    tracked_upsert(env_path, {key: None for key in keys if key})

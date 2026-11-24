@@ -1,0 +1,141 @@
+from concurrent.futures import ThreadPoolExecutor
+from secrets import token_hex
+
+from dotenv import dotenv_values
+import pytest
+
+import settings
+from services.config_actor import Actor, actor_scope
+from services.revisions import RevisionStore
+
+EDITOR = Actor("fixture", "user")
+
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    path = tmp_path / ".env"
+    monkeypatch.setattr(settings, "ENV_PATH", str(path))
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(tmp_path / "base.yaml"))
+    monkeypatch.setattr(settings, "LOCAL_CONFIG_PATH", str(tmp_path / "local.yaml"))
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
+    return path
+
+
+def test_env_patch_preserves_comments_deletes_complete_bindings_and_records_only_redaction(env):
+    from services.env_writes import write_env
+
+    old = token_hex()
+    new = token_hex()
+    env.write_text(f'# keep\nexport SERVICE_TOKEN="{old}\ncontinued"\nSERVICE_TOKEN={old}\nPUBLIC="two words"\n')
+    rev = write_env({"SERVICE_TOKEN": new, "PUBLIC": "two words"}, actor=EDITOR, summary="Update credentials")
+    row, = RevisionStore().list()
+    assert row.rev == rev and row.state == "committed" and row.actor_id == EDITOR.id and row.has_secret_change
+    assert row.changes == [{"path": "SERVICE_TOKEN", "before": {"secret": True}, "after": {"secret": True}}]
+    assert old not in repr(row) and new not in repr(row)
+    assert env.read_text() == f'# keep\nSERVICE_TOKEN={new}\nPUBLIC="two words"\n'
+    assert write_env({"SERVICE_TOKEN": new}, actor=EDITOR, summary="Unchanged") == rev
+    assert len(RevisionStore().list()) == 1
+    write_env({"SERVICE_TOKEN": None}, actor=EDITOR, summary="Delete credential")
+    assert dotenv_values(env) == {"PUBLIC": "two words"}
+
+
+def test_concurrent_env_patches_keep_both_edits(env):
+    from services.env_writes import write_env
+
+    with ThreadPoolExecutor(2) as pool:
+        revisions = list(pool.map(lambda key: write_env({key: "set"}, actor=EDITOR, summary="Update a flag"), ("FEATURE_A", "FEATURE_B")))
+    assert len(set(revisions)) == 2
+    assert dotenv_values(env) == {"FEATURE_A": "set", "FEATURE_B": "set"}
+
+
+def test_env_write_failure_leaves_original_and_failed_revision(env, monkeypatch):
+    from services import env_writes
+
+    env.write_text("PUBLIC=before\n")
+    def fail(*args, **kwargs):
+        raise OSError("fixture")
+    monkeypatch.setattr(env_writes, "atomic_write_text", fail)
+    with pytest.raises(OSError):
+        env_writes.write_env({"PUBLIC": "after"}, actor=EDITOR, summary="Update a flag")
+    assert env.read_text() == "PUBLIC=before\n"
+    assert RevisionStore().list()[0].state == "failed"
+
+
+def test_env_api_and_existing_local_writer_share_journal_without_noop_backups(env, monkeypatch):
+    from api import config, local_ai
+
+    env.write_text("PUBLIC=old\n")
+    monkeypatch.setattr(config, "_running_container_names", lambda: set())
+    with actor_scope(EDITOR):
+        via_api = config._update_env_locked({"PUBLIC": "new"})
+        local_ai._update_env_file(str(env), {"SECOND": "two words"})
+        same = config._update_env_locked({"PUBLIC": "new"})
+    assert via_api["changed_keys"] == ["PUBLIC"] and same["changed_keys"] == []
+    assert len(list(env.parent.glob(".env.bak.*"))) == 1
+    rows = RevisionStore().list()
+    assert [(r.actor_id, r.changes[0]["path"]) for r in rows] == [(EDITOR.id, "SECOND"), (EDITOR.id, "PUBLIC")]
+    assert dotenv_values(env)["SECOND"] == "two words"
+
+
+@pytest.mark.parametrize("concurrent", [True, False])
+def test_failed_rebuild_journals_rollback_without_reverting_later_edits(env, monkeypatch, concurrent):
+    from api import rebuild_jobs
+    from services.env_writes import write_env
+
+    backend = next(iter(rebuild_jobs.BACKEND_BUILD_ARGS))
+    key = rebuild_jobs.BACKEND_BUILD_ARGS[backend]
+    monkeypatch.setattr(rebuild_jobs, "PROJECT_ROOT", str(env.parent))
+    for name in ("_job_set_progress", "_job_output", "_job_finish"):
+        monkeypatch.setattr(rebuild_jobs, name, lambda *args, **kwargs: None)
+    def build(_):
+        if concurrent:
+            write_env({"ANOTHER_FEATURE": "set"}, actor=EDITOR, summary="Concurrent edit")
+        return False
+    monkeypatch.setattr(rebuild_jobs, "_run_docker_build", build)
+    monkeypatch.setattr(rebuild_jobs, "_run_docker_up", lambda _: True)
+    with actor_scope(EDITOR):
+        rebuild_jobs._rebuild_worker("fixture-job", backend)
+    assert env.exists() == concurrent
+    assert dotenv_values(env) == ({"ANOTHER_FEATURE": "set"} if concurrent else {})
+    rows = RevisionStore().list()
+    assert rows[0].state == "committed" and rows[0].changes[0]["path"] == key
+    assert all(row.actor_id == EDITOR.id for row in rows)
+
+
+def test_raw_env_import_keeps_one_private_backup_and_original_bytes(env):
+    from services.env_writes import write_env_text
+
+    original = b"FLAG=old\r\n# imported text\r\n"
+    env.write_bytes(original)
+    updated = "# new text\nFLAG=new\n"
+    revision = write_env_text(updated, path=env, actor=EDITOR, summary="Backup imported")
+    assert write_env_text(updated, path=env, actor=EDITOR, summary="Backup imported") == revision
+    backup, = env.parent.glob(".env.bak.*")
+    assert backup.read_bytes() == original and backup.stat().st_mode & 0o077 == 0
+    assert env.read_bytes() == updated.encode()
+
+
+def test_env_write_failure_removes_partial_private_file(env, monkeypatch):
+    from services import fs
+    from services.env_writes import write_env
+
+    env.write_text("PUBLIC=before\n")
+    def fail(*args):
+        raise OSError("fixture")
+    monkeypatch.setattr(fs.os, "replace", fail)
+    with pytest.raises(OSError):
+        write_env({"PRIVATE_TOKEN": token_hex()}, actor=EDITOR, summary="Credential updated")
+    assert env.read_text() == "PUBLIC=before\n"
+    assert not list(env.parent.glob("*.tmp"))
+
+
+def test_wizard_environment_initialization_records_once_with_request_actor(env, monkeypatch):
+    template = env.parent / "defaults"
+    template.write_text("# fixture\nFEATURE=one\n")
+    monkeypatch.setattr(settings, "ENV_EXAMPLE_PATH", str(template))
+    with actor_scope(EDITOR):
+        assert settings.ensure_env_file()
+        assert not settings.ensure_env_file()
+    row, = RevisionStore().list()
+    assert row.actor_id == EDITOR.id and row.target == "env" and row.state == "committed"
+    assert env.read_bytes() == template.read_bytes()

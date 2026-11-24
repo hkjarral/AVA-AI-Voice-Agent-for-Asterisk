@@ -17,7 +17,7 @@ import asyncio
 import websockets
 import shutil
 import time
-from services.fs import upsert_env_vars, remove_env_vars
+from services.env_writes import upsert_env_vars
 
 router = APIRouter()
 _model_switch_lock = asyncio.Lock()
@@ -235,10 +235,14 @@ def _rollback_env_snapshot(previous_env: Dict[str, str], env_updates: Dict[str, 
     return snapshot
 
 
-def _restore_env_file(env_file: str, snapshot: Dict[str, Optional[str]]) -> None:
+def _restore_env_file(env_file: str, snapshot: Dict[str, Optional[str]], applied=None) -> None:
     """Restore values and remove overrides introduced by a failed switch."""
-    remove_env_vars(env_file, [key for key, value in snapshot.items() if value is None])
-    _update_env_file(env_file, {key: value for key, value in snapshot.items() if value is not None})
+    from services.config_actor import current_actor
+    from services.env_writes import restore_env_values
+    if applied is None:
+        upsert_env_vars(env_file, snapshot, summary="Local AI model switch rolled back")
+    else:
+        restore_env_values(env_file, snapshot, applied, actor=current_actor(), summary="Local AI model switch rolled back")
 
 
 def _catalog_sherpa_model_type(model_path: Optional[str]) -> Optional[str]:
@@ -1396,7 +1400,7 @@ async def _switch_model(request: SwitchModelRequest):
                 and ws_resp.get("type") == "switch_response"
                 and ws_resp.get("status") in {"success", "no_change"}
             ):
-                _update_env_file(env_file, env_updates)
+                previous_env = _update_env_file(env_file, env_updates) or previous_env
                 verified = await _wait_for_status(timeout_sec=45.0)
                 if verified:
                     return SwitchModelResponse(
@@ -1406,7 +1410,7 @@ async def _switch_model(request: SwitchModelRequest):
                     )
                 # Rollback on verification failure (enforce by recreate)
                 try:
-                    _restore_env_file(env_file, previous_env)
+                    _restore_env_file(env_file, previous_env, env_updates)
                 except Exception:
                     pass
                 try:
@@ -1438,7 +1442,7 @@ async def _switch_model(request: SwitchModelRequest):
 
     # 3. Update .env file AND YAML config (always persist intent)
     if env_updates:
-        _update_env_file(env_file, env_updates)
+        previous_env = _update_env_file(env_file, env_updates) or previous_env
     
     # Sync to YAML config for consistency
     if yaml_updates:
@@ -1457,7 +1461,7 @@ async def _switch_model(request: SwitchModelRequest):
         except Exception as e:
             # Attempt rollback on any error (env + YAML)
             try:
-                _restore_env_file(env_file, previous_env)
+                _restore_env_file(env_file, previous_env, env_updates)
             except Exception:
                 pass
             if previous_yaml:
@@ -1488,7 +1492,7 @@ async def _switch_model(request: SwitchModelRequest):
 
     # Rollback env + YAML, and enforce rollback by recreating container.
     try:
-        _restore_env_file(env_file, previous_env)
+        _restore_env_file(env_file, previous_env, env_updates)
     except Exception:
         pass
     if previous_yaml:
@@ -1582,27 +1586,19 @@ async def delete_model(request: DeleteModelRequest):
 
 
 def _read_env_values(env_file: str, keys: list) -> Dict[str, str]:
-    """Read specific environment variable values from .env file."""
-    values = {}
-    if not os.path.exists(env_file):
-        return values
-    
-    with open(env_file, 'r') as f:
-        for line in f:
-            if '=' in line and not line.strip().startswith('#'):
-                key = line.split('=')[0].strip()
-                if key in keys:
-                    value = line.split('=', 1)[1].strip()
-                    # Strip surrounding quotes (single or double)
-                    if len(value) >= 2 and value[0] == value[-1] and value[0] in ('"', "'"):
-                        value = value[1:-1]
-                    values[key] = value
-    return values
+    from dotenv import dotenv_values
+
+    values = dotenv_values(env_file, interpolate=False)
+    return {key: values[key] for key in keys if key in values and values[key] is not None}
 
 
 def _update_env_file(env_file: str, updates: Dict[str, str]):
-    """Update environment variables in .env file."""
-    upsert_env_vars(env_file, updates, header="Local AI model management")
+    """Persist a model change and capture the exact settings it replaced."""
+    from services.config_writers import configuration_lock
+    with configuration_lock:
+        previous = _read_env_values(env_file, updates)
+        upsert_env_vars(env_file, updates, header="Local AI model management")
+        return {key: previous.get(key) for key in updates}
 
 
 # Import docker at module level for switch endpoint

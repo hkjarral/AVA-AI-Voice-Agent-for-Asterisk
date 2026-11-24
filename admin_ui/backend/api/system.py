@@ -18,7 +18,7 @@ import tempfile
 import time
 import uuid
 import yaml
-from services.fs import upsert_env_vars
+from services.env_writes import upsert_env_vars
 
 logger = logging.getLogger(__name__)
 
