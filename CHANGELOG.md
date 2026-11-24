@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Existing chat links retain their account association when the request-limits schema is installed.
+
 - Chat requests resolve the linked operator and group audience before each reply. Counts-only groups receive aggregate call and health information.
 
 - The Admin backend verifies signed chat requests against the paired bot and its configured network peer. Legacy gateway bearers can no longer select an acting user or access assistant tools.

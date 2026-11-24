@@ -125,6 +125,9 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
+_SCHEMA_VERSION = 14
+
+
 class AccountStore:
     def __init__(self, db_path: str | Path | None = None):
         self.path = Path(db_path) if db_path else account_db_path()
@@ -136,9 +139,11 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 13:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= _SCHEMA_VERSION:
                 return
         with self.transaction() as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= _SCHEMA_VERSION:
+                return
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS accounts(
                 id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
@@ -231,7 +236,7 @@ class AccountStore:
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(13,?)", (self._now(),))
             db.execute("CREATE TABLE IF NOT EXISTS chat_request_usage(account_id TEXT NOT NULL,channel TEXT NOT NULL,at REAL NOT NULL)")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(14,?)", (self._now(),))
-            db.execute("PRAGMA user_version=14")
+            db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):
         # Bind claim-free 7.x sessions to the password in use at the first 8.0

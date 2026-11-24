@@ -107,3 +107,14 @@ async def test_invalid_destination_is_rejected_before_dispatch(site,monkeypatch,
                                      "group_id":group_id,"is_group":is_group,"text":"summary"})
     assert refused.value.status_code == 422
     fake.assert_not_awaited()
+
+
+def test_prior_link_store_gains_usage_limits_without_losing_links(site):
+    store, actor = site
+    with store.transaction() as db:
+        db.execute("DROP TABLE chat_request_usage")
+        db.execute("DELETE FROM schema_migrations WHERE version=14")
+        db.execute("PRAGMA user_version=13")
+    from services import chat_authority
+    assert chat_authority.admit(actor.id,"telegram")
+    assert chat_links.resolve_account("telegram","desk") == actor.id
