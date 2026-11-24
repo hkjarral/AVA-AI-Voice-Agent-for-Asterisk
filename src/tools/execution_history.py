@@ -197,6 +197,27 @@ def normalize_tool_terminal_status(result: Any) -> str:
     return "failure"
 
 
+def stage_tool_status(result: Any) -> str:
+    """Interpret the execution result independently of the binary legacy history field."""
+    if isinstance(result, str):
+        return "ok" if result else "unknown"
+    if not isinstance(result, dict):
+        return "unknown"
+    status = str(result.get("status") or "").strip().lower()
+    if result.get("isError") is True or result.get("is_error") is True or result.get("success") is False or result.get("error"):
+        return "failed"
+    if status in ("confirmation_required", "pending"):
+        return "pending"
+    if status == "skipped":
+        return "skipped"
+    if status in _FAILURE_STATUSES:
+        return "failed"
+    if (status in _SUCCESS_STATUSES or result.get("success") is True or result.get("isError") is False
+            or result.get("is_error") is False or isinstance(result.get("content"), list)):
+        return "ok"
+    return "unknown"
+
+
 def _scalar_identifier(value: Any) -> Optional[str]:
     if isinstance(value, bool) or value is None:
         return None
@@ -467,8 +488,7 @@ async def execute_in_call_tool(tool, parameters, context, name):
             rec.tool_finished(invocation, "failed")
         raise
     if rec:
-        status = normalize_tool_terminal_status(result)
-        rec.tool_finished(invocation, "ok" if status == "success" else "failed")
+        rec.tool_finished(invocation, stage_tool_status(result))
     return result
 
 
@@ -540,6 +560,7 @@ async def record_in_call_tool_result(
                 record,
                 deferred_action_id=deferred_action_id,
                 deferred_origin=deferred_origin if deferred_action_id else None,
+                stage_status=stage_tool_status(result),
             ):
                 logger.debug(
                     "Tool result history skipped; session no longer active",

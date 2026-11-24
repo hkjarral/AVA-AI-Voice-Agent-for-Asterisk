@@ -390,6 +390,9 @@ def _analysis(call: Any, events: list, log_text: str) -> Dict[str, Any]:
     verdict = explain(vars(call) if call is not None else {})
     if verdict["failing_stage"]:
         status, headline = "issues_found", f"Failed stage: {verdict['failing_stage']}"
+    elif failed_outcome or call_error:
+        status, headline = "issues_found", "Call History recorded an error or unsuccessful outcome"
+        verdict["next_step"] = "Review the recorded call outcome and error in Call History."
     elif verdict["not_observed"]:
         status, headline = "incomplete", "Some call stages lack evidence"
     else:

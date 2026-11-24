@@ -207,3 +207,77 @@ def test_selective_rebuild_rollback_preserves_a_standalone_setting(env):
     write_env({"OTHER": "keep"}, actor=EDITOR, summary="Independent edit")
     rollback_env_file(env, original, written, {"FLAG": "enabled"}, actor=EDITOR, summary="Rollback")
     assert env.read_text() == "FLAG\nOTHER=keep\n"
+
+
+@pytest.mark.asyncio
+async def test_yaml_read_and_wizard_write_run_off_event_loop_with_operator(env, monkeypatch):
+    import asyncio
+    import threading
+    from api import config, wizard
+    from services.config_actor import current_actor
+    import settings
+    event_loop_tid = threading.get_ident()
+    observed = []
+    def fail_write(*args, **kwargs):
+        observed.append((threading.get_ident(), current_actor()))
+        raise ValueError("synthetic stop before websocket")
+    def read_yaml():
+        observed.append((threading.get_ident(), current_actor()))
+        return {"voice":"public"}
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(env))
+    env.write_text("PUBLIC=yes\n")
+    monkeypatch.setattr(config, "_read_merged_config_dict", read_yaml)
+    monkeypatch.setattr(wizard, "upsert_env_vars", fail_write)
+    with actor_scope(EDITOR):
+        assert (await config.get_yaml_config())["content"]
+        assert not (await wizard.switch_local_model(wizard.ModelSwitchRequest(stt_backend="vosk")))["success"]
+    assert len(observed) == 2
+    assert all(tid != event_loop_tid and actor == EDITOR for tid, actor in observed)
+
+
+def test_rebuild_dispatch_carries_actor_as_explicit_worker_argument(monkeypatch):
+    from api import rebuild_jobs
+    from services.config_actor import current_actor
+    from contextvars import Context
+    captured = []
+    def worker(job_id, backend):
+        captured.append(current_actor())
+    class Detached:
+        def __init__(self, *, target, args, daemon):
+            self.target, self.args = target, args
+        def start(self):
+            assert EDITOR in self.args
+            Context().run(self.target, *self.args)
+    monkeypatch.setattr(rebuild_jobs, "get_enabled_backends", lambda: {})
+    monkeypatch.setattr(rebuild_jobs, "_rebuild_worker", worker)
+    monkeypatch.setattr(rebuild_jobs, "_active_rebuild", False)
+    monkeypatch.setattr(rebuild_jobs.threading, "Thread", Detached)
+    with actor_scope(EDITOR):
+        result = rebuild_jobs.start_rebuild_job(next(iter(rebuild_jobs.BACKEND_BUILD_ARGS)))
+    assert "job_id" in result and captured == [EDITOR]
+
+
+@pytest.mark.asyncio
+async def test_system_directory_and_vertex_credential_writes_keep_worker_actor(env, monkeypatch):
+    import io
+    import json
+    import threading
+    from starlette.datastructures import UploadFile
+    from api import config, system
+    from services.config_actor import current_actor
+    event_loop_tid = threading.get_ident()
+    workers = []
+    def probe(*args):
+        workers.append((threading.get_ident(), current_actor()))
+        return {}
+    monkeypatch.setattr(system, "_fix_directory_issues", probe)
+    monkeypatch.setattr(config, "VERTEX_CREDENTIALS_PATH", str(env.parent / "test-credential.json"))
+    monkeypatch.setattr(config, "_upsert_env_key", probe)
+    upload = UploadFile(filename="test.json", file=io.BytesIO(json.dumps({
+        "type":"service_account", "project_id":"fixture", "private_key":"invented", "client_email":"example"
+    }).encode()))
+    with actor_scope(EDITOR):
+        await system.fix_directory_issues()
+        assert (await config.upload_vertex_credentials(upload))["status"] == "success"
+    assert len(workers) == 2
+    assert all(tid != event_loop_tid and actor == EDITOR for tid, actor in workers)

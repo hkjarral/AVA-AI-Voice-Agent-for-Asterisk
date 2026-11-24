@@ -8,6 +8,7 @@ import yaml
 from services.config_diff import SECRET, apply_changes, get_path, parse_path, revision_changes, state_snapshot
 from services.config_state import file_hash, file_state, observe, read_file
 from services.revisions import RevisionStore
+from services.revision_privacy import list_digest, outer_list_paths
 
 
 @dataclass
@@ -24,9 +25,20 @@ def _overlap(first, second):
     return a[:size] == b[:size]
 
 
-def _check_fields(row, document, later, names):
+def _check_fields(store, row, document, later, names):
     protected = state_snapshot(document, target=row.target, secret_names=names, secret_digest=lambda _: "")
     conflicts = []
+    guarded = store.list_guards(row.rev)
+    for path in outer_list_paths(row.inverse):
+        if guarded.get(path) == list_digest(store, row.target, document, path):
+            continue
+        last = next((r for r in later if any(_overlap(path, c["path"]) for c in r.changes)), None)
+        conflicts.append(dict(path=path, target=row.target, expected="List as originally saved",
+                              current="List changed" if path in guarded else "Original list unavailable",
+                              actor_id=last.actor_id if last else None, ts=last.ts if last else None,
+                              rev=last.rev if last else None))
+    if conflicts:
+        return conflicts
     for change in row.inverse:
         path = change["path"]
         actual = get_path(document, path)
@@ -71,6 +83,10 @@ def undo_revision(rev, actor):
         members = store.group(rev)
         if not members or any(row.state != "committed" for row in members):
             return UndoResult(False, reason="Only committed revisions can be undone.")
+        if any(row.actor_type == "migration" for row in members):
+            return UndoResult(False, reason="Migration revisions cannot be undone.")
+        if any(row.summary == "Backup imported" for row in members):
+            return UndoResult(False, reason="Restore an earlier backup to reverse an import.")
         if any(row.actor_type == "external" for row in members):
             return UndoResult(False, reason="This change was made outside AVA.")
         if any(row.has_secret_change for row in members):
@@ -94,7 +110,7 @@ def undo_revision(rev, actor):
             later = store.later_committed(target, row.rev)
             if target.startswith("agent:") and any(ch["path"] == "id" for r in later for ch in r.changes):
                 return UndoResult(False, reason="The agent identity changed after this revision.")
-            conflicts.extend(_check_fields(row, document, later, names))
+            conflicts.extend(_check_fields(store, row, document, later, names))
             targets[target] = document
         if conflicts:
             return UndoResult(False, conflicts=conflicts, reason="A field changed after the revision.")

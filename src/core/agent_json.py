@@ -5,6 +5,7 @@ import math
 from src.tools.runtime_config import dump_agent_tool_configs
 from src.tools.telephony.hangup_policy import dump_agent_hangup_policy
 
+JSON_COLUMNS = ('extra_json', 'mcp_json', 'tools_json', 'tool_configs_json', 'hangup_policy_json')
 _POLICY = {"tool_configs_json": dump_agent_tool_configs, "hangup_policy_json": dump_agent_hangup_policy}
 INVALID = object()
 

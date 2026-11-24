@@ -85,7 +85,11 @@ closed before connecting; unrelated servers and the engine remain available.
 Keep header values quoted and flow-style environment references quoted so the
 raw YAML remains parseable.
 
-Existing stdio servers and Agent tool filtering remain unchanged. The test
+A stdio server receives its configured `env` map and the process environment needed
+to launch the executable (path, home, locale and temporary directories). Supply
+any required upstream credential explicitly in that server's `env`, for example
+`UPSTREAM_TOKEN: "${UPSTREAM_TOKEN}"`. Other engine credentials stay in the parent
+process. The test
 endpoint in the Admin UI can perform discovery only; it does not prove a tool's
 side effects, a caller-heard response, or live-call readiness.
 

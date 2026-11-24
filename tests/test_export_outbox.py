@@ -113,15 +113,17 @@ async def test_missing_outbox_rebuilds_keys_and_reports_affected_window(path, da
     assert status["last_gap_at"] > 0
 
 
-async def test_failure_rolls_back_call_and_queue_together(path):
+async def test_rejected_queue_write_leaves_no_partial_key_and_call_is_durable(path):
     store = history.CallHistoryStore(path)
     row = call()
     with closing(sqlite3.connect(path)) as db:
         db.execute("""CREATE TRIGGER refuse_new_key BEFORE INSERT ON export_outbox
                       BEGIN SELECT RAISE(ABORT, 'generated failure'); END""")
-    assert not await store.save(row)
-    assert await store.get_by_call_id(row.call_id) is None
-    assert await store.claim_export_batch() == []
+    assert await store.save(row)
+    assert (await store.get_by_call_id(row.call_id)).id == row.id
+    with closing(sqlite3.connect(path)) as db:
+        assert db.execute("SELECT COUNT(*) FROM export_outbox").fetchone() == (0,)
+        assert db.execute("SELECT COUNT(*) FROM export_keys").fetchone() == (0,)
 
 
 async def test_degraded_version_four_still_records(path, monkeypatch):
@@ -335,3 +337,131 @@ async def test_passive_admin_open_cannot_disable_live_engine_capture(path, monke
     assert await engine.claim_export_batch() == [(historical.call_id, 1)]
     assert (await engine.get_export_status())["last_gap_at"]
     assert not (await admin.get_export_status())["enabled"]
+
+
+async def test_disabled_engine_removes_capture_triggers_and_save_survives_damaged_export_tables(path, monkeypatch):
+    active = history.CallHistoryStore(path)
+    await active.configure_export_capture()
+    row = call()
+    assert await active.save(row)
+    await active.ack_export(await active.claim_export_batch())
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    off = history.CallHistoryStore(path)
+    await off.configure_export_capture()
+    with closing(sqlite3.connect(path)) as db, db:
+        triggers = db.execute("SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'export_%'").fetchall()
+        assert triggers == []
+        db.execute("DROP TABLE export_keys")
+    another = call()
+    assert await off.save(another)
+    assert await off.append_phase_tool(another.call_id, "pre_call", {"name":"fixture"})
+    assert await off.delete(another.id)
+
+
+async def test_disabled_interval_reconciles_only_previously_tracked_updates_and_deletions(path, monkeypatch):
+    active = history.CallHistoryStore(path)
+    await active.configure_export_capture()
+    deleted, updated = call(), call()
+    for row in (deleted, updated):
+        assert await active.save(row)
+    await active.ack_export(await active.claim_export_batch())
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    off = history.CallHistoryStore(path)
+    await off.configure_export_capture()
+    assert await off.delete(deleted.id)
+    assert await off.append_phase_tool(updated.call_id, "pre_call", {"name":"fixture"})
+    assert await off.save(call(30))
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    resumed = history.CallHistoryStore(path)
+    await resumed.configure_export_capture()
+    assert set(await resumed.claim_export_batch()) == {(deleted.call_id, 2), (updated.call_id, 2)}
+    assert await resumed.read_export_record(deleted.call_id) == (None, [], 2)
+
+
+async def test_queue_failure_commits_calls_warns_once_and_recovers_after_restart(path, monkeypatch, caplog):
+    store = history.CallHistoryStore(path)
+    await store.configure_export_capture()
+    rows = [call(), call(3)]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TRIGGER synthetic_reject BEFORE INSERT ON export_outbox
+                      BEGIN SELECT RAISE(ABORT,'synthetic-private-driver-text'); END""")
+    for row in rows:
+        assert await store.save(row) and (await store.get(row.id)).call_id == row.call_id
+    assert await store.append_phase_tool(rows[0].call_id, "pre_call", {"name":"fixture"})
+    assert "synthetic-private-driver-text" not in caplog.text
+    assert len([r for r in caplog.records if "deferred" in r.message.lower() and "export" in r.message.lower()]) == 1
+    status = await store.get_export_status()
+    assert status["gap_since_ts"] <= rows[1].start_time.timestamp() < status["gap_until_ts"]
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TRIGGER synthetic_reject")
+    resumed = history.CallHistoryStore(path)
+    await resumed.configure_export_capture()
+    assert set(await resumed.claim_export_batch()) == {(rows[0].call_id, 2), (rows[1].call_id, 1)}
+
+
+@pytest.mark.parametrize("damaged", ["export_keys", "export_state"])
+async def test_enabled_history_keeps_writing_when_optional_trigger_dependency_disappears(path, damaged):
+    active = history.CallHistoryStore(path)
+    await active.configure_export_capture()
+    previous = call()
+    assert await active.save(previous)
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute(f"DROP TABLE {damaged}")
+    newest = call()
+    assert await active.save(newest)
+    assert await active.append_phase_tool(newest.call_id, "pre_call", {"name":"fixture"})
+    assert await active.delete(previous.id)
+    resumed = history.CallHistoryStore(path)
+    await resumed.configure_export_capture()
+    assert (await resumed.get_by_call_id(newest.call_id)).record_version == 2
+    assert (newest.call_id, 2) in await resumed.claim_export_batch()
+
+
+async def test_off_interval_reuse_cannot_cancel_an_existing_export_tombstone(path, monkeypatch):
+    enabled = history.CallHistoryStore(path)
+    row = call()
+    assert await enabled.save(row)
+    await enabled.ack_export(await enabled.claim_export_batch())
+    assert await enabled.delete(row.id)
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    off = history.CallHistoryStore(path)
+    await off.configure_export_capture()
+    assert await off.save(row)
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    resumed = history.CallHistoryStore(path)
+    await resumed.configure_export_capture()
+    assert await resumed.claim_export_batch() == [(row.call_id,2)]
+    assert await resumed.read_export_record(row.call_id) == (None, [], 2)
+
+
+async def test_failed_capture_ledger_never_blocks_call_or_phase_updates(path):
+    store = history.CallHistoryStore(path)
+    await store.configure_export_capture()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TRIGGER reject_watermark BEFORE UPDATE ON export_state
+            WHEN NEW.key='source_latest' BEGIN SELECT RAISE(ABORT,'private watermark fault'); END""")
+        db.execute("""CREATE TRIGGER reject_version BEFORE UPDATE ON export_keys
+            BEGIN SELECT RAISE(ABORT,'private index fault'); END""")
+    row = call()
+    assert await store.save(row)
+    assert await store.append_phase_tool(row.call_id, "pre_call", {"name": "fixture"})
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("DROP TRIGGER reject_watermark")
+        db.execute("DROP TRIGGER reject_version")
+    assert await store.claim_export_batch() == [(row.call_id,2)]
+
+
+@pytest.mark.parametrize("policy,needs_rewrite", [(("include", "include"), True), (("mask", "include"), False)])
+async def test_existing_unmasked_metadata_policy_rewrites_delivered_keys_once(path, policy, needs_rewrite):
+    import json
+
+    store = history.CallHistoryStore(path)
+    row = call()
+    await store.save(row)
+    await store.ack_export(await store.claim_export_batch())
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("INSERT OR REPLACE INTO export_state(key,value) VALUES ('policy',?)", (json.dumps(policy),))
+    restarted = history.CallHistoryStore(path)
+    assert await restarted.prepare_export_policy(*policy) == int(needs_rewrite)
+    assert await restarted.claim_export_batch() == ([(row.call_id, 2)] if needs_rewrite else [])
+    assert await restarted.prepare_export_policy(*policy) == 0

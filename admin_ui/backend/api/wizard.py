@@ -2088,8 +2088,8 @@ async def download_selected_models(selection: ModelSelection):
             _job_output(job.id, f"❌ Error: {e}")
     
     # Start download thread
-    from contextvars import copy_context
-    thread = threading.Thread(target=copy_context().run, args=(run_downloads,), daemon=True)
+    from services.config_actor import current_actor, run_as_actor
+    thread = threading.Thread(target=run_as_actor, args=(current_actor(), run_downloads), daemon=True)
     thread.start()
     
     total_mb = (
@@ -2595,9 +2595,9 @@ async def switch_local_model(request: ModelSwitchRequest):
                 k, v = update.split("=", 1)
                 updates_dict[k.strip()] = v.strip()
 
-            upsert_env_vars(
-                env_path,
-                updates_dict,
+            from services.config_actor import run_actor_io
+            await run_actor_io(
+                upsert_env_vars, env_path, updates_dict,
                 header="Model switch from Dashboard",
             )
         except Exception as e:

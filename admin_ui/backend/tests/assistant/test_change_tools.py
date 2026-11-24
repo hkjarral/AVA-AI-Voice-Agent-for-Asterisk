@@ -77,3 +77,49 @@ async def test_engine_reporting_and_ordinary_connection_credentials_are_safe_thr
     for artifact in tmp_path.glob("config_revisions.db*"):
         assert b"synthetic-new" not in artifact.read_bytes()
         assert b"synthetic-old" not in artifact.read_bytes()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("incomplete", ["old_schema", "pending_cleanup", "future_schema", "empty"])
+async def test_read_tools_leave_unready_journals_untouched(tmp_path, incomplete):
+    import sqlite3
+    from contextlib import closing
+    store = RevisionStore(read_only=True)
+    with closing(sqlite3.connect(store.path)) as db:
+        db.execute("PRAGMA journal_mode=WAL")
+        if incomplete != "empty":
+            db.execute("CREATE TABLE schema_migrations(version INTEGER)")
+            version = {"old_schema": 5, "pending_cleanup": 6, "future_schema": 7}[incomplete]
+            db.execute("INSERT INTO schema_migrations VALUES (?)", (version,))
+            db.execute("CREATE TABLE revision_privacy_cleanup(version INTEGER)")
+            if incomplete == "pending_cleanup":
+                db.execute("INSERT INTO revision_privacy_cleanup VALUES (6)")
+        db.commit()
+    before = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    for name, args in [("list_changes", {}), ("get_change", {"rev": 1})]:
+        assert await call_tool(READ, name, args) == {"available": False, "reason": "journal_not_ready"}
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == before
+
+
+@pytest.mark.asyncio
+async def test_read_tools_use_the_current_wal_snapshot_and_wait_for_its_privacy_upgrade():
+    import sqlite3
+    from contextlib import closing
+
+    store = RevisionStore()
+    rev = store.begin(target="yaml", actor=SYSTEM, summary="Initial",
+                      changes=[], inverse=[], has_secret_change=False, base_hash="a", new_hash="b")
+    store.commit(rev)
+    with closing(sqlite3.connect(store.path)) as writer:
+        writer.execute("PRAGMA wal_autocheckpoint=0")
+        writer.execute("UPDATE config_revisions SET summary='Current generation' WHERE rev=?", (rev,))
+        writer.commit()
+        result = await call_tool(READ, "get_change", {"rev": rev})
+        assert result["revision"]["summary"] == "Current generation"
+
+        writer.execute("INSERT INTO revision_privacy_cleanup VALUES (6)")
+        writer.execute("UPDATE config_revisions SET summary='synthetic unsanitized history' WHERE rev=?", (rev,))
+        writer.commit()
+        assert await call_tool(READ, "get_change", {"rev": rev}) == {"available": False, "reason": "journal_not_ready"}
+        assert await call_tool(READ, "list_changes", {}) == {"available": False, "reason": "journal_not_ready"}
+        assert writer.execute("SELECT version FROM revision_privacy_cleanup").fetchone() == (6,)

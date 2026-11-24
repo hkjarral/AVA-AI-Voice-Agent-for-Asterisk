@@ -73,6 +73,7 @@ def test_status_preserves_gap_and_reexport_state(monkeypatch):
     status = {'enabled':True,'ready':True,'backlog':8,'oldest_enqueued_at':1750000000,
               'last_gap_at':1750000000,'gap_since_ts':1749900000,'gap_until_ts':1750000000,
               'last_error':None,'last_error_at':None,'last_success_at':None,
+              'quarantine_errors':{'IntegrityError':2},
               'privacy_reexport':{'enqueued':4,'initial_count':8,'scanning':True}}
     monkeypatch.setattr(call_export, '_call_export_engine', AsyncMock(return_value={**status,'url':'synthetic-private'}))
     result = client().get('/api/system/export/status')

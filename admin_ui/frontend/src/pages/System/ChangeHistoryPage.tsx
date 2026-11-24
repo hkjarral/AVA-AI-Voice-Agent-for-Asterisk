@@ -11,10 +11,10 @@ type Revision = {
     target: string; summary: string; state: RevisionState; has_secret_change: boolean; undo_of: number | null;
 };
 type Change = { path: string; before: unknown; after: unknown };
-type Detail = Revision & { changes: Change[]; group?: {rev: number; target: string}[]; undo_blocked_reason?: string | null };
+type Detail = Revision & { apply_steps?: {service: string; method: string}[]; changes: Change[]; group?: {rev: number; target: string; file_state?: string}[]; undo_blocked_reason?: string | null };
 type Conflict = { path: string; target: string; expected: unknown; current: unknown; actor_id?: string; ts?: string; rev?: number };
 type UndoFailure = {reason: string; conflicts: Conflict[]};
-type Page = { revisions: Revision[]; next_before: number | null };
+type Page = { history_incomplete?: boolean; revisions: Revision[]; next_before: number | null };
 
 const button = 'rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary';
 const column = 'px-4 py-3 text-left align-top';
@@ -62,6 +62,8 @@ function undoReason(row: Detail) {
     if (row.undo_blocked_reason) return row.undo_blocked_reason;
     if (row.state === 'pending') return 'Undo is unavailable while this revision is still pending.';
     if (row.state === 'failed') return 'This revision failed before it was committed.';
+    if (row.actor_type === 'migration') return 'Migration revisions cannot be undone.';
+    if (row.summary === 'Backup imported') return 'Restore an earlier backup to reverse an import.';
     if (row.actor_type === 'external') return 'This configuration was changed outside AVA and cannot be undone here.';
     if (row.has_secret_change) return 'Undo is unavailable because the previous secret value was never stored.';
     if (!row.changes.length) return 'No field changes are available to undo.';
@@ -108,9 +110,14 @@ function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: num
         }
     };
     return <div className="space-y-3 border-t pt-3 text-sm">
-        {group.length > 1 && <div><p className="font-medium">These revisions were saved together.</p>
+        {!!detail.apply_steps?.length && <section aria-label="Recommended when saved">
+            <p className="font-medium">Recommended when saved</p>
+            <ul className="list-inside list-disc">{detail.apply_steps.map(step =>
+                <li key={step.service}>{step.service} ({step.method})</li>)}</ul>
+        </section>}
+        {(group.length > 1 || group.some(member => member.file_state)) && <div><p className="font-medium">Targets in this operation</p>
             <ul className="list-inside list-disc">{group.map(member => <li key={member.rev}>
-                <Link to={`/changes?rev=${member.rev}`} className="text-primary underline">Revision {member.rev} · {member.target}</Link>
+                <Link to={`/changes?rev=${member.rev}`} className="text-primary underline">Revision {member.rev} · {member.target}</Link>{member.file_state && <span> · {member.file_state}</span>}
             </li>)}</ul></div>}
         {blocked ? <p className="text-muted-foreground">{blocked}</p> :
             <button type="button" className={button} disabled={busy} aria-busy={busy} onClick={() => void submit()}>
@@ -188,6 +195,7 @@ export default function ChangeHistoryPage() {
     };
 
     return <div className="space-y-6">
+        {data?.history_incomplete && <p role="alert">Change History is incomplete. A configuration save could not be recorded.</p>}
         <header className="flex flex-wrap items-end justify-between gap-4">
             <h1 className="text-3xl font-bold tracking-tight">Change History</h1>
             <label className="flex items-center gap-2 text-sm font-medium">Status

@@ -249,3 +249,58 @@ def test_container_export_lifecycle(dialect, image, port):
         exercise(url)
     finally:
         subprocess.run(["docker", "rm", "-f", "-v", name], capture_output=True, timeout=20)
+
+
+@pytest.mark.parametrize(("number", "suffix"), [("12345", "45"), ("123456", "56"), ("1234567", "4567")])
+def test_short_number_privacy_applies_to_fields_and_unlabelled_transcript_digits(tmp_path, number, suffix):
+    exporter = new_exporter(f"sqlite:///{tmp_path / 'report.db'}", transcripts="include", numbers="mask")
+    try:
+        exporter.ensure_schema()
+        row = record(1)
+        row["caller_number"] = number
+        row["conversation_history"] = [{"role": "user", "content": "Reference 76543 then 765432"}]
+        exporter.export([row], {})
+        with exporter.engine.connect() as conn:
+            fields = conn.execute(exporter.calls.select()).mappings().one()
+        assert fields["caller_number"] == "***" + suffix
+        assert fields["conversation_history"][0]["content"] == "Reference ***43 then ***32"
+    finally:
+        exporter.close()
+
+
+@pytest.mark.parametrize(("url", "case"), [
+    ("postgresql://fixture.invalid/report", "postgres"),
+    ("mysql://fixture.invalid/report", "mysql"),
+    ("mysql://fixture.invalid/report", "mariadb"),
+])
+def test_remote_driver_deadlines_without_opening_a_socket(url, case):
+    from types import SimpleNamespace
+    from unittest.mock import MagicMock
+    from sqlalchemy import event
+    exporter = new_exporter(url)
+    class Observed(Exception):
+        pass
+    options = {}
+    @event.listens_for(exporter.engine, "do_connect")
+    def observe(dialect, record, args, params):
+        options.update(params)
+        raise Observed
+    try:
+        with pytest.raises(Observed):
+            exporter.engine.connect()
+        assert options["connect_timeout"] == 5
+        if case == "postgres":
+            assert "statement_timeout=15000" in options["options"]
+            assert "lock_timeout=5000" in options["options"]
+            assert options["keepalives"] == 1
+        else:
+            assert options["read_timeout"] == options["write_timeout"] == 20
+            raw = MagicMock()
+            wrapper = SimpleNamespace(connection=SimpleNamespace(dbapi_connection=raw),
+                                      dialect=SimpleNamespace(is_mariadb=case=="mariadb"))
+            exporter.engine.dispatch.engine_connect(wrapper)
+            statements = [args[0][0] for args in raw.cursor.return_value.__enter__.return_value.execute.call_args_list]
+            expected = "max_statement_time=15" if case=="mariadb" else "max_execution_time=15000"
+            assert "SET SESSION " + expected in statements
+    finally:
+        exporter.close()

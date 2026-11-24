@@ -6,14 +6,16 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.responses import JSONResponse
 
 import auth
+from services.apply_advice import public_steps
 from services.config_actor import current_actor
 from services.config_diff import has_secret_change, redact
-from services.revisions import RevisionStore
+from services.revisions import IMPORT_FILE_STATES, RevisionStore
 
 router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
 _MAX_REV = 2**63 - 1
 _PUBLIC_REFUSALS = {
     'Only committed revisions can be undone.',
+    'Migration revisions cannot be undone.',
     'This change was made outside AVA.',
     'The previous secret value was never stored.',
     'This revision has no field changes to undo.',
@@ -53,12 +55,24 @@ def _env_aliases(targets):
     return ()
 
 
+def _group_member(row):
+    summary = {'rev': row.rev, 'target': row.target}
+    if row.summary == 'Backup imported' and row.state == 'failed':
+        summary['file_state'] = (row.fail_reason if row.fail_reason in IMPORT_FILE_STATES
+                                 else 'recovery evidence unavailable')
+    return summary
+
+
 def _blocked(rows, aliases):
     for row in rows:
+        if row.summary == "Backup imported":
+            return "Restore an earlier backup to reverse an import."
         if row.state == 'pending':
             return 'Undo is unavailable while this revision is still pending.'
         if row.state == 'failed':
             return 'This revision failed before it was committed.'
+        if row.actor_type == 'migration':
+            return 'Migration revisions cannot be undone.'
         if row.actor_type == 'external':
             return 'This configuration was changed outside AVA and cannot be undone here.'
         if row.has_secret_change or any(
@@ -78,11 +92,13 @@ def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Quer
                  state: Literal['pending', 'committed', 'failed'] | None = None):
     _refresh()
     store = RevisionStore()
-    rows = store.list(limit=limit, before=before, target=target, state=state)
+    rows = store.list(limit=limit, before=before, target=target, state=state, collapse_imports=True)
     cursor = None
-    if len(rows) == limit and store.list(limit=1, before=rows[-1].rev, target=target, state=state):
+    if len(rows) == limit and store.list(limit=1, before=rows[-1].rev, target=target, state=state, collapse_imports=True):
         cursor = rows[-1].rev
-    return {'revisions': [_summary(row) for row in rows], 'next_before': cursor}
+    from services.config_writers import history_incomplete
+    return {'revisions': [_summary(row) for row in rows], 'next_before': cursor,
+            'history_incomplete': history_incomplete(store.path)}
 
 
 @router.get('/{rev}')
@@ -92,7 +108,8 @@ def change_detail(rev: int = Path(ge=1, le=_MAX_REV)):
     members = store.group(rev) or [row]
     aliases = _env_aliases(member.target for member in members)
     return {**_summary(row), 'changes': redact(row.changes, target=row.target, secret_names=aliases),
-            'group': [{'rev': member.rev, 'target': member.target} for member in members],
+            'group': [_group_member(member) for member in members],
+            'apply_steps': public_steps(row.apply_plan),
             'undo_blocked_reason': _blocked(members, aliases)}
 
 

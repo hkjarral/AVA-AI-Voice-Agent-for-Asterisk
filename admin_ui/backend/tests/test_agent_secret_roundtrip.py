@@ -191,14 +191,24 @@ def test_marker_restore_holds_sqlite_writer_lock_until_row_update(agent_api, mon
 
 
 @pytest.mark.parametrize('legacy', ['{"public": NaN, "label": "fixture-private-old"}',
-                                    '{"public": 1e999, "label": "fixture-private-old"}',
-                                    '{"conflict": 1, "conflict":"fixture-private-old"}'])
+                                    '{"conflict": 1, "conflict":"fixture-private-old"}',
+                                    '{"public":1e999, "label":"fixture-private-old"}'])
 def test_legacy_json_the_browser_cannot_represent_is_opaque(agent_api, legacy):
     client,store=agent_api
     public=create(client,extra_json=legacy).json()['extra_json']
     assert 'fixture-private-old' not in public and '__ava_stored_json__' in public
     assert client.patch('/api/agents/agent',json={'extra_json':public}).status_code==200
     assert store.get_by_slug('agent')['extra_json']==legacy
+    from pathlib import Path
+    from services.revisions import RevisionStore
+    path = Path(store.db_path).with_name("config_revisions.db")
+    history = RevisionStore(path)
+    row = history.last_committed("agent:agent")
+    assert row.has_secret_change and len(history.list(target="agent:agent")) == 1
+    assert "fixture-private-old" not in json.dumps((history.baseline("agent:agent"), row.changes, row.inverse))
+    for file in path.parent.glob(path.name + "*"):
+        assert b"fixture-private-old" not in file.read_bytes()
+
 
 
 @pytest.mark.parametrize("column", ["extra_json", "mcp_json"])

@@ -7,6 +7,11 @@ from datetime import datetime, timezone
 DB_DEFAULT = "/app/data/operator/agents.db"
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
+NULLABLE_MIGRATION_COLUMNS = {
+    "email_recipient", "email_from", "email_enabled", "tool_configs_json",
+    "hangup_policy_json", "avatar_preset", "avatar_image",
+}
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS agents (
     id TEXT PRIMARY KEY,
@@ -120,14 +125,10 @@ class AgentsStore:
         except sqlite3.Error as exc:
             migration_error = exc
 
-        required = {
-            "email_recipient", "email_from", "email_enabled",
-            "tool_configs_json", "hangup_policy_json", "avatar_preset", "avatar_image",
-        }
         actual = {
             str(r[1]) for r in self.conn.execute("PRAGMA table_info(agents)").fetchall()
         }
-        missing = sorted(required - actual)
+        missing = sorted(NULLABLE_MIGRATION_COLUMNS - actual)
         if missing:
             raise RuntimeError(
                 f"agents schema migration incomplete; missing columns: {', '.join(missing)}"

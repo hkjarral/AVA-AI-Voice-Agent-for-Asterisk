@@ -2,9 +2,8 @@
 import json
 import re
 from services.yaml_secrets import _AGENT_ROWS, has_markers, mask_config, restore_config
-from src.core.agent_json import INVALID, decode, is_opaque
+from src.core.agent_json import INVALID, JSON_COLUMNS, decode, is_opaque
 
-JSON_COLUMNS = ('extra_json', 'mcp_json', 'tools_json', 'tool_configs_json', 'hangup_policy_json')
 _SCALAR_COLUMNS = ('display_name', 'extension', 'role_label', 'provider', 'voice', 'greeting', 'prompt', 'audio_profile',
                    'source_file', 'notes', 'email_recipient', 'email_from')
 _OPAQUE = '__ava_stored_json__'

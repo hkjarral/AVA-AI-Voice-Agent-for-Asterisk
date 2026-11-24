@@ -15,7 +15,7 @@ from api.system import _fetch_ai_engine_sessions_stats
 from assistant.dispatcher import ToolError
 from assistant.redaction import redact_for
 from assistant.registry import Principal, tool
-from services.revisions import RevisionStore
+from services.revisions import JournalNotReady, RevisionStore
 from src.core.call_history import get_call_history_store_async
 from src.core.call_stages import Stage, compute_stages, explain
 
@@ -153,6 +153,7 @@ class CompareResult(BaseModel):
     other_call_id: str | None = None
     basis: Literal["8.0 evidence", "legacy record", "selected call"] | None = None
     differences: list[Change] = Field(default_factory=list)
+    revisions_available: bool | None = None
     revisions_between: list[RevisionRef] = Field(default_factory=list)
 
 
@@ -274,13 +275,20 @@ async def compare_calls(principal: Principal, args: CompareArgs):
             differences.append({"field": after.name, "other": before.status, "this": after.status})
 
     revisions = []
+    revisions_available = None
     if principal.has("config.read") and other.start_time and record.start_time:
         first, last = sorted(_utc(ts) for ts in (other.start_time, record.start_time))
         def read_revisions():
-            return RevisionStore().committed_between(first, last, record.context_name)
-        revisions = [RevisionRef(rev=item.rev, ts=item.ts) for item in await asyncio.to_thread(read_revisions)]
+            return RevisionStore(read_only=True).committed_between(first, last, record.context_name)
+        try:
+            entries = await asyncio.to_thread(read_revisions)
+        except JournalNotReady:
+            revisions_available = False
+        else:
+            revisions_available = True
+            revisions = [RevisionRef(rev=item.rev, ts=item.ts) for item in entries]
     return {"found": True, "other_call_id": other.call_id, "basis": basis,
-            "differences": differences, "revisions_between": revisions}
+            "differences": differences, "revisions_between": revisions, "revisions_available": revisions_available}
 
 
 def _utc(ts):

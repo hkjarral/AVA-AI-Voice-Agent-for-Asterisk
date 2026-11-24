@@ -5,9 +5,7 @@ import hashlib
 import hmac
 import io
 import json
-import os
 from pathlib import Path
-import tempfile
 
 from dotenv import dotenv_values
 
@@ -15,39 +13,38 @@ from services.config_diff import MISSING, SECRET, has_secret_change, invert, red
 from services.revisions import Actor
 
 
+def _secret_fingerprint(key, value):
+    from services.config_diff import _pack
+
+    def canonical(obj):
+        # Preserve the original scalar encoding so v4 can rebind existing
+        # secret digests without ever knowing the stored credential.
+        if isinstance(obj, Mapping):
+            pairs = ([canonical(k), canonical(v)] for k, v in obj.items())
+            return ["map", sorted(pairs, key=lambda pair: json.dumps(pair[0]))]
+        if isinstance(obj, list):
+            return [canonical(item) for item in obj]
+        return obj
+
+    encoded = json.dumps(canonical(_pack(value)), allow_nan=False, ensure_ascii=False).encode(errors="surrogatepass")
+    return hmac.digest(key, encoded, "sha256").hex()
+
+
+def secret_at_path(store, target, path, value):
+    from src.core.revision_privacy import private_digest
+    key = store.privacy_key
+    return private_digest(key, "field", target, path, _secret_fingerprint(key, value))
+
+
 def snapshot(store, target, document, names):
-    key_path = store.path.with_name("revision-state.key")
-    try:
-        key = key_path.read_bytes()
-    except FileNotFoundError:
-        # Publish only a complete durable key; never replace another worker's key.
-        with tempfile.NamedTemporaryFile(dir=key_path.parent, delete=False) as temp:
-            try:
-                temp.write(os.urandom(32))
-                temp.flush()
-                os.fsync(temp.fileno())
-                try:
-                    os.link(temp.name, key_path)
-                except FileExistsError:
-                    pass
-            finally:
-                os.unlink(temp.name)
-        key = key_path.read_bytes()
-    if len(key) != 32:
-        raise ValueError("Invalid revision state key")
-
-    def keyed(value):
-        # Preserve non-string YAML keys and type distinctions. Mapping order is immaterial.
-        def canonical(obj):
-            if isinstance(obj, Mapping):
-                return ["map", sorted(([canonical(k), canonical(v)] for k,v in obj.items()), key=lambda pair: json.dumps(pair[0]))]
-            if isinstance(obj, list):
-                return ["list", [canonical(item) for item in obj]]
-            return obj
-        encoded = json.dumps(canonical(value), allow_nan=False, ensure_ascii=False).encode()
-        return hmac.digest(key, encoded, "sha256").hex()
-
-    return state_snapshot(document, target=target, secret_names=names, secret_digest=keyed)
+    from src.core.revision_privacy import private_digest
+    key = store.privacy_key
+    flat = state_snapshot(document, target=target, secret_names=names,
+                          secret_digest=lambda value: _secret_fingerprint(key, value))
+    for path, entry in flat.items():
+        if isinstance(entry, dict) and set(entry) == {"secret_hmac"}:
+            entry["secret_hmac"] = private_digest(key, "field", target, path, entry["secret_hmac"])
+    return flat
 
 
 def file_state(target, text):
@@ -82,6 +79,7 @@ def file_hash(raw):
 
 def observe(store, target, document, digest, names=(), *, actor=None, summary=None):
     """Caller holds the writer lock while inspecting the resource and recording it."""
+    digest = store.document_digest(digest)
     store.reconcile_pending(lambda _: digest, target=target)
     previous = store.baseline(target)
     if previous and previous[0] == digest:
@@ -91,6 +89,13 @@ def observe(store, target, document, digest, names=(), *, actor=None, summary=No
         store.initialize_baseline(target, digest, flat)
         return None
     old_hash, old = previous
+    upgraded = False
+    if target.startswith("agent:") and old and flat:
+        from agents_store import NULLABLE_MIGRATION_COLUMNS
+        for column in NULLABLE_MIGRATION_COLUMNS:
+            if column not in old and column in flat and flat[column] is None:
+                old[column] = None
+                upgraded = True
     changes = []
     for path in sorted(old.keys() | flat.keys()):
         left, right = old.get(path, MISSING), flat.get(path, MISSING)
@@ -100,6 +105,9 @@ def observe(store, target, document, digest, names=(), *, actor=None, summary=No
             left = SECRET if path in old else MISSING
             right = SECRET if path in flat else MISSING
         changes.append({"path":path, "before":left, "after":right})
+    if upgraded and not changes:
+        store.advance_schema_baseline(target, old_hash, digest, flat)
+        return None
     changes = redact(changes, target=target, secret_names=names)
     rev = store.begin(target=target, actor=actor or Actor("external","external"), summary=summary or "Changed outside AVA",
                       changes=changes, inverse=invert(changes), base_hash=old_hash, new_hash=digest,

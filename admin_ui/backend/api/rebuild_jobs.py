@@ -462,8 +462,8 @@ def start_rebuild_job(backend: str) -> Dict[str, Any]:
     
     # Start rebuild in background thread (outside lock)
     try:
-        from contextvars import copy_context
-        thread = threading.Thread(target=copy_context().run, args=(_rebuild_worker, job.id, backend), daemon=True)
+        from services.config_actor import current_actor, run_as_actor
+        thread = threading.Thread(target=run_as_actor, args=(current_actor(), _rebuild_worker, job.id, backend), daemon=True)
         thread.start()
     except Exception as e:
         _job_output(job.id, f"❌ ERROR: failed to start rebuild worker: {e}")

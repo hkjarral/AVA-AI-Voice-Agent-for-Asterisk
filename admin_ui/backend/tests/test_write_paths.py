@@ -54,75 +54,93 @@ def test_admin_writes_use_audited_boundaries():
     assert not issues, '\n' + '\n'.join(issues)
 
 
-# Exact owning functions for non-config file writes. A recognized live destination
-# still fails inside these functions. New write sites require an explicit review.
-_RESOURCE_WRITERS = {
+# Reviewed file writers and the destination expressions each may mutate.
+# An additional destination or helper call requires explicit review.
+_DESTINATIONS = {
     'agents_migration.py': {
-        '_migrate_at_path.clean_tmp': 'Discard the staging agent database and SQLite sidecars.',
-        '_migrate_at_path.publish': 'Publish the journaled one-time import database.',
+        '_migrate_at_path.clean_tmp': {'tmp + suffix'},
+        '_migrate_at_path.publish': {'final', 'tmp'},
     },
     'api/calls.py': {
-        '_ulaw_recording_to_wav_bytes': 'Encode a WAV response in memory.',
-        '_prepare_recording': 'Prepare a private temporary recording snapshot.',
+        '_ulaw_recording_to_wav_bytes': {'buf'},
+        '_prepare_recording': {'snapshot'},
     },
     'api/config.py': {
-        '_rotate_backups': 'Expire timestamped backup copies.',
-        '_validate_ai_agent_config': 'Discard the temporary validation document.',
-        'export_configuration': 'Discard the temporary YAML export.',
-        '_write_provider_secret': 'Replace the separate mounted provider credential file.',
-        'upload_vertex_credentials': 'Replace the separate mounted Vertex credential file.',
-        'delete_vertex_credentials': 'Remove the mounted Vertex credential file.',
-        'upload_google_calendar_credentials': 'Replace the external calendar credential file.',
-        'delete_google_calendar_credentials': 'Remove the external calendar credential file.',
-        '_persist_ms_token_cache': 'Store the Microsoft OAuth token cache.',
-        'disconnect_microsoft_calendar': 'Remove the Microsoft OAuth token cache.',
+        '_rotate_backups': {'old_backup'},
+        '_validate_ai_agent_config': {'tmp_path'},
+        'export_configuration': {'tmp_name'},
+        '_write_provider_secret': {'target', 'temp_path'},
+        'upload_vertex_credentials': {'VERTEX_CREDENTIALS_PATH', 'temp_path'},
+        'delete_vertex_credentials': {'VERTEX_CREDENTIALS_PATH'},
+        'upload_google_calendar_credentials': {'target_path', 'tmp_path'},
+        'delete_google_calendar_credentials': {'safe_target_path'},
+        '_persist_ms_token_cache': {'safe_path', 'tmp_path'},
+        'disconnect_microsoft_calendar': {'path'},
     },
     'api/custom_models.py': {
-        '_save_custom_models_unlocked': 'Store the custom model catalog JSON.',
-        '_delete_with_sidecars': 'Remove downloaded models and verification sidecars.',
+        '_save_custom_models_unlocked': {'CUSTOM_MODELS_FILE', 'tmp'},
+        '_delete_with_sidecars': {'disk_path', 'sidecar'},
     },
-    'api/local_ai.py': {'delete_model': 'Remove downloaded models and metadata.'},
+    'api/local_ai.py': {
+        'delete_model': {'abs_model_path', 'json_path'},
+    },
     'api/outbound.py': {
-        '_ulaw_to_wav_bytes': 'Encode a WAV response in memory.',
-        'upload_recording_to_library': 'Store library audio.',
-        'upload_voicemail_media': 'Store voicemail audio.',
-        'upload_consent_media': 'Store consent audio.',
+        '_ulaw_to_wav_bytes': {'buf'},
+        'upload_recording_to_library': {'path'},
+        'upload_voicemail_media': {'path'},
+        'upload_consent_media': {'path'},
     },
     'api/rebuild_jobs.py': {
-        '_backup_env_file': 'Create a timestamped backup before rebuilding.',
-        '_rebuild_worker': 'Discard the rebuild-owned backup once finished.',
+        '_backup_env_file': {'Path(backup_path)'},
+        '_rebuild_worker': {'backup_path'},
     },
     'api/system.py': {
-        '_recreate_via_compose._raise_recreate_failure': 'Create and remove the recovery Compose override.',
-        '_collect_directory_health': 'Create and remove a directory permission probe.',
-        'fix_directory_issues': 'Repair the Asterisk sounds symlink.',
-        '_write_updater_image_status': 'Persist the updater image status marker.',
-        '_materialize_git_archive_context': 'Build and release a temporary updater build context.',
-        '_ensure_updater_image_for_sha': 'Release the temporary updater build context.',
-        '_write_update_job_marker': 'Persist the updater job status marker.',
+        '_recreate_via_compose._raise_recreate_failure': {'fd', 'recovery_override_path'},
+        '_collect_directory_health': {'test_file'},
+        '_fix_directory_issues': {'asterisk_sounds_link'},
+        '_write_updater_image_status': {'path', 'tmp'},
+        '_materialize_git_archive_context': {'archive_path', 'context_dir', 'tarfile', 'target'},
+        '_ensure_updater_image_for_sha': {'cleanup_context'},
+        '_write_update_job_marker': {'state_path', 'tmp'},
     },
     'api/wizard.py': {
-        '_ensure_models_dir_ready._is_writable_dir': 'Remove the model directory permission probe.',
-        '_write_sha256_sidecar': 'Store the downloaded model checksum.',
-        '_safe_extract_zip': 'Publish extracted models and discard staging files.',
-        '_safe_extract_tar': 'Publish extracted models and discard staging files.',
-        'download_single_model.download_worker': 'Publish downloaded artifacts and metadata.',
-        'download_selected_models.download_file': 'Publish downloaded models and discard temporary files.',
-        'download_selected_models.run_downloads': 'Write model metadata and remove download archives.',
-        '_save_setup_config_locked': 'Write timestamped setup backups beside the live files.',
+        '_ensure_models_dir_ready._is_writable_dir': {'tmp'},
+        '_write_sha256_sidecar': {"f'{path}.sha256'"},
+        '_safe_extract_zip': {'dst', 'src', 'staging'},
+        '_safe_extract_tar': {'dst', 'src', 'staging', 'tarfile'},
+        'download_single_model.download_worker': {'config_dest', 'final_path', 'meta_path', 'temp_file', 'tmp_cfg', 'tmp_voc', 'tmp_voice', 'vocoder_dest', 'voice_dest'},
+        'download_selected_models.download_file': {'dest_path', 'tmp_path'},
+        'download_selected_models.run_downloads': {'archive_path', "archive_path + '.sha256'", "os.path.join(stt_dir, root, '.download.json')", 'zip_path', "zip_path + '.sha256'"},
+        '_save_setup_config_locked': {"f'{CONFIG_PATH}.bak.{timestamp}'"},
     },
     'auth.py': {
-        '_write_first_run_password_file': 'Create the initial password handoff file.',
-        'ensure_default_user': 'Initialize the separate user credentials store.',
-        'save_users': 'Save the separate user credentials store.',
+        '_write_first_run_password_file': {'fd'},
+        'ensure_default_user': {'USERS_PATH', 'fd'},
+        'save_users': {'USERS_PATH'},
     },
     'main.py': {
-        '_ensure_outbound_prompt_assets': 'Install bundled audio prompts.',
-        '_cleanup_orphaned_model_downloads': 'Discard orphaned model downloads and staging directories.',
+        '_ensure_outbound_prompt_assets': {'dst'},
+        '_cleanup_orphaned_model_downloads': {'extract_path', 'part_file'},
     },
-    'services/config_state.py': {'snapshot': 'Publish the private local revision HMAC key.'},
-    'services/login_throttle.py': {'remember_login_origin': 'Open the dedicated login-origin throttle database.'},
-    'services/onboarding.py': {'write_state': 'Store the onboarding progress marker.'},
+    'services/config_writers.py': {
+        '_history_gap': {'marker'},
+        'writer_lock': {'path'},
+        '_persist_yaml': {'backup_path', 'path', 'temp_path'},
+    },
+    'services/env_writes.py': {
+        '_persist_env': {'path'},
+        'rollback_env_file': {'path'},
+    },
+    'services/fs.py': {
+        'atomic_write_text': {'path', 'temp_path'},
+        'atomic_write_lines': {'path'},
+    },
+    'services/login_throttle.py': {
+        'remember_login_origin': {'path'},
+    },
+    'services/onboarding.py': {
+        'write_state': {'str(path)'},
+    },
 }
 
 # These low-level operations execute inside the journal writer or its atomic helper.
@@ -130,6 +148,37 @@ _OWNERS = {
     'services/config_writers.py': {'writer_lock', '_persist_yaml'},
     'services/env_writes.py': {'_persist_env', 'rollback_env_file'},
     'services/fs.py': {'atomic_write_text', 'atomic_write_lines', 'upsert_env_vars', 'remove_env_vars'},
+}
+# A call can route its live path through a reviewed helper, including an alias.
+# Only the two journal persistence functions own rotation of their live file.
+_RESOURCE_HELPERS = {scope.rsplit('.', 1)[-1] for file, table in _DESTINATIONS.items()
+                     for scope in table if scope not in _OWNERS.get(file, ())}
+_PATH_HELPER_CALLS = {
+    '_rotate_backups': {
+        ('services/env_writes.py', '_persist_env', 'str(path)'),
+        ('services/config_writers.py', '_persist_yaml', 'path'),
+    },
+    '_persist_env': {
+        ('services/env_writes.py', scope, 'path') for scope in ('patch_env', 'write_env_text', 'restore_env_fields')
+    } | {('services/backup_import.py', 'apply', 'target')},
+    '_persist_yaml': {
+        ('services/config_writers.py', 'write_yaml', 'path'),
+        ('services/backup_import.py', 'apply', 'str(target)'),
+    },
+}
+# For backup-import recovery, allow particular operations, operands and modes.
+# A reviewed destination is not general permission to rewrite or remove it.
+_IMPORT_RECOVERY_OPS = {
+    "_create_file": {"os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"},
+    "_publish_if_absent": {"os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)",
+                           "os.fdopen(fd, 'wb')", "os.link(stage, target)", "stage.unlink(missing_ok=True)"},
+    "_restore": {"os.rename(target, held)", "target.open('r+b')", "os.link(held, target)", "held.unlink()",
+                 "stage.unlink(missing_ok=True)"},
+    "_new_key": {"os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)",
+                 "os.fdopen(fd, 'wb')"},
+    "prepare": {"_key_path(path, group).unlink(missing_ok=True)"},
+    "recover": {"path.unlink()", "_key_path(path, group).unlink(missing_ok=True)",
+                "_key_path(path, orphan).unlink(missing_ok=True)"},
 }
 _LIVE_FILES = {'.env', 'ai-agent.yaml', 'ai-agent.local.yaml'}
 _PATH_NAMES = {'ENV_PATH', 'CONFIG_PATH', 'LOCAL_CONFIG_PATH'}
@@ -247,7 +296,10 @@ class WriteVisitor(ast.NodeVisitor):
             library_open = name in {'open', 'builtins.open', 'io.open', 'os.fdopen', 'wave.open', 'codecs.open'}
             mode = _arg(call, 1 if library_open else 0, 'mode')
             if mode is not None and (not isinstance(mode, ast.Constant) or any(x in str(mode.value) for x in 'wax+')):
-                return [_arg(call, 0, 'file') if library_open else receiver]
+                destination = _arg(call, 0, 'file') if library_open else receiver
+                if name == 'os.fdopen' and isinstance(destination, ast.Call) and self.name(destination.func) == 'os.open':
+                    destination = _arg(destination, 0, 'path')
+                return [destination]
         return []
 
     def visit_Call(self, node):
@@ -256,22 +308,30 @@ class WriteVisitor(ast.NodeVisitor):
         scope = '.'.join(self.scope)
         problem = None
         migration = self.file == 'agents_migration.py' and scope in {'run_migration', '_import_contexts'}
-        if method in _PRIVATE_AGENT or (method in {'execute', 'executemany', 'executescript'} and
+        if method in _PATH_HELPER_CALLS:
+            path = _arg(node, 0, 'base_path' if method == '_rotate_backups' else 'path')
+            if path is None or (self.file, scope, ast.unparse(path)) not in _PATH_HELPER_CALLS[method]:
+                problem = 'private helper must receive the journal-owned target'
+        elif method in _RESOURCE_HELPERS and any(self.live(arg) for arg in [*node.args, *(kw.value for kw in node.keywords)]):
+            problem = 'file helper cannot receive the live configuration path'
+        elif method in _PRIVATE_AGENT or (method in {'execute', 'executemany', 'executescript'} and
                                         _AGENT_DML.search(self.string(_arg(node, 0, 'sql')))):
             if self.file not in {'agents_store.py', 'services/agent_writes.py'} and not migration:
                 problem = 'agent mutation outside the grouped writer'
-        elif (method == '_persist_env' and self.file != 'services/env_writes.py' or
-              method == '_persist_yaml' and self.file != 'services/config_writers.py'):
-            problem = 'private persistence must run inside the journal writer'
-        elif scope not in _OWNERS.get(self.file, ()):
-            if method in {'upsert_env_vars', 'remove_env_vars'} and '.env_writes.' not in qualified:
+        else:
+            owner = scope in _OWNERS.get(self.file, ())
+            if not owner and method in {'upsert_env_vars', 'remove_env_vars'} and '.env_writes.' not in qualified:
                 problem = 'use the revisioned environment writer'
             destinations = self.destinations(node, qualified)
-            if destinations:
-                if any(self.live(destination) for destination in destinations):
+            approved = _DESTINATIONS.get(self.file, {}).get(scope, ())
+            if destinations and self.file == 'services/backup_import.py':
+                if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
+                    problem = 'unreviewed backup recovery operation'
+            elif destinations:
+                if not owner and any(self.live(destination) for destination in destinations):
                     problem = 'live configuration must go through its revision writer'
-                elif scope not in _RESOURCE_WRITERS.get(self.file, ()):
-                    problem = 'unreviewed file writer'
+                elif any(destination is None or ast.unparse(destination) not in approved for destination in destinations):
+                    problem = 'unreviewed file write destination'
         if problem:
             self.issues.append(f'{self.file}:{node.lineno}: {method}: {problem}')
         self.generic_visit(node)
@@ -304,3 +364,56 @@ def test_public_agent_mutators_enter_grouped_writer(monkeypatch, operation, args
     kwargs = fields if operation in {'create', 'update'} else {}
     assert getattr(store, operation)(*args, **kwargs) == 'recorded'
     assert calls == [(store, operation, slug, fields)]
+
+
+@pytest.mark.parametrize("source", [
+    "from api.config import _rotate_backups as remove\nfrom settings import ENV_PATH\nremove(ENV_PATH)",
+    "import settings\nfrom api.custom_models import _delete_with_sidecars as change\nchange(settings.CONFIG_PATH)",
+])
+def test_privileged_helpers_cannot_accept_an_unreviewed_live_argument(tmp_path, source):
+    path = tmp_path / "api" / "config.py"
+    path.parent.mkdir()
+    path.write_text(source)
+    assert inspect_writes(path, tmp_path)
+
+
+def test_reviewed_backup_helper_rejects_a_new_write_destination(tmp_path):
+    path = tmp_path / "api/config.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef _rotate_backups(base_path):\n os.remove(base_path)")
+    assert inspect_writes(path, tmp_path)[0].startswith("api/config.py:3:")
+
+
+def test_backup_recovery_only_mutates_its_reviewed_operands(tmp_path):
+    path = tmp_path / "services" / "backup_import.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef _restore(row):\n os.rename(held, target)\n target.unlink()\n")
+    assert len(inspect_writes(path, tmp_path)) == 2
+
+
+def test_backup_recovery_paths_derive_from_the_journal_configuration():
+    module = ast.parse((BACKEND / "services" / "backup_import.py").read_text())
+    functions = {node.name: node for node in module.body if isinstance(node, ast.FunctionDef)}
+    def assignments(scope):
+        return {(ast.unparse(node.targets[0]), ast.unparse(node.value)) for node in ast.walk(functions[scope])
+                if isinstance(node, ast.Assign)}
+    assert {value for key, value in assignments("_new_key") if key == "key_path"} == {"_key_path(path, group)"}
+    assert {value for key, value in assignments("_new_key") if key == "fd"} == {
+        "os.open(key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)"}
+    for scope in ("_restore", "apply"):
+        assert {value for key, value in assignments(scope) if key == "target"} == {"_target(key)"}
+    assert {value for key, value in assignments("_restore") if key == "held"} == {"_released_path(target, group)"}
+    assert {value for key, value in assignments("_restore") if key == "stage"} == {"_restore_stage(target, group)"}
+    assert {value for key, value in assignments("_publish_if_absent") if key == "fd"} == {
+        "os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)"}
+    for scope in ("_create_file", "recover"):
+        assert {ast.unparse(n.iter) for n in ast.walk(functions[scope])
+                if isinstance(n, ast.For) and ast.unparse(n.target) == "path"} == {"_locations(history)"}
+
+
+def test_gap_marker_write_targets_only_resource_scoped_evidence_files():
+    module = ast.parse((BACKEND / "services" / "config_writers.py").read_text())
+    handler = next(node for node in module.body if isinstance(node, ast.FunctionDef) and node.name == "_history_gap")
+    loops = [node for node in ast.walk(handler) if isinstance(node, ast.For)]
+    assert [(ast.unparse(loop.target), ast.unparse(loop.iter)) for loop in loops] == [
+        ("marker", "_gap_markers(path)")]

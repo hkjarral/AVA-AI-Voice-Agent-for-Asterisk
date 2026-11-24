@@ -119,3 +119,16 @@ def test_numeric_mapping_keys_are_stable_through_journal_storage():
     changes=json.loads(json.dumps(revision_changes(a,b)))
     assert apply_changes(a, changes) == b
     assert apply_changes(b, invert(changes)) == a
+
+
+def test_yaml_native_values_round_trip_without_losing_types():
+    import math
+    from datetime import date, datetime
+    values = {"date": date(2024, 10, 1), "when": datetime.fromisoformat("2024-10-01T20:01:02+00:00"),
+              "binary": b"ab", "set": {"a", 4}, "inf": float("inf"), "nan": float("nan"),
+              "literal": {"$yaml": ["date", "yesterday"]}, date(2025, 6, 3): [("a", "b")]}
+    changes = json.loads(json.dumps(revision_changes({}, values), allow_nan=False))
+    restored = apply_changes({}, changes)
+    assert math.isnan(restored.pop("nan"))
+    assert restored == {key: value for key, value in values.items() if key != "nan"}
+    assert revision_changes(values, dict(restored, nan=float("nan"))) == []

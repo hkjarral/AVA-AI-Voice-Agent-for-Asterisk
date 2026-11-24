@@ -1,12 +1,15 @@
 """Field-level revision diffs, structural redaction and conflict-checked application."""
+import base64
 from copy import deepcopy
+from datetime import date, datetime
+import math
 import json
 import re
 from typing import Any, TypedDict
 from urllib.parse import quote, unquote
 
 from services.secret_keys import is_secret_env_value
-from services.yaml_secrets import _stored_paths, field_classification
+from services.yaml_secrets import _AGENT_ROWS, _stored_paths, field_classification
 
 
 class Change(TypedDict):
@@ -32,7 +35,7 @@ def _marker(value, name):
 def _map_key(key):
     if isinstance(key, str):
         return quote(key, safe="").replace(".", "%2E").replace("~", "%7E") or "%"
-    return "~" + quote(json.dumps(key, allow_nan=False), safe="").replace(".", "%2E")
+    return "~" + quote(json.dumps(_pack(key), allow_nan=False), safe="").replace(".", "%2E")
 
 
 def _path(parts):
@@ -59,8 +62,8 @@ def parse_path(path: str) -> tuple:
         if index is not None:
             parts.append(_Index(index))
         elif key.startswith("~"):
-            value = json.loads(unquote(key[1:]))
-            if not isinstance(value, (int, float, bool, type(None))):
+            value = _unpack(json.loads(unquote(key[1:])))
+            if not isinstance(value, (int, float, bool, date, bytes, tuple, type(None))):
                 raise ValueError("Invalid YAML mapping key")
             parts.append(value)
         else:
@@ -74,18 +77,35 @@ def _pack(value):
     # JSON silently converts non-string mapping keys to strings. Use pairs for
     # those maps and for literal maps that already use this envelope name.
     if isinstance(value, dict):
-        if set(value) == {"$map"} or any(not isinstance(k, str) for k in value):
-            return {"$map": [[key, _pack(child)] for key, child in value.items()]}
+        if set(value) in ({"$map"}, {"$yaml"}) or any(not isinstance(k, str) for k in value):
+            return {"$map": sorted([[_pack(key), _pack(child)] for key, child in value.items()], key=lambda item: json.dumps(item[0], sort_keys=True))}
         return {key: _pack(child) for key, child in value.items()}
     if isinstance(value, list):
         return [_pack(child) for child in value]
+    if isinstance(value, (datetime, date)):
+        return {"$yaml": [type(value).__name__, value.isoformat()]}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"$yaml": ["float", str(value)]}
+    if isinstance(value, bytes):
+        return {"$yaml": ["binary", base64.b64encode(value).decode("ascii")]}
+    if isinstance(value, (set, tuple)):
+        items = [_pack(item) for item in value]
+        if isinstance(value, set):
+            items.sort(key=lambda item: json.dumps(item, sort_keys=True))
+        return {"$yaml": [type(value).__name__, items]}
     return value
 
 
 def _unpack(value):
     if isinstance(value, dict):
         if set(value) == {"$map"}:
-            return {key: _unpack(child) for key, child in value['$map']}
+            return {_unpack(key): _unpack(child) for key, child in value['$map']}
+        if set(value) == {"$yaml"}:
+            kind, payload = value["$yaml"]
+            if kind in {"tuple", "set"}:
+                return (tuple if kind == "tuple" else set)(map(_unpack, payload))
+            return {"date": date.fromisoformat, "datetime": datetime.fromisoformat,
+                    "float": float, "binary": base64.b64decode}[kind](payload)
         return {key: _unpack(child) for key, child in value.items()}
     if isinstance(value, list):
         return [_unpack(child) for child in value]
@@ -120,6 +140,8 @@ def _same(left, right):
         return left.keys() == right.keys() and all(_same(left[k], right[k]) for k in left)
     if isinstance(left, list):
         return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
+    if isinstance(left, float) and math.isnan(left):
+        return math.isnan(right)
     return left == right
 
 
@@ -170,15 +192,17 @@ def diff(before: dict, after: dict) -> list[Change]:
 
 def _sensitive(document, target, secret_names):
     if target == 'env':
-        return {(key,) for key, value in document.items() if is_secret_env_value(key, value, secret_names)}
-    whole, embedded = _stored_paths(document)
-    private = set(whole) | set(embedded)
+        return {(k,) for k, value in document.items() if is_secret_env_value(k, value, secret_names)}
+    prefix = (_AGENT_ROWS, target) if target.startswith('agent:') else ()
+    classified = {_AGENT_ROWS: {target: document}} if prefix else document
+    whole, embedded = _stored_paths(classified)
+    private = {path[len(prefix):] for path in (*whole, *embedded) if path[:len(prefix)] == prefix}
     # Editor placeholders may expose environment references, but the journal
     # still records a change to a named credential as secret-bearing.
     def referenced_fields(value, path):
         if path in private:
             return
-        if field_classification(path) in ('credential', 'stored URL'):
+        if field_classification(prefix + path) in ('credential', 'stored URL'):
             private.add(path)
         elif isinstance(value, dict):
             for key, child in value.items():
@@ -220,13 +244,25 @@ def state_snapshot(document: dict, *, target: str, secret_names=(), secret_diges
     return result
 
 
+def private_ancestor(parts, target):
+    """A private mapping's descendant names are also part of its stored value."""
+    if target == 'env':
+        return None
+    prefix = (_AGENT_ROWS, target) if target.startswith('agent:') else ()
+    for i in range(1, len(parts)):
+        if field_classification(prefix + parts[:i]) in ('credential', 'stored URL'):
+            return _path(parts[:i])
+    return None
+
+
 def _private_value(parts, value, target, secret_names):
     if value is _ABSENT:
         return False
     if target == 'env':
         return is_secret_env_value(parts[0], value, secret_names)
+    prefix = (_AGENT_ROWS, target) if target.startswith('agent:') else ()
     for i in range(1, len(parts)+1):
-        if field_classification(parts[:i]) in ('credential', 'stored URL'):
+        if field_classification(prefix + parts[:i]) in ('credential', 'stored URL'):
             return True
         # An old, detached item-level argument cannot establish whether the
         # preceding flag held a credential. Canonical journals use the list.

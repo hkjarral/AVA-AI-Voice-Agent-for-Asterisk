@@ -25,6 +25,7 @@ import websockets
 from .connection_recovery import connect_with_recovery, ConnectionHTTPError
 from websockets.asyncio.client import ClientConnection
 
+from .realtime_stage import NativeAudioTurn
 from .base import AIProviderInterface, ProviderCapabilities, ProviderCapabilitiesMixin
 from .elevenlabs_config import ElevenLabsAgentConfig
 
@@ -96,6 +97,7 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         self._connected = False
         self._closing = False
         self._closed = False
+        self._stage_audio = NativeAudioTurn(hosted_greeting=True)
         self._in_audio_burst: bool = False
         self._audio_idle_task: Optional[asyncio.Task] = None
         self._last_audio_monotonic: float = 0.0
@@ -174,6 +176,7 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             context: Optional context with greeting, instructions, tools, etc.
         """
         self._handoff_evidence.reset(call_id)
+        self._stage_audio = NativeAudioTurn(hosted_greeting=True)
         self._call_id = call_id
         self._session_state = ElevenLabsSessionState()
         ignored_voice = ignored_platform_voice(context)
@@ -440,6 +443,8 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             ),
         }
         try:
+            if stage := getattr(self, "_stage_audio", None):
+                stage.requested("announcement")
             await self._ws.send(json.dumps(message))
             logger.info(f"[elevenlabs] [{self._call_id}] Sent no-input announcement request")
             return True
@@ -662,10 +667,13 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         # Convert to telephony format if needed
         output_audio = self._convert_output_audio(pcm16_audio)
         
+        if not self._in_audio_burst:
+            self._stage_audio.start_audio()
         self._in_audio_burst = True
         # Emit audio event
         await self.on_event({
             "type": "AgentAudio",
+            "stage_purpose": self._stage_audio.active,
             "call_id": self._call_id,
             "data": output_audio,
             "encoding": self.config.target_encoding,
@@ -728,6 +736,7 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             
             await self.on_event({
                 "type": "agent_transcript",
+                "stage_purpose": self._stage_audio.text_purpose(self._in_audio_burst),
                 "call_id": self._call_id,
                 "text": text,
                 "role": "assistant",
@@ -810,6 +819,7 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         # Start timer on every user transcript - measures: speech end → first AI audio
         if text:
             import time
+            self._stage_audio.requested("model_reply" if text.strip() != "..." else "announcement")
             self._turn_start_time = time.time()
             self._turn_first_audio_received = False
             logger.info(f"[elevenlabs] [{self._call_id}] User: {text[:100]}... (latency timer started)")

@@ -139,6 +139,9 @@ async def test_detail_and_stages_preserve_only_granted_data(history):
 async def test_compare_projects_both_records_and_scopes_revisions(history, monkeypatch):
     accesses = []
     class Revisions:
+        def __init__(self, *, read_only):
+            assert read_only is True
+
         def committed_between(self, earlier, later, agent):
             accesses.append((earlier, later, agent))
             return [SimpleNamespace(rev=3, ts=NOW.isoformat(), summary=PRIVATE, changes=[{"before": PRIVATE}])]
@@ -230,3 +233,24 @@ async def test_call_detail_drops_reflected_structured_credentials(history):
         tool_calls=[{"params": {"api_key": secret}}]))
     result = await call_tool(CONTENT, "get_call", {"call_id": "private-call"})
     assert "operation reports" in str(result) and secret not in str(result)
+
+
+@pytest.mark.asyncio
+async def test_compare_can_read_calls_without_upgrading_or_creating_revision_history(history, tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    folder = tmp_path / "operator-fixture"
+    folder.mkdir()
+    monkeypatch.setenv("AGENTS_DB_PATH", str(folder / "agents.db"))
+    journal = folder / "config_revisions.db"
+    for create_old in (False, True):
+        if create_old:
+            with closing(sqlite3.connect(journal)) as db:
+                db.execute("PRAGMA journal_mode=WAL")
+                db.execute("CREATE TABLE schema_migrations(version INTEGER)")
+                db.execute("INSERT INTO schema_migrations VALUES (5)")
+                db.commit()
+        before = {p.name: p.read_bytes() for p in folder.iterdir()}
+        result = await call_tool(CONFIG, "compare_calls", {"call_id": "good", "other": "latest"})
+        assert result["found"] and result["revisions_available"] is False and result["revisions_between"] == []
+        assert {p.name: p.read_bytes() for p in folder.iterdir()} == before

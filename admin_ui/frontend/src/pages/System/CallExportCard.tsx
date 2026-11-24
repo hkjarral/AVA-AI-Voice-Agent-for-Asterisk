@@ -8,6 +8,7 @@ interface ExportStatus {
     enabled: boolean;
     ready: boolean;
     backlog: number;
+    quarantine_errors?: Record<string, number>;
     oldest_enqueued_at?: number;
     last_success_at?: number;
     last_error?: string;
@@ -103,6 +104,9 @@ export function CallExportCard({ token, env, change, secretInput, savedUrl, unsa
             {unavailable && <p>Export status is unavailable from the AI Engine.</p>}
             {status && <>
                 <p>{status.enabled ? (status.ready ? 'Enabled' : 'Waiting for the local queue') : 'Disabled'} · {status.backlog} queued</p>
+                {Object.entries(status.quarantine_errors ?? {}).map(([kind, count]) =>
+                    <p key={kind}>Quarantined {count} ({kind}). After correcting the reporting database or call data, backfill the affected time range to retry.</p>
+                )}
                 {status.oldest_enqueued_at != null && <p>Oldest queue entry {timestamp(status.oldest_enqueued_at)}</p>}
                 {status.last_success_at != null && <p>Last successful export {timestamp(status.last_success_at)}</p>}
                 {status.last_error_at != null && <p>Last error {timestamp(status.last_error_at)} {status.last_error}</p>}

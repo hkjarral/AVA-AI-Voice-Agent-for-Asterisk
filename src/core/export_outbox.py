@@ -8,6 +8,9 @@ from datetime import datetime, timedelta, timezone
 
 
 PAGE_SIZE = 200
+MAX_DELIVERY_FAILURES = 3
+CAPTURE_TRIGGERS = ("export_missing_key", "export_track_version", "export_track_deletion",
+                    "export_preserve_deletion", "export_source_insert", "export_source_version")
 
 
 def _create_queue(db):
@@ -16,6 +19,9 @@ def _create_queue(db):
         PRIMARY KEY (call_id, record_version)
     )""")
     db.execute("CREATE INDEX IF NOT EXISTS idx_export_queue_age ON export_outbox(enqueued_at)")
+
+
+def _install_queue_trigger(db):
     # An ordinary ACK first clears pending for that exact version. Any other
     # removal of the newest undelivered key is a recoverable queue gap.
     db.execute("""CREATE TRIGGER IF NOT EXISTS export_missing_key AFTER DELETE ON export_outbox
@@ -52,12 +58,9 @@ def migrate_export(db):
     db.execute("""CREATE TABLE IF NOT EXISTS export_reconcile (
         job TEXT PRIMARY KEY, since_ts REAL, until_ts REAL, cursor TEXT
     )""")
-    db.execute("""CREATE TRIGGER IF NOT EXISTS export_track_version AFTER UPDATE OF record_version ON call_records
-        WHEN NEW.record_version > OLD.record_version
-        BEGIN
-            UPDATE export_keys SET record_version=NEW.record_version, pending=1, deferred=1
-            WHERE call_id=NEW.call_id AND deleted_at IS NULL;
-        END""")
+
+
+def _install_key_triggers(db):
     db.execute("""CREATE TRIGGER IF NOT EXISTS export_track_deletion AFTER DELETE ON call_records
         WHEN NOT EXISTS (SELECT 1 FROM call_records WHERE call_id=OLD.call_id)
         BEGIN
@@ -84,23 +87,90 @@ def migrate_source_tracking(db):
                   WHERE export_source_seq IS NOT NULL""")
     db.executemany("INSERT OR IGNORE INTO export_state(key,value) VALUES (?,'0')",
                    [("source_latest",), ("source_cursor",)])
+
+
+def _install_source_triggers(db):
     for name, event, condition in (
         ("insert", "INSERT", "1"),
         ("version", "UPDATE OF record_version", "NEW.record_version > OLD.record_version"),
     ):
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS export_source_{name} AFTER {event} ON call_records
-            WHEN {condition} AND (SELECT value FROM export_state WHERE key='source_capture')='true'
+            WHEN {condition}
             BEGIN
-                UPDATE export_state SET value=CAST(value AS INTEGER)+1 WHERE key='source_latest';
-                UPDATE call_records SET export_source_seq=(SELECT CAST(value AS INTEGER) FROM export_state
-                    WHERE key='source_latest') WHERE rowid=NEW.rowid;
+                UPDATE call_records SET export_source_seq=1+MAX(
+                    COALESCE((SELECT MAX(export_source_seq) FROM call_records
+                              WHERE export_source_seq IS NOT NULL),0),
+                    COALESCE((SELECT CAST(value AS INTEGER) FROM export_state WHERE key='source_latest'),0)
+                ) WHERE rowid=NEW.rowid;
             END""")
+
+
+def _remove_triggers(db):
+    for name in CAPTURE_TRIGGERS:
+        db.execute(f"DROP TRIGGER IF EXISTS {name}")
+
+
+def migrate_delivery_state(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS export_failures (
+        call_id TEXT NOT NULL, record_version INTEGER NOT NULL, attempts INTEGER NOT NULL,
+        error_class TEXT NOT NULL, PRIMARY KEY (call_id, record_version))""")
+    mode = db.execute("SELECT value FROM export_state WHERE key='source_capture'").fetchone()
+    _remove_triggers(db)
+    if mode and json.loads(mode[0]):
+        configure_source_tracking(db, True)
 
 
 def configure_source_tracking(db, enabled):
     mode = db.execute("SELECT value FROM export_state WHERE key='source_capture'").fetchone()
-    if mode is None or json.loads(mode[0]) != enabled:
-        write_state(db, "source_capture", enabled)
+    if enabled:
+        _install_queue_trigger(db)
+        _install_key_triggers(db)
+        _install_source_triggers(db)
+        if mode and not json.loads(mode[0]):
+            # Only compare previously tracked keys. New calls from the disabled
+            # interval stay local unless the operator requests a backfill.
+            db.execute("INSERT OR REPLACE INTO export_reconcile(job) VALUES ('resume_tracked')")
+    else:
+        _remove_triggers(db)
+    write_state(db, "source_capture", enabled)
+
+
+def repair_capture_dependencies(db, requested):
+    """Repair externally removed local tables; never search untracked call history."""
+    required = {"export_keys", "export_state", "export_outbox", "export_reconcile", "export_failures"}
+    existing = {row[0] for row in db.execute(
+        "SELECT name FROM sqlite_master WHERE type='table' AND name LIKE 'export_%'")}
+    if required <= existing:
+        return True
+    mode = (db.execute("SELECT value FROM export_state WHERE key='source_capture'").fetchone()
+            if "export_state" in existing else None)
+    enabled = json.loads(mode[0]) if mode else requested
+    _remove_triggers(db)
+    if not enabled:
+        return False
+    if existing == required - {"export_outbox"}:
+        restore_queue(db)
+    else:
+        migrate_export(db)
+        migrate_source_tracking(db)
+        migrate_delivery_state(db)
+        # Start from explicit capture stamps, never from a call's wall-clock start.
+        # This MAX uses the partial sequence index even on large call histories.
+        latest = db.execute("""SELECT MAX(export_source_seq) FROM call_records
+                               WHERE export_source_seq IS NOT NULL""").fetchone()[0] or 0
+        prior = db.execute("SELECT value FROM export_state WHERE key='source_latest'").fetchone()
+        write_state(db, "source_latest", max(latest, int(prior[0])))
+        write_state(db, "source_cursor", 0)
+        write_state(db, "last_gap_at", time.time())
+        db.execute("INSERT OR REPLACE INTO export_reconcile(job) VALUES ('resume_tracked')")
+    configure_source_tracking(db, True)
+    return True
+
+
+def delivery_failure(db, call_id, version, category):
+    db.execute("""INSERT INTO export_failures VALUES(?,?,1,?)
+        ON CONFLICT(call_id,record_version) DO UPDATE SET attempts=attempts+1,error_class=excluded.error_class""",
+        (call_id, version, category))
 
 
 def _record_source_gap(db, stamps):
@@ -118,7 +188,12 @@ def _reconcile_source_page(db):
     """Compare one indexed page of committed source changes with delivery state."""
     watermarks = dict(db.execute("SELECT key,value FROM export_state WHERE key IN ('source_latest','source_cursor')"))
     cursor = int(watermarks["source_cursor"])
-    latest = int(watermarks["source_latest"])
+    latest = db.execute("""SELECT MAX(export_source_seq) FROM call_records
+                           WHERE export_source_seq IS NOT NULL""").fetchone()[0] or 0
+    if latest > int(watermarks["source_latest"]):
+        write_state(db, "source_latest", latest)
+    else:
+        latest = int(watermarks["source_latest"])
     if cursor == latest:
         return cursor
     rows = db.execute("""SELECT c.export_source_seq,c.call_id,c.record_version,c.start_time,
@@ -150,6 +225,7 @@ def _reconcile_source_page(db):
 
 def restore_queue(db):
     _create_queue(db)
+    _install_queue_trigger(db)
     db.execute("UPDATE export_keys SET deferred=2 WHERE pending=1 AND deferred=0")
     first, last = db.execute("""SELECT MIN(CAST(strftime('%s',started_at) AS INTEGER)),
                                        MAX(CAST(strftime('%s',started_at) AS INTEGER))
@@ -171,6 +247,8 @@ def track_live(db, call_id):
 def enqueue_export(db: sqlite3.Connection, call_id: str, record_version: int) -> int:
     """Enqueue this key within its caller's transaction; never persist payload data."""
     track_live(db, call_id)
+    db.execute("""UPDATE export_keys SET record_version=? WHERE call_id=?
+                  AND record_version<? AND deleted_at IS NULL""", (record_version, call_id, record_version))
     sql = "INSERT OR IGNORE INTO export_outbox(call_id,record_version,enqueued_at) VALUES (?,?,?)"
     args = (call_id, record_version, time.time())
     try:
@@ -214,12 +292,17 @@ def claim(db, limit):
     for call_id, version in missing:
         enqueue_export(db, call_id, version)
     return [tuple(row) for row in db.execute(
-        "SELECT call_id,record_version FROM export_outbox ORDER BY enqueued_at,rowid LIMIT ?", (limit,)
+        """SELECT q.call_id,q.record_version FROM export_outbox q
+           LEFT JOIN export_keys k ON k.call_id=q.call_id
+           WHERE NOT EXISTS (SELECT 1 FROM export_failures f WHERE f.call_id=q.call_id
+                AND f.record_version=COALESCE(k.record_version,q.record_version) AND f.attempts>=?)
+           ORDER BY q.enqueued_at,q.rowid LIMIT ?""", (MAX_DELIVERY_FAILURES, limit)
     )]
 
 
 def ack(db, items):
     for call_id, version in items:
+        db.execute("DELETE FROM export_failures WHERE call_id=? AND record_version<=?", (call_id, version))
         db.execute("""UPDATE export_keys SET pending=0,deferred=0 WHERE call_id=? AND record_version=?
                       AND EXISTS (SELECT 1 FROM export_outbox WHERE call_id=? AND record_version=?)""",
                    (call_id, version, call_id, version))
@@ -246,6 +329,10 @@ def start_policy(db, transcripts, numbers):
     if transcripts not in allowed or numbers not in allowed:
         raise ValueError("Unsupported privacy setting")
     value = [transcripts, numbers]
+    if transcripts == numbers == "include":
+        # Earlier unrestricted projections copied business credentials. Reuse the
+        # resumable privacy rewrite once for installations that sent these fields.
+        value.append("masked-business-metadata-v1")
     previous = db.execute("SELECT value FROM export_state WHERE key='policy'").fetchone()
     if not previous or json.loads(previous[0]) != value:
         write_state(db, "policy", value)
@@ -265,7 +352,23 @@ def reconcile_page(db, job=None):
     if not state:
         return 0, True
     job, since, until, cursor = state
-    if job == "policy":
+    if job == "resume_tracked":
+        rows = db.execute("""SELECT k.call_id,k.record_version,MAX(c.record_version) FROM export_keys k
+            LEFT JOIN call_records c ON c.call_id=k.call_id WHERE k.call_id>? AND k.deleted_at IS NULL
+            GROUP BY k.call_id ORDER BY k.call_id LIMIT ?""", (cursor or "", PAGE_SIZE)).fetchall()
+        count = 0
+        for call_id, remembered, live in rows:
+            if live is None:
+                version = remembered + 1
+                db.execute("UPDATE export_keys SET record_version=?,deleted_at=? WHERE call_id=?",
+                           (version, time.time(), call_id))
+            elif live > remembered:
+                version = live
+                db.execute("UPDATE export_keys SET record_version=? WHERE call_id=?", (version, call_id))
+            else:
+                continue
+            count += enqueue_export(db, call_id, version)
+    elif job == "policy":
         rows = db.execute("""SELECT call_id FROM export_keys
             WHERE call_id > ? AND deleted_at IS NULL ORDER BY call_id LIMIT ?""", (cursor or "", PAGE_SIZE)).fetchall()
         count = 0
@@ -296,7 +399,9 @@ def reconcile_page(db, job=None):
             if observed.tzinfo is None:
                 observed = observed.replace(tzinfo=timezone.utc)
             if since <= observed.timestamp() < until:
-                count += enqueue_export(db, call_id, version)
+                released = db.execute("DELETE FROM export_failures WHERE call_id=? AND record_version=?",
+                                      (call_id, version)).rowcount
+                count += max(released, enqueue_export(db, call_id, version))
     done = len(rows) < PAGE_SIZE
     if job == "policy":
         previous = db.execute("SELECT value FROM export_state WHERE key='privacy_reexport'").fetchone()
@@ -307,6 +412,6 @@ def reconcile_page(db, job=None):
     if done:
         db.execute("DELETE FROM export_reconcile WHERE job=?", (job,))
     else:
-        cursor = rows[-1][0] if job == "policy" else json.dumps([rows[-1][2], rows[-1][0]])
+        cursor = rows[-1][0] if job in ("policy", "resume_tracked") else json.dumps([rows[-1][2], rows[-1][0]])
         db.execute("UPDATE export_reconcile SET cursor=? WHERE job=?", (cursor, job))
     return count, done

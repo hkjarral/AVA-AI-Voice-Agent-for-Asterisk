@@ -391,7 +391,7 @@ async def test_engine_readiness_requires_current_decoded_inbound_frame(monkeypat
         )
     else:
         engine.rtp_server = SimpleNamespace(
-            get_session_info=lambda _call: {'ssrc': 123}, has_remote_endpoint=lambda _call: True,
+            owns_media_source=lambda _call, ssrc: ssrc == 123,
         )
         await engine._on_transport_pcm('call', b'\x00' * 640, 16000, source='externalmedia', ssrc=123 if valid else 999)
     assert (rig.session.greeting_media.inbound_token is not None) is valid

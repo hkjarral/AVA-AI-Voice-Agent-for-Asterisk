@@ -40,9 +40,29 @@ class Stage:
 
 def _decode(value):
     if isinstance(value, str):
+        if len(value) > 2_000_000:
+            return None
+        depth = 0
+        quoted = escaped = False
+        for char in value:
+            if quoted:
+                if escaped:
+                    escaped = False
+                elif char == "\\":
+                    escaped = True
+                elif char == '"':
+                    quoted = False
+            elif char == '"':
+                quoted = True
+            elif char in "{[":
+                depth += 1
+                if depth > 64:
+                    return None
+            elif char in "}]":
+                depth -= 1
         try:
             return json.loads(value)
-        except ValueError:
+        except (ValueError, RecursionError):
             return None
     return value
 
@@ -96,12 +116,17 @@ def _tools(block, complete):
         if _observation(row, "end_ms"):
             if row.get("status") == "failed":
                 return _observed("tools", "failed", row, "tool invocation failed", "end_ms")
-            if row.get("status") == "ok":
+            if row.get("status") in ("ok", "skipped", "pending"):
                 finished.append(row)
     if block.get("tools_truncated") or len(finished) != len(rows):
         return _unknown("tools", "tool history incomplete")
     if finished:
-        return _observed("tools", "ok", finished[0], "recorded tool invocations completed", "end_ms")
+        detail = "recorded tool invocations completed"
+        if any(row["status"] == "pending" for row in finished):
+            detail = "tool returned pending or requested confirmation"
+        elif any(row["status"] == "skipped" for row in finished):
+            detail = "tool invocation skipped"
+        return _observed("tools", "ok", finished[0], detail, "end_ms")
     if complete:
         return Stage("tools", "not_applicable", "engine", "no tool invocations recorded")
     return _unknown("tools")
@@ -141,7 +166,7 @@ def _hangup(block):
     return _observed("hangup", "ok", row, f"{side} ended the call (cause {cause})")
 
 
-def _compute(record):
+def _compute_observations(record):
     record = _mapping(record)
     raw = record.get("diagnostics_snapshot")
     snapshot = _decode(raw)
@@ -152,6 +177,8 @@ def _compute(record):
     if block.get("v") != 1 or not isinstance(events, dict):
         return [_unknown(name, "unsupported or incomplete recording") for name in STAGES], False
 
+    if block.get("pre_registration") is True and not events:
+        return [_unknown(name, "call ended before session registration") for name in STAGES], False
     errors = _mapping(block.get("errors"))
     hangup = _hangup(block)
     # A hangup identifies who ended a call. It cannot establish that a file
@@ -194,6 +221,14 @@ def _compute(record):
         result.append(optional)
     result.append(hangup)
     return result, False
+
+
+def _compute(record):
+    try:
+        return _compute_observations(record)
+    except Exception:
+        # A malformed or newer persisted record must never break the operator view.
+        return [_unknown(name, "unsupported or incomplete recording") for name in STAGES], False
 
 
 def compute_stages(record: dict) -> list[Stage]:

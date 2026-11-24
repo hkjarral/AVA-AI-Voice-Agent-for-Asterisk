@@ -8,7 +8,21 @@ TransferState = Literal["requested", "pbx_accepted", "answered", "failed"]
 HangupSide = Literal["caller", "agent", "pbx", "unknown"]
 
 
+class StageAudioChunk(bytes):
+    """First provider chunk of a turn, carried through both existing media queues."""
+
+    def __new__(cls, payload, purpose):
+        obj = super().__new__(cls, payload)
+        obj.stage_purpose = purpose
+        obj.audio_item_key = getattr(payload, "audio_item_key", None)
+        return obj
+
+
 class StageRecorder:
+    awaiting_provider_audio = True
+    turn_purpose = None
+    awaiting_turn_audio = True
+    _queued_purpose = None
     seen_caller_frame = False
     seen_model_output = False
     seen_reply_audio = False
@@ -30,7 +44,7 @@ class StageRecorder:
         self._errors = {}
         self._tools_truncated = False
 
-    def _at_ms(self) -> int:
+    def elapsed_ms(self) -> int:
         return int((self._clock() - self._origin) * 1000)
 
     def mark(self, event: str, *, source: Source, detail: str | None = None) -> bool:
@@ -38,7 +52,7 @@ class StageRecorder:
             raise ValueError("Unrecognised stage event or source")
         if event in self._events:
             return False
-        self._events[event] = {"source": source, "detail": detail, "at_ms": self._at_ms()}
+        self._events[event] = {"source": source, "detail": detail, "at_ms": self.elapsed_ms()}
         if event == "caller_frame_first_received":
             self.seen_caller_frame = True
         elif event == "model_output_first":
@@ -49,6 +63,23 @@ class StageRecorder:
             self.seen_greeting_audio = True
         return True
 
+    def observe_provider_audio(self, event):
+        if event.get("_handoff_real_audio", True):
+            self.awaiting_provider_audio = False
+            self.turn_purpose = event.get("stage_purpose")
+            if self.turn_purpose == "model_reply" and not self.seen_model_output:
+                self.mark("model_output_first", source="provider")
+
+    def tag_turn_audio(self, payload):
+        if self.awaiting_provider_audio:
+            return payload
+        self.awaiting_turn_audio = False
+        purpose = self.turn_purpose
+        if purpose == self._queued_purpose and not self.pending_audio(purpose):
+            return payload
+        self._queued_purpose = purpose
+        return StageAudioChunk(payload, purpose)
+
     def pending_audio(self, purpose: str | None) -> str | None:
         if purpose == "greeting" and not self.seen_greeting_audio:
             return "greeting_audio_first_sent"
@@ -56,14 +87,17 @@ class StageRecorder:
             return "reply_audio_first_sent"
         return None
 
-    def audio_written(self, event: str, payload: bytes, encoding: str) -> bool:
+    def audio_written(self, event: str, payload: bytes, encoding: str, start: int = 0) -> bool:
         """Digital silence includes both signed zero codes in G.711."""
+        size = len(payload) - start
+        if size <= 0:
+            return False
         if encoding in ("ulaw", "mulaw", "g711_ulaw", "pcmu"):
-            silent = payload.count(0xFF) + payload.count(0x7F) == len(payload)
+            silent = payload.count(0xFF, start) + payload.count(0x7F, start) == size
         elif encoding in ("alaw", "g711_alaw", "pcma"):
-            silent = payload.count(0xD5) + payload.count(0x55) == len(payload)
+            silent = payload.count(0xD5, start) + payload.count(0x55, start) == size
         elif encoding in ("slin", "slin16", "linear16", "pcm16", "pcm16le"):
-            silent = payload.count(0) == len(payload)
+            silent = payload.count(0, start) == size
         else:
             return False
         if silent:
@@ -84,12 +118,12 @@ class StageRecorder:
     def tool_started(self, invocation_id: str, name: str) -> None:
         row = self._tool(invocation_id)
         if row is not None and row["start_ms"] is None and row["end_ms"] is None:
-            row.update(name=name, start_ms=self._at_ms())
+            row.update(name=name, start_ms=self.elapsed_ms())
 
-    def tool_finished(self, invocation_id: str, status: Literal["ok", "failed"]) -> None:
+    def tool_finished(self, invocation_id: str, status: Literal["ok", "failed", "pending", "skipped", "unknown"]) -> None:
         row = self._tool(invocation_id)
         if row is not None and row["end_ms"] is None:
-            row.update(status=status, end_ms=self._at_ms())
+            row.update(status=status, end_ms=self.elapsed_ms())
 
     def transfer(self, kind: str, state: TransferState, *, evidence: str,
                  source: Source | None = None, attempt_id: str | None = None) -> None:
@@ -107,7 +141,7 @@ class StageRecorder:
                 return
         self._transfer_attempts[key] = (attempt, state)
         observation = {
-            "kind": kind, "state": state, "evidence": evidence, "at_ms": self._at_ms(),
+            "kind": kind, "state": state, "evidence": evidence, "at_ms": self.elapsed_ms(),
             "source": source or ("asterisk" if state in ("answered", "pbx_accepted") else "engine"),
             "attempt": attempt,
         }
@@ -117,16 +151,24 @@ class StageRecorder:
         if attempt == len(self._transfer_attempts):
             self._transfer.update(observation)
 
+    @property
+    def hangup_observation(self):
+        return self._hangup.copy() if self._hangup else None
+
     def hangup(self, *, side: HangupSide, cause: str | None, source: Source) -> None:
-        if self._hangup is None:
-            self._hangup = {"side": side, "cause": cause, "source": source, "at_ms": self._at_ms()}
-        elif self._hangup["cause"] is None and cause and source == "asterisk" and side == "unknown":
+        if self._hangup is None or (self._hangup["side"] == "unknown" and
+                                    (side != "unknown" or self._hangup["source"] == "engine" and cause)):
+            prior = self._hangup
+            self._hangup = {"side": side, "cause": cause, "source": source, "at_ms": self.elapsed_ms()}
+            if prior and prior["cause"] and not cause:
+                self._hangup.update(cause=prior["cause"], cause_source=prior["source"], cause_at_ms=prior["at_ms"])
+        elif self._hangup["cause"] is None and cause and source == "asterisk":
             # ARI commonly delivers the numeric cause after accepting AVA's hangup.
-            self._hangup.update(cause=cause, cause_source=source, cause_at_ms=self._at_ms())
+            self._hangup.update(cause=cause, cause_source=source, cause_at_ms=self.elapsed_ms())
 
     def record_error(self, stage: str, error_class: str, *, source: Source) -> None:
         if stage not in self._errors and error_class in ("authentication", "timeout", "provider_error", "transport_error"):
-            self._errors[stage] = {"at_ms": self._at_ms(), "source": source, "error_class": error_class}
+            self._errors[stage] = {"at_ms": self.elapsed_ms(), "source": source, "error_class": error_class}
 
     def error(self, stage: str, exc: Exception, *, source: Source = "provider") -> None:
         """Persist a classification only. Exception messages can contain caller data."""

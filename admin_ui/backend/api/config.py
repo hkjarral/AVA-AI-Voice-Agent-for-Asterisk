@@ -790,7 +790,7 @@ def _keep_local_comments(previous: bytes, content: str) -> str:
         return content
 
 
-def _write_local_config(content: str, *, keep_comments: bool = True) -> None:
+def _write_local_config(content: str, *, keep_comments: bool = True, apply_steps=None) -> None:
     """
     Write *content* to the local override config file.
 
@@ -804,7 +804,7 @@ def _write_local_config(content: str, *, keep_comments: bool = True) -> None:
     from services.config_actor import current_actor
     from services.config_writers import write_yaml
 
-    write_yaml(content, actor=current_actor(), summary="Configuration saved", keep_comments=keep_comments)
+    write_yaml(content, actor=current_actor(), summary="Configuration saved", keep_comments=keep_comments, apply_steps=apply_steps)
 
 
 # Regex to strip ANSI escape codes from logs
@@ -1382,17 +1382,12 @@ def _persist_config_content_locked(
     local_override = _compute_local_override(base, new_parsed)
     local_content = yaml.dump(local_override or {}, default_flow_style=False, sort_keys=False)
 
-    # Write to LOCAL override file (keeps base ai-agent.yaml clean for git)
-    if secrets_migrated or recovery_baseline is not None:
-        # Comments may hold the old key material (a commented-out key line,
-        # "old: sk-..."); write the file without them.
-        _write_local_config(local_content, keep_comments=False)
-    else:
-        _write_local_config(local_content)
-
     decision = classify_config_change(old_merged, new_parsed)
     recommended_method = decision.recommended_apply_method
     apply_plan = decision.apply_plan()
+    # Sanitized recovery must discard comments that can contain an earlier credential.
+    _write_local_config(local_content, keep_comments=not (secrets_migrated or recovery_baseline is not None),
+                        apply_steps=apply_plan)
 
     return {
         "status": "success",
@@ -1433,6 +1428,8 @@ async def reconcile_apply_result_with_engine_state(result: dict) -> dict:
         return result
 
     reconciled = dict(result)
+    reconciled["save_apply_plan"] = result.get("apply_plan", [])
+    reconciled["runtime_restart_pending"] = True
     reconciled["restart_required"] = True
     reconciled["recommended_apply_method"] = "restart"
     reconciled["apply_plan"] = [{
@@ -1870,6 +1867,11 @@ async def update_yaml_config(update: ConfigUpdate):
 
 @router.get("/yaml")
 async def get_yaml_config():
+    from services.config_actor import run_actor_io
+    return await run_actor_io(_get_yaml_config)
+
+
+def _get_yaml_config():
     if not os.path.exists(settings.CONFIG_PATH):
         raise HTTPException(404, "Config file not found")
     try:
@@ -1945,9 +1947,10 @@ async def update_env(env_data: Dict[str, Any]):
 
 
 def _update_env_locked(env_data):
+    from dotenv import dotenv_values
+
     try:
         references = _credential_env_references()
-        from dotenv import dotenv_values
         path = Path(settings.ENV_PATH)
         existing_values = dotenv_values(path, interpolate=False)
         changes = {}
@@ -2004,37 +2007,22 @@ def _update_env_locked(env_data):
         from services.env_writes import patch_env
 
         updates = {key: None if value == "__DELETE__" else value for key, value in env_data.items()}
-        _, result = patch_env(updates, actor=current_actor(), summary="Environment settings updated", backup=True)
+        _, result = patch_env(updates, actor=current_actor(), summary="Environment settings updated",
+                              backup=True, credential_names=references)
         changed_keys = result.changed_keys
+        apply_plan = result.apply_steps
 
-        impacts_ai_engine = any(_ai_engine_env_key(k) or k in references for k in changed_keys)
-        impacts_local_ai = any(_local_ai_env_key(k) for k in changed_keys)
-        impacts_admin_ui = any(_admin_ui_env_key(k) for k in changed_keys)
-
-        # Only suggest restart for containers that are actually running.
-        # This avoids confusing "Apply Changes" prompts for e.g. local_ai_server
-        # when it is not deployed.
-        running = _running_container_names() if changed_keys else set()
-
-        apply_plan = []
-        # NOTE: For ai_engine/local_ai_server, env_file (.env) changes require a force-recreate.
-        # The frontend calls /restart?recreate=true for these services.
-        if impacts_ai_engine and "ai_engine" in running:
-            apply_plan.append({"service": "ai_engine", "method": "recreate", "endpoint": "/api/system/containers/ai_engine/restart"})
-        if impacts_local_ai and "local_ai_server" in running:
-            apply_plan.append({"service": "local_ai_server", "method": "recreate", "endpoint": "/api/system/containers/local_ai_server/restart"})
-        if impacts_admin_ui and "admin_ui" in running:
-            # Admin UI reads .env from disk at startup; a restart is sufficient in most cases.
-            apply_plan.append({"service": "admin_ui", "method": "restart", "endpoint": "/api/system/containers/admin_ui/restart"})
-
-        message = "Environment saved. Restart impacted services to apply changes."
-        if impacts_admin_ui:
+        methods = {step["method"] for step in apply_plan}
+        recommended_method = "recreate" if "recreate" in methods else "restart" if methods else "none"
+        message = ("Environment saved. Restart impacted services to apply changes." if methods else
+                   "Environment saved. No service action was recommended for this save.")
+        if any(step["service"] == "admin_ui" for step in apply_plan):
             message += " (Restarting Admin UI will invalidate sessions if JWT_SECRET changed.)"
 
         return {
             "status": "success",
             "restart_required": bool(apply_plan),
-            "recommended_apply_method": "recreate",
+            "recommended_apply_method": recommended_method,
             "apply_plan": apply_plan,
             "changed_keys": changed_keys,
             "message": message,
@@ -4264,7 +4252,8 @@ async def upload_vertex_credentials(file: UploadFile = File(...)):
         # persists across container recreates.  The container mount path is
         # /app/project/secrets/gcp-service-account.json (see docker-compose.yml).
         try:
-            _upsert_env_key("GOOGLE_APPLICATION_CREDENTIALS", "/app/project/secrets/gcp-service-account.json")
+            from services.config_actor import run_actor_io
+            await run_actor_io(_upsert_env_key, "GOOGLE_APPLICATION_CREDENTIALS", "/app/project/secrets/gcp-service-account.json")
         except Exception:
             logger.warning("Could not auto-set GOOGLE_APPLICATION_CREDENTIALS in .env")
 

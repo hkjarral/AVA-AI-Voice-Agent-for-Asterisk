@@ -1,6 +1,8 @@
 """Journal operator configuration changes around their durable resource write."""
 
 from contextlib import contextmanager
+from pathlib import Path
+import logging
 import fcntl
 import os
 import threading
@@ -8,6 +10,7 @@ import uuid
 
 from services.config_state import file_hash, file_state, observe, read_file, snapshot
 from services.revisions import RevisionStore
+from services.revision_privacy import list_digest, outer_list_paths
 from services.config_diff import has_secret_change, invert, revision_changes
 
 
@@ -15,56 +18,156 @@ _locks = threading.local()
 _process_lock = threading.RLock()
 
 
+_gap_paths = set()
+
+
+def _history_path():
+    import agents_store
+    return Path(os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
+
+
+def _gap_markers(path):
+    import hashlib
+    import settings
+    # The fallback outlives a process restart when the history volume failed.
+    scope = hashlib.sha256(os.fsencode(path)).hexdigest()[:16]
+    return (path.with_suffix(".gap"), Path(settings.LOCAL_CONFIG_PATH).parent / f".ava-history-{scope}.gap")
+
+
+def _history_gap(path, exc):
+    path = Path(path).resolve()
+    _gap_paths.add(path)
+    logging.getLogger(__name__).error("Change history is incomplete (%s)", type(exc).__name__)
+    for marker in _gap_markers(path):
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+            os.close(fd)
+            return
+        except OSError:
+            continue
+
+
+def history_incomplete(path=None):
+    path = Path(path or _history_path()).resolve()
+    if path in _gap_paths:
+        return True
+    for marker in _gap_markers(path):
+        try:
+            if marker.is_file():
+                return True
+        except OSError:
+            continue
+    return False
+
+
+@contextmanager
+def _resource_lock():
+    # All file writers share this anchor, including while the history volume
+    # disappears or comes back. Nested Agent and file operations reuse it.
+    import settings
+    if getattr(_locks, "resource_held", False):
+        yield True
+        return
+    try:
+        fd = os.open(Path(settings.LOCAL_CONFIG_PATH).parent, os.O_RDONLY | os.O_DIRECTORY)
+    except OSError:
+        yield False
+        return
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        _locks.resource_held = True
+        try:
+            yield True
+        finally:
+            _locks.resource_held = False
+    finally:
+        os.close(fd)
+
+
 @contextmanager
 def writer_lock(store):
     """Serialize read/modification/recovery across Admin UI processes and threads."""
-    path = store.path.resolve().with_suffix(".writer.lock")
-    with _process_lock:
+    history_path = Path(getattr(store, "path", store)).resolve()
+    path = history_path.with_suffix(".writer.lock")
+    with _process_lock, _resource_lock() as resource_locked:
         held = getattr(_locks, "held", ())
         if path in held:
             yield
             return
-        fd = os.open(path, os.O_CREAT | os.O_RDWR, 0o600)
+        fd = None
         try:
-            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            except OSError as exc:
+                if not resource_locked:
+                    raise
+                _history_gap(history_path, exc)
             _locks.held = (*held, path)
             try:
+                from services.backup_import import recover
+                recover(history_path)
                 yield
             finally:
                 _locks.held = held
         finally:
-            os.close(fd)
+            if fd is not None:
+                os.close(fd)
 
 
-def record_writes(*, store, entries, persist, actor, summary, approved_by=None, undo_of=None):
+def record_writes(*, store, entries, persist, actor, summary, approved_by=None, undo_of=None, group_id=None):
     """Journal one atomic resource operation, including its dependent targets."""
     with writer_lock(store):
         revisions = {}
         pending = []
-        group = {"group_id": uuid.uuid4().hex} if len(entries) > 1 else None
+        group_id = group_id or (uuid.uuid4().hex if len(entries) > 1 else None)
         try:
             for entry in entries:
                 target = entry["target"]
                 names = entry.get("secret_names", ())
                 changes = revision_changes(entry["before"], entry["after"], target=target, secret_names=names)
-                if not changes and entry["base_hash"] == entry["new_hash"]:
+                if not changes and entry["base_hash"] == entry["new_hash"] and not entry.get("record_unchanged"):
                     previous = store.last_committed(target)
                     revisions[target] = previous.rev if previous else 0
                     continue
-                checkpoint = snapshot(store, target, entry.get("state_after", entry["after"]), names)
+                after = entry.get("state_after", entry["after"])
+                checkpoint = snapshot(store, target, after, names)
+                guards = {path: list_digest(store, target, after, path) for path in outer_list_paths(changes)}
                 rev = store.begin(target=target, actor=actor, summary=summary,
                                   changes=changes, inverse=invert(changes), base_hash=entry["base_hash"],
                                   new_hash=entry["new_hash"], has_secret_change=has_secret_change(changes),
-                                  apply_plan=group, approved_by=approved_by, undo_of=undo_of, secret_names=names, checkpoint=checkpoint)
+                                  group_id=group_id, apply_plan=entry.get("apply_plan"), approved_by=approved_by, undo_of=undo_of, secret_names=names, checkpoint=checkpoint, list_guards=guards)
                 revisions[target] = rev
                 pending.append(rev)
-            if pending:
+        except Exception as exc:
+            _history_gap(store.path, exc)
+            try:
+                store.finish_many(pending, failed=True)
+            except Exception as final_error:
+                _history_gap(store.path, final_error)
+            if undo_of is not None:
+                raise
+            persist()
+            return {e["target"]: 0 for e in entries}
+        if pending:
+            try:
                 persist()
-        except Exception:
-            store.finish_many(pending, failed=True)
-            raise
-        # If journaling fails here, leave pending rows for restart reconciliation.
-        store.finish_many(pending)
+            except Exception as failure:
+                from services.backup_import import BackupImportError
+                try:
+                    if isinstance(failure, BackupImportError) and group_id:
+                        store.finish_import_group(group_id, failure.backup_states)
+                    else:
+                        store.finish_many(pending, failed=True)
+                except Exception as exc:
+                    _history_gap(store.path, exc)
+                raise
+            try:
+                store.finish_many(pending)
+            except Exception as exc:
+                # Reconcile durable resource writes on the next observation.
+                _history_gap(store.path, exc)
         return revisions
 
 
@@ -79,7 +182,7 @@ def record_write(*, store, target, before, after, base_hash, new_hash, persist, 
 class _ConfigurationLock:
     """Context manager used by existing read/modify/write entry points."""
     def __enter__(self):
-        context = writer_lock(RevisionStore())
+        context = writer_lock(_history_path())
         context.__enter__()
         _locks.contexts = (*getattr(_locks, "contexts", ()), context)
         return self
@@ -99,6 +202,8 @@ def _file_path(target):
         return settings.ENV_PATH
     if target == "yaml":
         return settings.LOCAL_CONFIG_PATH
+    if target == "yaml:base":
+        return settings.CONFIG_PATH
     raise ValueError("Unknown file target")
 
 
@@ -110,29 +215,54 @@ def detect_external(target):
         return observe(store, target, doc, file_hash(raw), names)
 
 
-def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None):
-    store = RevisionStore()
-    with writer_lock(store):
+def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None, apply_steps=None):
+    with writer_lock(_history_path()):
         raw = read_file(path)
-        before, old_names = file_state(target, raw.decode())
-        after, new_names = file_state(target, text)
-        names = set(old_names) | set(new_names)
-        base_hash = file_hash(raw)
-        observe(store, target, before, base_hash, names)
-        if expected_hash is not None and base_hash != expected_hash:
-            raise ValueError("Configuration changed during the edit")
-
+        # Use the bytes captured under the lock for the final compare, even
+        # when the optional audit database or its HMAC key is unavailable.
         def persist_if_current():
-            if file_hash(read_file(path)) != base_hash:
+            if read_file(path) != raw:
                 raise ValueError("Configuration changed during the edit")
             persist()
 
-        return record_write(store=store, target=target, before=before, after=after, base_hash=base_hash,
-                            new_hash=file_hash(text.encode()), persist=persist_if_current, actor=actor,
-                            summary=summary, approved_by=approved_by, undo_of=undo_of, secret_names=names)
+        try:
+            store = RevisionStore()
+            before, old_names = file_state(target, raw.decode())
+            after, new_names = file_state(target, text)
+            names = set(old_names) | set(new_names)
+            base_hash = file_hash(raw)
+            new_hash = file_hash(text.encode())
+            observe(store, target, before, base_hash, names)
+            entry = dict(target=target, before=before, after=after, base_hash=base_hash,
+                         new_hash=new_hash, secret_names=names,
+                         apply_plan={"steps": apply_steps} if apply_steps is not None else _file_apply_plan(target, before, after, names))
+        except Exception as exc:
+            _history_gap(_history_path(), exc)
+            if undo_of is not None or expected_hash is not None:
+                raise
+            if raw != text.encode():
+                persist_if_current()
+            return 0
+        if expected_hash is not None and base_hash != expected_hash:
+            raise ValueError("Configuration changed during the edit")
+        return record_writes(store=store, entries=[entry], persist=persist_if_current, actor=actor,
+                             summary=summary, approved_by=approved_by, undo_of=undo_of)[target]
 
 
-def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep_comments=True, path=None, expected_hash=None):
+def _file_apply_plan(target, before, after, names):
+    from api import config
+    if target == "yaml":
+        base = config._read_base_config_dict()
+        old = config._deep_merge_dicts(base, before)
+        new = config._deep_merge_dicts(base, after)
+        return {"steps": config.classify_config_change(old, new).apply_plan()}
+    from services.apply_advice import env_steps
+    missing = object()
+    keys = {key for key in before.keys() | after.keys() if before.get(key, missing) != after.get(key, missing)}
+    return {"steps": env_steps(keys, names)}
+
+
+def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep_comments=True, path=None, expected_hash=None, apply_steps=None):
     import settings
     from api.config import _keep_local_comments
 
@@ -143,7 +273,7 @@ def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep
             new_text = _keep_local_comments(previous, new_text)
         return record_file_text("yaml", new_text, path=path,
                                 persist=lambda: _persist_yaml(path, settings.CONFIG_PATH, new_text), expected_hash=expected_hash,
-                                actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
+                                actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of, apply_steps=apply_steps)
 
 
 def _persist_yaml(path, base_path, content):
@@ -168,7 +298,7 @@ def _persist_yaml(path, base_path, content):
         backup_path = f"{path}.bak.{timestamp}"
         with open(path, "rb") as src:
             previous_bytes = src.read()
-            with open(backup_path, "wb") as dst:
+            with os.fdopen(os.open(backup_path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as dst:
                 dst.write(previous_bytes)
                 dst.flush()
                 os.fsync(dst.fileno())
@@ -283,12 +413,47 @@ def record_export(actor):
 
 
 def import_backup(yaml_text, env_text, *, actor):
+    from services import backup_import
+
     with configuration_lock:
-        if yaml_text is not None:
-            write_yaml(yaml_text, keep_comments=False, actor=actor, summary="Backup imported")
-        if env_text is not None:
-            from services.env_writes import write_env_text
-            write_env_text(env_text, actor=actor, summary="Backup imported")
+        texts = {key: text for key, text in (("yaml", yaml_text), ("env", env_text)) if text is not None}
+        if not texts:
+            return
+        history = _history_path()
+        try:
+            originals = {key: backup_import._content(Path(_file_path(key))) for key in texts}
+            path, group = backup_import.prepare(history, originals, texts)
+        except Exception:
+            raise backup_import.BackupImportError("preparation", dict.fromkeys(texts, "unchanged")) from None
+
+        def persist():
+            backup_import.apply(path, group, originals, texts)
+
+        try:
+            store = RevisionStore()
+            entries = []
+            for key in texts:
+                raw = originals[key] or b""
+                before, old_names = file_state(key, raw.decode())
+                after, new_names = file_state(key, texts[key])
+                names = set(old_names) | set(new_names)
+                base_hash = file_hash(raw)
+                observe(store, key, before, base_hash, names)
+                entries.append(dict(target=key, before=before, after=after, secret_names=names,
+                                    base_hash=base_hash, new_hash=file_hash(texts[key].encode()),
+                                    record_unchanged=True, apply_plan=_file_apply_plan(key, before, after, names)))
+        except Exception as exc:
+            _history_gap(_history_path(), exc)
+            try:
+                persist()
+            finally:
+                backup_import.finish(path, history)
+            return
+        try:
+            record_writes(store=store, entries=entries, persist=persist, actor=actor, summary="Backup imported",
+                          group_id=group)
+        finally:
+            backup_import.finish(path, history)
 
 
 def write_env(updates, **options):
@@ -310,9 +475,11 @@ def refresh_history(*, startup=False):
     # initialize a public environment baseline with unknown credential aliases.
     unavailable = []
     try:
-        store = RevisionStore()
-        with writer_lock(store):
-            for target in ("yaml", "env", "agents"):
+        with writer_lock(_history_path()):
+            store = RevisionStore()
+            from services.backup_import import recover
+            recover(store.path, sweep_orphans=True)
+            for target in ("yaml:base", "yaml", "env", "agents"):
                 try:
                     if target == "agents":
                         observe_agents(store)

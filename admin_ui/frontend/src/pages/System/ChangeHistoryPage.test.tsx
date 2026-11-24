@@ -141,3 +141,15 @@ it('submits once, and a response for a closed detail cannot navigate back into i
     await new Promise(resolve => setTimeout(resolve,0));
     expect(screen.queryByRole('region',{name:'Revision 20'})).not.toBeInTheDocument();
 });
+
+it('shows the save-time recommendation without querying current service state', async () => {
+    get.mockImplementation(async url => url === '/api/changes/18' ? {data: {
+        ...row, target: 'yaml', changes: [{path: 'barge_in.enabled', before: false, after: true}],
+        apply_steps: [{service: 'ai_engine', method: 'hot_reload', endpoint: '/api/system/containers/ai_engine/reload'}],
+    }} : page());
+    open('/changes?rev=18');
+    const recommendation = await screen.findByRole('region', {name: 'Recommended when saved'});
+    expect(within(recommendation).getByRole('listitem')).toHaveTextContent('ai_engine (hot_reload)');
+    expect(get.mock.calls.map(([url]) => url).every(url => url.startsWith('/api/changes'))).toBe(true);
+    expect(axios.post).not.toHaveBeenCalled();
+});

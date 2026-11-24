@@ -27,3 +27,11 @@ Each installation keeps a stable identifier in `data/install_id` beside its call
 Transcript and phone-number policies each accept `include`, `mask` or `omit` and default to `mask`. Restricted modes also limit free text and opaque tool or integration payloads that could repeat the same information. When a recorded call changes, its parent and children are updated together. Older deliveries cannot overwrite a newer version. When AVA deletes a call, the exporter removes its children and retains a versioned tombstone. A change in privacy policy enqueues tracked calls for re-export. Copies the operator has already made outside the destination tables are outside AVA's reach.
 
 A failed connection leaves the queued keys in SQLite. The System page reports the backlog, last delivery, errors, detected gaps and progress through a privacy re-export. After configuring authenticated CLI access, run `agent export backfill --since 2026-01-01T00:00:00Z --until 2026-02-01T00:00:00Z` to queue a range. The start is inclusive and the end is exclusive. Supplying the same range again is safe.
+
+
+When a record fails validation or violates a reporting table constraint three
+times, the engine quarantines that version and continues with other calls. The
+System page shows the counts by error class. Correct the data or reporting table,
+then backfill the call's time range to retry. A new version is eligible immediately.
+Connection and statement failures use bounded retries and keep records queued.
+Masked telephone numbers of five or six digits retain only the final two digits.
