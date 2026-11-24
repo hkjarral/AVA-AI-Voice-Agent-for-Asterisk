@@ -52,6 +52,8 @@ def _secret_field(path):
     # Per-agent voicemail's validated mailbox key selects a configured mailbox.
     if path[:1] == (_AGENT_ROWS,) and path[2:] == ("tool_configs_json", "voicemail", "mailbox_key"):
         return False
+    if path[:1] == ("contexts",) and path[2:] == ("tool_configs", "voicemail", "mailbox_key"):
+        return False  # The same public mailbox selector in recovery YAML.
     path = _field_keys(path)
     if not path or not isinstance(path[-1], str):
         return False
