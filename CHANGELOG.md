@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AVA Bot verifies the Telegram bot ID on connection and obtains fresh delivery approval from Core before sending protected replies. Replacing a bot requires new chat links.
+
 - The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
 
 - Assistant call counts retain their numeric values during redaction. Contact search returns reviewed opaque choices for the current conversation.

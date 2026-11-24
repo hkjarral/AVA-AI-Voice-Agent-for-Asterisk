@@ -14,6 +14,7 @@ class Core:
         self.compatible = True
         self.first = None
         self.calls = []
+        self.scope = "c" * 32
 
     async def post(self, path, body):
         self.calls.append((path, body))
@@ -21,7 +22,7 @@ class Core:
             if body["op"] == "handshake":
                 return {
                     "compatible": self.compatible,
-                    "api_version": 1,
+                    "api_version": 2,
                     "core_version": "fixture",
                     "install_id": "a" * 32,
                     "generation": self.generation,
@@ -30,11 +31,11 @@ class Core:
                 }
             if body["op"] == "connected":
                 self.first = self.first or 100
-                return {"first_connected_at": self.first}
+                return {"first_connected_at": self.first, "installation_binding": self.scope}
             return {"ok": True}
         if path.endswith("/redeem"):
             return {"linked": True}
-        if body.get("kind") == "delivered":
+        if body.get("kind") in {"check_delivery", "delivered"}:
             return {"accepted": True}
         return {"kind": "text", "text": "3 calls today.", "receipt": "a" * 32}
 
@@ -54,7 +55,7 @@ class Channel:
 
     async def start(self, handler):
         self.handler = handler
-        await self.ack("fixturebot")
+        await self.ack("fixturebot", 12345)
 
     async def stop(self):
         self.stopped = True
@@ -146,7 +147,7 @@ async def test_false_version_number_cannot_connect_even_when_compatible_flag_is_
     async def mismatch(path, body):
         result = await post(path, body)
         if body.get("op") == "handshake":
-            result["api_version"] = 2
+            result["api_version"] = 1
         return result
 
     core.post = mismatch
@@ -167,9 +168,12 @@ async def test_delivery_receipt_requires_successful_send_to_the_original_room():
     with pytest.raises(ConnectionError):
         await runtime.channel.handler(Message("12", "-18", "-18", "Question"))
     assert not any(body.get("kind") == "delivered" for _, body in core.calls)
-    assert core.calls[-1][1] == {
+    assert core.calls[-1][1]["kind"] == "check_delivery"
+    assert core.calls[-2][1] == {
         "channel": "telegram",
         "external_id": "12",
+        "generation": 0,
+        "installation_binding": core.scope,
         "conversation_id": "-18",
         "is_group": True,
         "group_id": "-18",
@@ -254,7 +258,9 @@ async def test_native_offline_adapter_acks_verified_connection_and_uses_normal_t
                 await asyncio.sleep(0.002)
         assert peer.sent == [("77", "3 calls today.")]
         assert any(
-            body.get("bot_username") == "fixture_bot" and body["op"] == "connected"
+            body.get("bot_username") == "fixture_bot"
+            and body.get("bot_id") == "12345"
+            and body["op"] == "connected"
             for _, body in core.calls
         )
         assert any(body.get("text") == "How many calls today?" for _, body in core.calls)
@@ -350,7 +356,155 @@ async def test_connected_ack_omits_an_unusable_bot_username():
     from ava_bot.channels.telegram import TelegramPeer
 
     api = AsyncMock()
-    api.call.side_effect = [{"is_bot": True, "username": "unusable"}, []]
+    api.call.side_effect = [{"is_bot": True, "id": 12345, "username": "unusable"}, []]
     connected = AsyncMock()
     await TelegramPeer(api, clock=lambda: 100, on_connected=connected).connect()
-    connected.assert_awaited_once_with(None)
+    connected.assert_awaited_once_with(None, 12345)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", [None, True, "12345", 0, -1, 2**52])
+async def test_unusable_native_bot_identity_never_polls_or_acknowledges(value):
+    from unittest.mock import AsyncMock
+    from ava_bot.channels.telegram import TelegramPeer
+
+    api = AsyncMock()
+    api.call.return_value = {"is_bot": True, "id": value, "username": "fixturebot"}
+    connected = AsyncMock()
+    with pytest.raises(ConnectionError, match="identity"):
+        await TelegramPeer(api, clock=lambda: 100, on_connected=connected).connect()
+    assert api.call.await_count == 1
+    connected.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_every_business_operation_binds_installation_and_generation():
+    core = Core()
+    core.enabled = True
+    core.generation = 4
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    chan = runtime.channel
+    await chan.handler(Message("77", "77", None, "/start avl_" + "a" * 22))
+    await chan.handler(Message("77", "77", None, "question"))
+    bodies = [(p.rsplit("/", 1)[1], b) for p, b in core.calls if not p.endswith("/control")]
+    assert [p for p, _ in bodies] == ["redeem", "message", "message", "message"]
+    assert all(b["installation_binding"] == core.scope and b["generation"] == 4 for _, b in bodies)
+    assert bodies[-1][1]["kind"] == "delivered"
+    assert all("bot_id" not in b and "install_id" not in b for _, b in bodies)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["redeem", "message", "send"])
+async def test_pending_operations_cannot_complete_after_reconnection(operation):
+    core = Core()
+    core.enabled = True
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    chan = runtime.channel
+    started, release = asyncio.Event(), asyncio.Event()
+    post = core.post
+
+    async def delayed(path, body):
+        if path.endswith("/" + operation):
+            started.set()
+            await release.wait()
+        return await post(path, body)
+
+    core.post = delayed
+    original = chan.send_text
+    if operation == "send":
+
+        async def sending(room, text):
+            started.set()
+            await release.wait()
+            return await original(room, text)
+
+        chan.send_text = sending
+    text = "/start avl_" + "a" * 22 if operation == "redeem" else "question"
+    task = asyncio.create_task(chan.handler(Message("77", "77", None, text)))
+    await asyncio.wait_for(started.wait(), 1)
+    core.scope = "d" * 32
+    await chan.ack("fixturebot", 12345)
+    release.set()
+    await task
+    if operation != "send":
+        assert not chan.sent
+    assert not any(b.get("kind") == "delivered" for _, b in core.calls)
+
+
+@pytest.mark.asyncio
+async def test_failed_binding_ack_invalidates_prior_connection_until_confirmed():
+    core = Core()
+    core.enabled = True
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    chan = runtime.channel
+    core.scope = ""
+    with pytest.raises(ValueError):
+        await chan.ack("fixturebot", 12345)
+    before = len(core.calls)
+    await chan.handler(Message("77", "77", None, "question"))
+    assert len(core.calls) == before and not chan.sent
+
+
+@pytest.mark.asyncio
+async def test_replaced_channel_cannot_ack_or_finish_pending_reply():
+    core = Core()
+    core.enabled = True
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    previous = runtime.channel
+    started, release = asyncio.Event(), asyncio.Event()
+    post = core.post
+
+    async def delayed(path, body):
+        if body.get("text") == "pending":
+            started.set()
+            await release.wait()
+        return await post(path, body)
+
+    core.post = delayed
+    task = asyncio.create_task(previous.handler(Message("77", "77", None, "pending")))
+    await asyncio.wait_for(started.wait(), 1)
+    core.generation += 1
+    core.scope = "d" * 32
+    await runtime.refresh()
+    before = len(core.calls)
+    with pytest.raises(ValueError):
+        await previous.ack("oldbot", 12345)
+    assert len(core.calls) == before
+    release.set()
+    await task
+    assert previous.stopped and not previous.sent and not runtime.channel.sent
+    assert not any(b.get("kind") == "delivered" for _, b in core.calls)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("result", ["stale", "missing", "malformed"])
+async def test_current_core_delivery_admission_is_required_for_private_replies(result):
+    core = Core()
+    core.enabled = True
+    post = core.post
+
+    async def reply(path, body):
+        data = await post(path, body)
+        if "text" in body:
+            data["text"] = "private synthetic account data"
+            if result == "missing":
+                data.pop("receipt")
+            elif result == "malformed":
+                data["receipt"] = "invalid"
+        if body.get("kind") == "check_delivery":
+            return {"accepted": False}
+        return data
+
+    core.post = reply
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    await runtime.channel.handler(Message("77", "77", None, "question"))
+    assert not any("private" in text for _, text in runtime.channel.sent)
+    assert not any(body.get("kind") == "delivered" for _, body in core.calls)
+    assert any(body.get("kind") == "check_delivery" for _, body in core.calls) == (
+        result == "stale"
+    )

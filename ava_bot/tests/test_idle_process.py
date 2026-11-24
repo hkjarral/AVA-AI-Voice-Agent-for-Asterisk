@@ -16,9 +16,9 @@ async def test_unconfigured_main_pairs_and_polls_only_core(monkeypatch):
     core = AsyncMock()
 
     async def reply(path, body):
-        assert path == "/internal/chat/control" and body == {"op": "handshake", "api_version": 1}
+        assert path == "/internal/chat/control" and body == {"op": "handshake", "api_version": 2}
         stop.set()
-        return {"compatible": True, "api_version": 1, "channels": {}}
+        return {"compatible": True, "api_version": 2, "channels": {}}
 
     core.post.side_effect = reply
     pairing = Mock()

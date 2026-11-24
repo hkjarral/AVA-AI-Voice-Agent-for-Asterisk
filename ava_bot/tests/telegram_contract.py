@@ -33,7 +33,7 @@ class NativeAPI(FakePeer):
     async def call(self, method, **params):
         if method == "getMe":
             await self.connect()
-            return {"is_bot":True}
+            return {"is_bot":True, "id":12345}
         if method == "getUpdates":
             if not params["timeout"]:
                 if self.current is not None:

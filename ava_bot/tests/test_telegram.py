@@ -18,7 +18,7 @@ class Api:
     async def call(self, method, **params):
         self.requests.append((method, params))
         if method == "getMe":
-            return {"is_bot": True, "username": "testbot"}
+            return {"is_bot": True, "id": 12345, "username": "testbot"}
         if method == "getUpdates":
             if params["timeout"] == 0:
                 return []

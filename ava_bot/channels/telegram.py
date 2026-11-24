@@ -60,14 +60,15 @@ class TelegramPeer:
 
     async def connect(self):
         identity = await self.api.call("getMe")
-        if not isinstance(identity, dict) or identity.get("is_bot") is not True:
+        if (not isinstance(identity, dict) or identity.get("is_bot") is not True
+                or type(identity.get("id")) is not int or not 0 < identity["id"] < 2**52):
             raise ConnectionError("telegram_identity_unavailable")
         await self._poll(0, self.offset)
         if self.on_connected is not None:
             username = identity.get("username")
             if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]", username):
                 username = None
-            await self.on_connected(username)
+            await self.on_connected(username, identity["id"])
 
     async def close(self):
         await self.api.close()
