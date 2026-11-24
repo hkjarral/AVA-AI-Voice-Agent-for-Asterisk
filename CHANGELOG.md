@@ -46,6 +46,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The raw YAML editor reports the location of malformed configuration and reloads after on-disk repairs. A failed read cannot overwrite the file with a blank editor.
+
 - Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
   caller utterances for OpenAI REST transcription and clean up playback
   when a pipeline greeting fails before or during audio.

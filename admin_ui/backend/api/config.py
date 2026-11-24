@@ -512,21 +512,25 @@ def _read_merged_config_dict() -> dict:
     if not os.path.exists(settings.CONFIG_PATH):
         return {}
     with open(settings.CONFIG_PATH, "r") as f:
-        base = _safe_load_no_duplicates(f.read()) or {}
+        base = _safe_load_no_duplicates(f.read())
+    if base is None:
+        base = {}
+    if not isinstance(base, dict):
+        raise HTTPException(400, "Invalid YAML. The base configuration must be a mapping.")
 
     if not os.path.exists(settings.LOCAL_CONFIG_PATH):
         return base
 
     try:
         with open(settings.LOCAL_CONFIG_PATH, "r") as f:
-            local = _safe_load_no_duplicates(f.read()) or {}
-    except yaml.YAMLError:
-        raise
+            local = _safe_load_no_duplicates(f.read())
     except FileNotFoundError:
         return base
 
-    if not isinstance(local, dict):
+    if local is None:
         return base
+    if not isinstance(local, dict):
+        raise HTTPException(400, "Invalid YAML. The local configuration must be a mapping.")
 
     return _deep_merge_dicts(base, local)
 
@@ -1893,6 +1897,8 @@ def _save_editor_config(content):
     # cannot be reverted by an older form's unchanged marker.
     with _CONFIG_UPDATE_LOCK:
         incoming = _safe_load_no_duplicates(content)
+        if not isinstance(incoming, dict):
+            raise HTTPException(400, "Config YAML must be a mapping at the top level")
         _assert_finite_config_numbers(incoming)
         current = _read_merged_config_dict()
         try:
@@ -1932,6 +1938,8 @@ async def get_yaml_config():
         merged = _read_merged_config_dict()
         content = yaml.safe_dump(public_config(merged, raw=True), sort_keys=False, allow_unicode=True)
         return {"content": content}
+    except HTTPException:
+        raise
     except yaml.YAMLError as exc:
         raise _yaml_input_error(exc) from None
     except Exception:

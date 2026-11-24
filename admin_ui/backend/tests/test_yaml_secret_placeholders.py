@@ -186,3 +186,22 @@ def test_http_tool_probe_uses_scoped_saved_header_and_masks_receiver_echo(api, m
     assert stub.request.await_args.kwargs["headers"]["Authorization"] == key
     refused = client.post("/tools/test-http", json={**payload, "url": "https://changed.invalid"})
     assert refused.status_code == 400 and stub.request.await_count == 1
+
+
+@pytest.mark.parametrize("stored", ["api_key: [", "- a list\n"])
+def test_valid_raw_save_leaves_unreadable_local_document_untouched(api, stored):
+    client, _, local, key = api
+    body = stored + " # " + key
+    local.write_text(body)
+    response = client.post("/config/yaml", json={"content": "valid_setting: true\n"})
+    assert response.status_code == 400 and key not in response.text
+    assert local.read_text() == body
+
+
+def test_blank_raw_save_leaves_existing_document_untouched(api):
+    client, _, local, key = api
+    body = "api_key: " + key + "\n"
+    local.write_text(body)
+    response = client.post("/config/yaml", json={"content": "   \n"})
+    assert response.status_code == 400 and key not in response.text
+    assert local.read_text() == body
