@@ -1,3 +1,4 @@
+import { TextInput } from '@/components/ui';
 import { useState, useEffect, useCallback } from 'react';
 import { Book, ChevronDown, ChevronRight, ExternalLink, Search, X, ChevronLeft, Loader2 } from 'lucide-react';
 import { ConfigCard } from '../components/ui/ConfigCard';
@@ -137,12 +138,13 @@ const HelpPage = () => {
             {/* Search */}
             <div className="relative max-w-md">
                 <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                <input
+                <TextInput
                     type="text"
+                    aria-label="Search documentation"
                     placeholder="Search documentation..."
                     value={searchQuery}
                     onChange={(e) => setSearchQuery(e.target.value)}
-                    className="w-full pl-10 pr-4 py-2 bg-card border border-border rounded-lg focus:outline-none focus:ring-2 focus:ring-primary/50"
+                    className="pl-10 pr-4 bg-card border-border focus:outline-none focus:ring-primary/50"
                 />
                 {isSearching && (
                     <Loader2 className="absolute right-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground animate-spin" />
