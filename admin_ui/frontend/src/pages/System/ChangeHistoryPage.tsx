@@ -1,0 +1,170 @@
+import { useEffect, useRef, useState } from 'react';
+import { Link, useSearchParams } from 'react-router-dom';
+import axios from 'axios';
+import { History } from 'lucide-react';
+import { EmptyState } from '../../components/ui/EmptyState';
+import LoadingSpinner from '../../components/ui/LoadingSpinner';
+
+type RevisionState = 'pending' | 'committed' | 'failed';
+type Revision = {
+    rev: number; ts: string; actor_id: string; actor_type: string; approved_by: string | null;
+    target: string; summary: string; state: RevisionState; has_secret_change: boolean; undo_of: number | null;
+};
+type Change = { path: string; before: unknown; after: unknown };
+type Detail = Revision & { changes: Change[] };
+type Page = { revisions: Revision[]; next_before: number | null };
+
+const button = 'rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary';
+const column = 'px-4 py-3 text-left align-top';
+const statusStyle: Record<RevisionState, string> = {
+    pending: 'bg-amber-500/10 text-amber-700 dark:text-amber-300',
+    committed: 'bg-emerald-500/10 text-emerald-700 dark:text-emerald-300',
+    failed: 'bg-destructive/10 text-destructive',
+};
+
+function useRead<T>(url: string) {
+    const [attempt, setAttempt] = useState(0);
+    const [result, setResult] = useState<{ url: string; attempt: number; data: T | null }>();
+    useEffect(() => {
+        const controller = new AbortController();
+        async function load() {
+            try {
+                const { data } = await axios.get<T>(url, { signal: controller.signal });
+                if (!controller.signal.aborted) setResult({ url, attempt, data });
+            } catch {
+                if (!controller.signal.aborted) setResult({ url, attempt, data: null });
+            }
+        }
+        void load();
+        return () => controller.abort();
+    }, [url, attempt]);
+    return {
+        data: result?.url === url && result.attempt === attempt ? result.data : undefined,
+        retry: () => setAttempt(value => value + 1),
+    };
+}
+
+function Loading({ children }: { children: string }) {
+    return <div role="status" className="flex items-center gap-2 px-4 py-6 text-sm text-muted-foreground">
+        <span aria-hidden="true"><LoadingSpinner size="sm" /></span>{children}
+    </div>;
+}
+
+function ReadError({ message, retry }: { message: string; retry: () => void }) {
+    return <div role="alert" className="flex flex-wrap items-center gap-4 rounded-lg border border-destructive/40 p-4">
+        <span>{message}</span><button type="button" className={button} onClick={retry}>Retry</button>
+    </div>;
+}
+
+function undoReason(row: Revision) {
+    if (row.state === 'pending') return 'Undo is unavailable while this revision is still pending.';
+    if (row.state === 'failed') return 'This revision failed before it was committed.';
+    if (row.actor_type === 'external') return 'This configuration was changed outside AVA and cannot be undone here.';
+    if (row.has_secret_change) return 'Undo is unavailable because the previous secret value was never stored.';
+}
+
+function hasMarker(value: unknown, key: 'secret' | 'missing') {
+    return value !== null && typeof value === 'object' && (value as Record<string, unknown>)[key] === true;
+}
+
+function displayValue(value: unknown) {
+    if (hasMarker(value, 'missing')) return 'Not set';
+    if (typeof value === 'string') return value || '""';
+    return JSON.stringify(value);
+}
+
+function RevisionDetail({ rev }: { rev: number }) {
+    const { data, retry } = useRead<Detail>(`/api/changes/${rev}`);
+    const heading = useRef<HTMLHeadingElement>(null);
+    useEffect(() => { heading.current?.focus(); }, [rev]);
+    return <section aria-labelledby="revision-heading" className="space-y-4 rounded-lg border bg-card p-5">
+        <header className="flex flex-wrap items-center justify-between gap-2">
+            <h2 id="revision-heading" ref={heading} tabIndex={-1} className="text-xl font-semibold">Revision {rev}</h2>
+            <Link to="/changes" className="text-sm text-primary underline underline-offset-4">Close details</Link>
+        </header>
+        {data === undefined ? <Loading>Loading revision details</Loading> : !data || !Array.isArray(data.changes) ?
+            <ReadError message="Could not load this revision." retry={retry} /> : <>
+                <p className="font-medium">{data.summary}</p>
+                <p className="text-sm text-muted-foreground">
+                    <span className="capitalize">{data.state}</span> · <span>{data.target}</span> · <span>{data.actor_id}</span> · <time dateTime={data.ts}>{new Date(data.ts).toLocaleString()}</time>
+                    {data.approved_by && <> · Approved by {data.approved_by}</>}
+                    {data.undo_of != null && <> · Undoes revision {data.undo_of}</>}
+                </p>
+                {data.changes.length ? <div className="overflow-x-auto">
+                    <table aria-label="Changed fields" className="w-full text-sm">
+                        <thead className="border-b bg-muted/40"><tr>
+                            {['Field', 'Before', 'After'].map(label => <th key={label} scope="col" className={column}>{label}</th>)}
+                        </tr></thead>
+                        <tbody>{data.changes.map(change => <tr key={change.path} className="border-b last:border-0">
+                            <th scope="row" className={`${column} break-all font-mono font-normal`}>{change.path}</th>
+                            {hasMarker(change.before, 'secret') || hasMarker(change.after, 'secret') ?
+                                <td colSpan={2} className={`${column} text-muted-foreground`}>Changed</td> :
+                                [change.before, change.after].map((value, i) =>
+                                    <td key={i} className={`${column} max-w-sm whitespace-pre-wrap break-words`}>{displayValue(value)}</td>)}
+                        </tr>)}</tbody>
+                    </table>
+                </div> : <p className="text-sm text-muted-foreground">No field changes were recorded.</p>}
+                {undoReason(data) && <p className="border-t pt-3 text-sm text-muted-foreground">{undoReason(data)}</p>}
+            </>}
+    </section>;
+}
+
+export default function ChangeHistoryPage() {
+    const [search, setSearch] = useSearchParams();
+    const [filter, setFilter] = useState('');
+    const [cursors, setCursors] = useState<number[]>([]);
+    const params = new URLSearchParams({ limit: '25' });
+    if (filter) params.set('state', filter);
+    if (cursors.length) params.set('before', String(cursors[cursors.length - 1]));
+    const { data, retry } = useRead<Page>(`/api/changes?${params}`);
+    const selected = search.get('rev') || '';
+    const selectedRev = /^[1-9]\d*$/.test(selected) && Number.isSafeInteger(Number(selected)) ? Number(selected) : null;
+    const setPage = (next: number[]) => {
+        setCursors(next);
+        if (search.has('rev')) {
+            const other = new URLSearchParams(search);
+            other.delete('rev');
+            setSearch(other);
+        }
+    };
+
+    return <div className="space-y-6">
+        <header className="flex flex-wrap items-end justify-between gap-4">
+            <h1 className="text-3xl font-bold tracking-tight">Change History</h1>
+            <label className="flex items-center gap-2 text-sm font-medium">Status
+                <select className="rounded-md border border-border bg-background px-3 py-2" value={filter}
+                    onChange={event => { setFilter(event.target.value); setPage([]); }}>
+                    <option value="">All statuses</option>
+                    <option value="committed">Committed</option><option value="pending">Pending</option><option value="failed">Failed</option>
+                </select>
+            </label>
+        </header>
+        {selectedRev && <RevisionDetail rev={selectedRev} />}
+        {data === undefined ? <Loading>Loading revisions</Loading> : !data || !Array.isArray(data.revisions) ?
+            <ReadError message="Could not load change history." retry={retry} /> :
+            data.revisions.length === 0 ?
+                <EmptyState icon={History} title={filter ? `No ${filter} revisions` : 'No revisions yet'} /> :
+                <div className="overflow-x-auto rounded-lg border bg-card">
+                    <table aria-label="Configuration revisions" className="w-full text-sm">
+                        <thead className="border-b bg-muted/40 text-muted-foreground"><tr>
+                            {['Revision', 'When', 'Who', 'Change', 'Status'].map(label => <th key={label} scope="col" className={column}>{label}</th>)}
+                        </tr></thead>
+                        <tbody>{data.revisions.map(row => <tr key={row.rev} className="border-b last:border-0">
+                            <th scope="row" className={column}>
+                                <Link to={`?rev=${row.rev}`} aria-label={`View revision ${row.rev}`} aria-current={row.rev === selectedRev ? 'true' : undefined}
+                                    className="font-mono text-primary underline underline-offset-4">#{row.rev}</Link>
+                            </th>
+                            <td className={column}><time dateTime={row.ts}>{new Date(row.ts).toLocaleString()}</time></td>
+                            <td className={column}>{row.actor_id}<span className="block text-xs text-muted-foreground">{row.actor_type}</span></td>
+                            <td className={column}><span className="font-medium">{row.summary}</span><code className="block text-xs text-muted-foreground">{row.target}</code></td>
+                            <td className={column}><span className={`rounded px-2 py-1 text-xs font-medium capitalize ${statusStyle[row.state]}`}>{row.state}</span></td>
+                        </tr>)}</tbody>
+                    </table>
+                </div>}
+        {(cursors.length > 0 || data?.next_before != null) && <nav aria-label="Revision pages" className="flex justify-end gap-2">
+            {cursors.length > 0 && <button type="button" className={button} onClick={() => setPage(cursors.slice(0, -1))}>Newer revisions</button>}
+            {data?.next_before != null && <button type="button" className={button}
+                onClick={() => setPage([...cursors, data.next_before!])}>Older revisions</button>}
+        </nav>}
+    </div>;
+}

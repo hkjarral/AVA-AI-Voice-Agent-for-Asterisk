@@ -26,6 +26,7 @@ import {
     ArrowUpCircle,
     Phone,
     CalendarClock,
+    History,
     LogOut,
     Lock,
     ChevronsLeft,
@@ -181,6 +182,7 @@ const Sidebar = () => {
                         <SidebarItem to="/updates" icon={ArrowUpCircle} label="Updates" />
                         <SidebarItem to="/logs" icon={FileText} label="Logs" />
                         <SidebarItem to="/terminal" icon={Terminal} label="Terminal" />
+                        <SidebarItem to="/changes" icon={History} label="Change History" />
                     </SidebarGroup>
 
                     <SidebarGroup title="Danger Zone">

@@ -10,6 +10,7 @@ const Header = () => {
 
     const getBreadcrumbName = (segment: string) => {
         const map: Record<string, string> = {
+            'changes': 'Change History',
             'providers': 'Providers',
             'pipelines': 'Pipelines',
             'contexts': 'Contexts',

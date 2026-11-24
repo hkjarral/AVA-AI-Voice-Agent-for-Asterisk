@@ -28,6 +28,7 @@ const StreamingPage = lazy(() => import('./pages/Advanced/StreamingPage'));
 const LLMPage = lazy(() => import('./pages/Advanced/LLMPage'));
 const TransportPage = lazy(() => import('./pages/Advanced/TransportPage'));
 const BargeInPage = lazy(() => import('./pages/Advanced/BargeInPage'));
+const ChangeHistoryPage = lazy(() => import('./pages/System/ChangeHistoryPage'));
 const EnvPage = lazy(() => import('./pages/System/EnvPage'));
 const DockerPage = lazy(() => import('./pages/System/DockerPage'));
 const HelpPage = lazy(() => import('./pages/HelpPage'));
@@ -197,6 +198,7 @@ function ApplicationRoutes() {
                                 <Route path="/yaml" element={<RawYamlPage />} />
 
                                 {/* System Management */}
+                                <Route path="/changes" element={<ChangeHistoryPage />} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />
                                 <Route path="/asterisk" element={<AsteriskPage />} />

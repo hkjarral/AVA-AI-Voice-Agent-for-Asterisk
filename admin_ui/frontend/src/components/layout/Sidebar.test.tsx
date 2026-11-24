@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { MemoryRouter } from 'react-router-dom';
 import '@testing-library/jest-dom/vitest';
@@ -13,6 +13,8 @@ vi.mock('../../auth/AuthContext', () => ({
 }));
 
 import Sidebar from './Sidebar';
+import Header from './Header';
+vi.mock('../../hooks/useTheme', () => ({ useTheme: () => ({ theme: 'system', cycleTheme: vi.fn() }) }));
 
 const renderSidebar = () =>
     render(
@@ -72,4 +74,17 @@ it('warms the Providers route on hover or focus without loading it during sideba
     fireEvent.pointerEnter(link);
     fireEvent.focus(link);
     expect(loadProvidersPage).toHaveBeenCalledTimes(2);
+});
+
+it('links Change History as the last page in System', () => {
+    renderSidebar();
+    const system = screen.getByText('System').parentElement!;
+    const links = within(system).getAllByRole('link');
+    expect(links[links.length - 1]).toHaveAccessibleName('Change History');
+    expect(links[links.length - 1]).toHaveAttribute('href', '/changes');
+});
+
+it('names the Change History route in the shell breadcrumb', () => {
+    render(<MemoryRouter initialEntries={['/changes?rev=18']}><Header /></MemoryRouter>);
+    expect(screen.getByText('Change History')).toBeVisible();
 });
