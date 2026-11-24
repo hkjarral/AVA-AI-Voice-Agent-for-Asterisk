@@ -8,6 +8,9 @@ import secrets
 from .vault import VaultPathError, _directory, layout
 
 
+MOUNTINFO = Path("/proc/self/mountinfo")
+
+
 def _mount_options(directory, mountinfo):
     for line in reversed(mountinfo.splitlines()):
         fields = line.split()
@@ -19,14 +22,14 @@ def _mount_options(directory, mountinfo):
     return ()
 
 
-def observe_mount(role, *, data_dir=None, mountinfo=None):
+def observe_mount(role, *, data_dir=None, mountinfo=None, write_probe=False):
     """Run off the event loop. Never create the data or knowledge directory during a probe."""
     if role not in {"admin", "engine"}:
         raise ValueError("Expected the Admin or engine role")
     root = layout(data_dir=data_dir).root
     try:
         if mountinfo is None:
-            mountinfo = Path("/proc/self/mountinfo").read_text()
+            mountinfo = MOUNTINFO.read_text()
         options = _mount_options(root.parent, mountinfo)
         if not options:
             return {"state":"not_mounted"}
@@ -37,7 +40,9 @@ def observe_mount(role, *, data_dir=None, mountinfo=None):
             with os.scandir(fd) as entries:
                 next(entries, None)
             os.stat(".", dir_fd=fd)
-            if role == "admin":
+            if role == "admin" and not os.access(".", os.W_OK | os.X_OK, dir_fd=fd):
+                return {"state":"read_only"}
+            if role == "admin" and write_probe:
                 name = ".mount-probe-" + secrets.token_hex(12)
                 probe = os.open(name, os.O_WRONLY | os.O_EXCL | os.O_CREAT, 0o600, dir_fd=fd)
                 try:
@@ -57,6 +62,10 @@ def observe_mount(role, *, data_dir=None, mountinfo=None):
 def compare_mounts(admin, engine):
     """Project the observations to a nonblocking operator check. Calling still works without knowledge."""
     status, message = "error", "Check the Admin's writable knowledge directory and shared data mount."
+    if admin.get("state") == "rename_unavailable":
+        message = "The knowledge filesystem does not support conditional rename. Use a supported local filesystem for the vault."
+    if admin.get("state") == "vault_changed":
+        message = "The knowledge vault identity changed or is missing. Restore the original vault and its identity markers before scanning."
     if admin.get("state") == "ready":
         if not isinstance(engine, dict) or "state" not in engine:
             status, message = "warning", "Waiting for the engine to report its knowledge directory."

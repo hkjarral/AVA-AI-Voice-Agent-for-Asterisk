@@ -1,29 +1,34 @@
 """Start the optional knowledge scanner only after the Admin's data mount is usable."""
 import asyncio
 from contextlib import asynccontextmanager
-from pathlib import Path
 
 from services import knowledge_writes as writes
 from services.knowledge_scan import scanner
-from src.knowledge.mount import observe_mount
+from src.knowledge import mount
 
-MOUNTINFO = Path("/proc/self/mountinfo")
+
 
 
 def prepare():
+    from services.knowledge_identity import VaultIdentityError, health
     data = writes._layout().root.parent
     try:
-        mounts = MOUNTINFO.read_text()
+        mounts = mount.MOUNTINFO.read_text()
     except OSError:
         return {"state": "not_mounted"}
-    observation = observe_mount("admin", data_dir=data, mountinfo=mounts)
+    observation = mount.observe_mount("admin", data_dir=data, mountinfo=mounts, write_probe=True)
+    observation = health(writes._layout(), observation)
     if observation["state"] in {"ready", "missing"}:
         try:
             writes.ensure_layout()
+        except writes.ConditionalRenameUnavailable:
+            return {"state":"rename_unavailable"}
+        except VaultIdentityError:
+            return {"state":"vault_changed"}
         except (ValueError, OSError):
             return {"state": "unavailable"}
         if observation["state"] == "missing":
-            return observe_mount("admin", data_dir=data, mountinfo=mounts)
+            return mount.observe_mount("admin", data_dir=data, mountinfo=mounts, write_probe=True)
     return observation
 
 
@@ -48,3 +53,18 @@ async def background(*, interval=5):
     finally:
         stop.set()
         await task
+
+
+def admin_observation():
+    from services.knowledge_identity import health
+    location = writes._layout()
+    observation = mount.observe_mount("admin", data_dir=location.root.parent)
+    observation = health(location, observation)
+    if observation["state"] == "ready":
+        try:
+            writes._require_rename(location.vault)
+        except writes.ConditionalRenameUnavailable:
+            return {"state":"rename_unavailable"}
+        except (OSError, ValueError):
+            return {"state":"unavailable"}
+    return observation

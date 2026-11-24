@@ -1,5 +1,5 @@
 """Read-only access to the Markdown vault. Note identity and hashes refer to the on-disk file."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import date
 import errno
@@ -167,10 +167,10 @@ def _vault_fd(data_dir):
 
 
 @contextmanager
-def note_parent(rel: str, *, data_dir: Path | str | None = None):
+def note_parent(rel: str, *, data_dir: Path | str | None = None, root_fd: int | None = None):
     """Hold verified directories for a race-safe leaf operation. Open the leaf with O_NOFOLLOW."""
     parts = _parts(rel)
-    with _vault_fd(data_dir) as root:
+    with (_vault_fd(data_dir) if root_fd is None else nullcontext(root_fd)) as root:
         if len(parts) == 2:
             with _directory(parts[0], parent_fd=root) as directory:
                 yield directory, parts[1]
@@ -191,9 +191,9 @@ def safe_path(rel: str, *, data_dir: Path | str | None = None) -> Path:
     return layout(data_dir=data_dir).vault.joinpath(*parts)
 
 
-def read_note(rel: str, *, data_dir: Path | str | None = None) -> Note:
+def read_note(rel: str, *, data_dir: Path | str | None = None, root_fd: int | None = None) -> Note:
     parts = _parts(rel)
-    with note_parent(rel, data_dir=data_dir) as (parent, filename):
+    with note_parent(rel, data_dir=data_dir, root_fd=root_fd) as (parent, filename):
         if not stat.S_ISREG(os.stat(filename, dir_fd=parent, follow_symlinks=False).st_mode):
             raise VaultPathError("A note must be a regular file.")
         try:
@@ -224,20 +224,28 @@ def read_note(rel: str, *, data_dir: Path | str | None = None) -> Note:
                 source, effective, body, hashlib.sha256(raw).hexdigest(), front_matter, warnings)
 
 
-def _entries(directory):
+def _entries(directory, *, strict=False):
     """Return canonical names and metadata; never follow symlinks or open file bodies."""
     with os.scandir(directory) as entries:
         for entry in entries:
             try:
                 name = validate_name(entry.name)
-                info = entry.stat(follow_symlinks=False)
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                except FileNotFoundError:
+                    if strict:
+                        raise
+                    continue
                 if name != entry.name:
                     # Some filesystems return decomposed names for NFC paths. On a
                     # case-sensitive byte filesystem, do not alias a different file.
-                    canonical = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    try:
+                        canonical = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue
                     if not os.path.samestat(info, canonical):
                         continue
-            except (VaultPathError, FileNotFoundError):
+            except VaultPathError:
                 continue
             yield name, info
 
@@ -251,24 +259,33 @@ def _note_ref(name, info, folder=None):
                    info.st_size, info.st_mtime_ns)
 
 
-def list_notes(*, data_dir: Path | str | None = None) -> list[NoteRef]:
+def _list_notes_at(root: int, *, strict=False) -> list[NoteRef]:
     notes = []
+    for name, info in _entries(root, strict=strict):
+        if stat.S_ISDIR(info.st_mode):
+            try:
+                with _directory(name, parent_fd=root) as folder:
+                    for child_name, child_info in _entries(folder, strict=strict):
+                        note = _note_ref(child_name, child_info, name)
+                        if note:
+                            notes.append(note)
+            except (FileNotFoundError, VaultPathError):
+                if strict:
+                    raise
+                continue
+        else:
+            note = _note_ref(name, info)
+            if note:
+                notes.append(note)
+    return sorted(notes, key=lambda note: note.path)
+
+
+def list_notes(*, data_dir: Path | str | None = None, root_fd: int | None = None) -> list[NoteRef]:
+    if root_fd is not None:
+        # A scanner owns this descriptor; errors must abort the index transaction.
+        return _list_notes_at(root_fd, strict=True)
     try:
         with _vault_fd(data_dir) as root:
-            for name, info in _entries(root):
-                if stat.S_ISDIR(info.st_mode):
-                    try:
-                        with _directory(name, parent_fd=root) as folder:
-                            for child_name, child_info in _entries(folder):
-                                note = _note_ref(child_name, child_info, name)
-                                if note:
-                                    notes.append(note)
-                    except (FileNotFoundError, VaultPathError):
-                        continue
-                else:
-                    note = _note_ref(name, info)
-                    if note:
-                        notes.append(note)
+            return _list_notes_at(root)
     except FileNotFoundError:
         return []
-    return sorted(notes, key=lambda note: note.path)

@@ -145,8 +145,8 @@ def test_unset_health_urls_keep_discovery_fallbacks(monkeypatch):
 
 
 def test_admin_reports_two_accessible_but_different_knowledge_mounts(monkeypatch):
-    from src.knowledge import mount
-    monkeypatch.setattr(mount, "observe_mount", lambda role: {"state":"ready", "identity":"admin-fixture"})
+    from services import knowledge_startup
+    monkeypatch.setattr(knowledge_startup, "admin_observation", lambda: {"state":"ready", "identity":"admin-fixture"})
     monkeypatch.setattr(_AIEngineResponse, "json", lambda self: {
         "status":"healthy", "knowledge_mount":{"state":"ready","identity":"engine-fixture"}})
     monkeypatch.setattr(system, "_dotenv_value", lambda _:None)

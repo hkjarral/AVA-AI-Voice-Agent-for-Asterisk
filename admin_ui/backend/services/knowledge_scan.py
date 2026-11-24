@@ -4,9 +4,10 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 import logging
 import os
+from time import monotonic as _monotonic
 from uuid import uuid4
 
-from services import knowledge_writes as writes
+from services import knowledge_identity, knowledge_writes as writes
 from services.config_state import observe, snapshot
 from services.config_writers import writer_lock
 from services.revisions import RevisionStore
@@ -16,6 +17,7 @@ from src.knowledge.passages import split
 
 
 _LOG = logging.getLogger(__name__)
+FULL_HASH_SECONDS = 60 * 60
 
 
 @dataclass(frozen=True)
@@ -34,7 +36,8 @@ def _identity(path):
         return None
 
 
-def _verify_vault(original):
+def _verify_vault(original, layout):
+    knowledge_identity.verify(layout)
     with writes._area("vault") as current:
         if not os.path.samestat(original, os.fstat(current)):
             raise OSError("The knowledge vault changed during the scan.")
@@ -45,19 +48,23 @@ class VaultScanner:
         self.store = store or RevisionStore()
         self.stamps = {}
         self.index_identity = None
+        self.last_full_at = None
 
     def run(self, *, full=False):
         store = self.store
         layout = writes._layout()
         with writer_lock(store), writes._area("vault") as directory:
             identity = os.fstat(directory)
-            refs = vault.list_notes(data_dir=layout.root.parent)
+            _verify_vault(identity, layout)
+            refs = vault.list_notes(root_fd=directory)
             stamps = {r.path: (r.size, r.mtime_ns) for r in refs}
             index_identity = _identity(layout.index)
-            rebuild = full or index_identity is None or index_identity != self.index_identity
+            now = _monotonic()
+            due = self.last_full_at is None or now - self.last_full_at >= FULL_HASH_SECONDS
+            rebuild = full or due or index_identity is None or index_identity != self.index_identity
             changed = set(stamps) if rebuild else {p for p in stamps if stamps[p] != self.stamps.get(p)}
             removed = self.stamps.keys() - stamps.keys()
-            _verify_vault(identity)
+            _verify_vault(identity, layout)
             if not (changed or removed or rebuild):
                 return ScanResult(len(stamps), 0, 0, False)
 
@@ -66,15 +73,16 @@ class VaultScanner:
             def entries():
                 for path in sorted(changed):
                     try:
-                        note = vault.read_note(path, data_dir=layout.root.parent)
-                    except (FileNotFoundError, vault.VaultNoteError, vault.VaultPathError):
-                        # A removed or invalid note supplies no searchable material.
+                        note = vault.read_note(path, root_fd=directory)
+                    except (vault.VaultNoteError, vault.VaultPathError):
+                        # An invalid note supplies no searchable material. An I/O
+                        # failure or a disappearing file aborts this pass for retry.
                         docs[path] = {}
                         continue
                     docs[path] = writes.note_document(store, note)
                     yield note, split(note)
                 # A missing/replaced mount must roll back the whole index transaction.
-                _verify_vault(identity)
+                _verify_vault(identity, layout)
 
             backend = FTSBackend(layout.index)
             if rebuild:
@@ -84,6 +92,8 @@ class VaultScanner:
             count = self._observe(docs, full=rebuild)
             self.stamps = stamps
             self.index_identity = _identity(layout.index)
+            if rebuild:
+                self.last_full_at = now
             return ScanResult(len(stamps), len(changed), count, rebuild)
 
     def _observe(self, docs, *, full):

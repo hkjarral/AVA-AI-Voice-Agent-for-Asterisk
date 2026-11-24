@@ -1,5 +1,8 @@
 """Admin-only filesystem writer for knowledge notes. Revisions contain metadata, never prose."""
 from contextlib import contextmanager, nullcontext
+import errno
+from functools import lru_cache
+import tempfile
 import ctypes
 from dataclasses import dataclass
 import hashlib
@@ -75,27 +78,86 @@ def _mkdir(parent, name, mode):
         pass
 
 
+class KnowledgeWriteUnavailable(ValueError):
+    """A safe explanation for a writer refusal before any requested mutation."""
+
+
+class ConditionalRenameUnavailable(KnowledgeWriteUnavailable):
+    def __init__(self):
+        super().__init__("The knowledge filesystem does not support conditional rename.")
+
+
+def _require_data_mount(root):
+    from src.knowledge import mount
+    try:
+        options = mount._mount_options(root.parent, mount.MOUNTINFO.read_text())
+    except OSError:
+        options = ()
+    if "rw" not in options:
+        raise KnowledgeWriteUnavailable("The writable knowledge data mount is unavailable.")
+
+
+@lru_cache(maxsize=8)
+def _supports_rename(path, device, inode):
+    # Cache by directory identity so replacing a mount also invalidates its capability result.
+    with tempfile.TemporaryDirectory(prefix=".probe-", dir=path) as scratch:
+        with vault._directory(scratch) as fd:
+            for name in ("first", "second"):
+                os.close(os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=fd))
+            try:
+                _rename_at(fd, "first", fd, "second", exchange=True)
+                try:
+                    _rename_at(fd, "first", fd, "second")
+                except FileExistsError:
+                    pass
+                else:
+                    return False
+                _rename_at(fd, "first", fd, "moved")
+            except OSError as exc:
+                if exc.errno in (errno.ENOSYS, errno.ENOTSUP, errno.EOPNOTSUPP, errno.EINVAL):
+                    return False
+                raise
+    return True
+
+
+def _require_rename(path):
+    with vault._directory(path) as fd:
+        info = os.fstat(fd)
+    if not _supports_rename(path, info.st_dev, info.st_ino):
+        raise ConditionalRenameUnavailable()
+
+
 @contextmanager
-def _area(name=None, *, create=False):
-    root = _layout().root
-    with vault._directory(root.parent) as data:
-        if create:
-            _mkdir(data, root.name, 0o750)
-        with vault._directory(root.name, parent_fd=data) as knowledge:
-            if name is None:
-                yield knowledge
-                return
-            if create:
-                _mkdir(knowledge, name, 0o750 if name == "vault" else 0o700)
+def _area(name=None, *, writable=False):
+    location = _layout()
+    root = location.root
+    if writable:
+        from services.knowledge_identity import verify
+        _require_data_mount(root)
+        verify(location)
+        _require_rename(location.vault)
+    with vault._directory(root.parent) as data, vault._directory(root.name, parent_fd=data) as knowledge:
+        if name is None:
+            yield knowledge
+        else:
             with vault._directory(name, parent_fd=knowledge) as directory:
                 yield directory
 
 
 def ensure_layout():
-    """Initialize fixed areas only after startup has verified the shared data mount."""
-    for area in ("vault", "history", "pending"):
-        with _area(area, create=True):
-            pass
+    """Create fixed areas on a verified data mount, preserving any existing vault identity."""
+    from services.knowledge_identity import initialize
+    location = _layout()
+    _require_data_mount(location.root)
+    with vault._directory(location.root.parent) as data:
+        _mkdir(data, location.root.name, 0o750)
+        with vault._directory(location.root.name, parent_fd=data) as knowledge:
+            initialize(location)
+            _require_rename(location.vault)
+            for name in ("history", "pending"):
+                _mkdir(knowledge, name, 0o700)
+                with vault._directory(name, parent_fd=knowledge):
+                    pass
 
 
 def _read_note(path):
@@ -141,7 +203,7 @@ def _rename_at(srcfd, old, dstfd, new, *, exchange=False):
     else:
         move, flags = None, 0
     if move is None:
-        raise OSError("Atomic conditional rename is unavailable on this filesystem.")
+        raise OSError(errno.ENOSYS, "Atomic conditional rename is unavailable on this filesystem.")
     if move(srcfd, os.fsencode(old), dstfd, os.fsencode(new), flags) != 0:
         code = ctypes.get_errno()
         raise OSError(code, os.strerror(code))
@@ -154,12 +216,19 @@ def _matches(directory, name, expected):
         return False
 
 
-def _publish(directory, name, raw, *, create, verify=None, expected=None, mode=0o600):
-    stage = ".ava-" + uuid4().hex
+def _publish(directory, name, raw, *, create, verify=None, expected=None, mode=0o600, note_path=None):
+    from services import knowledge_recovery
+    if note_path and not create:
+        # The writer lock hides in-flight staging from recovery readers. If
+        # interrupted after exchange, the exact note still owns the displaced entry.
+        stage, copy_id = knowledge_recovery.staging_name(note_path)
+    else:
+        stage, copy_id = ".ava-" + uuid4().hex, None
     fd = os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=directory)
     clean = True
     try:
         with os.fdopen(fd, "wb") as stream:
+            staged_info = os.fstat(stream.fileno())
             stream.write(raw)
             stream.flush()
             os.fsync(stream.fileno())
@@ -173,9 +242,29 @@ def _publish(directory, name, raw, *, create, verify=None, expected=None, mode=0
                 # The displaced entry belongs to the outside editor. Keep it
                 # if a second edit prevents restoration of the original name.
                 clean = False
-                if _matches(directory, name, hashlib.sha256(raw).hexdigest()):
+                draft_digest = hashlib.sha256(raw).hexdigest()
+                def still_our_draft(leaf):
+                    try:
+                        current = os.stat(leaf, dir_fd=directory, follow_symlinks=False)
+                    except FileNotFoundError:
+                        return False
+                    return os.path.samestat(staged_info, current) and _matches(directory, leaf, draft_digest)
+                if still_our_draft(name):
                     _rename_at(directory, stage, directory, name, exchange=True)
-                    clean = _matches(directory, stage, hashlib.sha256(raw).hexdigest())
+                    clean = still_our_draft(stage)
+                if not clean and copy_id is not None:
+                    _sync_published(directory)
+                    try:
+                        current = _optional_note(note_path)
+                    except (OSError, ValueError):
+                        current = None
+                    conflict = ChangedOnDisk(current)
+                    try:
+                        copy, _ = knowledge_recovery._snapshot(directory, note_path, copy_id)
+                        conflict.recovered_copies = [copy]
+                    except FileNotFoundError:
+                        conflict.recovered_copies = []
+                    raise conflict
                 if verify:
                     verify()
                 raise ValueError("The knowledge item changed on disk.")
@@ -219,7 +308,7 @@ def _versions(directory):
 
 @contextmanager
 def _remember(note):
-    with _area("history", create=True) as history:
+    with _area("history", writable=True) as history:
         name = _bucket(note.path)
         _mkdir(history, name, 0o700)
         with vault._directory(name, parent_fd=history) as bucket:
@@ -277,7 +366,7 @@ def _note_write(src, dst, text, *, actor, expected, summary, undo_of=None):
     dst = "/".join(vault._parts(dst)) if dst is not None else None
     store = RevisionStore()
     with writer_lock(store):
-        with _area("vault", create=True):
+        with _area("vault", writable=True):
             pass
         data = _layout().root.parent
         old = _optional_note(src) if src else None
@@ -305,7 +394,7 @@ def _note_write(src, dst, text, *, actor, expected, summary, undo_of=None):
                     with vault.note_parent(dst, data_dir=data) as (parent, name):
                         mode = os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode & 0o777 if src else 0o640
                         _publish(parent, name, raw, create=not src, verify=check if src else None,
-                                 expected=expected, mode=mode)
+                                 expected=expected, mode=mode, note_path=dst)
                 else:
                     with vault.note_parent(src, data_dir=data) as (parent, name):
                         _delete_checked(parent, name, expected, check)
@@ -357,7 +446,7 @@ def _folder_doc(name):
 def _folder(name, create, *, actor, summary, undo_of=None):
     name = vault.validate_name(name)
     store = RevisionStore()
-    with writer_lock(store), _area("vault", create=True) as root:
+    with writer_lock(store), _area("vault", writable=True) as root:
         before = _folder_doc(name)
         if create == bool(before):
             raise ValueError("The folder already exists." if create else "The folder is missing.")
@@ -400,7 +489,7 @@ def folder_order():
 
 def _order(desired, *, actor, summary, undo_of=None):
     store = RevisionStore()
-    with writer_lock(store), _area(create=True) as knowledge:
+    with writer_lock(store), _area(writable=True) as knowledge:
         before = _order_doc()
         expected = hashlib.sha256(_bytes_at(knowledge, "folders.json")).hexdigest() if before else None
         def check():

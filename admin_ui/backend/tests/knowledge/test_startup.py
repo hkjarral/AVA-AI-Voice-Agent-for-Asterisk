@@ -5,14 +5,14 @@ from unittest.mock import Mock
 import pytest
 
 from services import knowledge_startup as startup, knowledge_writes as writes
-from src.knowledge import vault
+from src.knowledge import vault, mount
 
 
 def test_initialization_only_creates_fixed_areas_on_expected_writable_mount(tmp_path, monkeypatch):
     data = tmp_path/"data"
     data.mkdir()
     table = tmp_path/"mountinfo"
-    monkeypatch.setattr(startup, "MOUNTINFO", table)
+    monkeypatch.setattr(mount, "MOUNTINFO", table)
     monkeypatch.setattr(writes, "_layout", lambda: vault.layout(data_dir=data))
     table.write_text("")
     assert startup.prepare()["state"] == "not_mounted" and not list(data.iterdir())

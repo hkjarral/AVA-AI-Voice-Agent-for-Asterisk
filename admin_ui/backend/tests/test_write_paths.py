@@ -182,7 +182,23 @@ _PATH_HELPER_CALLS = {
 # For backup-import recovery, allow particular operations, operands and modes.
 # A reviewed destination is not general permission to rewrite or remove it.
 # Knowledge paths have been validated and opened using directory descriptors.
+_VAULT_IDENTITY_OPS = {
+    '_publish': {
+        'os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384, dir_fd=directory)',
+        "os.fdopen(fd, 'wb')",
+        'os.link(temporary, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)',
+        'os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)',
+        'os.unlink(temporary, dir_fd=directory)',
+    },
+    'initialize': {"os.mkdir('vault', 488, dir_fd=root)"},
+}
 _KNOWLEDGE_OPS = {
+    '_supports_rename': {
+        'os.open(name, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 384, dir_fd=fd)',
+        "_rename_at(fd, 'first', fd, 'second', exchange=True)",
+        "_rename_at(fd, 'first', fd, 'second')",
+        "_rename_at(fd, 'first', fd, 'moved')",
+    },
     '_mkdir': {
         'os.mkdir(name, mode, dir_fd=parent)',
     },
@@ -368,9 +384,17 @@ class WriteVisitor(ast.NodeVisitor):
                 problem = 'use the revisioned environment writer'
             destinations = self.destinations(node, qualified)
             approved = _DESTINATIONS.get(self.file, {}).get(scope, ())
-            if self.file == 'services/knowledge_writes.py' and (destinations or method in {'mkdir', 'rmdir', '_rename_at'}):
+            if self.file == 'services/knowledge_identity.py' and (destinations or method in {'mkdir', 'rmdir'}):
+                if ast.unparse(node) not in _VAULT_IDENTITY_OPS.get(scope, ()):
+                    problem = 'unreviewed vault identity operation or directory descriptor'
+            elif self.file == 'services/knowledge_writes.py' and (destinations or method in {'mkdir', 'rmdir', '_rename_at'}):
                 if ast.unparse(node) not in _KNOWLEDGE_OPS.get(scope, ()):
                     problem = 'unreviewed knowledge operation or directory descriptor'
+            elif self.file == 'services/knowledge_recovery.py' and (destinations or method in {'mkdir', 'rmdir', '_rename_at', '_move_checked'}):
+                allowed = {"writes._move_checked(directory, name, directory, held, expected_sha256, verify)",
+                           "os.unlink(held, dir_fd=directory)"}
+                if scope != "acknowledge_copy" or ast.unparse(node) not in allowed:
+                    problem = "unreviewed knowledge recovery operation or directory descriptor"
             elif destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
@@ -497,4 +521,17 @@ def test_knowledge_file_operations_require_reviewed_descriptors_and_targets(tmp_
     module = tmp_path / 'services' / 'knowledge_writes.py'
     module.parent.mkdir()
     module.write_text('import os\ndef _publish(directory, stage):\n ' + operation)
+    assert inspect_writes(module, tmp_path)
+
+
+@pytest.mark.parametrize("operation", [
+    "os.unlink(temporary, dir_fd=other)",
+    "os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=other)",
+    "os.link(temporary, alternate, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)",
+    "os.mkdir('unreviewed', 0o750, dir_fd=root)",
+])
+def test_vault_identity_operations_pin_the_directory_and_operands(tmp_path, operation):
+    module = tmp_path/"services"/"knowledge_identity.py"
+    module.parent.mkdir()
+    module.write_text("import os\ndef _publish(directory, name):\n " + operation)
     assert inspect_writes(module, tmp_path)

@@ -22,6 +22,7 @@ def site(tmp_path, monkeypatch):
     data.mkdir()
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(state))
     monkeypatch.setattr(writes, "_layout", lambda: vault.layout(data_dir=data))
+    writes.ensure_layout()
     return vault.layout(data_dir=data), RevisionStore()
 
 
@@ -188,7 +189,8 @@ def test_knowledge_history_and_note_paths_refuse_symlinks_and_untrusted_target_n
     writes.create_note("Desk.md","initial",actor=OPERATOR)
     outside = layout.root.parent / "outside"
     outside.mkdir()
-    (layout.root / "history").symlink_to(outside, target_is_directory=True)
+    layout.history.rmdir()
+    layout.history.symlink_to(outside, target_is_directory=True)
     with pytest.raises(vault.VaultPathError):
         save("Desk.md","unused")
     assert not list(outside.iterdir()) and note("Desk.md").body == "initial"
@@ -226,7 +228,7 @@ def test_non_text_input_is_refused_before_changing_any_files(site, operation):
     if operation == "create":
         with pytest.raises(ValueError):
             writes.create_note("Desk.md", None, actor=OPERATOR)
-        assert not layout.vault.exists()
+        assert not (layout.vault / "Desk.md").exists() and not layout.index.exists()
     else:
         current = writes.create_note("Desk.md", "initial", actor=OPERATOR)
         with pytest.raises(ValueError):
@@ -256,7 +258,6 @@ def test_journal_required_and_uncertain_finalization_reconciles_on_next_save(sit
 
 def test_startup_layout_is_idempotent_and_preserves_existing_contents(site):
     layout, _ = site
-    assert not layout.root.exists()
     writes.ensure_layout()
     (layout.vault / "Desk.md").write_text("existing")
     writes.ensure_layout()
