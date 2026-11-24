@@ -346,3 +346,8 @@ secrets/**
 # Frontend source components are not runtime log artifacts.
 !admin_ui/frontend/src/components/logs/
 !admin_ui/frontend/src/components/logs/*.tsx
+
+# Native installations may keep the private Admin state at a custom path.
+admin-engine.key
+admin-engine.next
+.admin-engine.next.tmp

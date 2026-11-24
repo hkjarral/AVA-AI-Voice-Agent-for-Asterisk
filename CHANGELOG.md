@@ -27,6 +27,83 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
 
+- Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
+
+- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
+
+- New installations give only Admin write access to the engine trust volume. Administrators can inspect and restore pairing under System → Docker.
+
+- Admin now provisions the engine signing pair on startup while retaining access to system settings if pairing is unavailable.
+
+- Packaged engine control requests fail closed when the verifier volume is absent, writable, or contains a key other identities can edit.
+
+- Assistant completions and typed tests use the installation’s private Admin signer with loopback-only delivery and recoverable key rotation.
+
+- The engine checks an installation signature, timestamp and single-use nonce before running an assistant completion or typed Agent test.
+
+- The internal setting review rechecks its recorded evidence while preserving the existing call stages API and read-tool response for integrations.
+
+- Administrators can review two specific recorded failures in a fresh assistant request. The assistant sees the affected setting and its current values before proposing a change, and each proposal still requires approval.
+
+- Pending proposals from a different installation or an unverified pre-release journal are superseded with a visible reason. Concurrent expiry and rejection preserve a single terminal decision.
+
+- Portable agent export preserves ordinary prose or gives a field-specific refusal. Import shows every applied tool and policy setting and asks for a fresh review when the prepared configuration changes.
+
+- Typed tests now refuse a modular component used as a standalone agent engine before selecting a provider or generating a greeting.
+
+- Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
+
+- The proposal card displays objects containing a missing field as ordinary JSON unless they exactly match the server’s unset marker.
+
+- Startup now defers external environment history while YAML needs repair. Explicit recovery edits can still preserve or remove private values through the editor.
+
+- Protect structural environment aliases, legacy tool policies and saved credentials when editing configuration. Tool previews mask credentials before shortening their output.
+
+- Proposal approval regression coverage now exercises issued credentials, competing server processes, and restart after the agent write commits.
+
+- Password re-entry tracks the verified session across equivalent tokens. Login throttling derives bounded account and network labels once per request, and export logs encode control characters.
+
+- Agent creation proposals show and bind activation and default routing before approval. Revisions record their editor, reject unchanged edits and preserve accepted decisions through expiration.
+
+- Check the reviewed revision inside the agent write transaction, recheck administrator authority before applying, and omit rejected input values from proposal errors.
+
+- Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.
+
+- Show the field-level diff and apply advice in Ask, with revision-bound decisions and links to Undo after approval.
+
+- Review and edit a described agent before creation, or start from a manual template and test the draft.
+
+- List only confirmed pending proposal IDs and bound duplicate and distinct drafts within each Ask request.
+
+- Use bounded scans for credential-bearing tokens, keyed login-throttle indices and single-field export audit labels.
+
+- Allow an authorized administrator to request an agent or settings draft from a qualified model and inspect each proposed field.
+
+- Bind approval to the displayed version and content hash, apply through Change History, and reconcile interrupted decisions without repeating an edit.
+
+- Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
+
+- Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
+
+- Retain the explicit built-in text choice when importing an agent with an empty greeting or prompt.
+
+- Return a value-free error for agent file operations when the installed configuration cannot be read.
+
+- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
+
+- Resolve inherited text through an available standalone engine and apply editor email validation to portable agent imports.
+
+- Verify administrator and viewer responses for portable agent files, typed tests and model qualification in the release checks.
+
+- Export a portable agent file and preview its configuration before importing it as a new inactive agent.
+
+- Open a keyboard-accessible typed agent test from the editor or agent list and inspect proposed tool actions.
+
+- Test agent replies and preview tool requests with a bounded text-only turn from the configured provider.
+
+- Recognize the OpenAI gpt-6-luna qualification after all 36 synthetic explanation cases passed.
+
+- Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
 - Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
 
 - Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
@@ -247,6 +324,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
 
 - Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
+- Complete the call-history schema read before competing startup migrations open their write transactions.
+
+- Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.
+
+- Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
+
 ### Fixed
 
 - Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.

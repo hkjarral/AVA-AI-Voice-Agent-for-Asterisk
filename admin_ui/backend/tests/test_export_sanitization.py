@@ -3,6 +3,7 @@ import io
 import zipfile
 import secrets
 import logging
+import time
 
 import pytest
 from fastapi import FastAPI
@@ -122,6 +123,17 @@ def test_success_logs_only_the_actor(client, password, caplog):
     assert password not in caplog.text
     assert response.headers["cache-control"] == "no-store"
 
+def test_export_audit_encodes_actor_as_one_field(client, password, caplog):
+    users = auth.load_users()
+    name = "ops team\nbackup"
+    users[name] = {**users["operator"], "username": name}
+    auth.save_users(users)
+    client.headers["Authorization"] = "Bearer " + auth.create_access_token({"sub": name})
+    with caplog.at_level(logging.INFO, logger=config_mod.__name__):
+        response = client.post("/api/config/export", json={"password": password})
+    assert response.status_code == 200
+    assert r"config_export actor=ops team\nbackup" in [record.getMessage() for record in caplog.records]
+
 def test_repeated_failed_reauthentication_respects_session_limit(client, password):
     for _ in range(5):
         assert client.post("/api/config/export", json={"password": secrets.token_urlsafe()}).status_code == 401
@@ -157,3 +169,9 @@ def test_backup_import_routes_each_file_through_the_revision_writer(client):
     assert [(r.target,r.summary,r.state) for r in rows] == [
         ("env","Backup imported","committed"), ("yaml","Backup imported","committed")]
     assert rows[0].has_secret_change
+
+def test_export_accepts_existing_sessions_without_jti(client, password):
+    legacy = auth.jwt.encode({"sub": "operator", "exp": int(time.time()) + 600}, auth.SECRET_KEY, algorithm=auth.ALGORITHM)
+    client.headers["Authorization"] = "Bearer " + legacy
+    response = client.post("/api/config/export", json={"password": password})
+    assert response.status_code == 200

@@ -260,7 +260,7 @@ class AgentsStore:
                is_operator_managed=1, source_file=None, notes=None,
                email_recipient=None, email_from=None, email_enabled=None,
                avatar_preset=None, avatar_image=None, greeting_owned_at=None, prompt_owned_at=None,
-               greeting_owned_hash=None, prompt_owned_hash=None) -> dict:
+               greeting_owned_hash=None, prompt_owned_hash=None, is_active=1) -> dict:
         slug = slug or slugify(display_name)
         if not slug or not _SLUG_RE.sub("", slug) == slug:
             raise ValueError(f"invalid slug: {slug!r}")
@@ -273,13 +273,14 @@ class AgentsStore:
                voice,greeting,prompt,tools_json,tool_configs_json,hangup_policy_json,mcp_json,audio_profile,extra_json,
                is_operator_managed,is_active,is_default,source_file,created_at,updated_at,notes,
                email_recipient,email_from,email_enabled,avatar_preset,avatar_image,greeting_owned_at,prompt_owned_at,greeting_owned_hash,prompt_owned_hash)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(uuid.uuid4()), slug, display_name, extension, role_label, provider,
              voice, greeting, prompt, tools_json, tool_configs_json, hangup_policy_json, mcp_json, audio_profile, extra_json,
-             is_operator_managed, source_file, now, now, notes,
+             is_operator_managed, int(bool(is_active)), source_file, now, now, notes,
              email_recipient, email_from, email_enabled, avatar_preset, avatar_image, greeting_owned_at, prompt_owned_at,
              greeting_owned_hash, prompt_owned_hash))
-        self._ensure_default_invariant()
+        if is_active:
+            self._ensure_default_invariant()
         return self.get_by_slug(slug)
 
     def _update(self, slug, *, preserve_default=False, **fields) -> dict:

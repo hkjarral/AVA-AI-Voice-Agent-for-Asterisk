@@ -1,3 +1,4 @@
+import SavedAgentActions from '../components/agents/SavedAgentActions';
 import { useEffect, useState } from 'react';
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
@@ -28,6 +29,7 @@ export default function AgentEditorPage() {
     const requested = search.get('section');
     const section = requested && ['general', 'conversation', 'tools', 'advanced'].includes(requested) ? requested : 'general';
     return <AgentForm key={`${slug || 'new'}-${generation}`} isOpen agent={agent} initialSection={section}
+        actions={agent && agent.slug===slug && <SavedAgentActions key={agent.slug} agent={agent}/>}
         onClose={() => navigate('/agents')} savedResult={receipt}
         onSaved={(updated,result)=>{
             if (!slug && updated?.slug) {

@@ -402,6 +402,10 @@ def _retained_field(path):
 class CredentialDestinationError(ValueError):
     """A public refusal identifying only the affected configuration fields."""
 
+    def __init__(self, fields):
+        self.public_message = "Re-enter the stored value for the new destination in " + ", ".join(fields) + "."
+        super().__init__(self.public_message)
+
 
 def _credential_sources(document, path, value):
     """Identify the saved source independently of the syntax used to select it."""
@@ -533,11 +537,11 @@ def restore_config(edited, current):
                     raise ValueError("A stored credential requires a secret destination field.")
             if entry is None:
                 raise ValueError("The stored credential changed. Reload the configuration.")
-            _, secret = entry
+            source_path, secret = entry
             if path[:1] == (_AGENT_ROWS,) and (origin != _name(path) or _fingerprint(secret) != fingerprint):
                 raise ValueError("The stored agent field changed. Reload the agent.")
             if owner and secret:
-                bind(path, {destination})
+                bind(path, {destination} & {saved_destination(_owner(source_path))})
             if index == -1:
                 if _is_tool_url(path, secret):
                     origin_text = url_origin(secret)
@@ -567,7 +571,7 @@ def restore_config(edited, current):
     refused = sorted({(f"{label} {field}" if (label := mcp_server_label(owner)) else field)
                       for owner, field, allowed in bindings if target_destinations[owner] not in allowed})
     if refused:
-        raise CredentialDestinationError("Re-enter the stored value for the new destination in " + ", ".join(refused) + ".")
+        raise CredentialDestinationError(refused)
     return result
 
 

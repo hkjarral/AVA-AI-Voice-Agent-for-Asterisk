@@ -319,6 +319,22 @@ async def get_call_stages(principal: Principal, args: CallArgs):
     return {"found": True, "stages": [asdict(stage) for stage in compute_stages(data)], "explain": explain(data)}
 
 
+async def call_setting_review(principal, call_id):
+    """Return only a server-derived review target for a directly authorized operator."""
+    from assistant.registry import direct_admin
+    from assistant.review_setting import review_setting
+
+    if not direct_admin(principal) or getattr(principal, "on_behalf_of", None) or not principal.has("config.approve"):
+        return None
+    _require_public_lookup(principal, call_ids=(call_id,))
+    store = await get_call_history_store_async()
+    record = await store.get_by_call_id(call_id)
+    if record is None:
+        return None
+    data = vars(record)
+    return review_setting(data, compute_stages(data))
+
+
 @tool("compare_calls", capability="calls.read", args=CompareArgs, returns=CompareResult,
       summary="Compare call settings and stages with a selected call or the agent's last successful call.")
 async def compare_calls(principal: Principal, args: CompareArgs):

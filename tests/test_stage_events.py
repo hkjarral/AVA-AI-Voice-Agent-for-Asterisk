@@ -64,12 +64,12 @@ def test_transfer_and_hangup_preserve_first_evidence(recorder):
     recorder.transfer("blind", "requested", evidence="transfer tool")
     recorder.transfer("blind", "requested", evidence="duplicate")
     recorder.transfer("blind", "pbx_accepted", evidence="continueInDialplan succeeded")
-    recorder.hangup(side="agent", cause=None, source="engine")
-    recorder.hangup(side="caller", cause="16", source="asterisk")
+    recorder.hangup(side="ava", cause=None, source="engine")
+    recorder.hangup(side="remote", cause="16", source="asterisk")
     data = json.loads(json.dumps(recorder.to_dict()))
     assert data["transfer"]["state"] == "pbx_accepted"
     assert [(s["state"], s["at_ms"], s["source"]) for s in data["transfer"]["observations"]] == [
         ("requested", 250, "engine"), ("pbx_accepted", 500, "asterisk"),
     ]
-    assert data["hangup"] == {"side": "agent", "cause": "16", "source": "engine", "at_ms": 750,
+    assert data["hangup"] == {"side": "ava", "cause": "16", "source": "engine", "at_ms": 500,
                               "cause_source": "asterisk", "cause_at_ms": 1000}

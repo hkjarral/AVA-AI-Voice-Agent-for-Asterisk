@@ -150,6 +150,18 @@ The first 8.0 startup migrates the revision journal and its installation key tog
 
 Protected Admin backup exports include named accounts and API token records with their hashes. Service credentials are reissued on restore. A full host disaster-recovery snapshot should capture the stopped Admin volume, `config/users.json`, the deployment configuration and data together. Restore only to the intended installation. Restoring an older snapshot also restores the account, grant and API token revocation state at the time of that snapshot. Review and revoke credentials again if access changed afterward.
 
+A configuration ZIP excludes the proposal journal. Pending Ask AVA drafts survive a restart or full recovery with the same private journal and installation key. Moving only the journal to another installation, or recovering a lost journal key, supersedes the old pending drafts. Unverified pending drafts from pre-release builds also become superseded. Existing decisions remain in history. Request a new draft to review the change against the current configuration.
+
 The assistant credential is read by the Admin backend. For a gateway integration, mount only `service-credentials/gateway` read-only into the gateway container (the named volume's `subpath`), and read `credential.token` inside it. Directory mounts observe atomic rotation. The Admin volume contains password hashes, token hashes, private service files and journal material. Keep the full volume accessible only to Admin and the trusted host backup operator.
 
 The local speech API continues to use its existing speech credential. Engine status publications continue to use the configured push credential. The release adds scoped API tokens for the documented reads under `/api/v1/`.
+
+### Engine pairing for privileged Admin requests
+
+The target 8.0 CLI rebuilds the running Admin and engine together and applies their Compose mounts on the first upgrade that introduces engine signing. The Web updater does this when it uses the target release image or builds its updater from the target branch. The ordinary active-call and interrupted-update checks still apply. A plan using `--rebuild=none` must be rerun with `--rebuild=auto`. Later updates keep the normal Admin inclusion preference.
+
+The 7.7.4 Stable Web updater can reuse a cached 7.7.4 updater. Its **Update UI too** checkbox starts selected. Clearing it allows a cached updater to skip Admin during this transition. The 7.7.4 update API also skips Admin when its caller omits the option. Use the published target CLI when upgrading through either of those paths.
+
+Compose gives Admin read-write access to the named `engine_trust` volume at `/var/lib/ava-engine-trust` and the engine read-only access. On a new volume both images supply the directory owned by UID 1000 with mode 0755, regardless of startup order. Admin publishes `admin.pub` there with mode 0644 and keeps `admin-engine.key` in its separate private state with mode 0600. On a native install, configure the private Admin state directory and provision the trust directory with the same permissions. Grant the engine only read access to the public file.
+
+Run `agent check` or open **System → Docker** for pairing status. If the engine is unpaired, check the volume mounts and permissions, then choose **Re-pair engine**. Re-pairing replaces the key and invalidates requests signed with the old key immediately. The Admin configuration ZIP excludes the private signing key. Fresh paired installations generate their own key. When Docker inspection is unavailable, the check reports that it could not verify mount permissions.

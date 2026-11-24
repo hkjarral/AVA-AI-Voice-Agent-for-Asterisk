@@ -48,7 +48,7 @@ async def test_default_hangup_evidence_and_serialization_failure(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_channel_destroyed_reports_pbx_cause_without_guessing_caller():
+async def test_channel_destroyed_reports_cause_without_guessing_caller():
     engine, session = await call()
     engine._pre_stasis_channels = set()
     engine.pending_audiosocket_channels = {}
@@ -57,7 +57,7 @@ async def test_channel_destroyed_reports_pbx_cause_without_guessing_caller():
     for channel in ("unrelated", "call"):
         await engine._handle_channel_destroyed({"channel": {"id": channel}, "cause": 16})
     hangup = session.stage_events.to_dict()["hangup"]
-    assert (hangup["side"], hangup["source"], hangup["cause"]) == ("unknown", "asterisk", "16")
+    assert (hangup["side"], hangup["source"], hangup["cause"]) == ("remote", "asterisk", "16")
 
 
 @pytest.mark.asyncio
@@ -202,7 +202,14 @@ async def test_persisted_handler_capture(monkeypatch, scenario):
     projection = {"call_id": record.call_id, "outcome": record.outcome,
                   "diagnostics_snapshot": {"stage_events": record.diagnostics_snapshot["stage_events"]}}
     fixture = Path(__file__).parent / "fixtures" / "call_stage_cases" / f"handler-{scenario}.json"
-    assert json.loads(fixture.read_text())["record"] == projection
+    historical = json.loads(fixture.read_text())["record"]
+    if scenario == "blind-accepted":
+        old = historical["diagnostics_snapshot"]["stage_events"]["hangup"]
+        assert old["side"] == "unknown"
+        actual = projection["diagnostics_snapshot"]["stage_events"]["hangup"]
+        assert actual == {**old, "side": "ava"}
+        historical["diagnostics_snapshot"]["stage_events"]["hangup"] = actual
+    assert historical == projection
 
 
 def test_native_turn_attribution_requires_an_unambiguous_response_id():
@@ -226,13 +233,13 @@ def test_native_turn_attribution_requires_an_unambiguous_response_id():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("status", [204, 404, 503])
 async def test_hangup_observer_requires_positive_ari_acceptance(status):
-    from src.ari_client import ARIClient, observe_hangup_acceptance
+    from src.ari_client import ARIClient
+    engine, session = await call()
     client = ARIClient.__new__(ARIClient)
+    client.engine = engine
     client.send_command = AsyncMock(return_value={"status": status})
-    received = Mock()
-    with observe_hangup_acceptance("synthetic", received):
-        assert await client.hangup_channel("synthetic") == (status in (204, 404))
-    assert received.call_count == int(status == 204)
+    assert await client.hangup_channel("call") == (status in (204, 404))
+    assert bool(session.stage_events.hangup_observation) == (status == 204)
 
 
 @pytest.mark.asyncio
@@ -252,10 +259,10 @@ async def test_realtime_transcription_failure_persists_only_its_class():
 def test_hangup_cause_attaches_after_accepted_agent_hangup():
     from src.core.stage_events import StageRecorder
     rec = StageRecorder()
-    rec.hangup(side="agent", source="engine", cause=None)
+    rec.hangup(side="ava", source="engine", cause=None)
     rec.hangup(side="unknown", source="asterisk", cause="16")
     row = rec.to_dict()["hangup"]
-    assert (row["side"], row["cause"], row["cause_source"]) == ("agent", "16", "asterisk")
+    assert (row["side"], row["cause"], row["cause_source"]) == ("ava", "16", "asterisk")
 
 
 @pytest.mark.asyncio
@@ -312,19 +319,19 @@ async def test_destroyed_after_stasis_cleanup_updates_only_owner_row(tmp_path, m
     await engine._handle_channel_destroyed({"channel": channel, "cause": 16})
     row = await history.get_by_call_id("call")
     hangup = row.diagnostics_snapshot["stage_events"]["hangup"]
-    assert (hangup["side"], hangup["cause"]) == ("caller", "16")
+    assert (hangup["side"], hangup["cause"]) == ("remote", "16")
     assert compute_stages(vars(row))[-1].status == "ok"
 
 
 @pytest.mark.asyncio
-async def test_pbx_resource_failure_is_pbx_observation():
+async def test_resource_cause_does_not_identify_the_initiator():
     engine, session = await call()
     engine._pre_stasis_channels = set()
     engine.pending_audiosocket_channels = {}
     engine._handle_outbound_channel_destroyed = AsyncMock()
     engine._cleanup_call = AsyncMock()
     await engine._handle_channel_destroyed({"channel": {"id": "call"}, "cause": 34})
-    assert session.stage_events.to_dict()["hangup"]["side"] == "pbx"
+    assert session.stage_events.to_dict()["hangup"]["side"] == "remote"
 
 
 @pytest.mark.asyncio
@@ -459,8 +466,11 @@ async def test_full_agent_native_audio_purposes_and_caller_evidence(family, monk
     }
     if family == "google_live":
         from pathlib import Path
-        await engine._record_channel_hangup({"type": "ChannelHangupRequest", "soft": False,
-            "cause": 16, "channel": {"id": "call", "name":"PJSIP/synthetic-01"}})
+        # The current producer uses the third real-shaped terminal sequence.
+        trace_file = Path(__file__).parent / "fixtures/ari_hangup_observations.json"
+        for event in json.loads(trace_file.read_text())[2]:
+            await engine._record_channel_hangup({**event, "channel": {"id": "call", "name": "PJSIP/test"}},
+                                                destroyed=event["type"] == "ChannelDestroyed")
         store = SimpleNamespace(_enabled=True, save=AsyncMock(return_value=True))
         monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=store))
         await engine._persist_call_history(session, session.call_id)
@@ -468,7 +478,13 @@ async def test_full_agent_native_audio_purposes_and_caller_evidence(family, monk
         projection = {"call_id": record.call_id, "outcome": record.outcome,
                       "diagnostics_snapshot": {"stage_events": record.diagnostics_snapshot["stage_events"]}}
         fixture = Path(__file__).parent / "fixtures/call_stage_cases/handler-google-continuous.json"
-        assert json.loads(fixture.read_text())["record"] == projection
+        historical = json.loads(fixture.read_text())["record"]
+        old_hangup = historical["diagnostics_snapshot"]["stage_events"]["hangup"]
+        assert old_hangup["side"] == "caller"  # immutable evaluated recording
+        fresh_hangup = projection["diagnostics_snapshot"]["stage_events"]["hangup"]
+        assert fresh_hangup == {**old_hangup, "side": "remote"}
+        historical["diagnostics_snapshot"]["stage_events"]["hangup"] = fresh_hangup
+        assert historical == projection
 
 
 def test_unnumbered_burst_keeps_its_identity_on_overlap_and_skips_announcements():
@@ -503,6 +519,6 @@ def test_earlier_pbx_cause_survives_later_accepted_agent_hangup():
     from src.core.stage_events import StageRecorder
     recorder = StageRecorder()
     recorder.hangup(side="unknown", cause="16", source="asterisk")
-    recorder.hangup(side="agent", cause=None, source="engine")
+    recorder.hangup(side="ava", cause=None, source="engine")
     row = recorder.hangup_observation
-    assert (row["side"], row["cause"], row["cause_source"]) == ("agent", "16", "asterisk")
+    assert (row["side"], row["cause"], row["cause_source"]) == ("ava", "16", "asterisk")

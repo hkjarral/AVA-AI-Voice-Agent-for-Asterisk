@@ -41,7 +41,9 @@ def main() -> int:
 
     checks: list[tuple[str, str, str]] = [
         ("README.md", f"version-{latest}-blue", "version badge"),
-        ("admin_ui/backend/main.py", f'version="{latest}"', "OpenAPI release version"),
+        ("src/__init__.py", f'__version__ = "{latest}"', "shared release version"),
+        ("admin_ui/backend/main.py", "from src import __version__", "shared Admin version import"),
+        ("admin_ui/backend/main.py", "version=__version__,", "OpenAPI release version"),
         (
             "README.md",
             f"docs/INSTALLATION.md#upgrade-to-v{latest_anchor}-existing-checkout",

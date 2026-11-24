@@ -5,7 +5,33 @@ from typing import Callable, Literal
 
 Source = Literal["engine", "provider", "asterisk"]
 TransferState = Literal["requested", "pbx_accepted", "answered", "failed"]
-HangupSide = Literal["caller", "agent", "pbx", "unknown"]
+HangupSide = Literal["ava", "remote", "unknown"]
+
+
+def merge_hangup(prior, observed, *, terminal_cause=False):
+    """Keep the strongest side evidence and the owning channel's final cause."""
+    if not prior:
+        return observed.copy()
+    if prior["side"] in ("caller", "pbx", "agent"):
+        return prior  # Recorded by the historical classifier. Preserve its evidence.
+    precedence = {"unknown": 0, "remote": 1, "ava": 2}
+    replace_side = precedence.get(observed["side"], 0) > precedence.get(prior["side"], 0)
+    if (prior["side"] == observed["side"] == "unknown"
+            and prior["source"] == "engine" and observed.get("cause")):
+        replace_side = True
+    result = (observed if replace_side else prior).copy()
+    if observed.get("cause") and (terminal_cause or not prior.get("cause")):
+        cause = observed
+    elif prior.get("cause"):
+        cause = prior
+    else:
+        return result
+    if cause["cause"] != result.get("cause") or (
+        replace_side and cause is prior and cause["source"] != result["source"]
+    ):
+        result.update(cause=cause["cause"], cause_source=cause.get("cause_source", cause["source"]),
+                      cause_at_ms=cause.get("cause_at_ms", cause["at_ms"]))
+    return result
 
 
 class StageAudioChunk(bytes):
@@ -41,6 +67,8 @@ class StageRecorder:
         self._transfer = None
         self._transfer_attempts = {}
         self._hangup = None
+        self._first_hangup_signal = None
+        self.received_terminal_cause = False
         self._errors = {}
         self._tools_truncated = False
 
@@ -157,21 +185,27 @@ class StageRecorder:
         self._transfer["observations"].append(observation)
         if attempt == len(self._transfer_attempts):
             self._transfer.update(observation)
+            if state in ("pbx_accepted", "answered") and observation["source"] == "asterisk":
+                # The requested transfer has actually handed the call off.
+                self._hangup = merge_hangup(self._hangup, {
+                    "side": "ava", "cause": None, "source": "engine", "at_ms": observation["at_ms"],
+                })
 
     @property
     def hangup_observation(self):
         return self._hangup.copy() if self._hangup else None
 
-    def hangup(self, *, side: HangupSide, cause: str | None, source: Source) -> None:
-        if self._hangup is None or (self._hangup["side"] == "unknown" and
-                                    (side != "unknown" or self._hangup["source"] == "engine" and cause)):
-            prior = self._hangup
-            self._hangup = {"side": side, "cause": cause, "source": source, "at_ms": self.elapsed_ms()}
-            if prior and prior["cause"] and not cause:
-                self._hangup.update(cause=prior["cause"], cause_source=prior["source"], cause_at_ms=prior["at_ms"])
-        elif self._hangup["cause"] is None and cause and source == "asterisk":
-            # ARI commonly delivers the numeric cause after accepting AVA's hangup.
-            self._hangup.update(cause=cause, cause_source=source, cause_at_ms=self.elapsed_ms())
+    def note_hangup_signal(self, signal: Literal["ari_release", "ava_delete"]) -> bool:
+        """Remember the first owning-leg release signal; only a DELETE issued first can claim AVA."""
+        if self._first_hangup_signal is None:
+            self._first_hangup_signal = signal
+        return self._first_hangup_signal == "ava_delete"
+
+    def hangup(self, *, side: HangupSide, cause: str | None, source: Source, terminal_cause=False) -> None:
+        observation = {"side": side, "cause": cause, "source": source, "at_ms": self.elapsed_ms()}
+        self._hangup = merge_hangup(self._hangup, observation, terminal_cause=terminal_cause)
+        if terminal_cause and cause:
+            self.received_terminal_cause = True
 
     def record_error(self, stage: str, error_class: str, *, source: Source) -> None:
         if stage not in self._errors and error_class in ("authentication", "timeout", "provider_error", "transport_error"):

@@ -1,4 +1,5 @@
 import axios from 'axios';
+import { ModelCheck } from './ModelCheck';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { useSettingsForm, type SaveResult } from '../../hooks/useSettingsForm';
 import { Button, Field, Select, Toggle } from '../ui';
@@ -52,6 +53,7 @@ export default function AssistantSettings({ onClose, onSave }: {
                     <option value="">{value.providers.length ? 'Choose a provider' : 'No eligible provider'}</option>
                     {value.providers.map(name => <option key={name} value={name}>{name}</option>)}
                 </Select></Field>
+                {value.enabled && value.provider && !form.dirty && <ModelCheck provider={value.provider}/>}
                 {!value.providers.length && <p className="text-sm">Configure a tool-capable text provider to enable Ask AVA.</p>}
                 <p className="text-sm text-muted-foreground">Apply the saved configuration to the AI Engine to use a newly selected provider.</p>
             </fieldset>}

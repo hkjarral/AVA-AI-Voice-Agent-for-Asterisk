@@ -1,4 +1,4 @@
-"""Typed registrations for the fixed set of server-owned read tools."""
+"""Typed registrations for the server-owned diagnostic and draft-only tools."""
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from importlib import import_module
@@ -28,7 +28,16 @@ class ToolSpec:
 
 
 REGISTRY: dict[str, ToolSpec] = {}
-_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.agents', 'assistant.tools.changes')
+_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
+
+
+PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})
+
+
+def permits_tool(principal, spec):
+    if spec.name in PROPOSE_TOOLS and not direct_admin(principal):
+        return False
+    return principal.has(spec.capability)
 
 
 def load_tools() -> None:
@@ -51,7 +60,7 @@ def tool_schemas(principal: Principal) -> list[dict]:
     load_tools()
     schemas = []
     for name, spec in sorted(REGISTRY.items()):
-        if principal.has(spec.capability):
+        if permits_tool(principal, spec):
             params = spec.args.model_json_schema()
             if name == "get_call" and not principal.has("calls.content"):
                 for field in ("turns_from", "turns_limit"):

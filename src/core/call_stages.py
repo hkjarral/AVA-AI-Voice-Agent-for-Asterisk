@@ -161,6 +161,11 @@ def _hangup(block):
     if not (cause.isascii() and cause.isdigit() and len(cause) <= 3):
         cause = "unknown"
     side = row.get("side")
+    if side == "remote" and row["source"] == "asterisk":
+        return _observed("hangup", "ok", row, f"ended from the caller's side or by the PBX, not by AVA (cause {cause})")
+    if side == "ava" and row["source"] == "engine":
+        return _observed("hangup", "ok", row, f"AVA ended the call (cause {cause})")
+    # Older recorded observations retain the labels and statuses they had.
     if side not in ("caller", "agent", "pbx"):
         return _observed("hangup", "unknown", row, "hangup side unknown")
     return _observed("hangup", "ok", row, f"{side} ended the call (cause {cause})")

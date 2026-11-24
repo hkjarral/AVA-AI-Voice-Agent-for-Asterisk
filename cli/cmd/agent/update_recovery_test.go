@@ -394,6 +394,10 @@ func TestPendingRecoveryAcceptsInterruptedBranchCheckout(t *testing.T) {
 }
 
 func TestComposeOnlyBuildChangesRebuildEligibleServices(t *testing.T) {
+	previousRead := readComposeForPairingUpdate
+	t.Cleanup(func() { readComposeForPairingUpdate = previousRead })
+	readComposeForPairingUpdate = func(_ string, _ string) (string, error) { return "services: {ai_engine: {}}", nil }
+
 	withUpdateRebuildMode(t, rebuildAuto)
 	withDockerActionState(t, "ai_engine\n", map[string]bool{})
 	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})

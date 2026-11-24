@@ -67,6 +67,7 @@ def test_admin_writes_use_audited_boundaries():
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
     'services/alerts.py': {'_db': {'path'}},
+    'assistant/gate.py': {'record': {'path'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {
         'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},
@@ -209,6 +210,16 @@ _PBX_WRITE_OPS = {
     "os.fdopen(stage_fd, 'wb')",
     "os.replace(stage_name, target.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)",
     "os.unlink(stage_name, dir_fd=parent_fd)",
+}
+
+_PAIRING_WRITES = {
+    "_write": {
+        "os.unlink(temporary, dir_fd=directory)",
+        "os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384, dir_fd=directory)",
+        "os.fdopen(fd, 'wb')",
+        "os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)",
+    },
+    "_provision": {"os.replace(_NEXT, _PRIVATE, src_dir_fd=priv_fd, dst_dir_fd=priv_fd)"},
 }
 _LIVE_FILES = {'.env', 'ai-agent.yaml', 'ai-agent.local.yaml'}
 _PATH_NAMES = {'ENV_PATH', 'CONFIG_PATH', 'LOCAL_CONFIG_PATH'}
@@ -360,6 +371,9 @@ class WriteVisitor(ast.NodeVisitor):
             elif destinations and self.file == 'pbx_helper/blocks.py':
                 if scope != 'write_target' or ast.unparse(node) not in _PBX_WRITE_OPS:
                     problem = 'unreviewed PBX target write'
+            elif destinations and self.file == "services/engine_pairing.py":
+                if ast.unparse(node) not in _PAIRING_WRITES.get(scope, ()):
+                    problem = "unreviewed pairing operation"
             elif destinations:
                 if not owner and any(self.live(destination) for destination in destinations):
                     problem = 'live configuration must go through its revision writer'
@@ -472,3 +486,35 @@ def test_home_state_only_opens_private_sibling_database():
     assert path_source == "return account_db_path().with_name('alerts.db')"
     assert ast.unparse(functions["_db"].body[0]) == "path = _path()"
     assert open_calls == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+
+
+def test_model_check_only_writes_its_private_database():
+    source = (BACKEND / "assistant/gate.py").read_text()
+    funcs = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
+    assert ast.unparse(funcs["_path"].body) == "return account_db_path().with_name('model-evaluations.db')"
+    assert ast.unparse(funcs["record"].body[0]) == "path = _path()"
+    opens = [ast.unparse(node) for node in ast.walk(funcs["record"])
+             if isinstance(node, ast.Call) and ast.unparse(node.func) == "os.open"]
+    assert opens == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+
+
+@pytest.mark.parametrize("call", [
+    "os.replace(_NEXT, _PRIVATE, src_dir_fd=priv_fd, dst_dir_fd=pub_fd)",
+    "os.replace(_NEXT, PUBLIC_KEY.name, src_dir_fd=priv_fd, dst_dir_fd=pub_fd)",
+    "os.unlink(temporary, dir_fd=pub_fd)",
+])
+def test_pairing_write_guard_requires_the_reviewed_basenames_and_directory_fds(tmp_path, call):
+    path = tmp_path / "services" / "engine_pairing.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef _provision(rotate):\n    " + call + "\n")
+    assert any("unreviewed pairing operation" in issue for issue in inspect_writes(path, tmp_path))
+
+def test_only_key_basename_and_reviewed_material_are_published_by_pairing():
+    module = ast.parse((BACKEND / "services/engine_pairing.py").read_text())
+    writes = {ast.unparse(node) for node in ast.walk(module) if
+              isinstance(node, ast.Call) and ast.unparse(node.func) == "_write"}
+    assert writes == {"_write(priv_fd, _NEXT, pending, 384)",
+                      "_write(pub_fd, PUBLIC_KEY.name, _public_bytes(pending), 420)"}
+    names = {ast.unparse(n.targets[0]): ast.literal_eval(n.value) for n in module.body
+             if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in {"_NEXT", "_PRIVATE"}}
+    assert names == {"_NEXT": "admin-engine.next", "_PRIVATE": "admin-engine.key"}

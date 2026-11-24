@@ -15,7 +15,7 @@ import hmac
 import json
 import re
 import secrets
-from src.core.assistant_providers import _choices, opted_in_provider, select_provider
+from src.core.assistant_providers import _choices, opted_in_provider, qualification_id, select_provider
 from uuid import uuid4
 
 import aiohttp
@@ -27,6 +27,7 @@ READ_TOOLS = frozenset({
     "get_call_logs", "latency_by_stack", "system_health", "provider_health", "list_agents",
     "get_agent", "effective_settings", "list_changes", "get_change",
 })
+ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
 _MAX_BODY = 128 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -49,6 +50,10 @@ async def _read_bounded(stream, limit, error):
         if len(body) + len(chunk) > limit:
             raise error()
         body.extend(chunk)
+    return _decode_json(body, error)
+
+
+def _decode_json(body, error):
     try:
         result = json.loads(body)
         json.dumps(result, allow_nan=False)
@@ -78,10 +83,15 @@ def _call(call, offered, *, incoming):
 
 
 def _validate(body):
-    if not isinstance(body, dict) or body.keys() - {"messages", "tools", "max_tokens", "model_binding", "provider"}:
+    if not isinstance(body, dict) or body.keys() - {"messages", "tools", "max_tokens", "model_binding", "provider", "qualification"}:
         raise InvalidRequest()
     provider = body.get("provider")
     if "provider" in body and (not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,95}", provider)):
+        raise InvalidRequest()
+    qualification = body.get("qualification")
+    if "qualification" in body and (
+        not isinstance(qualification, str) or not re.fullmatch(r"[0-9a-f]{64}", qualification)
+    ):
         raise InvalidRequest()
     binding = body.get("model_binding")
     if "model_binding" in body and (
@@ -91,7 +101,7 @@ def _validate(body):
     limit = body.get("max_tokens", 1024)
     tools = body.get("tools", [])
     messages = body.get("messages")
-    if (type(limit) is not int or not 1 <= limit <= 2000 or not isinstance(tools, list) or len(tools) > len(READ_TOOLS)
+    if (type(limit) is not int or not 1 <= limit <= 2000 or not isinstance(tools, list) or len(tools) > len(ASSISTANT_TOOLS)
             or not isinstance(messages, list) or not 1 <= len(messages) <= 64):
         raise InvalidRequest()
     schemas = {}
@@ -99,7 +109,7 @@ def _validate(body):
         if not isinstance(tool, dict) or tool.get("type", "function") != "function":
             raise InvalidRequest()
         fn = tool.get("function", tool)
-        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or fn["name"] not in READ_TOOLS or fn["name"] in schemas:
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or fn["name"] not in ASSISTANT_TOOLS or fn["name"] in schemas:
             raise InvalidRequest()
         params = fn.get("parameters")
         if not isinstance(params, dict) or params.get("type") != "object" or not isinstance(fn.get("description", ""), str):
@@ -131,16 +141,17 @@ def _validate(body):
                 raise InvalidRequest()
             item["tool_call_id"] = identifier
         wire.append(item)
-    return AssistantTurn(wire, schemas, limit, binding, provider)
+    return AssistantTurn(wire, schemas, limit, binding, provider, qualification)
 
 
 class AssistantTurn(dict):
     """A typed context created by the health endpoint, never by live call routing."""
 
-    def __init__(self, messages, schemas, limit, binding=None, provider=None):
+    def __init__(self, messages, schemas, limit, binding=None, provider=None, qualification=None):
         super().__init__(messages=messages)
         self.schemas = schemas
         self.provider = provider
+        self.qualification = qualification
         self.delivery = "none"
         self.limit = limit
         self.binding = binding
@@ -226,7 +237,7 @@ class AssistantModel:
                 task.cancel()
             await asyncio.gather(operation, closed, return_exceptions=True)
 
-    async def handle(self, engine, request):
+    async def handle(self, engine, request, raw_body):
         if self.in_flight >= 2:
             return web.json_response({"error":"busy"}, status=429)
         self.in_flight += 1
@@ -235,9 +246,7 @@ class AssistantModel:
             async with asyncio.timeout(self.timeout):
                 if request.content_type != "application/json":
                     raise InvalidRequest()
-                if request.content_length and request.content_length > _MAX_BODY:
-                    return web.json_response({"error":"request_too_large"}, status=413)
-                body = await _read_bounded(request.content, _MAX_BODY, InvalidRequest)
+                body = _decode_json(raw_body, InvalidRequest)
                 try:
                     turn = _validate(body)
                 except (ValueError, RecursionError, TypeError):
@@ -250,6 +259,7 @@ class AssistantModel:
                             "message": {"role": "assistant", "content": reply.text or None, "tool_calls": reply.tool_calls}}
                 if turn.binding is not None:
                     response["model_binding"] = self._binding(choice)
+                    response["qualification"] = qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model)
                 return web.json_response(response)
         except PeerDisconnected:
             return web.json_response({"error": "client_disconnected"}, status=499)
@@ -274,6 +284,8 @@ class AssistantModel:
         for choice in _choices(engine.config):
             if choice.provider != selected:
                 continue
+            if turn.qualification is not None and turn.qualification != qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model):
+                continue
             if turn.binding not in (None, "auto") and not hmac.compare_digest(turn.binding, self._binding(choice)):
                 continue
             options = {"chat_model":choice.model, "model":choice.model, "max_tokens":turn.limit,
@@ -291,6 +303,8 @@ class AssistantModel:
                     if not key or key in choice.provider or key in choice.model:
                         continue
                 base = merged["base_url" if local else "chat_base_url"].rstrip("/")
+                if qualification_id(choice.kind, base, choice.provider, choice.model) != qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model):
+                    continue
                 headers = None if local else _make_http_headers(merged)
                 # Confirm the configured model is actually installed or available to
                 # this credential before sending any messages. A listing costs no tokens.

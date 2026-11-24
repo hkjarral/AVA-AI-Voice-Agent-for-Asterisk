@@ -23,11 +23,14 @@ def test_every_route_with_six_authentication_identities(tmp_path):
     assert receipt.is_file(), f"Route matrix worker exited {result.returncode}"
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
+    assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
     print("Mounted route matrix", json.dumps(report["counts"], sort_keys=True))
 
 
 def concrete(path):
+    if path == "/api/agents/{slug}/export":
+        return "/api/agents/row_fixture/export"
     if path == "/assets":
         return ASSET
     if path == "/{full_path:path}":
@@ -107,6 +110,18 @@ async def exercise(root, report):
         "speech": (os.environ["AAVA_SPEECH_API_KEY"], {}),
         "engine_push": (_push_token(), {}),
     }
+    # Exercise the mounted reader with a real row before the policy-only sweep.
+    from agents_store import AgentsStore
+    from test_no_secret_in_responses import PUBLIC, _agent_fixture, _assert_clean
+    with AgentsStore() as agents:
+        agents.create(**_agent_fixture("row_fixture"))
+    export_path = concrete("/api/agents/{slug}/export")
+    status, body = await _request(app, export_path, identities["viewer"][0])
+    _assert_clean(body)
+    assert status == 200 and PUBLIC.encode() not in body
+    item = json.loads(body)["agent"]
+    assert item["slug"] == "row_fixture" and item["note"] == "Restricted Agent projection."
+    report["viewer_agent_export"] = export_path
     labels = []
     async def after_real_policy(request: Request, principal=Depends(get_principal)):
         await route_policy.enforce(request, principal)
