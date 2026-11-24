@@ -1,6 +1,8 @@
 """Compact only the model's copy of an already authorized and redacted tool result."""
 import json
 
+from assistant.bounds import fit_turn
+
 # Fits the measured default 20-call list and typical last-30-message window.
 # The engine separately bounds the complete exchange, including schemas, at 128 KiB.
 DEFAULT_BYTES = 16 * 1024
@@ -62,17 +64,20 @@ def model_result(name, value, arguments, *, max_bytes=DEFAULT_BYTES):
             if count:
                 return _wire(window(count))
             message = turns[0]
-            text = message["content"]
-            def excerpt(size):
-                sample = {**message, "content": text[:size], "content_truncated": True, "content_characters": len(text)}
-                shortened = window(1)
+            original_length = message.get("original_length") or len(message["content"])
+            message = {**message, "content_truncated": True, "content_characters": original_length}
+            shortened = window(1)
+            if start+1 >= record["turns_total"]:
+                shortened["call"]["next_turn"] = None
+
+            def fits_turn(sample):
                 shortened["call"]["conversation_history"] = [sample]
-                if start+1 >= record["turns_total"]:
-                    shortened["call"]["next_turn"] = None
-                return shortened
-            chars = _fit_prefix(len(text), lambda n: fits(excerpt(n)))
-            if chars:
-                return _wire(excerpt(chars))
+                return fits(shortened)
+
+            sample = fit_turn(message, fits_turn, budget)
+            if sample is not None:
+                shortened["call"]["conversation_history"] = [sample]
+                return _wire(shortened)
 
     if shape and isinstance(result.get(shape[0]), list):
         key = shape[0]

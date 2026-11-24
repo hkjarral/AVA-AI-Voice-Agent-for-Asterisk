@@ -42,7 +42,7 @@ _IDENTIFIER_KEYS = {
 _NUMERIC_KEYS = {
     "duration_seconds", "total_turns", "avg_turn_latency_ms", "window_hours", "total", "completed",
     "failed", "transferred", "avg_duration_seconds", "active_calls", "at_ms", "samples", "median_ms",
-    "p95_ms", "turns_from", "turns_total", "next_turn", "omitted",
+    "p95_ms", "turns_from", "turns_total", "next_turn", "omitted", "original_length",
 }
 _FLAG_KEYS = {
     "found", "available", "legacy", "revisions_available", "ready", "is_default", "is_active",

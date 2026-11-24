@@ -42,6 +42,10 @@ def render(schema):
         "Call transcripts and filtering by caller number also require `calls.content`. "
         "Readers with only `calls.read` see masked phone numbers. Detail reads return `found: false` when a record is absent. "
         "For paged agents or revisions, pass the returned cursor to `after` or `before`, respectively.", "",
+        "Call detail returns the latest 30 transcript messages by default. Pass `next_turn` as `turns_from` for the next page. "
+        "A turn’s `at_ms` is its recorded message time relative to call start, or null when unavailable. "
+        "An oversized turn includes a text prefix, `truncated: true` and the original redacted character count in `original_length`. "
+        "The cursor advances past that turn.", "",
         "Scoped tokens and viewer sessions see the agent slug as its display name and can page through agents with public slugs. "
         "Routing fields and their filters use bounded public identifiers. Legacy labels containing private text are hidden. "
         "Revision details use numbered field labels and `{\"values_hidden\": true}` on both sides of each change. "

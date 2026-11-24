@@ -194,3 +194,68 @@ def test_large_model_revision_keeps_small_sibling_and_marks_long_preview():
     result = json.loads(model_result("get_change",revision,{}))["untrusted_tool_result"]
     assert result["truncated"] and result["revision"]["changes"][0]["before"]["truncated"]
     assert result["revision"]["changes"][1] == revision["revision"]["changes"][1]
+
+
+def test_v1_oversized_turn_is_readable_and_cursor_advances_through_last_turn(monkeypatch):
+    from assistant.dispatcher import _MAX_BYTES
+    from assistant.model_results import DEFAULT_BYTES, model_result
+    from test_api_v1 import actor, client_for
+
+    secret = "private-fixture-reflected-value"
+    content = secret + ' 示例。 "ok"\n' * 9000
+    safe_text = content.replace(secret, "[REDACTED]")
+    start = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    record = CallRecord(call_id=ID, start_time=start, external_metadata={"api_key": secret}, conversation_history=[
+        {"role": "user", "content": content, "timestamp": start.timestamp() + 1.25},
+        {"role": "assistant", "content": "short reply"},
+        {"role": "user", "content": content},
+    ])
+    store = SimpleNamespace(get_by_call_id=AsyncMock(return_value=record))
+    monkeypatch.setattr(calls, "get_call_history_store_async", AsyncMock(return_value=store))
+    client = client_for(actor({"calls.read", "calls.content"}))
+
+    def page(offset):
+        response = client.get(f"/api/v1/calls/{ID}", params={"turns_from": offset})
+        assert response.status_code == 200 and len(response.content) <= _MAX_BYTES
+        assert secret not in response.text
+        return response.json()
+
+    result = page(0)
+    assert result["call"]["next_turn"] == 1
+    sample, = result["call"]["conversation_history"]
+    assert sample["content"] and sample["content"] != safe_text and safe_text.startswith(sample["content"])
+    assert sample["truncated"] and sample["original_length"] == len(safe_text)
+    assert sample["at_ms"] == 1250 and result["omitted"] == 2
+    model_text = model_result("get_call", result, {"call_id": ID})
+    assert len(model_text.encode()) <= DEFAULT_BYTES
+    preview = json.loads(model_text)["untrusted_tool_result"]["call"]
+    assert preview["next_turn"] == 1
+    shortened, = preview["conversation_history"]
+    assert shortened["truncated"] and shortened["original_length"] == len(safe_text)
+    assert shortened["at_ms"] == 1250 and safe_text.startswith(shortened["content"])
+    middle = page(1)["call"]
+    assert middle["next_turn"] == 2 and middle["conversation_history"][0]["content"] == "short reply"
+    last = page(2)["call"]
+    assert last["next_turn"] is None and last["conversation_history"][0]["original_length"] == len(safe_text)
+
+
+@pytest.mark.asyncio
+async def test_stored_transcript_observations_have_call_relative_ms_only_when_known(tmp_path, monkeypatch):
+    from datetime import timedelta
+    from src.core.call_history import CallHistoryStore
+
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "false")
+    store = CallHistoryStore(str(tmp_path / "fixture-calls.db"))
+    monkeypatch.setattr(calls, "get_call_history_store_async", AsyncMock(return_value=store))
+    start = datetime(2026, 1, 1, 2, tzinfo=timezone(timedelta(hours=2)))
+    observed = start + timedelta(seconds=2, milliseconds=375)
+    stamps = [start.timestamp(), observed.timestamp(), str(int(observed.timestamp() * 1000)),
+              observed.isoformat(), None, False, "invalid", "2026-01-01T00:01:00", start.timestamp() - 1]
+    history = [{"role": "assistant", "content": "sample", "timestamp": stamp, "private_metadata": "hidden"}
+               for stamp in stamps]
+    assert await store.save(CallRecord(call_id=ID, start_time=start, end_time=observed, conversation_history=history))
+    result = (await call_tool(CONTENT, "get_call", {"call_id": ID}))["call"]["conversation_history"]
+    assert [turn["at_ms"] for turn in result] == [0, 2375, 2375, 2375, None, None, None, None, None]
+    assert all("timestamp" not in turn and "private_metadata" not in turn for turn in result)
+    assert "conversation_history" not in (await call_tool(BASIC, "get_call", {"call_id": ID}))["call"]

@@ -127,8 +127,8 @@ async def test_detail_and_stages_preserve_only_granted_data(history):
     assert basic["found"] and "conversation_history" not in basic["call"]
     privileged = (await call_tool(CONTENT, "get_call", {"call_id": "latest"}))["call"]
     assert privileged["caller_number"] == NUMBER
-    assert privileged["conversation_history"] == [{"role": "user", "content": "fixture question"},
-                                                   {"role": "assistant", "content": "fixture answer"}]
+    assert privileged["conversation_history"] == [{"role": "user", "content": "fixture question", "at_ms": None},
+                                                   {"role": "assistant", "content": "fixture answer", "at_ms": None}]
     stages = await call_tool(READ, "get_call_stages", {"call_id": "latest"})
     assert stages["found"] and stages["stages"][0]["name"] == "reached"
     assert stages["explain"]["legacy"] and stages["explain"]["not_observed"]

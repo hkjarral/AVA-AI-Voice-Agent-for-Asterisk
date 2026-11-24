@@ -29,7 +29,7 @@ INVENTORY = {
     "list_calls": paths("calls", CALL) + " " + BOUND,
     "call_stats": "avg_duration_seconds completed failed total transferred window_hours",
     "list_active_calls": "active_calls available " + paths("sessions","call_id context conversation_state pipeline provider status"),
-    "get_call": "found " + BOUND + " " + paths("call",CALL+" conversation_history.content conversation_history.role next_turn turns_from turns_total"),
+    "get_call": "found " + BOUND + " " + paths("call",CALL+" conversation_history.at_ms conversation_history.content conversation_history.original_length conversation_history.role conversation_history.truncated next_turn turns_from turns_total"),
     "get_call_stages": "found " + BOUND + " " + paths("stages","at_ms detail name source status") + " " +
                        paths("explain","evidence failing_stage legacy next_step not_observed"),
     "compare_calls": "basis differences.field differences.other differences.this found other_call_id revisions_available revisions_between.rev revisions_between.ts",
@@ -49,7 +49,7 @@ INVENTORY = {
 CLASSES = {
     "phone": "called_number caller_number",
     "identifier": "call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
-    "value": "avg_duration_seconds completed failed total transferred window_hours omitted truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
+    "value": "avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
     "text": "end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path",
 }
 

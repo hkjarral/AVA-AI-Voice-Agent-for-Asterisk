@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -91,6 +92,32 @@ class CallSummary(BaseModel):
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str
+    at_ms: int | None = Field(None, ge=0, description="Recorded message time in milliseconds after call start. Unknown for untimed turns.")
+    truncated: bool | None = Field(None, exclude_if=lambda value: value is None)
+    original_length: int | None = Field(None, ge=0, exclude_if=lambda value: value is None,
+                                        description="Character count of the redacted text before shortening.")
+
+
+def _message_offset_ms(timestamp, start):
+    if not isinstance(start, datetime) or start.tzinfo is None or timestamp is None or isinstance(timestamp, bool):
+        return None
+    try:
+        if isinstance(timestamp, str) and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", timestamp):
+            observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if observed.tzinfo is None:
+                return None
+        else:
+            # Current engines store Unix seconds. The call history UI also reads legacy milliseconds.
+            seconds = float(timestamp)
+            if seconds >= 1e12:
+                seconds /= 1000
+            observed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        delta = observed - start
+        if delta.days < 0:
+            return None
+        return delta // timedelta(milliseconds=1)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 class CallWithContent(CallSummary):
@@ -263,8 +290,7 @@ async def get_call(principal: Principal, args: GetCallArgs):
     data = _routing_labels(principal, CallSummary.model_validate(record, from_attributes=True).model_dump(), vars(record))
     if principal.has("calls.content"):
         messages = [
-            {"role": msg["role"], "content": msg["content"]}
-            for msg in record.conversation_history or []
+            msg for msg in record.conversation_history or []
             if isinstance(msg, dict) and msg.get("role") in ("user", "assistant")
             and isinstance(msg.get("content"), str)
         ]
@@ -272,7 +298,12 @@ async def get_call(principal: Principal, args: GetCallArgs):
         start = max(0, total-args.turns_limit) if args.turns_from is None else min(total, args.turns_from)
         stop = min(start + args.turns_limit, total)
         data.update(turns_from=start, turns_total=total, next_turn=stop if stop < total else None)
-        data["conversation_history"] = redact_for(principal, messages[start:stop], source=vars(record))
+        page = messages[start:stop]
+        content = [{"role": msg["role"], "content": msg["content"]} for msg in page]
+        data["conversation_history"] = [
+            {**safe, "at_ms": _message_offset_ms(msg.get("timestamp"), record.start_time)}
+            for safe, msg in zip(redact_for(principal, content, source=vars(record)), page)
+        ]
     return {"found": True, "call": data}
 
 

@@ -2,6 +2,7 @@
 import json
 
 from assistant import registry
+from assistant.bounds import fit_turn
 from assistant.redaction import redact_for
 from assistant.registry import Principal, tool_schemas
 
@@ -67,7 +68,9 @@ def _bounded(value: dict, *, max_bytes=_MAX_BYTES) -> dict:
     best = candidate(0)
     if _size(best) > max_bytes:
         raise ToolError("too_large")
-    low, high = 1, max_bytes
+    call = value.get("call")
+    turns = call.get("conversation_history") if isinstance(call, dict) else None
+    low, high = 1, len(turns) if turns else max_bytes
     while low <= high:
         limit = (low + high) // 2
         result = candidate(limit)
@@ -75,6 +78,21 @@ def _bounded(value: dict, *, max_bytes=_MAX_BYTES) -> dict:
             best, low = result, limit + 1
         else:
             high = limit - 1
+    if turns and not best["call"]["conversation_history"]:
+        # Only the first remaining turn can block this cursor. Return a marked
+        # excerpt as one consumed turn, retaining the next offset (or EOF).
+        result = candidate(1)
+        call = result["call"]
+
+        def fits(sample):
+            call["conversation_history"] = [sample]
+            return _size(result) <= max_bytes
+
+        sample = fit_turn(turns[0], fits, max_bytes)
+        if sample is None:
+            raise ToolError("too_large")
+        call["conversation_history"] = [sample]
+        return result
     if any(cursor in best and value[array] and not best[array]
            for array, cursor in (("agents", "next_after"), ("revisions", "next_before"))):
         raise ToolError("too_large")
