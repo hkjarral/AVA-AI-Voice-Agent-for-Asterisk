@@ -313,3 +313,31 @@ def test_grader_uses_exact_note_and_leaf_heading(note,trail,expected):
          "lookups":[{"query":"alignment","lookup_ms":1,"result":{"passages":[{"note":note,"section":trail}]}}]}
     run={"provider":"fixture","model":"fixture","vault_hash":"x","questions_hash":gate.question_hash([q]),"turns":[row]}
     assert gate.grade(run,[q],[])["retrieved_expected"]==expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queries,answer", [
+    (["quartz sapphire", "zircon lockers"], "At ten."),
+    (["quartz sapphire", "rose bouquets", "tulip delivery"], "I can take a message."),
+])
+async def test_scoped_retry_uses_new_keywords_before_answer_or_abstention(tmp_path, queries, answer):
+    from src.pipelines.base import LLMResponse
+
+    source, question = inputs(tmp_path)
+
+    class Script:
+        async def reply(self, messages, schemas):
+            previous = [json.loads(m["content"]) for m in messages if m["role"] == "tool"]
+            if previous and previous[-1]["status"] == "no_match":
+                assert "three" in previous[-1]["retry"]
+            if len(previous) == len(queries):
+                return LLMResponse(text=answer)
+            return LLMResponse(text="", tool_calls=[{
+                "id": str(len(previous)), "name": "search_knowledge",
+                "arguments": {"query": queries[len(previous)]}
+            }])
+
+    with gate.prepared(source, ["Desk"]) as (_, tool):
+        row = await gate.turn(question, tool, Script())
+    assert row["status"] == "ok" and row["answer"] == answer
+    assert [lookup["query"] for lookup in row["lookups"]] == queries

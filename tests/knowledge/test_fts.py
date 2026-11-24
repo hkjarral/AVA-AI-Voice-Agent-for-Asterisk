@@ -41,17 +41,17 @@ def test_exact_combined_score_order_includes_all_authorized_candidates(tmp_path)
     assert hits[0].note_path == items[-1].path
     # Long prose may generate additional nonmatching sections.
     assert len(hits) == len(items) and 0.9 <= hits[0].score <= 1
-    assert all(0.45 <= h.score <= 0.55 for h in hits[1:])
+    assert all(0 < h.score < 0.25 for h in hits[1:])
     assert backend.search("spruce olive", ["A"], 1) == hits[:1]
 
 
 def test_read_only_missing_empty_scope_and_schema_properties(tmp_path):
     path = tmp_path / "uncreated" / "index.db"
     backend = FTSBackend(path)
-    assert backend.search("hello", [], 5) == []
-    assert backend.search("hello", ["A"], 0) == []
+    assert backend.search("zircon", [], 5) == []
+    assert backend.search("zircon", ["A"], 0) == []
     with pytest.raises(sqlite3.Error):
-        backend.search("hello", ["A"], 5)
+        backend.search("zircon", ["A"], 5)
     assert not path.parent.exists()
     path.parent.mkdir()
     backend.rebuild([])
@@ -190,12 +190,12 @@ def test_question_fillers_do_not_hide_product_names_or_real_negations(tmp_path):
     assert query_terms("How much would these Jade Pine tins be?") == (
         "jade",
         "pine",
-        "tins",
+        "tin",
     )
     assert query_terms("Meter One or Meter Two in May") == (
-        "meter",
-        "one",
-        "two",
+        "m",
+        "1",
+        "2",
         "may",
     )
     for negation in ("no", "not", "never", "without"):
@@ -218,9 +218,7 @@ def test_question_fillers_do_not_hide_product_names_or_real_negations(tmp_path):
         ("text", b"invalid passage"),
     ],
 )
-def test_corrupt_stored_passage_raises_the_backend_unavailable_error(
-    tmp_path, field, value
-):
+def test_corrupt_stored_passage_raises_the_backend_unavailable_error(tmp_path, field, value):
     path = tmp_path / "index.db"
     b = FTSBackend(path)
     n = note("Desk", "Menu", "Oolong")
@@ -229,3 +227,93 @@ def test_corrupt_stored_passage_raises_the_backend_unavailable_error(
         db.execute(f"UPDATE passages SET {field}=?", (value,))
     with pytest.raises(sqlite3.DatabaseError, match="passage"):
         b.search("oolong", ["Desk"], 3)
+
+
+def test_rarity_and_tie_scores_use_only_permitted_notes(tmp_path):
+    b = FTSBackend(tmp_path / "index.db")
+    current = [note("Desk", "One", "Garnet crank spindle."), note("Desk", "Two", "Crank spindle.")]
+    b.rebuild((n, split(n)) for n in current)
+
+    def scores():
+        return [(h.note_path, h.score) for h in b.search("garnet crank", ["Desk"], None)]
+
+    before = scores()
+    hidden = [note("Elsewhere", str(i), "Garnet ".strip()) for i in range(35)]
+    b.update((n, split(n)) for n in hidden)
+    assert scores() == before
+
+
+def test_updated_token_index_requires_vault_rebuild_and_rolls_back_failures(tmp_path):
+    b = FTSBackend(tmp_path / "index.db")
+    n = note("Desk", "Prints", "Linen sheets.")
+    b.rebuild([(n, split(n))])
+    with sqlite3.connect(b.path) as db:
+        db.executescript(
+            "DROP TABLE note_terms; DROP INDEX notes_by_folder; PRAGMA user_version=1;"
+        )
+    with pytest.raises(sqlite3.DatabaseError):
+        b.search("linen", ["Desk"], 5)
+    with pytest.raises(sqlite3.DatabaseError):
+        b.index_note(n, split(n))
+
+    def interrupted():
+        yield n, split(n)
+        raise RuntimeError("simulated interruption")
+
+    with pytest.raises(RuntimeError):
+        b.rebuild(interrupted())
+    with sqlite3.connect(b.path) as db:
+        assert db.execute("pragma user_version").fetchone()[0] == 1
+        assert db.execute("select count(*) from notes").fetchone()[0] == 1
+    b.rebuild([(n, split(n))])
+    assert b.search("sheet", ["Desk"], 5)[0].note_path == n.path
+
+
+def test_spoken_quantities_hyphens_and_negation():
+    from src.knowledge.terms import query_terms, words
+
+    assert query_terms("Twenty-five pounds") == query_terms("25 lbs")
+    assert query_terms("two hundred and fifteen millimetres") == query_terms("215mm")
+    assert query_terms("running and walking") == query_terms("runs walks")
+    assert set(words("water-jacketed", joins=True)) >= set(query_terms("waterjacketed"))
+    assert query_terms("café 東京") == query_terms("cafe 東京")
+    assert {"no", "not", "never", "without"} == set(query_terms("no not never without"))
+
+
+@pytest.mark.parametrize(
+    "stored,spoken",
+    [
+        ("water-jacketed vat", "waterjacketed"),
+        ("waterjacketed vat", "water-jacketed"),
+        ("flatfile cabinet", "flat file"),
+        ("3.5 cm", "three point five centimetres"),
+    ],
+)
+def test_compound_and_quantity_variants_retrieve_the_actual_passage(tmp_path, stored, spoken):
+    b = FTSBackend(tmp_path / "index.db")
+    n = note("Desk", "Fixture", stored)
+    b.rebuild([(n, split(n))])
+    assert b.search(spoken, ["Desk"], 1)[0].score >= 0.9
+
+
+def test_alphanumeric_identifiers_keep_their_identity_beside_spoken_quantities(tmp_path):
+    from src.knowledge.terms import query_terms
+
+    assert query_terms("zircon0052") == ("zircon0052",)
+    assert query_terms("16mm") == query_terms("sixteen millimeters")
+    b = FTSBackend(tmp_path / "index")
+    notes = [
+        note("Desk", "North", "Locker zircon0052."),
+        note("Desk", "South", "Locker zircon0053."),
+    ]
+    b.rebuild((n, split(n)) for n in notes)
+    assert [h.note_path for h in b.search("zircon0052", ["Desk"], None)] == ["Desk/North.md"]
+
+
+def test_relative_time_direction_and_unambiguous_unit_abbreviations():
+    from src.knowledge.terms import query_terms
+    assert query_terms("before curing") != query_terms("after curing")
+    assert query_terms("six inches") == query_terms("6 in")
+    assert query_terms("twenty degrees Celsius") == query_terms("20 °C")
+    assert query_terms("six in the morning") == query_terms("six morning")
+    assert query_terms("in the linen shelf") == query_terms("linen shelf")

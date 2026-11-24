@@ -15,7 +15,7 @@ from src.knowledge.vault import layout, validate_name
 
 # Calibrated against the development vault and the E9 fixture, independently
 # of the sealed release evaluation. The scorer lives in fts.py.
-MATCH_THRESHOLD = 0.55
+MATCH_THRESHOLD = 0.54
 COMPANION_FLOOR = 0.38
 MAX_PASSAGES = 5
 

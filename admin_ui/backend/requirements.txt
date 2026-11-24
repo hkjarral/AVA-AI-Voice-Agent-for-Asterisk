@@ -52,3 +52,4 @@ PyMySQL[rsa]>=1.1,<2
 # Confined document preview (Admin only).
 markitdown[pdf,docx,xlsx]==0.1.9
 defusedxml==0.7.1
+snowballstemmer==3.0.1  # English inflections for scoped Knowledge retrieval

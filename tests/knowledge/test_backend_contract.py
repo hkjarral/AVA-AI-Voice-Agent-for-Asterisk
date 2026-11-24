@@ -100,3 +100,21 @@ def test_explicit_links_use_only_indexed_notes_inside_the_grant(backend):
     assert set(partners) == {local}
     assert (partners[local].note_path, partners[local].ordinal, partners[local].score) == (desk.path, 0, 0)
     assert backend.linked_passages("return", [], [local]) == {}
+
+
+def test_aliases_and_closed_compounds_match_without_spoken_metadata(backend):
+    item = note("Museum", "Bench", "The flatfile holds six sheets.")
+    item.aliases = ("folio cabinet",)
+    backend.index_note(item, split(item))
+    for query in ("folio cabinet", "flat file"):
+        hits = backend.search(query, ["Museum"], 1)
+        assert hits and hits[0].text == item.body
+        assert backend.search(query, ["Private"], 1) == []
+
+
+def test_long_reordered_input_has_bounded_fts_compounds():
+    from src.knowledge.terms import query_compounds, query_terms
+
+    names = "amber ochre coral orchid rust indigo azure jade gold silver ivory teal".split()
+    query = " ".join(a + " " + b for a in names for b in names)
+    assert len(query_compounds(query, query_terms(query))) <= 64

@@ -116,8 +116,8 @@ def test_real_index_disagreement_keeps_both_sources_and_an_empty_scope_hides_all
 
 
 def test_calibrated_cutoff_rejects_near_matches_and_includes_its_boundary(tmp_path):
-    weak = hit("Desk/similar.md", .54043)
-    exact_cutoff = hit("Desk/match.md", .55)
+    weak = hit("Desk/similar.md", .52789)
+    exact_cutoff = hit("Desk/match.md", .54)
     backend, order = fixture(tmp_path, ["Desk"], [weak])
     assert search("partial overlap", ["Desk"], backend=backend, folder_order_path=order).status == "no_match"
     backend.search.return_value = [weak, exact_cutoff]
@@ -145,15 +145,15 @@ def test_call_lookup_selects_same_sources_without_loading_every_candidate(tmp_pa
 
 
 def test_best_evidence_gates_companions_in_both_inspector_and_normal_modes(tmp_path):
-    backend, order = fixture(tmp_path, [], [hit("A/strong.md", .55), hit("A/related.md", .38), hit("A/weak.md", .379)])
+    backend, order = fixture(tmp_path, [], [hit("A/strong.md", .54), hit("A/related.md", .38), hit("A/weak.md", .379)])
     for inspector in (True, False):
         result = search("query", ["A"], backend=backend, folder_order_path=order, include_considered=inspector)
         assert [h.note_path for h in result.passages] == ["A/strong.md", "A/related.md"]
         if inspector:
             assert [c.reason for c in result.considered] == ["selected","selected","below_threshold"]
-        backend.search.return_value[0] = hit("A/strong.md", .549)
+        backend.search.return_value[0] = hit("A/strong.md", .539)
         assert search("query", ["A"], backend=backend, folder_order_path=order, include_considered=inspector).status == "no_match"
-        backend.search.return_value[0] = hit("A/strong.md", .55)
+        backend.search.return_value[0] = hit("A/strong.md", .54)
 
 
 @pytest.mark.parametrize("backend_name", ["fts", "fake"])

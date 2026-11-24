@@ -246,6 +246,7 @@ it('uses an Agent grant without also supplying a folder list', async () => {
     fireEvent.change(screen.getByLabelText('Search as'), { target: { value: 'desk' } });
     fireEvent.change(screen.getByLabelText('Question'), { target: { value: 'Policy?' } });
     fireEvent.click(screen.getByRole('button', { name: 'Test question' }));
+    expect(await screen.findByText(/add the words callers use to the note’s aliases/i)).toBeTruthy();
     await waitFor(() =>
         expect(axios.post).toHaveBeenCalledWith('/api/knowledge/test-question', {
             question: 'Policy?',

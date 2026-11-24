@@ -19,7 +19,17 @@ The collection desk opens at nine on weekdays.
 
 `source` is the human-readable source label. `effective` is an optional ISO calendar date. A note without a source label uses its title. The editor displays parsing and table warnings. Custom or malformed front matter can be edited in the Markdown field. The scanner checks for outside edits every five seconds. An hourly full hash or an administrator-triggered rebuild also detects edits that kept the same file size and modification time. If a save conflicts, compare your draft with the disk version. Inspect any recovered copies before acknowledging one.
 
-Use the folder arrows to set precedence. Lexical search selects up to five passages from the Agent's grant. A top score of at least 0.55 opens a match. Other lexical passages need at least 0.38. An explicit, in-scope Markdown or wiki link may supply one related note, with its referring source shown. Results are presented in folder precedence order, followed by effective date and relevance. If two sources disagree, the Agent is instructed to prefer the first returned source and identify it.
+A note can teach the Agent the names callers use. Add an optional list of up to 32 short phrases to Markdown front matter. The phrases are searched with each passage in that note; the answer and source still come from the note's actual text.
+
+```yaml
+---
+aliases: [stitching jig, binding stand]
+---
+```
+
+Search matches spoken English numbers, common units and inflected words to their written forms, for example `sixteen millimetres` and `16 mm`. Hyphenated terms match both their parts and their joined spelling. English Snowball stemming applies to Latin words normalized to ASCII. Other scripts retain Unicode word matching and accent normalization; language-specific stemming, word segmentation and translation are unavailable. For an unfamiliar name, add a caller's wording to the note aliases. The Agent is instructed to search with two to five key words and to try other wording after a miss, up to three lookups before offering a transfer or taking a message.
+
+Use the folder arrows to set precedence. Lexical search selects up to five passages from the Agent's grant. A top score of at least 0.54 opens a match. Other lexical passages need at least 0.38. An explicit, in-scope Markdown or wiki link may supply one related note, with its referring source shown. Results are presented in folder precedence order, followed by effective date and relevance. If two sources disagree, the Agent is instructed to prefer the first returned source and identify it.
 
 ## Import a document
 
@@ -37,7 +47,7 @@ The upload limit is 20 MiB. Office archives may contain up to 5,000 entries and 
 
 ## Verify a caller's sources
 
-Under **Test a question**, choose a specific Agent to use its granted folders, or select folders directly. Results show the passage, source label, note, section, effective date, score and linked source when applicable. Expand **Skipped passages** to see why other candidates did not enter the result. A no-match result means the call should offer a transfer or a message instead of supplying an unsupported business fact. The inspector retrieves evidence locally and makes no model call. The live Agent uses the returned evidence to compose its spoken answer.
+Under **Test a question**, choose a specific Agent to use its granted folders, or select folders directly. Results show the passage, source label, note, section, effective date, score and linked source when applicable. Expand **Skipped passages** to see why other candidates did not enter the result. After a miss, the Agent can try another wording. After three unsuccessful lookups, it should offer a transfer or a message. The inspector retrieves evidence locally and makes no model call. The live Agent uses the returned evidence to compose its spoken answer.
 
 Hosted ElevenLabs Agents require an explicit local prompt on the AVA Agent and a predeclared client tool in the ElevenLabs dashboard. Follow the [provider setup guide](Provider-ElevenLabs-Setup.md#knowledge-search).
 

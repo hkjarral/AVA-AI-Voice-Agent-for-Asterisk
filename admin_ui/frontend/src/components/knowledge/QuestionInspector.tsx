@@ -118,7 +118,10 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
                     {result.status === 'unavailable' ? (
                         <p>The search index is unavailable. Retry after it has been rebuilt.</p>
                     ) : !result.passages.length ? (
-                        <p>No matching passages.</p>
+                        <div>
+                            <p>No matching passages.</p>
+                            <p>Try two to five key words. If a relevant note uses different terms, add the words callers use to the note’s aliases.</p>
+                        </div>
                     ) : (
                         <ol className="space-y-3">
                             {result.passages.map((h, i) => (

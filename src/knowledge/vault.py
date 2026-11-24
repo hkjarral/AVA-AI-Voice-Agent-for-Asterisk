@@ -11,7 +11,7 @@ import stat
 import unicodedata
 
 import yaml
-from yaml.nodes import MappingNode, ScalarNode
+from yaml.nodes import MappingNode, ScalarNode, SequenceNode
 
 
 MAX_NOTE_BYTES = 512 * 1024
@@ -39,6 +39,7 @@ class Note:
     sha256: str
     front_matter: str = ""
     warnings: tuple[str, ...] = ()
+    aliases: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -76,9 +77,9 @@ def _parts(rel: str) -> tuple[str, ...]:
 def _parse(text: str, title: str):
     first, sep, remaining = text.partition("\n")
     if first.removeprefix("\ufeff").rstrip(" \t\r") != "---":
-        return title, None, "", text, ()
+        return title, None, "", text, (), ()
     if not sep:
-        return title, None, "", text, _MALFORMED
+        return title, None, "", text, _MALFORMED, ()
     closing = re.search(r"^---[ \t]*\r?(?:\n|$)", remaining, re.MULTILINE)
     if closing:
         try:
@@ -88,14 +89,44 @@ def _parse(text: str, title: str):
             if header is not None and not isinstance(header, MappingNode):
                 raise ValueError
             source, effective = title, None
+            aliases = ()
+            warnings = ()
             seen = set()
             entries = header.value if header else ()
             for key, value in entries:
-                if not isinstance(key, ScalarNode) or key.value not in ("source", "effective"):
+                if not isinstance(key, ScalarNode) or key.value not in (
+                    "source",
+                    "effective",
+                    "aliases",
+                ):
                     continue
-                if key.value in seen or not isinstance(value, ScalarNode):
+                if key.value == "aliases" and key.value in seen:
+                    aliases = ()
+                    warnings = ("Use one aliases list per note.",)
+                    continue
+                if key.value in seen:
                     raise ValueError
                 seen.add(key.value)
+                if key.value == "aliases":
+                    if (
+                        isinstance(value, SequenceNode)
+                        and value.tag == "tag:yaml.org,2002:seq"
+                        and len(value.value) <= 32
+                        and all(
+                            isinstance(v, ScalarNode)
+                            and v.tag == "tag:yaml.org,2002:str"
+                            and 0 < len(v.value.strip()) <= 80
+                            for v in value.value
+                        )
+                    ):
+                        aliases = tuple(dict.fromkeys(v.value.strip() for v in value.value))
+                    else:
+                        warnings = (
+                            "Aliases must be a list of up to 32 phrases of 1 to 80 characters.",
+                        )
+                    continue
+                if not isinstance(value, ScalarNode):
+                    raise ValueError
                 if key.value == "source":
                     if value.tag != "tag:yaml.org,2002:str":
                         raise ValueError
@@ -107,10 +138,10 @@ def _parse(text: str, title: str):
                         raise ValueError
                     effective = date.fromisoformat(value.value)
             end = len(first) + 1 + closing.end()
-            return source, effective, text[:end], text[end:], ()
+            return source, effective, text[:end], text[end:], warnings, aliases
         except (ValueError, yaml.YAMLError, RecursionError):
             pass
-    return title, None, "", text, _MALFORMED
+    return title, None, "", text, _MALFORMED, ()
 
 
 @dataclass(frozen=True)
@@ -219,9 +250,19 @@ def read_note(rel: str, *, data_dir: Path | str | None = None, root_fd: int | No
     except UnicodeDecodeError:
         raise VaultNoteError("A knowledge note must contain UTF-8 Markdown.") from None
     title = filename[:-3]
-    source, effective, front_matter, body, warnings = _parse(text, title)
-    return Note("/".join(parts), parts[0] if len(parts) == 2 else GENERAL, title,
-                source, effective, body, hashlib.sha256(raw).hexdigest(), front_matter, warnings)
+    source, effective, front_matter, body, warnings, aliases = _parse(text, title)
+    return Note(
+        "/".join(parts),
+        parts[0] if len(parts) == 2 else GENERAL,
+        title,
+        source,
+        effective,
+        body,
+        hashlib.sha256(raw).hexdigest(),
+        front_matter,
+        warnings,
+        aliases,
+    )
 
 
 def _entries(directory, *, strict=False):

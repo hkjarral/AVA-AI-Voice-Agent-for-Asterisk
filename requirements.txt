@@ -51,3 +51,4 @@ azure-cognitiveservices-speech>=1.41.0
 SQLAlchemy>=2.0.45,<2.2
 psycopg[binary]>=3.2,<4
 PyMySQL[rsa]>=1.1,<2
+snowballstemmer==3.0.1  # English inflections for scoped Knowledge retrieval

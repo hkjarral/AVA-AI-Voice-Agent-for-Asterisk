@@ -159,3 +159,28 @@ def test_unclosed_front_matter_without_linebreak_is_reported(notes):
 def test_default_layout_records_the_compose_path_without_reading_it():
     from pathlib import Path
     assert vault.layout().root == Path("/app/data/knowledge")
+
+
+def test_aliases_are_bounded_lookup_metadata_and_not_spoken_body(tmp_path):
+    from src.knowledge import vault
+
+    data = tmp_path / "note.md"
+    data.write_text(
+        "---\nsource: Studio\naliases: [stitching jig, binding stand, stitching jig]\n---\nOnly the approved text."
+    )
+    with vault._directory(tmp_path) as root:
+        n = vault.read_note("note.md", root_fd=root)
+        assert (
+            n.aliases == ("stitching jig", "binding stand") and n.body == "Only the approved text."
+        )
+        assert n.source_label == "Studio"
+        data.write_text("---\naliases: [123]\n---\nKeep this body.")
+        n = vault.read_note("note.md", root_fd=root)
+        assert n.aliases == () and n.warnings and n.body == "Keep this body."
+
+
+def test_duplicate_alias_metadata_warns_without_quoting_either_list(notes):
+    data, root = notes
+    (root / "Map.md").write_text("---\naliases: [first]\naliases: [second]\n---\nAnswer.")
+    entry = vault.read_note("Map.md", data_dir=data)
+    assert entry.aliases == () and entry.warnings and entry.body == "Answer."

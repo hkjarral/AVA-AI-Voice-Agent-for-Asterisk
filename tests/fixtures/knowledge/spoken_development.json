@@ -1,0 +1,43 @@
+{
+  "notes": [
+    ["Bookcloth", "Cloth backing", ["fabric cover", "linen cover"], "Bookcloth backing uses wheat starch paste. Prewash uncoated fabric before mounting.", ["Could you remind me what you use for backing a fabric cover?", "I'm wondering about those linen covers, do they need washing first?"]],
+    ["Gauges", "Pressure testing", ["squeeze meter", "pressure meter"], "Test the platen pressure gauge with a 25 lb calibrated mass.", ["What do you use on the squeeze meter when you're checking it?", "Is twenty five pounds the mass for testing that pressure meter?"]],
+    ["Cooling", "Quench time", ["cool down bath", "chill tank"], "Leave the casting in the quench bath for 12 min before removing the sprue.", ["Please tell me how many minutes that casting needs in the cool down bath.", "Would twelve minutes be enough in your chill tank?"]],
+    ["Rollers", "Rubber cleaning", ["rubber wheels", "ink wheel"], "Rollers are cleaned with citrus emulsion after each run. Keep the bearings dry.", ["I wanted to ask about washing those rubber wheels after a run.", "What are you cleaning the ink wheels with at the end?"]],
+    ["Etching", "Copper preparation", ["metal plate", "copper sheet"], "Degrease the copper plates before applying the etching ground.", ["Can you tell me whether you're degreasing a copper sheet before coating it?", "How should I get my metal plates ready for etching?"]],
+    ["Storage", "Flat files", ["blueprint cabinet", "drawing drawer"], "Store oversized lithographs horizontally in flat-file drawers with interleaving tissue.", ["What's the thing you're supposed to put in a blueprint cabinet between lithographs?", "Could you let me know whether the flatfile drawers take oversized prints?"]],
+    ["Screens", "Exposure lamp", ["stencil light", "screen light"], "Expose coated screens for 45 sec under the ultraviolet lamp before rinsing.", ["Is forty five seconds how long my screen goes beneath the stencil light?", "How long are they exposing the coated screens before they rinse them?"]],
+    ["Reels", "Film inspection", ["movie spool", "cine reel"], "Inspect 16 mm film reels on the illuminated bench before scanning.", ["Could you tell me where you're inspecting those sixteen millimeter movie spools?", "I'm curious if sixteen-millimetre cine reels need inspection before a scan."]],
+    ["Stamps", "Type height", ["letter blocks", "metal letters"], "Sort foundry type into cases by height. Use a micrometer to identify mismatched sorts.", ["How were you sorting those letter blocks?", "Which instrument can tell whether the metal letters are the same height?"]],
+    ["Envelopes", "Document sleeves", ["paper pockets", "archival pouch"], "Unbuffered sleeves protect cyanotypes. Keep each print in its own envelope.", ["Could you tell me what paper pockets are right for a cyanotype?", "What kind of archival pouches are used to protect those blue prints?"]],
+    ["Drying", "Print racks", ["drying shelf", "wet sheet rack"], "A drying rack holds 18 sheets. Label the rack before placing fresh prints.", ["Would eighteen sheets fit onto the drying shelf?", "Can you remind me how to label a wet sheet rack before a run?"]],
+    ["Optics", "Scanner lens", ["reader glass", "scanner window"], "Clean the scanner lens using a blower bulb before using optical tissue.", ["What should I start with when cleaning your scanner window?", "Do you clean the reader glass with optical tissues straight away?"]],
+    ["Thread", "Sewing frames", ["stitching jig", "binding stand"], "Fit waxed linen thread to the sewing frame and tension each cord evenly.", ["What goes on the stitching jigs before the cords are tightened?", "Can you tell me what thread is fitted to a binding stand?"]],
+    ["Mixing", "Sizing vats", ["glue tub", "sizing bucket"], "Warm the gelatin size to 35 degrees Celsius in a water-jacketed vat.", ["Do you heat the glue tubs to thirty five degrees celsius?", "Would a waterjacketed sizing bucket work for heating gelatin?"]],
+    ["Shutters", "Light leaks", ["dark slide", "camera flap"], "Check bellows and dark-slide seals for pinholes with a flashlight.", ["Do you know what we should check on the camera flap for light leaks?", "What are you checking the dark slides with when looking for pinholes?"]],
+    ["Press", "Feed adjustments", ["paper pusher", "sheet feeder"], "Adjust feeder fingers in 2 mm increments to centre the sheet on the cylinder.", ["Are the paper pushers adjusted in two millimetre increments?", "I was wondering how you're adjusting sheet feeders so that the print is centred."]]
+  ],
+  "controls": [
+    "Could I buy a refund insurance policy for an expensive print?",
+    "What parking permit should visiting drivers display?",
+    "What are the rules for bringing a pet onto a workshop tour?",
+    "Will you ship my envelope internationally by tracked courier?",
+    "Is there a fee for cancelling an engraving reservation?",
+    "Can you make a gift certificate for a private class?",
+    "Which bus line takes visitors to your entrance?",
+    "How much is an annual club subscription?",
+    "Does the supplier provide a warranty on defective scanner electronics?",
+    "Can a teenager apply for a summer internship?",
+    "Are meals provided on weekends?",
+    "Is there a discount on tuition for veterans?",
+    "What is the password for guest wireless internet?",
+    "How do members appeal a suspension?",
+    "Can a service desk employee translate a contract into Italian?",
+    "Who insures the courier against theft in transit?",
+    "Are you able to notarise a paper release?",
+    "Can you reserve accommodation near the exhibition hall?",
+    "Which software licence covers the online catalogue?",
+    "Do you host birthday parties for preschool children?",
+    "Which charity receives the donation proceeds?"
+  ]
+}

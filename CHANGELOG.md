@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Knowledge search recognizes spoken English quantities, inflections, compounds and optional note aliases. It weights terms by rarity within the Agent’s assigned folders and guides a caller-facing Agent to try different wording after a miss.
+
 - The Knowledge evaluation matches the expected note and its final section heading when a recorded passage includes the full heading trail.
 
 - Add an offline-tested Knowledge release evaluation harness with two native model transports, private per-turn receipts, explicit human grading and concurrent retrieval timing. Isolated Knowledge tools use the same data root for folder grants, precedence and search.

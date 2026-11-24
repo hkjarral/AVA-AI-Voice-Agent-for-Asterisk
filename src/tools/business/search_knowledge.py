@@ -83,14 +83,14 @@ class SearchKnowledgeTool(Tool):
     def definition(self):
         return ToolDefinition(
             name=TOOL_NAME,
-            description="Look up a business fact in the Agent's assigned reference folders. Pass a specific question.",
+            description="Look up a business fact in the Agent's assigned reference folders. Use two to five key words. After no_match, try different wording, up to three lookups per question.",
             category=ToolCategory.BUSINESS,
             is_global=self.is_enabled,
             parameters=[
                 ToolParameter(
                     name="query",
                     type="string",
-                    description="The business question to look up.",
+                    description="Two to five key words describing the business question.",
                     required=True,
                 )
             ],

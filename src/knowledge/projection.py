@@ -5,7 +5,11 @@ from typing import TypedDict, NotRequired
 
 from src.knowledge.base import Hit
 
-NO_MATCH = {"status": "no_match", "say": "That information is not available."}
+NO_MATCH = {
+    "status": "no_match",
+    "retry": "Try different key words before answering, up to three lookups for this question.",
+    "say": "That information is not available.",
+}
 
 
 class ModelPassage(TypedDict):
