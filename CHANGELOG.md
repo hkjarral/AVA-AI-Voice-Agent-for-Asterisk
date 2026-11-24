@@ -88,6 +88,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recognize the OpenAI gpt-6-luna qualification after all 36 synthetic explanation cases passed.
 
 - Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
+- API tokens with an MCP grant can use approved read tools over stateless HTTP. MCP and the read API now share token limits and bounded, value-free access records.
+
+- Administrators can enable or disable read-only MCP access from API tokens. Changes persist with an actor and timestamp in change history.
+
 - Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
 
 - Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.

@@ -14,3 +14,10 @@ def isolated_default_agent_directory(tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "USERS_PATH", users_path)
     monkeypatch.setattr(auth, "USERS_PATH", users_path)
     monkeypatch.setattr(auth, "FIRST_RUN_PASSWORD_PATH", str(tmp_path / ".first-run-password"))
+
+
+@pytest.fixture
+def isolated_read_audit(tmp_path, monkeypatch):
+    from services.accounts import AccountStore
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    AccountStore()

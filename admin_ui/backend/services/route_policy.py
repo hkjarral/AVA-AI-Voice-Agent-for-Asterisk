@@ -17,6 +17,7 @@ PUBLIC = Policy("public")
 AUTHENTICATED = Policy("authenticated")
 ADMIN = Policy("admin")
 SESSION_APPROVAL = Policy("session", ("config.approve",))
+MCP_TOKEN = Policy("token", ("mcp",))
 PUBLIC_PATHS = frozenset({"/api/auth/login", "/health", "/assets", "/{full_path:path}"})
 
 
@@ -62,6 +63,8 @@ def request_policy(request):
 
 
 def permits(rule, principal, path):
+    if rule == MCP_TOKEN:
+        return path == "/mcp" and principal.kind == "token" and principal.has("mcp")
     if principal.kind == "service":
         return rule.kind == "service" and principal.id in rule.names
     if principal.kind == "token" and not path.startswith("/api/v1/"):
@@ -94,6 +97,12 @@ async def enforce(request: Request, principal: Principal | None = Depends(get_pr
         return
     if principal is None:
         raise HTTPException(401, "Authentication required")
+    token_read = principal.kind == "token" and request.url.path.startswith("/api/v1/") and rule.kind == "cap"
     if not permits(rule, principal, request.url.path):
+        if token_read:
+            from services.token_reads import refuse_token_route
+            await refuse_token_route(principal, request)
         raise HTTPException(403, "Access denied")
+    if token_read:
+        request.state.v1_read_token = principal
     request.state.ava_policy_admitted = True

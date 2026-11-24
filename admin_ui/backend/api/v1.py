@@ -7,6 +7,7 @@ from fastapi.openapi.utils import get_openapi
 
 from assistant.dispatcher import ToolError, call_tool
 from assistant.tools import agents, calls, changes, system
+from services.token_reads import invoke
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
 from services.route_policy import AUTHENTICATED, cap, policy, policy_of
@@ -18,7 +19,7 @@ BASE = "/api/v1"
 
 async def _read(principal, name, args):
     try:
-        return await call_tool(principal, name, args)
+        return await invoke(principal, name, args, call_tool)
     except ToolError as exc:
         status = {"forbidden": 403, "bad_args": 422, "too_large": 413}.get(exc.code, 503)
         raise HTTPException(status, exc.code) from None

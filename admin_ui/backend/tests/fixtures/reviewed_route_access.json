@@ -77,5 +77,8 @@
     "PATCH /api/assistant/proposals/{id}",
     "POST /api/assistant/proposals/{id}/approve",
     "POST /api/assistant/proposals/{id}/reject"
+  ],
+  "token(mcp)": [
+    "POST /mcp"
   ]
 }

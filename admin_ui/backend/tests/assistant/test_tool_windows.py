@@ -103,6 +103,7 @@ async def test_explain_sends_stable_uuid_in_user_prompt_and_uses_its_recorded_st
     assert all(request.args == (ID,) for request in store.get_by_call_id.await_args_list)
 
 
+@pytest.mark.usefixtures("isolated_read_audit")
 def test_versioned_reads_return_authorized_transcript_windows_and_scope_their_discovery(monkeypatch):
     from test_api_v1 import client_for, actor
     row=CallRecord(call_id=ID,start_time=datetime.now(timezone.utc),
@@ -196,6 +197,7 @@ def test_large_model_revision_keeps_small_sibling_and_marks_long_preview():
     assert result["revision"]["changes"][1] == revision["revision"]["changes"][1]
 
 
+@pytest.mark.usefixtures("isolated_read_audit")
 def test_v1_oversized_turn_is_readable_and_cursor_advances_through_last_turn(monkeypatch):
     from assistant.dispatcher import _MAX_BYTES
     from assistant.model_results import DEFAULT_BYTES, model_result

@@ -74,7 +74,7 @@ def _blocked(rows, aliases, store=None):
         if historical_undo_blocked(store, rows):
             return REKEY_UNDO_REASON
     for row in rows:
-        if row.target.startswith(("user:", "api_token:")):
+        if row.target == "mcp_server" or row.target.startswith(("user:", "api_token:")):
             return "Manage access in Users & Roles."
         if row.summary == "Backup imported":
             return "Restore an earlier backup to reverse an import."

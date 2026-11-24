@@ -26,6 +26,9 @@ ROUTES = {
 ROOT = Path(__file__).resolve().parents[3]
 
 
+pytestmark = pytest.mark.usefixtures("isolated_read_audit")
+
+
 def client_for(principal):
     from api import v1
     app = FastAPI(dependencies=[Depends(enforce)], openapi_url=None)

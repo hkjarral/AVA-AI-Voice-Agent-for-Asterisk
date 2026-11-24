@@ -59,6 +59,7 @@ async def test_scoped_config_reads_hide_arbitrary_metadata_and_page_by_public_sl
     assert not (await call_tool(principal, "get_agent", {"slug": "alpha " + PROSE}))["found"]
 
 
+@pytest.mark.usefixtures("isolated_read_audit")
 def test_v1_real_reads_share_scoped_projection_and_direct_admin_keeps_metadata(metadata):
     from test_api_v1 import client_for
     for suffix in ("/changes", f"/changes/{metadata}", "/agents", "/agents/alpha"):

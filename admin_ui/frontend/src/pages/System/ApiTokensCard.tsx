@@ -1,5 +1,6 @@
 import { TextInput, Toggle } from '@/components/ui';
 import axios from 'axios';
+import McpAccessControl from './McpAccessControl';
 import {newRequestId} from '../../utils/newRequestId';
 import {useEffect, useState, type FormEvent} from 'react';
 
@@ -7,7 +8,7 @@ type Token = {id:string; name:string; scopes:string[]; expires_at:string|null;
     suspended_reason?:string|null; revoked_at:string|null; last_used_at:string|null};
 type TokenList = {tokens:Token[];scopes:string[]};
 const scopeLabels:Record<string,string>={'calls.read':'Read call history','calls.content':'See call transcripts and full numbers',
-    'config.read':'Read configuration'};
+    'config.read':'Read configuration','mcp':'Connect through MCP'};
 const action='inline-flex items-center rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent disabled:opacity-50';
 const input='mt-1 block w-full rounded-md border border-input bg-background px-3 py-2';
 
@@ -65,6 +66,7 @@ export default function ApiTokensCard(){
     return <section aria-label="API tokens" className="space-y-4 rounded-lg border bg-card p-5">
         <div className="flex flex-wrap items-center justify-between gap-3"><h2 className="text-lg font-semibold">API tokens</h2>
             {data && !requestId && <button className={action} disabled={busy} onClick={open}>Create token</button>}</div>
+        <McpAccessControl/>
         {error && <p role="alert" className="text-destructive">{error} {!data&&<button className={action} onClick={()=>{setError('');setAttempt(n=>n+1);}}>Retry</button>}</p>}
         {!data&&!error && <p role="status">Loading tokens…</p>}
         {requestId&&data&&<form aria-label="Create API token" className="max-w-xl space-y-3" onSubmit={issue}>

@@ -765,6 +765,30 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
         "get_call_logs": {"call_id": record.call_id}, "latency_by_stack": {}, "system_health": {}, "provider_health": {},
         "list_agents": {}, "get_agent": {"slug": "row_fixture"}, "effective_settings": {"section": "llm"},
         "list_changes": {}, "get_change": {"rev": revision}}
+    from services import mcp_settings
+    from api.mcp_server import VERSION
+    mcp_settings.set_enabled(True, expected=False, actor="release scanner")
+    for content in (False, True):
+        scopes = ["mcp", "config.read", "calls.read"] + (["calls.content"] if content else [])
+        issued = api_tokens.issue(store, name="MCP release fixture", scopes=scopes, expires_at=None,
+                                  actor="release scanner", creator_id=administrator.id)["token"]
+        headers = {"Accept":"application/json, text/event-stream", "MCP-Protocol-Version":VERSION}
+        for name, arguments in inputs.items():
+            payload = {"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name,"arguments":arguments}}
+            status, body = await _request(app, "/mcp", issued, payload=payload, extra_headers=headers)
+            _assert_clean(body)
+            assert status == 200 and issued.encode() not in body
+            message = json.loads(body)
+            if name == "get_call_logs" and not content:
+                assert message["error"]["code"] == -32602
+                continue
+            assert "result" in message and not message["result"].get("isError")
+            if not content:
+                assert PRIVATE_CALLER.encode() not in body and PRIVATE_TRANSCRIPT.encode() not in body
+            if name == "get_call":
+                detail = json.loads(message["result"]["content"][0]["text"])["call"]
+                assert ("conversation_history" in detail) == content
+    report["mcp_tool_checks"] = 2 * len(inputs)
     checked = 0
     for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),
                                ("gateway-admin", gateway, {"X-AVA-On-Behalf-Of": administrator.id})):
