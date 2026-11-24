@@ -33,7 +33,7 @@ def _show_result(result, output):
     return 0 if result.outcome in ("applied","already_up_to_date") else 1
 
 
-async def execute(action, *, yes, source, output):
+async def execute(action, *, yes, source, output, test_extension=None, agent=None, remove_extension=False):
     from api.pbx import status_snapshot, _ownership_snapshot
     if action == "status":
         status = await status_snapshot(include_recovery=True)
@@ -74,7 +74,14 @@ async def execute(action, *, yes, source, output):
             return 1
         result = await pbx_setup.undo(HOST_CLI, expected_ownership=proof)
     elif action == "setup":
-        preview = await pbx_setup.preview(HOST_CLI)
+        options = {}
+        if test_extension is not None or agent is not None:
+            if not test_extension or not agent or remove_extension:
+                raise ValueError("Supply both an extension and an agent.")
+            options["test_extension"] = {"number": test_extension, "agent": agent}
+        elif remove_extension:
+            options["test_extension"] = None
+        preview = await pbx_setup.preview(HOST_CLI, **options)
         for target in preview.plan.targets:
             print(f"{target.path}\n{target.masked_diff}", file=output)
             for warning in target.warnings:
@@ -95,9 +102,15 @@ def main():
     parser = argparse.ArgumentParser(description="Manage Asterisk setup from the privileged local console.")
     parser.add_argument("action", choices=("status","setup","undo"))
     parser.add_argument("--yes", action="store_true")
+    parser.add_argument("--test-extension")
+    parser.add_argument("--agent")
+    parser.add_argument("--remove-test-extension", action="store_true")
     args = parser.parse_args()
+    if args.action != "setup" and (args.test_extension or args.agent or args.remove_test_extension):
+        parser.error("Extension settings apply only to setup.")
     try:
-        return asyncio.run(execute(args.action, yes=args.yes, source=sys.stdin, output=sys.stdout))
+        return asyncio.run(execute(args.action, yes=args.yes, source=sys.stdin, output=sys.stdout,
+                                   test_extension=args.test_extension, agent=args.agent, remove_extension=args.remove_test_extension))
     except (KeyboardInterrupt, EOFError):
         return 1
     except Exception:

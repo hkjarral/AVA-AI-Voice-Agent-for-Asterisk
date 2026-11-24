@@ -21,6 +21,7 @@ type Setup = {
     };
     guided_files?: { path: string; text: string; instruction: string }[];
     guided_credentials?: string;
+    test_extensions?: { number: string; agent: string }[] | null;
     undo_targets?: FileTarget[];
     undo_proof?: string;
 };
@@ -137,7 +138,35 @@ function SetupTransaction({
     onRefresh,
     onBusyChange,
     onOperation,
-}: { location: 'wizard' | 'asterisk'; onRefresh: () => void } & WizardCallbacks) {
+    targetAgent,
+}: {
+    targetAgent?: string;
+    location: 'wizard' | 'asterisk';
+    onRefresh: () => void;
+} & WizardCallbacks) {
+    const [extensionAction, setExtensionAction] = useState('keep');
+    const [number, setNumber] = useState('');
+    const [agent, setAgent] = useState('');
+    const [agents, setAgents] = useState<{ slug: string; display_name: string }[]>([]);
+    useEffect(() => {
+        if (extensionAction !== 'set' || targetAgent) return;
+        let cancelled = false;
+        axios
+            .get('/api/agents')
+            .then(({ data }) => {
+                if (!cancelled && Array.isArray(data))
+                    setAgents(data.filter(row => row.is_active && row.slug !== 'ava-system-phone'));
+            })
+            .catch(() => {
+                if (!cancelled) setAgents([]);
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [extensionAction, targetAgent]);
+    const validExtension =
+        extensionAction !== 'set' ||
+        (/^[0-9]{1,16}$/.test(number) && Boolean(targetAgent || agent));
     const [setup, setSetup] = useState<Setup | null>(null);
     const [error, setError] = useState('');
     const [detecting, setDetecting] = useState(true);
@@ -210,7 +239,7 @@ function SetupTransaction({
         onRefresh();
     }
     async function act(action: Action) {
-        if (lock.current) return;
+        if (lock.current || (action === 'plan' && !validExtension)) return;
         const needsReplacement = preview?.plan.targets.some(target => target.needs_decision);
         if (action === 'apply' && (!preview || !consent || (needsReplacement && !replace))) return;
         if (
@@ -235,7 +264,15 @@ function SetupTransaction({
                   ? { consent: true, expected_ownership: setup!.undo_proof }
                   : action === 'resolve'
                     ? { run_id: open!.run_id }
-                    : {};
+                    : extensionAction === 'keep'
+                      ? {}
+                      : {
+                            test_extension:
+                                extensionAction === 'remove'
+                                    ? null
+                                    : { number, agent: targetAgent || agent },
+                            ...(targetAgent ? { extension_target: targetAgent } : {}),
+                        };
         try {
             const { data } = await axios.post('/api/pbx/' + action, body);
             if (!active.current) return;
@@ -251,12 +288,15 @@ function SetupTransaction({
                 await read();
                 onRefresh();
             }
-        } catch {
+        } catch (failure) {
             if (active.current) {
                 resetApproval();
                 setError(
                     action === 'plan'
-                        ? 'The preview could not be verified. Run detection again before retrying.'
+                        ? extensionAction === 'set' &&
+                          (failure as { response?: { status?: number } })?.response?.status === 409
+                            ? 'The number may already be in use, or its route could not be verified. Check the loaded dialplan before retrying.'
+                            : 'The preview could not be verified. Run detection again before retrying.'
                         : 'The operation result could not be verified. Check the setup journal before taking another action.'
                 );
                 await read();
@@ -281,7 +321,9 @@ function SetupTransaction({
                 className="min-w-0 space-y-3 rounded-lg border bg-card p-4"
             >
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h2 className="text-lg font-semibold">Asterisk setup</h2>
+                    <h2 className="text-lg font-semibold">
+                        {targetAgent ? 'Internal extension setup' : 'Asterisk setup'}
+                    </h2>
                     <Button
                         variant="secondary"
                         disabled={detecting || Boolean(busy)}
@@ -338,9 +380,87 @@ function SetupTransaction({
                             <div className="space-y-2">
                                 <h3 className="font-semibold">Automatic setup</h3>
                                 {!preview && (
+                                    <fieldset className="space-y-2" disabled={Boolean(busy)}>
+                                        <label className="block">
+                                            Optional test extension
+                                            <select
+                                                value={extensionAction}
+                                                onChange={e => setExtensionAction(e.target.value)}
+                                                className="ml-2 rounded border bg-background p-1"
+                                            >
+                                                <option value="keep">Keep current setup</option>
+                                                <option value="set">Set an extension</option>
+                                                <option value="remove">
+                                                    Remove the managed extension
+                                                </option>
+                                            </select>
+                                        </label>
+                                        {setup.test_extensions
+                                            ?.filter(route =>
+                                                targetAgent
+                                                    ? route.agent === targetAgent
+                                                    : route.agent !== 'ava-system-phone'
+                                            )
+                                            .map(route => (
+                                                <p key={route.number}>
+                                                    Installed extension {route.number} routes to{' '}
+                                                    {route.agent}.
+                                                </p>
+                                            ))}
+                                        {extensionAction === 'set' && (
+                                            <>
+                                                <label className="block">
+                                                    Extension number
+                                                    <input
+                                                        inputMode="numeric"
+                                                        maxLength={16}
+                                                        value={number}
+                                                        onChange={e => setNumber(e.target.value)}
+                                                        className="ml-2 rounded border bg-background p-1"
+                                                    />
+                                                </label>
+                                                {targetAgent ? (
+                                                    <p>Target agent: {targetAgent}</p>
+                                                ) : (
+                                                    <label className="block">
+                                                        Target agent
+                                                        <select
+                                                            value={agent}
+                                                            onChange={e => setAgent(e.target.value)}
+                                                            className="ml-2 rounded border bg-background p-1"
+                                                        >
+                                                            <option value="">
+                                                                Choose an active agent
+                                                            </option>
+                                                            {agents.map(row => (
+                                                                <option
+                                                                    key={row.slug}
+                                                                    value={row.slug}
+                                                                >
+                                                                    {row.display_name || row.slug}
+                                                                </option>
+                                                            ))}
+                                                        </select>
+                                                    </label>
+                                                )}
+                                                <p className="text-sm text-muted-foreground">
+                                                    AVA checks the loaded internal dialplan before
+                                                    applying. FreePBX extensions, ring groups,
+                                                    feature codes and outbound patterns still need
+                                                    verification on your installation.
+                                                </p>
+                                            </>
+                                        )}
+                                    </fieldset>
+                                )}
+                                {!preview && (
                                     <Button
                                         variant="secondary"
-                                        disabled={Boolean(busy)}
+                                        disabled={
+                                            Boolean(busy) ||
+                                            !validExtension ||
+                                            Boolean(targetAgent && extensionAction === 'keep')
+                                        }
                                         onClick={() => {
                                             setReviewUndo(false);
                                             void act('plan');
@@ -432,6 +552,7 @@ function SetupTransaction({
                             </div>
                         )}
                         {location === 'asterisk' &&
+                            !targetAgent &&
                             !preview &&
                             Boolean(setup.undo_targets?.length && setup.undo_proof) && (
                                 <div className="space-y-2">
@@ -496,7 +617,7 @@ function SetupTransaction({
                 )}
                 {result && <Result {...result} />}
             </section>
-            {!detecting && setup?.detection && !open && !busy && <AgentRouteTest />}
+            {!targetAgent && !detecting && setup?.detection && !open && !busy && <AgentRouteTest />}
         </>
     );
 }
@@ -520,5 +641,23 @@ export default function SetupPanel({
             )}
             <ConnectionCheckList refresh={revision} />
         </div>
+    );
+}
+
+export function TestExtensionSetup({
+    targetAgent,
+    canManage,
+}: {
+    targetAgent: string;
+    canManage: boolean;
+}) {
+    if (!canManage) return null;
+    return (
+        <SetupTransaction
+            key={targetAgent}
+            location="asterisk"
+            targetAgent={targetAgent}
+            onRefresh={() => {}}
+        />
     );
 }

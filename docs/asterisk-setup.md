@@ -8,6 +8,14 @@ Open **System → Asterisk** or the Asterisk step of the setup wizard. Run detec
 | Plain Asterisk on the AVA host | Follow the guided instructions for the detected configuration directory. Add missing include lines once, confirm the generated contexts do not collide with existing routes, reload and choose Verify. |
 | Asterisk on another host | Make the guided changes on the PBX. Supply a unique read-write ARI login through the protected connection form. Verify shows which checks can reach the remote PBX. |
 
+## Optional internal test extension
+
+Automatic setup can route a number dialled from an internal phone to an active Agent. New installations start with the option off. Choose **Set an extension**, enter 1–16 digits and select an Agent. Preview the route and approve the changes. The host CLI uses the same preview with `aava asterisk setup --test-extension 0091 --agent desk`. Replace the example number and slug with your own.
+
+AVA asks Asterisk for every loaded match in `from-internal`, including exact numbers, caller-ID-specific entries and static patterns. It verifies that the internal dialplan includes `from-internal-custom` and declines a number when it cannot verify a static path. Dynamic switches and timed includes require manual review. Native FreePBX extensions, ring groups, feature codes and outbound patterns still require verification on the installation. Numbers beginning with `*` or `#` cannot be selected as test extensions.
+
+Repeat setup preserves the installed number. To remove it while keeping other setup, select **Remove the managed extension** and approve the preview, or run `aava asterisk setup --remove-test-extension`. Undo removes the entire AVA block. Existing operator entries in the shared custom context remain available.
+
 ## What changes on FreePBX
 
 The preview gives the actual paths and proposed changes. AVA adds one marked block to the included custom dialplan file, usually `extensions_custom.conf`. The block defines a context for each active Agent and a local echo context for the self-test. When setup needs a new ARI login, it writes its marked user block to the included `ari_additional_custom.conf`, tests the login from the engine, updates the AVA environment and recreates the engine. FreePBX retains control of its generated files, external numbers, trunks and inbound routes. Its **Apply Config** operation regenerates the parent files and preserves the included custom files.

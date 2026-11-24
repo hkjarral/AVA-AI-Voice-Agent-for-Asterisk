@@ -23,6 +23,8 @@ func TestAsteriskCommandsOnlyInvokeFixedLocalModule(t *testing.T) {
 		args   []string
 		suffix string
 	}{
+		{[]string{"setup", "--test-extension", "0091", "--agent", "desk"}, "setup --test-extension=0091 --agent=desk"},
+		{[]string{"setup", "--remove-test-extension"}, "setup --remove-test-extension"},
 		{[]string{"status"}, "status"}, {[]string{"setup", "--yes"}, "setup --yes"}, {[]string{"undo"}, "undo"},
 	} {
 		c := newAsteriskCommand()

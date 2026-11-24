@@ -55,3 +55,18 @@ async def test_status_of_damaged_journal_shows_private_copy_commands_and_path_wi
     assert await console.execute("status",yes=False,source=io.StringIO(),output=output)==1
     assert str(path.parent) in output.getvalue() and "docker cp" in output.getvalue()
     assert "invalid-secret" not in output.getvalue() and path.read_text()=="{invalid-secret"
+
+
+@pytest.mark.asyncio
+async def test_console_extension_options_use_shared_preview(monkeypatch):
+    from io import StringIO
+    from services import pbx_console, pbx_setup
+
+    async def preview(actor, *, test_extension):
+        assert actor is pbx_console.HOST_CLI
+        assert test_extension == {'number':'0091','agent':'desk'}
+        raise pbx_setup.Refused('extension_occupied')
+
+    monkeypatch.setattr(pbx_setup, 'preview', preview)
+    with pytest.raises(pbx_setup.Refused, match='extension_occupied'):
+        await pbx_console.execute('setup', yes=False, source=StringIO(''), output=StringIO(), test_extension='0091', agent='desk')

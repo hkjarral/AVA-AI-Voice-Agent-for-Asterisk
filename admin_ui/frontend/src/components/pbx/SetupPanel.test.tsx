@@ -3,7 +3,7 @@ import '@testing-library/jest-dom/vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
-import SetupPanel from './SetupPanel';
+import SetupPanel, { TestExtensionSetup } from './SetupPanel';
 import AsteriskPage from '../../pages/System/AsteriskPage';
 import { canVisitPage } from '../../auth/pageAccess';
 
@@ -357,4 +357,40 @@ it('shows the damaged-journal recovery directory and read-only inspection steps 
     expect(screen.getByText('inspect backup manifest')).toBeVisible();
     expect(screen.queryByRole('button', { name: 'Finish cleaning up' })).toBeNull();
     expect(post).not.toHaveBeenCalled();
+});
+
+it('previews an operator-selected number and target before allowing approval', async () => {
+    render(<SetupPanel location="asterisk" canManage />);
+    fireEvent.change(await screen.findByLabelText('Optional test extension'), {
+        target: { value: 'set' },
+    });
+    const count = post.mock.calls.length;
+    fireEvent.change(screen.getByLabelText('Extension number'), { target: { value: '0091' } });
+    fireEvent.change(await screen.findByLabelText('Target agent'), { target: { value: 'desk' } });
+    expect(post).toHaveBeenCalledTimes(count);
+    fireEvent.click(button('Preview changes'));
+    await waitFor(() =>
+        expect(post).toHaveBeenCalledWith('/api/pbx/plan', {
+            test_extension: { number: '0091', agent: 'desk' },
+        })
+    );
+    expect(button('Apply changes')).toBeDisabled();
+});
+
+it('scopes the shared extension removal preview to its fixed target', async () => {
+    current = { ...setup, test_extensions: [{ number: '0091', agent: 'desk' }] };
+    render(<TestExtensionSetup targetAgent="ava-system-phone" canManage />);
+    const action = await screen.findByLabelText('Optional test extension');
+    expect(screen.queryByText('Installed extension 0091 routes to desk.')).toBeNull();
+    expect(button('Preview changes')).toBeDisabled();
+    expect(screen.queryByRole('button', { name: 'Review undo' })).toBeNull();
+    fireEvent.change(action, { target: { value: 'remove' } });
+    fireEvent.click(button('Preview changes'));
+    await waitFor(() =>
+        expect(post).toHaveBeenCalledWith('/api/pbx/plan', {
+            test_extension: null,
+            extension_target: 'ava-system-phone',
+        })
+    );
+    expect(button('Apply changes')).toBeDisabled();
 });
