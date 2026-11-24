@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Audio profile cards keep names, badges and touch actions visible on narrow screens.
+
 - Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
 
 - Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
