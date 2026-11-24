@@ -374,6 +374,16 @@ contexts:
 
 > **Tool Names**: Use standard names (`transfer`, `hangup_call`, etc.) in both the context `tools:` list and the ElevenLabs dashboard. Note: `transfer` is an alias of canonical `blind_transfer`.
 
+## Knowledge search
+
+For a hosted ElevenLabs Agent, configure both ends before assigning knowledge folders:
+
+1. In **Admin UI → Agents**, set an explicit local prompt on this AVA Agent. Enable the ElevenLabs **System prompt** override described below. AVA attaches its source-use instructions to the local prompt and sends it as the per-call prompt.
+2. In the **ElevenLabs dashboard**, add a **client** tool named exactly `search_knowledge`. Define one required string parameter named `query`. Its signature is `search_knowledge(query: string)`. The dashboard owns this declaration.
+3. In the AVA Agent's Knowledge section, select the folders this Agent may search. Save the Agent, then open **Knowledge → Test a question** and select it to inspect its sources.
+
+Without a local AVA prompt, the hosted persona remains in use and AVA withholds knowledge even when folders are assigned. Without an accessible folder grant, no knowledge passages are returned. The modular ElevenLabs text-to-speech pipeline adapter only renders audio; these hosted-Agent setup steps apply to the full ElevenLabs Agent provider.
+
 ## Dynamic Variables & Overrides
 
 ElevenLabs supports runtime personalization through dynamic variables and configuration overrides. **This aligns ElevenLabs with other full providers** - your context's `greeting` and `prompt` control the agent behavior, not the dashboard settings.

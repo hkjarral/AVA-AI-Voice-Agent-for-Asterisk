@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Explain the local prompt and dashboard client tool required for hosted ElevenLabs Knowledge in the Agent editor and provider guide. The editor asks before replacing unsupported saved Knowledge settings.
+
 - The knowledge inspector now respects the same folder grants and hosted prompt requirement as live calls. Connection Check identifies active ElevenLabs Agents missing a local prompt.
 
 - Let in-call agents search their assigned Knowledge folders. Search results include quoted passages and sources. Calls keep their existing persona and receive guidance for answering when a source is missing or conflicts.

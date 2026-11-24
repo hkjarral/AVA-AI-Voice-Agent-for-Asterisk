@@ -31,13 +31,43 @@ it('changes only the folder grant in the serialized Agent payload', async () => 
     render(<Harness />);
     const field = (await screen.findByLabelText('Knowledge folders')) as HTMLSelectElement;
     expect([...field.selectedOptions].map(o => o.value)).toEqual(['Desk']);
+    expect(field.disabled).toBe(true);
+    expect(JSON.parse(screen.getByLabelText('payload').textContent!)).toEqual(config);
+    fireEvent.click(screen.getByRole('button', { name: 'Replace unsupported knowledge settings' }));
     for (const option of field.options) option.selected = option.value === 'General';
     fireEvent.change(field);
     expect(JSON.parse(screen.getByLabelText('payload').textContent!)).toEqual({
         ...config,
-        search_knowledge: { folders: ['General'], future_setting: 42 },
+        search_knowledge: { folders: ['General'] },
     });
     for (const option of field.options) option.selected = false;
     fireEvent.change(field);
     expect(screen.getByText(/no knowledge tool/i)).toBeTruthy();
 });
+
+it.each([false, true])(
+    'shows the two hosted ElevenLabs requirements when local prompt exists = %s',
+    async hasLocalPrompt => {
+        const state = parseAgentConfig({
+            provider: 'support_voice',
+            tool_configs_json: JSON.stringify({ search_knowledge: { folders: ['Desk'] } }),
+        });
+        render(
+            <AgentToolPicker
+                state={state}
+                onChange={() => {}}
+                catalogError={false}
+                catalog={[]}
+                providerKind="elevenlabs_agent"
+                hasLocalPrompt={hasLocalPrompt}
+                transferDestinations={[]}
+                googleCalendars={[]}
+                microsoftAccounts={[]}
+                voicemailMailboxes={[]}
+            />
+        );
+        expect(await screen.findByText('search_knowledge(query: string)')).toBeTruthy();
+        expect(screen.getByText(/local prompt.*ElevenLabs dashboard/i)).toBeTruthy();
+        expect(Boolean(screen.queryByText(/Knowledge is inactive.*local prompt/i))).toBe(!hasLocalPrompt);
+    }
+);

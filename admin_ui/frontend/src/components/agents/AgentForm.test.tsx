@@ -27,6 +27,22 @@ beforeEach(() => {
 });
 
 describe('Agent settings', () => {
+    it('uses a named hosted instance and the local draft prompt to explain Knowledge availability', async () => {
+        const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation((url, config) => String(url).endsWith('/knowledge/tree')
+            ? Promise.resolve({ data: { folders: ['Desk'] } }) : originalGet(url, config));
+        render(<AgentForm isOpen agent={{ ...agent, prompt: '', tool_configs_json: '{"search_knowledge":{"folders":["Desk"]}}' }}
+            initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()} />);
+        expect(await screen.findByText('search_knowledge(query: string)')).toBeVisible();
+        expect(screen.getByText(/Knowledge is inactive until you save a local prompt/)).toBeVisible();
+        await userEvent.click(screen.getByRole('button', { name: 'Conversation' }));
+        await userEvent.type(screen.getByLabelText('Prompt'), 'Use the desk handbook.');
+        await userEvent.click(screen.getByRole('button', { name: 'Tools' }));
+        expect(screen.getByText('search_knowledge(query: string)')).toBeVisible();
+        expect(screen.queryByText(/Knowledge is inactive until you save a local prompt/)).not.toBeInTheDocument();
+        expect(axios.patch).not.toHaveBeenCalled();
+    });
+
     it.each([true, false])('shows loading instead of zero counts until the catalog resolves (has tools: %s)', async hasTools => {
         let complete!: (response: { data: { tools: { name: string; phase: string; source: string }[] } }) => void;
         const pending = new Promise<{ data: { tools: { name: string; phase: string; source: string }[] } }>(resolve => { complete = resolve; });

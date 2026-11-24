@@ -233,7 +233,7 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
 
     const toolConfigs: Record<string, unknown> = {...state.uneditedToolConfigs};
     if (state.knowledgeEdited) {
-        toolConfigs.search_knowledge = {...asObject(toolConfigs.search_knowledge), folders:state.knowledgeFolders??[]};
+        toolConfigs.search_knowledge = {folders:state.knowledgeFolders??[]};
     }
     if (state.calendlyPolicy && state.calendlyPolicy !== 'inherit') {
         toolConfigs.calendly_calendar = {
