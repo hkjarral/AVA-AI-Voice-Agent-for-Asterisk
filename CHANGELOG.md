@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Expose agent text usage to administrators, retain hidden YAML values on structured saves, and apply first-install wizard text to starter agents.
+
 - Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
 
 - Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.

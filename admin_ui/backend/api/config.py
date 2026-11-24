@@ -886,6 +886,7 @@ def _rotate_backups(base_path: str) -> None:
 
 class ConfigUpdate(BaseModel):
     content: str
+    preserve_agent_text: bool = False
     repair_revision: Optional[str] = None
 
 @contextmanager
@@ -1826,7 +1827,35 @@ def _repair_editor_override(content, revision):
                                               recovery_baseline=baseline)
 
 
-def _save_editor_config(content):
+def _preserve_form_persona(submitted, current):
+    """Keep unsubmitted legacy fields on surviving sections; removal of a provider still deletes it."""
+    def preserve(target, original, keys):
+        if isinstance(target, dict) and isinstance(original, dict):
+            for key in keys:
+                if key in original:
+                    target.setdefault(key, original[key])
+
+    preserve(submitted.get("llm"), current.get("llm"), ("initial_greeting", "prompt"))
+    for section in ("providers", "pipelines"):
+        new, old = submitted.get(section), current.get(section)
+        if not isinstance(new, dict) or not isinstance(old, dict):
+            continue
+        for name, target in new.items():
+            original = old.get(name)
+            if not isinstance(target, dict) or not isinstance(original, dict):
+                continue
+            if section == "providers":
+                preserve(target, original, ("greeting", "instructions", "prompt"))
+                continue
+            options = original.get("options")
+            llm = options.get("llm") if isinstance(options, dict) else None
+            if isinstance(llm, dict) and "system_prompt" in llm:
+                new_options = target.setdefault("options", {})
+                if isinstance(new_options, dict):
+                    preserve(new_options.setdefault("llm", {}), llm, ("system_prompt",))
+
+
+def _save_editor_config(content, *, preserve_agent_text=False):
     # Resolve references under the writer lock so a concurrent password rotation
     # cannot be reverted by an older form's unchanged marker.
     with _CONFIG_UPDATE_LOCK:
@@ -1835,6 +1864,9 @@ def _save_editor_config(content):
             raise HTTPException(400, "Config YAML must be a mapping at the top level")
         _assert_finite_config_numbers(incoming)
         current = _read_merged_config_dict()
+        if preserve_agent_text:
+            _preserve_form_persona(incoming, current)
+            content = yaml.safe_dump(incoming, sort_keys=False, allow_unicode=True)
         try:
             restored = restore_config(incoming, current)
         except ValueError as exc:
@@ -1855,7 +1887,8 @@ async def update_yaml_config(update: ConfigUpdate):
     try:
         with collect_receipt() as receipt:
             if update.repair_revision is None:
-                result = await asyncio.to_thread(_save_editor_config, update.content)
+                options = {"preserve_agent_text": True} if update.preserve_agent_text else {}
+                result = await asyncio.to_thread(_save_editor_config, update.content, **options)
             else:
                 result = await asyncio.to_thread(_repair_editor_override, update.content, update.repair_revision)
             result = await reconcile_apply_result_with_engine_state(result)
@@ -1867,6 +1900,18 @@ async def update_yaml_config(update: ConfigUpdate):
     except Exception:
         logger.warning("Unable to save config YAML")
         raise HTTPException(500, "Unable to save configuration") from None
+
+
+@router.get("/state")
+async def agent_text_state(section: str):
+    """Return persisted ownership for editable Admin forms, including pending engine changes."""
+    if section != "deprecations":
+        raise HTTPException(400, "Unknown configuration section.")
+    from migrations.m4_agent_text import read_agent_text_state
+    result = await asyncio.to_thread(read_agent_text_state)
+    if result.get("status") == "unavailable":
+        raise HTTPException(503, "Agent text usage is temporarily unavailable.")
+    return result
 
 
 @router.get("/yaml")

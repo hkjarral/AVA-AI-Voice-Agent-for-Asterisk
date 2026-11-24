@@ -3039,8 +3039,6 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
             "ASTERISK_ARI_SCHEME": config.asterisk_scheme,
             "ASTERISK_ARI_SSL_VERIFY": "true" if config.asterisk_ssl_verify else "false",
             "AI_NAME": config.ai_name,
-            "AI_ROLE": config.ai_role,
-            "GREETING": config.greeting,
         }
         if config.asterisk_password is not None:
             env_updates[ARI_PASSWORD_ENV] = config.asterisk_password
@@ -3243,9 +3241,6 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                             "create_response": True
                         }
                     })
-                # Always update greeting and instructions
-                providers["openai_realtime"]["greeting"] = config.greeting
-                providers["openai_realtime"]["instructions"] = f"You are {config.ai_name}, a {config.ai_role}. Be helpful and concise. Always speak your responses out loud."
                 
             elif config.provider == "deepgram":
                 providers.setdefault("deepgram", {})["enabled"] = True
@@ -3260,8 +3255,6 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         "output_encoding": "mulaw",
                         "output_sample_rate_hz": 8000
                     })
-                providers["deepgram"]["greeting"] = config.greeting
-                providers["deepgram"]["instructions"] = f"You are {config.ai_name}, a {config.ai_role}. Be helpful and concise."
                 
             elif config.provider == "google_live":
                 providers.setdefault("google_live", {})["enabled"] = True
@@ -3280,8 +3273,6 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         "capabilities": ["stt", "llm", "tts"]
                     })
                 providers["google_live"]["llm_model"] = selected_google_live_model
-                providers["google_live"]["greeting"] = config.greeting
-                providers["google_live"]["instructions"] = f"You are {config.ai_name}, a {config.ai_role}. Be helpful and concise."
 
             elif config.provider == "elevenlabs_agent":
                 providers.setdefault("elevenlabs_agent", {})["enabled"] = True
@@ -3324,8 +3315,6 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         },
                         "session_warn_after_seconds": 1680,  # 28-minute AVA warning threshold
                     })
-                providers["grok"]["greeting"] = config.greeting
-                providers["grok"]["instructions"] = f"You are {config.ai_name}, a {config.ai_role}. Be helpful and concise. Always speak your responses out loud."
 
             elif config.provider == "local":
                 providers.setdefault("local", {})["enabled"] = True
@@ -3338,8 +3327,6 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                         "response_timeout_sec": 10.0,
                         "chunk_ms": 320
                     })
-                providers["local"]["greeting"] = config.greeting
-                providers["local"]["instructions"] = f"You are {config.ai_name}, a {config.ai_role}. Be helpful and concise."
 
             elif config.provider == "local_hybrid":
                 # local_hybrid is a PIPELINE (Local STT + Cloud/Local LLM + Local TTS)

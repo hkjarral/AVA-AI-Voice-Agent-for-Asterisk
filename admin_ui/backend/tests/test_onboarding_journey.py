@@ -302,3 +302,28 @@ def test_saved_wizard_credentials_stay_off_wire_and_survive_resuming_setup(insta
     assert key in (root / ".env").read_text() and password in (root / ".env").read_text()
     payload["asterisk_host"] = "changed.invalid"
     assert client.post("/wizard/save", json=payload).status_code == 400
+
+
+def test_wizard_persona_only_seeds_new_agents_and_preserves_existing_sources(install):
+    client, root = install
+    base = root / "config/ai-agent.yaml"
+    document = yaml.safe_load(base.read_text())
+    document["providers"] = {"openai_realtime": {"type": "openai_realtime",
+                                                  "greeting": "Legacy provider", "instructions": "Legacy role"}}
+    base.write_text(yaml.safe_dump(document))
+    env = root / ".env"
+    env.write_text(env.read_text() + "GREETING=Legacy\nAI_ROLE=Legacy\n")
+    result = client.post("/wizard/save", json=setup(greeting="Welcome to the gallery", ai_role="gallery docent"))
+    assert result.status_code == 200
+    with AgentsStore() as store:
+        agent = store.get_by_slug("receptionist")
+        assert agent["greeting"] == "Welcome to the gallery"
+        assert "gallery docent" in agent["prompt"]
+    saved = onboarding.effective_config()
+    assert saved["providers"]["openai_realtime"]["greeting"] == "Legacy provider"
+    assert saved["providers"]["openai_realtime"]["instructions"] == "Legacy role"
+    assert "gallery" not in env.read_text()
+    assert "gallery" not in str(saved)
+    assert client.post("/wizard/save", json=setup(greeting="An unrelated revisit")).status_code == 200
+    with AgentsStore() as store:
+        assert store.get_by_slug("receptionist")["greeting"] == "Welcome to the gallery"

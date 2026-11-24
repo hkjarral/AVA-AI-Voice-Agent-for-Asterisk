@@ -739,7 +739,7 @@ async def _scan(root, report):
     assert OFFLINE_STATUS.keys() <= paths
     assert {"/docs", "/redoc", "/openapi.json", "/api/config/env", "/api/config/export", "/api/system/live-status/stream"} <= paths
     stats = Counter()
-    query_samples = {"media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
+    query_samples = {"section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
     # Exercise container drift using a synthetic running container with divergent secrets.
     container = SimpleNamespace(
         id=PUBLIC, name="ai_engine", status="running", image=SimpleNamespace(tags=["fixture:1"]),
@@ -758,6 +758,15 @@ async def _scan(root, report):
                           "/api/assistant/tools": assistant_token}.get(path, token)
             query = {key: query_samples[key] for key in required}
             boundary = patch("docker.from_env", return_value=docker_client) if path == "/api/config/env/status" else nullcontext()
+            if path == "/api/config/state":
+                # The scanner already runs with its own synthetic dotenv, stores, and network
+                # guard. Execute the real read projection here because the guard forbids children.
+                from migrations.m4_agent_text import _report
+                from src.config import load_config
+                def scan_ownership(mode, db_path):
+                    assert mode == "report"
+                    return _report(load_config(str(root / "config/ai-agent.yaml")), db_path)
+                boundary = patch("migrations.m4_agent_text._worker", scan_ownership)
             with boundary:
                 status, body = await _request(app, path, credential, query=query)
             _assert_clean(body)
