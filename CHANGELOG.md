@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Allow an authorized administrator to request an agent or settings draft from a qualified model and inspect each proposed field.
+
 - Bind approval to the displayed version and content hash, apply through Change History, and reconcile interrupted decisions without repeating an edit.
 
 - Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
