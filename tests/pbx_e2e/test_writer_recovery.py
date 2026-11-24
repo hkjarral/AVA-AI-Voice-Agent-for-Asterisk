@@ -7,10 +7,14 @@ import subprocess
 import sys
 import time
 
-import docker
 import pytest
 
-from runner import fixture
+from runner import fixture, fixture_coordinates
+
+# The optional Linux integration suite also uses Admin and Docker dependencies.
+fixture_coordinates()
+
+import docker
 from services import pbx_journal as journal
 from services import pbx_launcher, pbx_setup as setup
 from services.principal import Principal

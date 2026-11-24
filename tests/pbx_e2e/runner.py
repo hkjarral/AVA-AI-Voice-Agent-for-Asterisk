@@ -16,14 +16,21 @@ import pytest
 COMPOSE = Path(__file__).with_name("compose.yaml")
 
 
-@contextmanager
-def fixture(includes):
+def fixture_coordinates():
     socket = os.environ.get("AVA_H1_DOCKER_HOST")
     daemon_id = os.environ.get("AVA_H1_DAEMON_ID")
     if not socket and not daemon_id:
-        pytest.skip("Set AVA_H1_DOCKER_HOST and AVA_H1_DAEMON_ID for a disposable local daemon.")
-    if includes not in ("yes", "no") or not socket or not socket.startswith("unix:///") or not daemon_id:
+        pytest.skip("Set AVA_H1_DOCKER_HOST and AVA_H1_DAEMON_ID for a disposable local daemon.", allow_module_level=True)
+    if not socket or not socket.startswith("unix:///") or not daemon_id:
         raise RuntimeError("A disposable Unix Docker daemon and its ID must be specified.")
+    return socket, daemon_id
+
+
+@contextmanager
+def fixture(includes):
+    socket, daemon_id = fixture_coordinates()
+    if includes not in ("yes", "no"):
+        raise ValueError("Invalid fixture include setting")
     docker = shutil.which("docker")
     if not docker:
         pytest.skip("Docker CLI unavailable.")

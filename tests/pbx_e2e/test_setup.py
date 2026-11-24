@@ -5,7 +5,11 @@ from pathlib import Path
 
 import pytest
 
-from runner import fixture
+from runner import fixture, fixture_coordinates
+
+# The optional Linux integration suite also uses Admin and Docker dependencies.
+fixture_coordinates()
+
 from services.pbx_setup_runtime import Runtime
 
 # Fixed loopback-only HTTP clients inside the PBX namespace. Credentials are

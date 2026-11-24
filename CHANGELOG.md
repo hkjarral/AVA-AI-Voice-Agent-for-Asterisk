@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.
+
 - PBX recovery stops the interrupted run’s writing helper, verifies its removal and cleans the exact staging files recorded before publication.
 
 - Require the administrator’s own session for Asterisk plan creation. Setup and host status now distinguish a busy operation from an abandoned CLI run, and show private manual recovery steps when the journal is damaged.
