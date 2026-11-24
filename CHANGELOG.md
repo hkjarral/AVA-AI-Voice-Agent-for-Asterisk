@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The wizard and Asterisk page share a consent-based setup panel with guided instructions, verified progress, journal recovery and ownership-bound undo. Route, test audio and human two-way audio confirmation have separate results. Configuration viewers can read the connection checks.
+
 - Administrators can reopen the verified recovery file list and instructions after refreshing the Asterisk page.
 
 - The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.

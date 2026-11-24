@@ -1,3 +1,4 @@
+import SetupPanel from '../../components/pbx/SetupPanel';
 import {ConnectionSettings} from '../../components/config/ConnectionSettings';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -461,8 +462,10 @@ const AsteriskDiagnostics = () => {
     );
 };
 
-export default function AsteriskPage() {
+export default function AsteriskPage({ readOnly = false }: { readOnly?: boolean }) {
+    if (readOnly) return <div className="mx-auto max-w-5xl space-y-6 p-6"><h1 className="text-2xl font-bold">Asterisk</h1><SetupPanel location="asterisk" canManage={false}/></div>;
     return <div className="mx-auto max-w-5xl space-y-6 p-6">
+        <SetupPanel location="asterisk" canManage/>
         <ConnectionSettings kind="asterisk"/>
         <AsteriskDiagnostics/>
     </div>;

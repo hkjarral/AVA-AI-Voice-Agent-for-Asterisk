@@ -166,7 +166,7 @@ export const NAV: NavGroup[] = [
                 label: 'Asterisk',
                 path: '/asterisk',
                 icon: Phone,
-                required: 'admin',
+                required: 'config.read',
                 keywords: ['pbx', 'sip'],
             },
             {
