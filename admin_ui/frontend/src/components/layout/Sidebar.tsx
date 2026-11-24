@@ -1,6 +1,6 @@
 import { useState, useEffect, Fragment } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
-import { ChevronDown, ChevronsLeft, ChevronsRight, Lock, LogOut, Search } from 'lucide-react';
+import { ChevronDown, ChevronsLeft, ChevronsRight, MessageCircle, Lock, LogOut, Search } from 'lucide-react';
 import { loadProvidersPage } from '../../pages/loadProvidersPage';
 import { useAuth } from '../../auth/AuthContext';
 import { useSidebarCollapsed } from '../../hooks/useSidebarCollapsed';
@@ -196,6 +196,10 @@ const Sidebar = ({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?
                 })}
             </nav>
             <div className="p-4 border-t border-border/50">
+                {user?.is_recovery === false && <NavLink to="/my-chat" title="My chat" aria-label="My chat"
+                    className="mb-2 flex items-center gap-2 rounded px-2 py-1 text-sm hover:bg-accent">
+                    <MessageCircle className="h-4 w-4" />{!collapsed && 'My chat'}
+                </NavLink>}
                 <div className={`flex items-center mb-3 ${collapsed ? 'justify-center' : 'gap-3 px-2'}`}>
                     <div className="w-8 h-8 rounded-full bg-accent flex items-center justify-center text-xs font-bold uppercase shrink-0">
                         {user?.username?.substring(0, 2) || 'AD'}

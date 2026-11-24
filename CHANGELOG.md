@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Named operators can link their own chat accounts from My chat, see existing links and confirm removal. Linking codes expire after ten minutes.
+
 - Existing chat links retain their account association when the request-limits schema is installed.
 
 - Chat requests resolve the linked operator and group audience before each reply. Counts-only groups receive aggregate call and health information.

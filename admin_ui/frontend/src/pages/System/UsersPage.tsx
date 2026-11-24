@@ -1,3 +1,4 @@
+import MyChatPanel from '../../components/account/MyChatPanel';
 import { Select, TextInput, Toggle } from '@/components/ui';
 import axios from 'axios';
 import {newRequestId} from '../../utils/newRequestId';
@@ -92,7 +93,7 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
     </form>;
 }
 
-export default function UsersPage() {
+export default function UsersPage({named}:{named?:boolean} = {}) {
     const [directory,setDirectory]=useState<Directory|null>(null);
     const [editor,setEditor]=useState<Editor|null>(null);
     const [error,setError]=useState('');
@@ -166,6 +167,7 @@ export default function UsersPage() {
                 </div>}</td>
             </tr>)}</tbody>
         </table></div>}
+        {named !== undefined && <MyChatPanel named={named}/>}
         <ApiTokensCard/>
     </main>;
 }
