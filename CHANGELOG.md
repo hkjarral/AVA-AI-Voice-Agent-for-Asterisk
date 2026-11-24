@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The privileged Asterisk console has a distinct system identity for its audit receipts.
+
 - Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
 
 - Asterisk setup distinguishes verified stale or busy rejections from a failed connection after a write.
