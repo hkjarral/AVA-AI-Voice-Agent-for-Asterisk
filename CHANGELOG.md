@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The wizard detection service discovers Asterisk’s reported config directory and returns automatic or guided eligibility with a specific reason. Saved credentials require independently verified engine login.
+
 - The isolated helper identifies Asterisk configuration through its control socket, reports expected permissions, checks effective access after consent, and restores approved blocks using privately journalled pre-images.
 
 - PBX discovery refuses to bind the Docker control socket or a configuration directory containing the Admin socket source, including installations with custom socket paths.
