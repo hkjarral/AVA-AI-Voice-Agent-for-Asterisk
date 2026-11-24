@@ -3,13 +3,14 @@ Write path lives here (admin_ui). The engine reads this DB via src/core/agent_st
 Spec: archived/AVAOperatorVersion.md §3 + 2026-05-23-v1-implementation-spec.md §5."""
 import json, os, re, sqlite3, uuid
 from datetime import datetime, timezone
+from pathlib import Path
 
 DB_DEFAULT = "/app/data/operator/agents.db"
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
 NULLABLE_MIGRATION_COLUMNS = {
     "email_recipient", "email_from", "email_enabled", "tool_configs_json",
-    "hangup_policy_json", "avatar_preset", "avatar_image",
+    "hangup_policy_json", "avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at",
 }
 
 SCHEMA = """
@@ -22,6 +23,8 @@ CREATE TABLE IF NOT EXISTS agents (
     provider TEXT NOT NULL,
     voice TEXT,
     greeting TEXT,
+    greeting_owned_at TEXT,
+    prompt_owned_at TEXT,
     prompt TEXT NOT NULL,
     tools_json TEXT,
     tool_configs_json TEXT,             -- v7.4: structured per-agent tool-scope policies
@@ -75,18 +78,20 @@ class AgentsStore:
                "greeting","prompt","tools_json","tool_configs_json","hangup_policy_json","mcp_json","audio_profile","extra_json",
                "is_operator_managed","is_active","is_default","source_file",
                "created_at","updated_at","notes",
-               "email_recipient","email_from","email_enabled","avatar_preset","avatar_image"]
+               "email_recipient","email_from","email_enabled","avatar_preset","avatar_image",
+               "greeting_owned_at","prompt_owned_at"]
 
-    def __init__(self, db_path: str = None):
+    def __init__(self, db_path: str = None, *, existing_only: bool = False):
         # Honor AGENTS_DB_PATH so a relocated DB is written/read consistently with
         # the engine reader; falls back to the historical default when unset.
         db_path = db_path or os.getenv("AGENTS_DB_PATH", DB_DEFAULT)
         self.db_path = db_path
         self._writing_agents = False
         parent = os.path.dirname(db_path)
-        if parent:
+        if parent and not existing_only:
             os.makedirs(parent, exist_ok=True)
-        self.conn = sqlite3.connect(db_path)
+        self.conn = (sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=rw", uri=True)
+                     if existing_only else sqlite3.connect(db_path))
         self.conn.row_factory = sqlite3.Row
         self.conn.execute("PRAGMA journal_mode=WAL")
         self.conn.execute("PRAGMA busy_timeout=5000")
@@ -109,7 +114,7 @@ class AgentsStore:
             existing = {str(r[1]) for r in
                         self.conn.execute("PRAGMA table_info(agents)").fetchall()}
             with self.conn:
-                for column in ("avatar_preset", "avatar_image"):
+                for column in ("avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at"):
                     if column not in existing:
                         self.conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
                 if "email_recipient" not in existing:
@@ -252,7 +257,7 @@ class AgentsStore:
                tool_configs_json=None, hangup_policy_json=None, mcp_json=None, audio_profile=None, extra_json=None,
                is_operator_managed=1, source_file=None, notes=None,
                email_recipient=None, email_from=None, email_enabled=None,
-               avatar_preset=None, avatar_image=None) -> dict:
+               avatar_preset=None, avatar_image=None, greeting_owned_at=None, prompt_owned_at=None) -> dict:
         slug = slug or slugify(display_name)
         if not slug or not _SLUG_RE.sub("", slug) == slug:
             raise ValueError(f"invalid slug: {slug!r}")
@@ -264,16 +269,16 @@ class AgentsStore:
             """INSERT INTO agents (id,slug,display_name,extension,role_label,provider,
                voice,greeting,prompt,tools_json,tool_configs_json,hangup_policy_json,mcp_json,audio_profile,extra_json,
                is_operator_managed,is_active,is_default,source_file,created_at,updated_at,notes,
-               email_recipient,email_from,email_enabled,avatar_preset,avatar_image)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,?,?,?,?,?,?,?,?,?)""",
+               email_recipient,email_from,email_enabled,avatar_preset,avatar_image,greeting_owned_at,prompt_owned_at)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(uuid.uuid4()), slug, display_name, extension, role_label, provider,
              voice, greeting, prompt, tools_json, tool_configs_json, hangup_policy_json, mcp_json, audio_profile, extra_json,
              is_operator_managed, source_file, now, now, notes,
-             email_recipient, email_from, email_enabled, avatar_preset, avatar_image))
+             email_recipient, email_from, email_enabled, avatar_preset, avatar_image, greeting_owned_at, prompt_owned_at))
         self._ensure_default_invariant()
         return self.get_by_slug(slug)
 
-    def _update(self, slug, **fields) -> dict:
+    def _update(self, slug, *, preserve_default=False, **fields) -> dict:
         allowed = set(self.COLUMNS) - {"id","slug","created_at","is_default"}
         current = self.get_by_slug(slug)
         sets, vals = [], []
@@ -287,7 +292,8 @@ class AgentsStore:
             sets.append("is_default=0")
         sets.append("updated_at=?"); vals.append(_now()); vals.append(slug)
         self.conn.execute(f"UPDATE agents SET {', '.join(sets)} WHERE slug=?", vals)
-        self._ensure_default_invariant()
+        if not preserve_default:
+            self._ensure_default_invariant()
         return self.get_by_slug(slug)
 
     def _set_default(self, slug):

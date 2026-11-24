@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
+
 - Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.
 
 - Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.

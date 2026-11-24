@@ -198,6 +198,8 @@ class AgentOut(BaseModel):
     voice: str | None = None
     greeting: str | None = None
     prompt: str
+    greeting_owned_at: str | None = None
+    prompt_owned_at: str | None = None
     tools_json: str | None = None
     tool_configs_json: str | None = None
     hangup_policy_json: str | None = None
@@ -499,6 +501,8 @@ def create_agent(body: AgentIn, request: Request):
         raise HTTPException(422, str(exc)) from exc
     if not _engine_ok(data.get("provider"), data.get("extra_json")):
         raise HTTPException(422, "agent must have a provider or a pipeline")
+    from migrations.m4_agent_text import mark_editor_fields
+    mark_editor_fields(data, body.model_fields_set)
     data["provider"] = (data.get("provider") or "").strip()
     try:
         return store_operation(_store_for_agent_write(), "create", data.pop("slug", None), data)[0]
@@ -539,6 +543,8 @@ def _patch_agent(store, slug, body):
             raise HTTPException(422, "agent must have a provider or a pipeline")
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
+    from migrations.m4_agent_text import mark_editor_fields
+    mark_editor_fields(fields, body.model_fields_set, existing)
     return store_operation(store, "update", slug, fields)[0]
 
 
@@ -695,8 +701,12 @@ def migration_reconcile():
     # the complete merged Context set; unlike ordinary CRUD it cannot shadow a
     # pending migration with an unrelated manual Agent.
     store = _store()
-    return audit_mutation(store, lambda: _reconcile_agents(store), actor=current_actor(),
-                         summary="Reconcile agents with legacy contexts")[0]
+    from migrations.m4_agent_text import run_pending
+    with store:
+        result = audit_mutation(store, lambda: _reconcile_agents(store), actor=current_actor(),
+                                summary="Reconcile agents with legacy contexts")[0]
+    run_pending(db_path=store.db_path)
+    return result
 
 
 def _reconcile_agents(store):
@@ -721,7 +731,11 @@ def _reconcile_agents(store):
         except (ToolConfigPolicyError, HangupPolicyConfigError) as exc:
             skipped.append((slug_key, f"invalid tool configuration: {exc}"))
             continue
-        if not fields["prompt"]:
+        if existing:
+            for field in ("greeting", "prompt"):
+                if existing.get(field + "_owned_at"):
+                    fields[field] = existing[field]
+        if not fields["prompt"] and not (existing and existing.get("prompt_owned_at")):
             skipped.append((slug_key, "missing prompt"))
             continue
         if not _engine_ok(fields["provider"], fields["extra_json"]):

@@ -2914,7 +2914,12 @@ async def import_configuration(request: Request, file: UploadFile = File(...)):
             await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor())
         else:
             await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor(), accounts=accounts)
-        return {"success": True, "message": "Configuration imported successfully."}
+        from migrations.m4_agent_text import run_pending
+        ready = await asyncio.to_thread(run_pending)
+        message = "Configuration imported successfully."
+        if not ready:
+            message += " Agent text upgrade is pending. Check configuration and Change History."
+        return {"success": True, "message": message}
         
     except HTTPException:
         raise

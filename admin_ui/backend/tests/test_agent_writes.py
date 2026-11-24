@@ -46,7 +46,7 @@ def test_default_changes_audit_each_sibling_and_restore_deleted_identity(stores)
     original_second = agent_snapshot('second')
     deleted, rev = write_agent('delete', 'first', {}, actor=ALICE, summary='Remove')
     assert deleted is None
-    assert {c['path'] for c in history.get(rev).changes} == set(first)
+    assert {c['path'] for c in history.get(rev).changes} == set(old)
     assert all(c['after'] == {'missing': True} for c in history.get(rev).changes)
     group = history.group(rev)
     assert {r.target for r in group} == {'agent:first', 'agent:second'}
@@ -117,7 +117,7 @@ def test_patch_promotes_without_erasing_sibling_notes(stores, monkeypatch):
     assert row['is_active'] == 0 and row['greeting'] == 'Updated'
     assert agents.get_default()['notes'] == 'Keep this note'
     latest = history.last_committed('agent:a')
-    assert {c['path'] for c in latest.changes} == {'is_active', 'is_default', 'greeting'}
+    assert {c['path'] for c in latest.changes} == {'is_active', 'is_default', 'greeting', 'greeting_owned_at'}
     assert {r.target for r in history.group(latest.rev)} == {'agent:a', 'agent:b'}
 
 

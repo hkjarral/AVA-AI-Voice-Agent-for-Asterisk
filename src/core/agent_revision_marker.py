@@ -22,7 +22,10 @@ def row_document(row):
     """Decode structured fields for field-level auditing with opaque legacy data protected."""
     doc = dict(row or {})
     for key, value in tuple(doc.items()):
-        if isinstance(value, bytes):
+        if value is None and key in ("greeting_owned_at", "prompt_owned_at"):
+            # Old snapshots predate these nullable columns. Their absence means inheritance.
+            doc.pop(key)
+        elif isinstance(value, bytes):
             doc[key] = {"secret": hashlib.sha256(value).hexdigest()}
         elif key.endswith("_json") and isinstance(value, str):
             parsed = decode(value)

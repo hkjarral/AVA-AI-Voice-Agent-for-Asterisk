@@ -34,7 +34,7 @@ def test_additive_migration_fails_closed_when_required_column_cannot_be_added():
 
     existing = {
         "email_recipient", "email_from", "email_enabled", "tool_configs_json",
-        "avatar_preset", "avatar_image",
+        "avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at",
     }
 
     class Cursor:

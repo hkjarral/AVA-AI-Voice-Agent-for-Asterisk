@@ -137,7 +137,7 @@ def writer_lock(store, *, retry_import=True):
                 os.close(fd)
 
 
-def record_writes(*, store, entries, persist, actor, summary, approved_by=None, undo_of=None, group_id=None):
+def record_writes(*, store, entries, persist, actor, summary, approved_by=None, undo_of=None, group_id=None, require_history=False):
     """Journal one atomic resource operation, including its dependent targets."""
     with writer_lock(store):
         revisions = {}
@@ -155,7 +155,7 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
                 after = entry.get("state_after", entry["after"])
                 checkpoint = snapshot(store, target, after, names)
                 guards = {path: list_digest(store, target, after, path) for path in outer_list_paths(changes)}
-                rev = store.begin(target=target, actor=actor, summary=summary,
+                rev = store.begin(target=target, actor=actor, summary=summary(target) if callable(summary) else summary,
                                   changes=changes, inverse=invert(changes), base_hash=entry["base_hash"],
                                   new_hash=entry["new_hash"], has_secret_change=has_secret_change(changes),
                                   group_id=group_id, apply_plan=entry.get("apply_plan"), approved_by=approved_by, undo_of=undo_of, secret_names=names, checkpoint=checkpoint, list_guards=guards)
@@ -167,7 +167,7 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
                 store.finish_many(pending, failed=True)
             except Exception as final_error:
                 _history_gap(store.path, final_error)
-            if undo_of is not None:
+            if require_history or undo_of is not None:
                 raise
             persist()
             _confirmed_unrecorded(store.path, [e["target"] for e in entries if e["base_hash"] != e["new_hash"]])
@@ -193,6 +193,8 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
             except Exception as exc:
                 # Reconcile durable resource writes on the next observation.
                 _history_gap(store.path, exc)
+                if require_history:
+                    raise
                 report_unavailable()
             else:
                 report_committed(revisions, entries, pending, group_id)

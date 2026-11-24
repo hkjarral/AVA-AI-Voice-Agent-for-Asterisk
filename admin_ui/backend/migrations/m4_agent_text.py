@@ -1,0 +1,209 @@
+"""Materialize route-equivalent agent text in a single audited SQLite batch."""
+from contextlib import redirect_stdout
+from dataclasses import asdict, dataclass
+import json
+import logging
+import os
+from pathlib import Path
+import stat
+import subprocess
+import sys
+from uuid import uuid4
+
+import agents_store
+from agents_store import AgentsStore, _now
+from services.admin_state_migration import journal_path
+from services.agent_writes import audit_mutation, store_operation
+from services.config_actor import MIGRATION
+from services.config_writers import writer_lock
+from src.core.agent_text_ownership import assess_agent_text
+
+
+@dataclass(frozen=True)
+class Edit:
+    slug: str
+    fields: dict
+    sources: dict
+
+
+def _inheriting(row, field):
+    return not row.get(field + "_owned_at") and not row.get(field)
+
+
+def _private_literals(config):
+    from services.secret_keys import is_secret_env_value
+    from services.yaml_secrets import credential_literals
+
+    private = {value for name, value in os.environ.items() if value and is_secret_env_value(name, value)}
+    if hasattr(config, "model_dump"):
+        private.update(credential_literals(config.model_dump()))
+    return private
+
+
+def _private_text(value, private):
+    from services.credential_spans import credential_spans
+    return isinstance(value, str) and (bool(credential_spans(value, template=True))
+                                       or any(literal in value for literal in private))
+
+
+def plan(config, agents):
+    private = _private_literals(config)
+    edits = []
+    for row in agents:
+        decisions = assess_agent_text(config, row)
+        fields, sources = {}, {}
+        for field, decision in decisions.items():
+            if _inheriting(row, field) and decision.materializable:
+                value = decision.value
+                if _private_text(value, private):
+                    # Expanded provider credentials must never be promoted to ordinary visible agent text.
+                    continue
+                fields[field] = value
+                # Custom identifiers are operator-controlled; keep summaries value-free.
+                categories = {"provider settings" if source.startswith("provider:") else
+                              "LLM Defaults" if source == "llm_defaults" else "built-in defaults"
+                              for source in decision.sources}
+                sources[field] = ", ".join(sorted(categories))
+        if fields:
+            edits.append(Edit(row["slug"], fields, sources))
+    return edits
+
+
+def mark_editor_fields(data, submitted, existing=None):
+    """A whole-form submission can include the unchanged empty inherited field."""
+    for field in ("greeting", "prompt"):
+        if field not in submitted:
+            continue
+        value = data.get(field)
+        if existing and (value or "") == (existing.get(field) or ""):
+            data.pop(field, None)
+            continue
+        if field == "prompt" and value is None:
+            data[field] = ""  # 7.7.4's prompt column is NOT NULL.
+        if not existing or not existing.get(field + "_owned_at"):
+            data[field + "_owned_at"] = _now()
+
+
+def _exists(path):
+    try:
+        mode = Path(path).stat().st_mode
+    except FileNotFoundError:
+        return False
+    if not stat.S_ISREG(mode):
+        raise ValueError("Agent database is unavailable")
+    return True
+
+
+def _apply(make_plan, path):
+    path = Path(path)
+    if not _exists(path):
+        return []
+    with writer_lock(journal_path(path)), AgentsStore(str(path), existing_only=True) as store:
+        summaries = {}
+
+        def update():
+            rows = [row for row in store.list_all() if any(_inheriting(row, f) for f in ("greeting", "prompt"))]
+            if not rows:
+                return
+            now = _now()
+            for edit in make_plan(rows):
+                fields = {field: value if field != "prompt" or value is not None else ""
+                          for field, value in edit.fields.items()}
+                fields.update({field + "_owned_at": now for field in edit.fields})
+                store_operation(store, "update", edit.slug, fields, preserve_default=True)
+                provenance = ", ".join(f"{field} from {source}" for field, source in edit.sources.items())
+                summaries["agent:" + edit.slug] = "8.0 upgrade: " + provenance
+
+        _, revisions = audit_mutation(store, update, actor=MIGRATION, summary=summaries.__getitem__,
+                                      require_history=True, group_id=uuid4().hex)
+        return list(revisions.values())
+
+
+def apply(config, db_path):
+    """Apply the currently valid plan, checking the live rows inside the write lock."""
+    return _apply(lambda rows: plan(config, rows), db_path)
+
+
+def _worker(mode, db_path, rows=None):
+    import settings
+    # Config loaders may write provider validation details to stdout/stderr. Keep
+    # diagnostics and dotenv changes wholly within a short-lived read-only process.
+    result = subprocess.run(
+        [sys.executable, "-m", "migrations.m4_agent_text", mode, str(settings.CONFIG_PATH),
+         str(settings.ENV_PATH), str(db_path)],
+        input=json.dumps(rows), stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+        cwd=Path(__file__).resolve().parents[1], timeout=60, check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(str(Path(p or ".").resolve()) for p in sys.path)},
+    )
+    return json.loads(result.stdout)
+
+
+def _classify_from_files(rows):
+    fields = ("slug", "greeting", "prompt", "provider", "greeting_owned_at", "prompt_owned_at")
+    inputs = [{key: row.get(key) for key in fields} for row in rows]
+    return [Edit(**edit) for edit in _worker("plan", "", inputs)]
+
+
+def _db_path():
+    return os.environ.get("AGENTS_DB_PATH") or agents_store.DB_DEFAULT
+
+
+def read_agent_text_state():
+    """Obtain the editor report without initializing or migrating any agent database."""
+    try:
+        path = _db_path()
+        _exists(path)  # Missing is a supported installation, inaccessible is unknown.
+        return _worker("report", path)
+    except Exception:
+        return {"status": "unavailable"}
+
+
+def _report(config, db_path):
+    from src.core.agent_text_ownership import ownership_report
+
+    report = ownership_report(config, db_path)
+    private = _private_literals(config)
+    for decisions in report.get("agent_text", {}).values():
+        for decision in decisions.values():
+            for route in decision.get("routes", []):
+                if decision["owned"]:
+                    route["value"] = None
+                elif _private_text(route.get("value"), private):
+                    route["value"] = None
+                    route["value_hidden"] = True
+
+    # Identifiers and display labels are also operator-defined. Withhold the
+    # report if other projected strings or keys contain a known credential.
+    def contains_private(item):
+        if isinstance(item, dict):
+            return any(_private_text(key, private) or contains_private(value) for key, value in item.items())
+        if isinstance(item, list):
+            return any(contains_private(value) for value in item)
+        return _private_text(item, private)
+    return {"status": "unavailable"} if contains_private(report) else report
+
+
+def run_pending(*, db_path=None):
+    """Keep the repair editor available when a legacy source or journal requires repair."""
+    try:
+        _apply(_classify_from_files, db_path or _db_path())
+        return True
+    except Exception:
+        logging.getLogger(__name__).warning("Agent text upgrade deferred. Check configuration and Change History.")
+        return False
+
+
+if __name__ == "__main__":
+    # Application and validation logging is confined to the discarded child stderr.
+    # Unexpected stdout bytes invalidate the private protocol and defer the migration.
+    with redirect_stdout(sys.stderr):
+        from dotenv import load_dotenv
+        from src.config import load_config
+        mode, yaml_path, env_path, db_path = sys.argv[1:]
+        load_dotenv(env_path, override=True)
+        resolved = load_config(yaml_path)
+        if mode == "report":
+            payload = _report(resolved, db_path)
+        else:
+            payload = [asdict(edit) for edit in plan(resolved, json.load(sys.stdin))]
+    json.dump(payload, sys.stdout)

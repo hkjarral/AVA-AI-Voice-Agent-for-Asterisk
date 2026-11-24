@@ -231,7 +231,7 @@ def _affected_slugs(store, slug):
     return affected
 
 
-def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None):
+def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None, require_history=False, group_id=None):
     """Commit the Agent transaction once, including when audit storage is unavailable."""
     from services.config_writers import _confirmed_unrecorded, _history_gap, record_writes, writer_lock
     from services.config_state import observe
@@ -249,7 +249,7 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                 observe_agents(history, db_path=store.db_path)
         except Exception as exc:
             _history_gap(path, exc)
-            if undo_of is not None:
+            if require_history or undo_of is not None:
                 raise
             history = None
         store.conn.execute("BEGIN IMMEDIATE")
@@ -268,7 +268,7 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                         observe(history, target, document, snapshot_hash(document))
             except Exception as exc:
                 _history_gap(path, exc)
-                if undo_of is not None:
+                if require_history or undo_of is not None:
                     raise
                 history = None
 
@@ -286,12 +286,13 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                     entries = _agent_entries(store, history, slugs, before)
                 except Exception as exc:
                     _history_gap(path, exc)
-                    if undo_of is not None:
+                    if require_history or undo_of is not None:
                         raise
                     history = None
             if entries:
                 revisions = record_writes(store=history, entries=entries, persist=persist, actor=actor,
-                                          summary=summary, approved_by=approved_by, undo_of=undo_of)
+                                          summary=summary, approved_by=approved_by, undo_of=undo_of,
+                                          group_id=group_id, require_history=require_history)
             else:
                 lost = []
                 if history is None and before is not None:
@@ -345,7 +346,7 @@ _SUMMARIES = {"create": "Agent created", "update": "Agent updated", "delete": "A
               "set_default": "Default agent changed", "set_active": "Agent activation changed"}
 
 
-def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False):
+def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False, preserve_default=False):
     if op not in _SUMMARIES:
         raise ValueError("unknown agent operation")
     if op == "create":
@@ -363,7 +364,7 @@ def store_operation(store, op, slug, fields, *, actor=None, summary=None, approv
             changed = {key: value for key, value in fields.items()
                        if not key.endswith("_json") or key not in previous
                        or _canonical(previous[key]) != _canonical(submitted[key])}
-            return store._update(slug, **changed)
+            return store._update(slug, preserve_default=preserve_default, **changed)
         if op == "delete":
             promoted = store._delete(slug)
             return None if return_row else promoted
@@ -402,7 +403,7 @@ def restore_agents(snapshots, *, actor, summary, undo_of, agent_store=None, expe
             for slug, desired in snapshots.items():
                 existing = current[slug]
                 if desired:
-                    if desired.get("slug") != slug or set(desired) != set(store.COLUMNS):
+                    if desired.get("slug") != slug or set(desired) | {"greeting_owned_at", "prompt_owned_at"} != set(store.COLUMNS):
                         raise ValueError("incomplete agent row")
                     if existing and existing["id"] != desired["id"]:
                         raise ValueError("agent identity changed")
@@ -424,8 +425,8 @@ def restore_agents(snapshots, *, actor, summary, undo_of, agent_store=None, expe
                 previous = _document(existing)
                 values = {}
                 for key in store.COLUMNS:
-                    value = desired[key]
-                    if existing and _canonical(value) == _canonical(previous[key]):
+                    value = desired.get(key)
+                    if existing and _canonical(value) == _canonical(previous.get(key)):
                         continue
                     if key.endswith("_json") and isinstance(value, (dict, list)):
                         value = json.dumps(value, ensure_ascii=False)
