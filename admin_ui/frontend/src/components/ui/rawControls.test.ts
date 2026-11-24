@@ -24,7 +24,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/ToolForm.tsx': 31,
     'components/config/TransferHandoffFields.tsx': 4,
     'components/config/providers/ConnectionRecoveryFields.tsx': 1,
-    'components/config/providers/LocalProviderForm.tsx': 35,
     'components/config/providers/OllamaProviderForm.tsx': 6,
     'components/config/providers/OpenAIProviderForm.tsx': 25,
     'components/config/providers/OpenAIRealtimeProviderForm.tsx': 30,

@@ -8,6 +8,7 @@ import ElevenLabs from './ElevenLabsProviderForm';
 import Generic from './GenericProviderForm';
 import GoogleLive from './GoogleLiveProviderForm';
 import Grok from './GrokProviderForm';
+import Local from './LocalProviderForm';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
 vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
@@ -25,6 +26,7 @@ const cases = [
     { name:'Generic', Form:Generic, field:'extra_option' },
     { name:'Google Live', Form:GoogleLive, field:'websocket_endpoint' },
     { name:'Grok', Form:Grok, field:'base_url' },
+    { name:'Local', Form:Local, field:'ws_url' },
 ];
 
 describe.each(cases)('$name editor', ({ name, Form, field }) => {
