@@ -12,16 +12,24 @@ def _confirm(prompt, source, output):
     return source.readline().strip().lower() == "yes"
 
 
+def _show_recovery(recovery, output):
+    print(recovery["instructions"], file=output)
+    if recovery.get("preimage_directory"):
+        print(f"Private recovery directory: {recovery['preimage_directory']}", file=output)
+    for command in recovery.get("commands", []):
+        print(command, file=output)
+    for item in recovery["files"]:
+        print(f"{item['target']} ({item['state']}): {item['preimage']}", file=output)
+        for command in item["commands"]:
+            print(command, file=output)
+
+
 def _show_result(result, output):
     for step in result.steps:
         print(f"{step['name']}: {step['outcome']} — {step['detail']}", file=output)
     print(f"{result.outcome}: {result.message}", file=output)
     if result.recovery:
-        print(result.recovery["instructions"], file=output)
-        for item in result.recovery["files"]:
-            print(f"{item['target']} ({item['state']}): {item['preimage']}", file=output)
-            for command in item["commands"]:
-                print(command, file=output)
+        _show_recovery(result.recovery, output)
     return 0 if result.outcome in ("applied","already_up_to_date") else 1
 
 
@@ -29,8 +37,22 @@ async def execute(action, *, yes, source, output):
     from api.pbx import status_snapshot, _ownership_snapshot
     if action == "status":
         status = await status_snapshot(include_recovery=True)
+        if status.journal_damaged:
+            print("Setup journal damaged.", file=output)
+            if status.manual_recovery:
+                _show_recovery(status.manual_recovery.model_dump(), output)
+            return 1
         if status.open_run:
-            print(f"Setup {status.open_run.state} at {status.open_run.step}. Open Asterisk setup to finish cleanup.", file=output)
+            row = status.open_run
+            print(f"Setup {row.state} at {row.step}.", file=output)
+            if row.operation_active is True:
+                print("Another setup operation is busy.", file=output)
+            elif row.state in ("running", "rolling_back") and row.operation_active is None:
+                print("The operation lock could not be verified. Check status again.", file=output)
+            else:
+                print("Open Asterisk setup and choose Finish cleaning up.", file=output)
+            if row.recovery:
+                _show_recovery(row.recovery.model_dump(), output)
             return 1
         print(f"{status.detection.mode}: {status.detection.guidance}", file=output)
         print(f"ARI connection: {status.detection.connection_status}", file=output)

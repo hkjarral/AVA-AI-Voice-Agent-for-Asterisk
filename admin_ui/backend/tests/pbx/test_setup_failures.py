@@ -216,3 +216,77 @@ async def test_surgical_restore_verifies_both_bytes_and_loaded_state(setup_runti
     assert (
         await setup.apply(candidate.plan_id, ADMIN, consent=True, runtime=r)
     ).outcome == "rollback_failed"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("listed,read_only", [(False,None), (True,True)])
+async def test_successful_ari_write_requires_observed_listed_read_write_login(setup_runtime, monkeypatch, listed, read_only):
+    runtime=setup_runtime
+    candidate=await setup.preview(ADMIN,runtime=runtime)
+    helper=runtime.helper
+    failures=[]
+    async def changed_proof(d,req,*,write=False):
+        reply=await helper(d,req,write=write)
+        if req["op"]=="read_state" and reply["user_listed"] and not failures:
+            failures.append(True)
+            return {**reply,"user_listed":listed,"read_only":read_only}
+        return reply
+    monkeypatch.setattr(runtime,"helper",changed_proof)
+    result=await setup.apply(candidate.plan_id,ADMIN,consent=True,runtime=runtime)
+    assert failures and result.outcome=="rolled_back" and "ari" in result.message.lower(), (result.message,runtime.actions)
+    assert runtime.loaded==runtime.original and runtime.raw==runtime.original
+    assert not runtime.probes and journal.open_run() is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure",["env","engine","loaded_state"])
+async def test_report_truth_on_env_engine_or_observed_restore_failure(setup_runtime, monkeypatch, failure):
+    runtime=setup_runtime
+    candidate=await setup.preview(ADMIN,runtime=runtime)
+    helper, persist, recreate = runtime.helper, runtime.persist_env, runtime.recreate
+    rolling_back=False
+    injected=False
+    async def failed_receipt(*args, **kwargs):
+        nonlocal rolling_back
+        if not rolling_back:
+            rolling_back=True
+            raise OSError("fixture final commit failed")
+        return 1
+    async def env(before,after,actor):
+        nonlocal injected
+        if rolling_back and failure=="env":
+            injected=True
+            raise OSError("fixture private env")
+        return await persist(before,after,actor)
+    async def engine():
+        nonlocal injected
+        if rolling_back and failure=="engine":
+            injected=True
+            return False
+        return await recreate()
+    async def proof(d,req,*,write=False):
+        nonlocal injected
+        reply=await helper(d,req,write=write)
+        if rolling_back and failure=="loaded_state" and req["op"]=="read_state" and runtime.raw==runtime.original:
+            injected=True
+            return {**reply,"user_listed":True,"read_only":True}
+        return reply
+    monkeypatch.setattr(runtime,"history",failed_receipt)
+    monkeypatch.setattr(runtime,"persist_env",env)
+    monkeypatch.setattr(runtime,"recreate",engine)
+    monkeypatch.setattr(runtime,"helper",proof)
+    result=await setup.apply(candidate.plan_id,ADMIN,consent=True,runtime=runtime)
+    assert injected and result.outcome=="rollback_failed" and result.recovery, (result.message,runtime.actions)
+    assert journal.open_run()["run_id"]==candidate.plan_id
+    assert "fixture private env" not in result.model_dump_json()
+    if failure=="loaded_state":
+        assert runtime.raw==runtime.original and runtime.env==runtime.original_env
+    elif failure=="env":
+        assert runtime.env!=runtime.original_env
+    else:
+        assert runtime.env==runtime.original_env
+    monkeypatch.setattr(runtime,"persist_env",persist)
+    monkeypatch.setattr(runtime,"recreate",recreate)
+    monkeypatch.setattr(runtime,"helper",helper)
+    recovered=await setup.resolve(candidate.plan_id,ADMIN,runtime=runtime)
+    assert recovered.outcome=="rolled_back" and journal.open_run() is None

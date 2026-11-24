@@ -154,6 +154,10 @@ def test_hard_kill_releases_lock_and_recovers_on_restart(tmp_path, monkeypatch, 
             child.wait(timeout=5)
         os.close(read_fd)
         child.stderr.close()
+    from api.pbx import status_snapshot
+    open_report = asyncio.run(status_snapshot(include_recovery=True)).open_run
+    assert open_report.run_id == run_id and open_report.state == "running"
+    assert open_report.operation_active is False
     runtime = FilesRuntime(tmp_path)
     monkeypatch.setattr(
         pbx_history,

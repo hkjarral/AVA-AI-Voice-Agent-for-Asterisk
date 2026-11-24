@@ -31,7 +31,7 @@ async def test_restart_requires_explicit_cleanup_and_keeps_admin_available(setup
     async with main._lifespan(main.app):
         facts = await connection_check._setup()
         if damaged:
-            assert facts.journal is None and "private fixture" not in caplog.text
+            assert facts.journal == "damaged" and "private fixture" not in caplog.text
         else:
             assert facts.journal == "interrupted"
             assert journal.open_run()["run_id"] == row["run_id"]

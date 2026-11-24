@@ -8,8 +8,17 @@ type Step = { name: string; outcome: string; detail: string };
 type FileTarget = { target: string; path: string };
 type Detection = { mode: string; already_connected: boolean; guidance: string; missing: string[] };
 type Setup = {
+    journal_damaged?: boolean;
+    manual_recovery?: Recovery;
     detection?: Detection;
-    open_run?: { run_id: string; state: string; step: string; steps: Step[]; recovery?: Recovery };
+    open_run?: {
+        run_id: string;
+        state: string;
+        step: string;
+        steps: Step[];
+        recovery?: Recovery;
+        operation_active?: boolean | null;
+    };
     guided_files?: { path: string; text: string; instruction: string }[];
     guided_credentials?: string;
     undo_targets?: FileTarget[];
@@ -24,6 +33,7 @@ type Target = FileTarget & {
 };
 type Preview = { plan_id: string; plan: { status: string; targets: Target[] } };
 type Recovery = {
+    commands?: string[];
     instructions: string;
     preimage_directory?: string;
     files: (FileTarget & {
@@ -65,6 +75,9 @@ function RecoveryInstructions({ recovery }: { recovery: Recovery }) {
             <p>{recovery.instructions}</p>
             {recovery.preimage_directory && (
                 <p className="break-all">Recovery directory: {recovery.preimage_directory}</p>
+            )}
+            {Boolean(recovery.commands?.length) && (
+                <pre className={codeStyle}>{recovery.commands?.join('\n')}</pre>
             )}
             {recovery.files?.map(file => (
                 <div key={file.target} className="space-y-1">
@@ -142,7 +155,7 @@ function SetupTransaction({
         const ticket = ++request.current;
         try {
             const { data } = await axios.get<Setup>('/api/pbx/detect');
-            if (!data?.detection && !data?.open_run) throw Error();
+            if (!data?.detection && !data?.open_run && !data?.journal_damaged) throw Error();
             if (active.current && ticket === request.current) setSetup(data);
         } catch {
             if (active.current && ticket === request.current) {
@@ -172,7 +185,8 @@ function SetupTransaction({
         };
     }, [read]);
     const open = setup?.open_run;
-    const live = open?.state === 'running' || open?.state === 'rolling_back';
+    const unfinished = open?.state === 'running' || open?.state === 'rolling_back';
+    const live = unfinished && open?.operation_active !== false;
     useEffect(() => {
         if (!live && busy !== 'apply' && busy !== 'resolve' && busy !== 'undo') return;
         let cancelled = false,
@@ -278,11 +292,23 @@ function SetupTransaction({
                 </div>
                 {error && <p role="alert">{error}</p>}
                 {detecting && <p role="status">Detecting Asterisk…</p>}
+                {!detecting && setup?.journal_damaged && (
+                    <section role="alert" className="space-y-2">
+                        <h3 className="font-semibold">Setup journal damaged</h3>
+                        {setup.manual_recovery && (
+                            <RecoveryInstructions recovery={setup.manual_recovery} />
+                        )}
+                    </section>
+                )}
                 {!detecting && open && (
                     <div className="space-y-2">
                         <h3 className="font-semibold">
                             {live
-                                ? 'Setup in progress'
+                                ? busy
+                                    ? 'Setup in progress'
+                                    : open.operation_active === true
+                                      ? 'Another setup operation is busy'
+                                      : 'Checking setup operation status'
                                 : open.state === 'rollback_failed'
                                   ? 'Recovery required'
                                   : 'Interrupted setup'}

@@ -42,3 +42,16 @@ async def test_cli_never_authorizes_overwriting_external_edits_with_yes(monkeypa
     assert await console.execute("setup", yes=True, source=io.StringIO(), output=output) != 0
     assert "reviewed diff" in output.getvalue()
     apply.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_status_of_damaged_journal_shows_private_copy_commands_and_path_without_modification(setup_runtime):
+    from services import pbx_journal as journal
+    with journal.lock():
+        row=journal.create("8"*32,"admin",action="apply")
+    path=journal._folder(row["run_id"])/"journal.json"
+    path.write_text("{invalid-secret")
+    output=io.StringIO()
+    assert await console.execute("status",yes=False,source=io.StringIO(),output=output)==1
+    assert str(path.parent) in output.getvalue() and "docker cp" in output.getvalue()
+    assert "invalid-secret" not in output.getvalue() and path.read_text()=="{invalid-secret"

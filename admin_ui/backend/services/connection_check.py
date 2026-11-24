@@ -41,7 +41,7 @@ class SetupFacts:
     dialplan_loaded: bool | None = None
     dialplan_current: bool | None = None
     test_call: bool | None = None
-    journal: Literal["clear", "open", "interrupted"] | None = None
+    journal: Literal["clear", "open", "interrupted", "damaged"] | None = None
     audiosocket_from_asterisk: bool | None = None
     rtp_from_asterisk: bool | None = None
     firewall: bool | None = None
@@ -50,7 +50,7 @@ class SetupFacts:
 
 def _journal_status():
     from services.admin_state import configured_state_dir
-    from services.pbx_journal import open_run
+    from services.pbx_journal import DamagedJournal, open_run, operation_active
     try:
         if configured_state_dir() is None:
             return None
@@ -59,7 +59,11 @@ def _journal_status():
             return "clear"
         if row["state"] in ("interrupted", "rollback_failed"):
             return "interrupted"
+        if row["state"] in ("running", "rolling_back") and operation_active() is False:
+            return "interrupted"
         return "open"
+    except DamagedJournal:
+        return "damaged"
     except Exception:
         return None
 
@@ -338,11 +342,13 @@ async def report() -> Report:
                          _PREFLIGHT if level == "warn" else "", "SELinux control"))
     journal = facts.get("journal")
     journal = journal if isinstance(journal, str) else None
-    level = "warn" if journal in ("open", "interrupted") else "pass" if journal == "clear" else "unknown"
+    level = "fail" if journal == "damaged" else "warn" if journal in ("open", "interrupted") else "pass" if journal == "clear" else "unknown"
     detail = {"open": "A setup operation is open.", "interrupted": "A setup operation was interrupted.",
+              "damaged": "The setup journal could not be read and requires administrator recovery.",
               "clear": "No open or interrupted setup operation was found."}.get(journal, _UNKNOWN)
     checks.append(_check("setup_journal", "Setup journal", level, detail,
-                         "Open System → Asterisk and choose Finish cleaning up." if journal == "interrupted"
+                         "Ask an administrator to open System → Asterisk and review the manual recovery instructions." if journal == "damaged"
+                         else "Open System → Asterisk and choose Finish cleaning up." if journal == "interrupted"
                          else _SETUP if level == "warn" else "", "PBX setup journal"))
     running_ports = engine.get("ports")
     if isinstance(running_ports, dict):

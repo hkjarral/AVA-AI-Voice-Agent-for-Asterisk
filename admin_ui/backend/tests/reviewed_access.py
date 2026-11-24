@@ -6,7 +6,7 @@ from pathlib import Path
 NON_READ_CAPABILITIES = {
     ("POST", "/api/pbx/selftest"): "Start an internal route and echo diagnostic in an administrator session.",
     ("POST", "/api/pbx/confirm-audio"): "Record the administrator’s real-call audio observation.",
-    ("POST", "/api/pbx/plan"): "Preview managed changes using read-only detection.",
+    ("POST", "/api/pbx/plan"): "Create a pending managed plan in the administrator’s own session.",
     ("POST", "/api/pbx/apply"): "Apply the reviewed plan in the administrator's own session.",
     ("POST", "/api/pbx/resolve"): "Recover the specified interrupted operation in the administrator's own session.",
     ("POST", "/api/pbx/undo"): "Undo AVA-owned PBX changes in the administrator's own session.",

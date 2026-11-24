@@ -29,3 +29,7 @@ After a restart, an interrupted setup stays open. Choose **Finish cleaning up**.
 ## Host console
 
 From the AVA host, use `aava asterisk status`, `aava asterisk setup` or `aava asterisk undo`. The console runs the same routine in the running Admin container under its application user. Docker access on that host is required. The console prints the masked preview before asking for confirmation. `--yes` confirms a normal setup or a reviewed removal. Replacing an operator’s in-block edit requires a separate interactive confirmation. Console activity appears under the local-console system identity.
+
+Planning creates a temporary candidate and requires the administrator’s own session or the privileged host CLI. Configuration readers can use detection and the connection check. If a host CLI process dies, its operating-system lock is released. Reopen Asterisk setup and choose **Finish cleaning up** for the unfinished transaction. A live lock is shown as busy.
+
+If the journal is damaged, the Asterisk page and host CLI status give an administrator the private recovery directory and commands to copy and checksum the remaining evidence. The working installation stays blocked while the journal cannot verify its transaction. Compare saved evidence with a trusted backup and the current files before recovering transaction metadata. Configuration readers see the journal condition without any recovery paths or commands.

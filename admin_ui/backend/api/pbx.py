@@ -59,6 +59,7 @@ class RecoveryFile(BaseModel):
 
 
 class Recovery(BaseModel):
+    commands: list[str] = Field(default_factory=list)
     instructions: str
     preimage_directory: str
     files: list[RecoveryFile]
@@ -69,6 +70,7 @@ class OpenRun(BaseModel):
     state: str
     step: str
     started_at: str
+    operation_active: bool | None = None
     steps: list[Step] = Field(default_factory=list)
     recovery: Recovery | None = None
 
@@ -85,6 +87,8 @@ class ManagedTarget(BaseModel):
 
 
 class Status(BaseModel):
+    journal_damaged: bool = False
+    manual_recovery: Recovery | None = None
     detection: pbx_detect.Detection | None = None
     open_run: OpenRun | None = None
     guided_files: list[GuidedFile] = Field(default_factory=list)
@@ -118,16 +122,25 @@ def _ownership_snapshot():
     return rows, pbx_setup.ownership_proof(owned) if owned else None
 
 
+async def _damaged_status(exc, include_recovery):
+    recovery = await asyncio.to_thread(pbx_journal.manual_recovery, exc.run_id) if include_recovery else None
+    return Status(journal_damaged=True, manual_recovery=recovery)
+
+
 async def status_snapshot(*, include_recovery=False):
     try:
         current = await asyncio.to_thread(pbx_journal.open_run)
         if current:
             public = OpenRun.model_validate({k: v for k, v in current.items() if k != "recovery"})
+            if public.state in ("running", "rolling_back"):
+                public.operation_active = await asyncio.to_thread(pbx_journal.operation_active)
             if include_recovery and public.state == "rollback_failed":
                 row = await asyncio.to_thread(pbx_journal.get, public.run_id)
                 if row["state"] == "rollback_failed" and row.get("recovery"):
                     public.recovery = Recovery.model_validate(row["recovery"])
             return Status(open_run=public)
+    except pbx_journal.DamagedJournal as exc:
+        return await _damaged_status(exc, include_recovery)
     except Exception:
         raise HTTPException(503, "The Asterisk setup journal could not be verified.") from None
     detection = await pbx_detect.detect()
@@ -142,6 +155,8 @@ async def status_snapshot(*, include_recovery=False):
                 status.guided_credentials = (f"Create a dedicated read-write ARI login for Stasis application {app} using your PBX administration interface "
                                              "or protected ARI configuration. Save those credentials in Asterisk connection settings, then verify.")
         return status
+    except pbx_journal.DamagedJournal as exc:
+        return await _damaged_status(exc, include_recovery)
     except Exception:
         raise HTTPException(503, "Asterisk setup details could not be verified.") from None
 
@@ -154,7 +169,7 @@ async def detect(principal=Depends(get_principal)):
 
 
 @router.post("/plan", response_model=pbx_setup.PreviewResult)
-@policy(cap("config.read"))
+@policy(SESSION_APPROVAL)
 async def plan(body: Empty, principal=Depends(get_principal)):
     try:
         if await asyncio.to_thread(pbx_journal.open_run):

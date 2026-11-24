@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import stat
 
 from services.admin_state import configured_state_dir
@@ -20,6 +21,57 @@ _ID = re.compile(r"[0-9a-f]{32}")
 
 class JournalError(RuntimeError):
     """A fixed public error code."""
+
+
+class DamagedJournal(JournalError):
+    def __init__(self, run_id=None):
+        super().__init__("damaged_journal")
+        self.run_id = run_id if isinstance(run_id, str) and _ID.fullmatch(run_id) else None
+
+
+def manual_recovery(run_id=None):
+    """Read-only instructions derived entirely from the verified private state location."""
+    directory = _root()
+    if isinstance(run_id, str) and _ID.fullmatch(run_id):
+        try:
+            directory = _folder(run_id)
+        except (OSError, JournalError):
+            pass
+    source = shlex.quote("admin_ui:" + str(directory) + "/.")
+    return {
+        "instructions": (
+            "The setup journal is unreadable. Leave automatic setup stopped. On the Admin host, "
+            "make a private copy of the journal and any .before files with the commands below. "
+            "Compare them against your last verified backup and the current PBX configuration. "
+            "A saved ARI or environment file may contain credentials. An administrator must "
+            "reconstruct the last verified operation state from a trusted backup before retrying cleanup. "
+            "Do not delete the journal or copy an unverified pre-image over the current configuration."
+        ),
+        "preimage_directory": str(directory),
+        "files": [],
+        "commands": ["umask 077", 'recovery_dir=$(mktemp -d)', f'docker cp {source} "$recovery_dir/"',
+                     'find "$recovery_dir" -type f -exec sha256sum -- {} +'],
+    }
+
+
+def operation_active():
+    """Observe the existing kernel lock. Never create a lock file during detection."""
+    try:
+        fd = os.open(_root() / "operation.lock", os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    except FileNotFoundError:
+        return None
+    try:
+        info = os.fstat(fd)
+        if (not stat.S_ISREG(info.st_mode) or info.st_nlink != 1 or info.st_uid != os.geteuid()
+                or stat.S_IMODE(info.st_mode) != 0o600):
+            raise JournalError("unsafe_journal")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return True
+        return False
+    finally:
+        os.close(fd)
 
 
 def _fsync_dir(path):
@@ -131,18 +183,29 @@ def _index():
         value = json.loads(_read(_root() / "index.json", limit=_LIMIT))
     except FileNotFoundError:
         return {"open": None, "applied": []}
+    except (ValueError, RecursionError):
+        raise DamagedJournal() from None
     if (
-        not isinstance(value, dict)
-        or not isinstance(value.get("applied"), list)
-        or any(not _ID.fullmatch(i) for i in value["applied"])
-        or (value.get("open") is not None and not _ID.fullmatch(value["open"]))
+        not isinstance(value, dict) or not {"open", "applied"} <= value.keys()
+        or not isinstance(value["applied"], list)
+        or any(not isinstance(i, str) or not _ID.fullmatch(i) for i in value["applied"])
+        or (value["open"] is not None and (not isinstance(value["open"], str) or not _ID.fullmatch(value["open"])))
     ):
-        raise JournalError("unsafe_journal")
+        raise DamagedJournal()
     return value
 
 
 def get(run_id):
-    return json.loads(_read(_folder(run_id) / "journal.json", limit=8 * 1024**2))
+    directory = _folder(run_id)
+    try:
+        row = json.loads(_read(directory / "journal.json", limit=8 * 1024**2))
+        if (not isinstance(row, dict) or row.get("run_id") != run_id or
+                not all(isinstance(row.get(k), str) for k in ("step", "state", "started_at")) or
+                not all(isinstance(row.get(k), list) for k in ("steps", "intents"))):
+            raise DamagedJournal(run_id)
+        return row
+    except (ValueError, FileNotFoundError, RecursionError):
+        raise DamagedJournal(run_id) from None
 
 
 def save(row):
@@ -214,7 +277,10 @@ def open_run():
     key = _index()["open"]
     if not key:
         return None
-    row = get(key)
+    try:
+        row = get(key)
+    except FileNotFoundError:
+        raise DamagedJournal(key) from None
     result = {k: row[k] for k in ("run_id", "state", "step", "started_at")}
     result["steps"] = [
         {key: step[key] for key in ("name", "outcome", "detail")} for step in row["steps"]

@@ -71,10 +71,11 @@ def test_confirmation_and_exact_payload_for_apply_undo_and_resolve(access, monke
     pbx_setup.resolve.assert_awaited_once_with(ident, admin)
 
 
-def test_viewer_preview_uses_typed_masked_response(access, monkeypatch, setup_runtime):
-    signin, _, viewer = access
+def test_administrator_preview_uses_typed_masked_response(access, monkeypatch, setup_runtime):
+    signin, admin, viewer = access
     monkeypatch.setattr(pbx_setup, "_runtime", lambda given: setup_runtime)
-    client = signin(viewer)
+    assert signin(viewer).post("/api/pbx/plan",json={}).status_code == 403
+    client = signin(admin)
     result = client.post("/api/pbx/plan",json={})
     assert result.status_code == 200
     body = result.json()
@@ -151,3 +152,54 @@ def test_admin_can_reread_failed_recovery_without_retry_or_private_bytes(access,
     assert result.json()["open_run"]["recovery"]["files"][0]["state"] == "unverified"
     assert "SYNTHETIC_HIDDEN" not in result.text
     mutate.assert_not_awaited()
+
+
+def test_damaged_run_gives_private_manual_recovery_without_running_helper(access, monkeypatch, setup_runtime):
+    signin, admin, viewer = access
+    ident="e"*32
+    with pbx_journal.lock():
+        row=pbx_journal.create(ident,"operator",action="apply")
+        pbx_journal.save_preimage(row,"ari",b"fixture-private-password",path="/test/ari.conf",existed=True)
+    directory=pbx_journal._folder(ident)
+    (directory/"journal.json").write_text('{"fixture-private-password":')
+    detect_probe=AsyncMock(side_effect=AssertionError("no probe while journal is damaged"))
+    monkeypatch.setattr(pbx_detect,"detect",detect_probe)
+    client=signin(admin)
+    resp=client.get("/api/pbx/detect")
+    assert resp.status_code == 200
+    status=resp.json()
+    assert status["journal_damaged"] and status["detection"] is None
+    recovery=status["manual_recovery"]
+    assert recovery["preimage_directory"]==str(directory) and "docker cp" in str(recovery["commands"])
+    assert "sha256" in str(recovery["commands"]) and "backup" in recovery["instructions"].lower()
+    assert "fixture-private" not in resp.text and not recovery["files"]
+    result=client.post("/api/pbx/resolve",json={"run_id":ident}).json()
+    assert result["outcome"]=="rollback_failed" and result["recovery"]["preimage_directory"]==str(directory)
+    assert (directory/"ari.before").read_bytes()==b"fixture-private-password"
+    public=signin(viewer).get("/api/pbx/detect")
+    assert public.json()["journal_damaged"] and public.json()["manual_recovery"] is None
+    assert str(directory) not in public.text and "fixture-private" not in public.text
+    detect_probe.assert_not_awaited()
+
+
+def test_live_lock_and_orphaned_running_row_are_distinct_and_status_is_read_only(access, setup_runtime):
+    signin,admin,_=access
+    client=signin(admin)
+    with pbx_journal.lock():
+        row=pbx_journal.create("b"*32,"local console",action="apply")
+        assert client.get("/api/pbx/detect").json()["open_run"]["operation_active"] is True
+    state=client.get("/api/pbx/detect").json()["open_run"]
+    assert state["state"]=="running" and state["operation_active"] is False
+    assert pbx_journal.get(row["run_id"])["state"]=="running"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind,is_admin,delegated", [("user",False,False),("token",True,False),("service",True,False),("user",True,True)])
+async def test_service_denies_delegated_planning_before_helper_or_cache(kind,is_admin,delegated, monkeypatch, setup_runtime):
+    principal=Principal(kind,"fixture","fixture",frozenset({"config.read","config.approve"}),is_admin,
+                        on_behalf_of=Principal("user","other","other",frozenset({"config.read"}),False) if delegated else None)
+    probe=AsyncMock(side_effect=AssertionError("must not probe"))
+    monkeypatch.setattr(setup_runtime,"detect",probe)
+    with pytest.raises(pbx_setup.Refused):
+        await pbx_setup.preview(principal,runtime=setup_runtime)
+    probe.assert_not_awaited()

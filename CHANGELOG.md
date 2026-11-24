@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Require the administrator’s own session for Asterisk plan creation. Setup and host status now distinguish a busy operation from an abandoned CLI run, and show private manual recovery steps when the journal is damaged.
+
 - The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
 
 - Asterisk setup undo removes unchanged setup credentials, preserves later operator edits and reports when previous values were replaced.

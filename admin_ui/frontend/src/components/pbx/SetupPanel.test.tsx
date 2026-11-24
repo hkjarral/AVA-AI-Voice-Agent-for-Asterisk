@@ -317,3 +317,44 @@ it('reads a failed rollback recovery record after reload without requesting anot
     expect(screen.queryByText('Setup applied')).toBeNull();
     expect(post).not.toHaveBeenCalled();
 });
+
+it.each([true, false])(
+    'checks ownership of a running journal before cleanup (active = %s)',
+    async active => {
+        current = {
+            open_run: {
+                run_id: run.run_id,
+                state: 'running',
+                step: 'capture',
+                operation_active: active,
+                steps,
+            },
+        };
+        render(<SetupPanel location="asterisk" canManage />);
+        expect(
+            await screen.findByText(
+                active ? 'Another setup operation is busy' : 'Interrupted setup'
+            )
+        ).toBeVisible();
+        expect(Boolean(screen.queryByRole('button', { name: 'Finish cleaning up' }))).toBe(!active);
+        expect(post).not.toHaveBeenCalled();
+    }
+);
+
+it('shows the damaged-journal recovery directory and read-only inspection steps without offering automatic repair', async () => {
+    current = {
+        journal_damaged: true,
+        manual_recovery: {
+            instructions: 'Compare with the last verified backup.',
+            preimage_directory: '/private/fixture',
+            files: [],
+            commands: ['inspect backup manifest'],
+        },
+    };
+    render(<SetupPanel location="asterisk" canManage />);
+    expect(await screen.findByText('Setup journal damaged')).toBeVisible();
+    expect(screen.getByText('Compare with the last verified backup.')).toBeVisible();
+    expect(screen.getByText('inspect backup manifest')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Finish cleaning up' })).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+});

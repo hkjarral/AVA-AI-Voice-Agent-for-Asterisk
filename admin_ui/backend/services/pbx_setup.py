@@ -174,7 +174,7 @@ def ownership_proof(owned):
 
 
 async def preview(principal, *, runtime=None):
-    _actor(principal, write=False)
+    _actor(principal, write=True)
     runtime = _runtime(runtime)
     d = await runtime.detect()
     if d.mode != "automatic" or d.reason != "ready":
@@ -875,6 +875,9 @@ async def resolve(run_id, principal, *, runtime=None):
                 return await _rollback(runtime, None, row, actor, row["step"])
             detection = Detection.model_validate(row["detection"])
             return await _rollback(runtime, detection, row, actor, row.get("failed_step", row["step"]))
+    except journal.DamagedJournal as exc:
+        return RunResult(outcome="rollback_failed", steps=[], message="The setup journal requires manual recovery.",
+                         recovery=journal.manual_recovery(exc.run_id))
     except (Refused, journal.JournalError) as exc:
         return _result(None, "refused", str(exc))
     except Exception:
