@@ -18,6 +18,7 @@ from src.core.phone_pairing import phone_destination, PairingUnavailable
 router = APIRouter()
 PREFIX = "/internal/call-ava/"
 _VERIFY = PREFIX + "verify"
+_REVOKE = PREFIX + "revoke"
 _CLAIM = object()
 
 
@@ -57,6 +58,10 @@ def decode(path, raw):
                 or not re.fullmatch(r"[0-9]{0,6}", data["digits"])
             ):
                 raise ValueError
+        elif path == _REVOKE:
+            if (set(data) != {"call_id", "grant"} or not isinstance(data["grant"], str)
+                    or not re.fullmatch(r"[a-zA-Z0-9_-]{43}", data["grant"])):
+                raise ValueError
         elif (
             set(data) != {"call_id", "grant", "arguments"}
             or not isinstance(data["grant"], str)
@@ -75,6 +80,12 @@ def verify_call(**body):
     return verify(**body)
 
 
+def revoke_call(**body):
+    from services.call_ava_gate import revoke
+
+    return revoke(**body)
+
+
 async def run_tool(name, **body):
     from services.call_ava_tools import execute
 
@@ -82,19 +93,20 @@ async def run_tool(name, **body):
 
 
 class PhoneBoundary:
-    def __init__(self, app, *, verifier=None, verify=verify_call, execute=run_tool):
+    def __init__(self, app, *, verifier=None, verify=verify_call, execute=run_tool, revoke=revoke_call):
         self.app = app
         self.verifier = verifier
         self.verify = verify
         self.execute = execute
+        self.revoke = revoke
         self.work = set()
 
     async def dispatch(self, path, data):
         if len(self.work) >= 8:
             raise Refused(429, "busy")
         worker = asyncio.create_task(
-            asyncio.to_thread(self.verify, **data)
-            if path == _VERIFY
+            asyncio.to_thread(self.verify if path == _VERIFY else self.revoke, **data)
+            if path in {_VERIFY, _REVOKE}
             else self.execute(path.rsplit("/", 1)[-1], **data)
         )
         self.work.add(worker)
@@ -197,6 +209,12 @@ async def _dispatch(request):
 @router.post(_VERIFY)
 @policy(credential("engine-phone"))
 async def verify_route(request: Request):
+    return await _dispatch(request)
+
+
+@router.post(_REVOKE)
+@policy(credential("engine-phone"))
+async def revoke_route(request: Request):
     return await _dispatch(request)
 
 

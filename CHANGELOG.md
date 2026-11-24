@@ -48,6 +48,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AVA Bot signs requests to Core with its own Ed25519 identity, with shared wire examples for independent verification.
 
 - AVA Bot has a separately licensed channel interface, an offline development adapter and shared delivery and reconnect tests.
+- Home call trends, latency by stack and the first-call checklist use customer calls when reporting activity or proving a provider route.
+
+- Call AVA distinguishes empty PIN entries from failed guesses, lets administrators clear an individual extension lock, and revokes a call-bound grant at hangup.
+
+- Browser audio tests close the upstream socket when provider shutdown stalls and report provider setup and audio-format failures. Admin limits WebSocket messages to 96 KiB during receipt.
+
 - MCP initialization and tool discovery use the same limits as token reads. Failed credentials are audited by class, and repeated rate-limit responses retain a single audit entry per identity per minute.
 
 - Call AVA refuses Grok routes configured with server-side tools before connection. Unexpected phone-pairing failures leave the engine available for ordinary calls.
@@ -450,6 +456,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- Mask numeric credential echoes in HTTP tool tests, short Bearer credentials in templates, and embedded credentials shared through YAML aliases. MCP password rotation can retain other credentials for the same command.
+
 - Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
 
 - Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
@@ -624,6 +632,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
 
 ### Fixed
+
+- Persist confirmed VICIdial terminal results before retrying a late Call History write. Clearing the log file path while file logging is enabled restores the standard path.
 
 - The setup wizard resolves environment references in the ARI port and preserves credential edits made while saving. SMTP verification accepts equivalent numeric ports.
 

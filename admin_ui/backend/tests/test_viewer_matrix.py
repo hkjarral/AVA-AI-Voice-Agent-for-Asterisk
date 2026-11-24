@@ -24,7 +24,7 @@ def test_mounted_routes_with_session_bearer_phone_and_chat_identities(tmp_path):
     assert receipt.is_file(), f"Route matrix worker exited {result.returncode}"
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
-    assert report.get("engine_phone_routes") == ["POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
+    assert report.get("engine_phone_routes") == ["POST /internal/call-ava/revoke", "POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
     assert report.get("chat_routes") == ["POST /internal/chat/control", "POST /internal/chat/message", "POST /internal/chat/redeem"]
     assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
@@ -161,6 +161,7 @@ async def exercise(root, report):
             is_phone = rule == "credential(engine-phone)"
             signing_path = target if is_phone else "/internal/call-ava/verify"
             payload = ({"call_id":"fixture", "grant":"a"*43, "arguments":{}} if "/tools/" in signing_path
+                       else {"call_id":"fixture", "grant":"a"*43} if signing_path.endswith("/revoke")
                        else {"call_id":"fixture", "caller_extension":"", "digits":""})
             body, headers = phone_pairing.signed_phone_json("POST", "http://127.0.0.1"+signing_path, payload)
             if method == "WS":

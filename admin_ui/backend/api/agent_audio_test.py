@@ -16,6 +16,9 @@ from services.route_policy import SESSION_APPROVAL, permits, policy
 from src.core.browser_test_session import AudioSubject
 
 
+START_BYTES = 96 * 1024
+
+
 class AudioUnavailable(Exception):
     pass
 
@@ -144,7 +147,7 @@ async def browser_audio(ws):
     try:
         async with asyncio.timeout(5):
             message = await ws.receive_text()
-            if len(message) > 96 * 1024:
+            if len(message.encode("utf-8")) > START_BYTES:
                 raise ValueError
             first = json.loads(message)
             if not isinstance(first, dict) or first.pop("type", None) != "start":

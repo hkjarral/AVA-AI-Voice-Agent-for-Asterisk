@@ -151,3 +151,85 @@ def test_private_cloud_instances_use_selected_persona_and_keep_live_templates_in
         )
         assert native.config.instructions == "Browser role" and native.config.greeting == "Browser greeting"
         assert template.config.instructions == "Live role" and template.config.greeting == "Live greeting"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stuck_close", [False, True])
+async def test_close_slow_provider_releases_original_socket(monkeypatch, stuck_close):
+    from unittest.mock import Mock
+    from src.core import browser_audio_adapters as adapters
+
+    entered = asyncio.Event()
+    original = SimpleNamespace(close=AsyncMock(), transport=Mock())
+    provider = SimpleNamespace(websocket=original, config={})
+
+    async def stop():
+        provider.websocket = None
+        entered.set()
+        await asyncio.Event().wait()
+
+    async def close():
+        if stuck_close:
+            await asyncio.Event().wait()
+
+    original.close.side_effect = close
+    provider.stop_session = stop
+    driver = RealtimeAudio(provider, "studio", "openai_realtime", "test", {}, BrowserOutput())
+    monkeypatch.setattr(adapters, "PROVIDER_STOP_TIMEOUT", .02, raising=False)
+    monkeypatch.setattr(adapters, "SOCKET_CLOSE_TIMEOUT", .02, raising=False)
+    await asyncio.wait_for(driver.close(), .15)
+    assert entered.is_set()
+    original.close.assert_awaited_once()
+    assert original.transport.abort.call_count == int(stuck_close)
+
+
+@pytest.mark.asyncio
+async def test_deepgram_exhausted_settings_retries_report_setup_failure_before_ack():
+    from src.config import DeepgramProviderConfig, LLMConfig
+    from src.core.browser_audio_adapters import _private_provider
+
+    output = BrowserOutput()
+    template = SimpleNamespace(config=DeepgramProviderConfig(api_key="fixture"), llm_config=LLMConfig())
+    native = _private_provider(SimpleNamespace(providers={"desk": template}), "desk", "deepgram", {"tools": []}, output)
+    native._ack_event = asyncio.Event()
+    native.stop_session = AsyncMock()
+
+    async def reject(*args, **kwargs):
+        native._schedule_settings_failure_stop()
+
+    native.start_session = reject
+    driver = RealtimeAudio(native, "desk", "deepgram", "test", {}, output, timeout=.05)
+    with pytest.raises(AudioTestError, match="provider rejected the session settings"):
+        await driver.start()
+    await driver.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("during_setup", [True, False])
+async def test_provider_catching_callback_errors_still_ends_audio_test(during_setup):
+    output = BrowserOutput()
+    native = SimpleNamespace(config={"model": "fixture"}, _session_ack_event=asyncio.Event())
+
+    async def deliver_bad_audio():
+        # Native receive loops may catch exceptions emitted by their callback.
+        try:
+            await native.on_event({"type": "AgentAudio", "encoding": "bad", "sample_rate": 16000})
+        except Exception:
+            pass
+
+    async def start(*args, **kwargs):
+        if during_setup:
+            await deliver_bad_audio()
+        else:
+            native._session_ack_event.set()
+
+    native.start_session = start
+    driver = RealtimeAudio(native, "desk", "openai_realtime", "test", {}, output, timeout=.05)
+    if during_setup:
+        with pytest.raises(AudioTestError, match="unsupported audio format"):
+            await driver.start()
+    else:
+        await driver.start()
+        await deliver_bad_audio()
+        with pytest.raises(AudioTestError, match="unsupported audio format"):
+            await asyncio.wait_for(output.write(AsyncMock()), .05)

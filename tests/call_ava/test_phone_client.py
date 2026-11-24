@@ -40,10 +40,12 @@ async def test_phone_client_uses_private_signed_body_and_never_replays_a_redirec
             await c.tool("system_health", "fixture", "fixture-grant", {})
         with pytest.raises(ValueError, match="phone_tool_refused"):
             await c.tool("propose_settings", "fixture", "fixture-grant", {})
-        assert signing.call_count == 2
+        await c.revoke("fixture", "fixture-grant")
+        assert signing.call_count == 3
         assert hits == [
             ("/internal/call-ava/verify", {"call_id", "caller_extension", "digits"}),
             ("/internal/call-ava/tools/system_health", {"call_id", "grant", "arguments"}),
+            ("/internal/call-ava/revoke", {"call_id", "grant"}),
         ]
     finally:
         await runner.cleanup()

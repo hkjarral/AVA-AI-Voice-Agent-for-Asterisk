@@ -143,3 +143,32 @@ def test_legacy_extension_column_cannot_prove_telephone_reachability(client):
     with sqlite3.connect(state / "accounts.db") as db:
         db.execute("UPDATE call_ava_settings SET extension='0781'")
     assert c.get("/api/call-ava").json()["extension"] is None
+
+
+def test_admin_can_see_and_clear_only_one_specific_lock_incident(client):
+    from services import call_ava_gate as gate, alerts
+    c, app, state = client
+    config = c.get("/api/call-ava").json()
+    pin = config["pin"]
+    for ext in ("711", "712"):
+        for _ in range(5):
+            gate.verify("attempt", ext, "111111")
+    body = c.get("/api/call-ava").json()
+    locked = {r["extension"]: r["id"] for r in body["extension_locks"]}
+    assert set(locked) == {"711", "712"}
+    public = alerts._read("open", 25, False, True, False)
+    private = alerts._read("open", 25, True, True, False)
+    assert any("711" in row["detail"] for row in private)
+    assert all("711" not in row["detail"] for row in public)
+    app.dependency_overrides[get_principal] = lambda: VIEWER
+    assert "extension_locks" not in c.get("/api/call-ava").json()
+    endpoint = "/api/call-ava/locks/" + locked["711"] + "/clear"
+    assert c.post(endpoint).status_code == 403
+    app.dependency_overrides[get_principal] = lambda: ADMIN
+    assert c.post(endpoint).status_code == 200
+    assert c.post(endpoint).status_code == 200
+    assert gate.verify("live", "711", pin)["granted"]
+    assert gate.verify("other", "712", pin)["reason"] == "locked_out"
+    later = c.get("/api/call-ava").json()
+    assert [row["extension"] for row in later["extension_locks"]] == ["712"]
+    assert later["version"] == body["version"]

@@ -15,6 +15,7 @@ NON_READ_CAPABILITIES = {
     ("POST", "/internal/chat/message"): "Resolve a signed channel sender for one message.",
     ("POST", "/api/system/phone-pairing/repair"): "Rotate the engine-owned phone signing identity from an administrator session.",
     ("PUT", "/api/call-ava"): "Update versioned phone settings from an administrator session.",
+    ("POST", "/api/call-ava/locks/{id}/clear"): "Dismiss a single private phone lock from an administrator session.",
     ("POST", "/api/call-ava/regenerate-pin"): "Rotate the phone PIN from an administrator session.",
     ("WS", "/api/agents/test/audio"): "Test a draft using an administrator microphone session.",
     ("WS", "/api/agents/{slug}/test/audio"): "Test a saved agent using an administrator microphone session.",

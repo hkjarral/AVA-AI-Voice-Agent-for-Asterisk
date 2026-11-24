@@ -46,6 +46,8 @@ def read(*, reveal):
         result["locked_out"] = db.execute(
             "SELECT 1 FROM call_ava_lockouts WHERE caller IS NULL AND cleared IS NULL").fetchone() is not None
         if reveal:
+            from services.call_ava_gate import active_locks
+            result["extension_locks"] = active_locks(db)
             result["pin"] = pin
         return result
 

@@ -28,6 +28,10 @@ def boundary(tmp_path, monkeypatch):
         calls.append(("verify", call_id, caller_extension, digits))
         return {"granted": True, "grant": "g" * 43, "reason": "ok", "engine": "fixture"}
 
+    def revoke(call_id, grant):
+        calls.append(("revoke", call_id, grant))
+        return {"ok": True}
+
     async def execute(name, *, call_id, grant, arguments):
         calls.append(("tool", name, call_id, grant, arguments))
         return {"ok": True}
@@ -46,7 +50,7 @@ def boundary(tmp_path, monkeypatch):
 
     return (
         PhoneBoundary(
-            route, verifier=AdminRequestVerifier(phone.PUBLIC_KEY), verify=verify, execute=execute
+            route, verifier=AdminRequestVerifier(phone.PUBLIC_KEY), verify=verify, execute=execute, revoke=revoke
         ),
         calls,
     )
@@ -110,9 +114,15 @@ async def test_signed_admission_and_grant_scoped_forwarding(boundary):
     tool = "/internal/call-ava/tools/system_health"
     raw, headers = sign(tool, {"call_id": "c", "grant": "g" * 43, "arguments": {}})
     assert (await exchange(app, tool, raw, headers))[0] == 200
+    revoke = "/internal/call-ava/revoke"
+    raw, headers = sign(revoke, {"call_id":"c","grant":"g"*43,"arguments":{}})
+    assert (await exchange(app, revoke, raw, headers))[0] == 422
+    raw, headers = sign(revoke, {"call_id":"c","grant":"g"*43})
+    assert (await exchange(app, revoke, raw, headers))[0] == 200
     assert calls == [
         ("verify", "test:1", "", "009876"),
         ("tool", "system_health", "c", "g" * 43, {}),
+        ("revoke", "c", "g"*43),
     ]
 
 

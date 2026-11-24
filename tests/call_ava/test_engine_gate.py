@@ -25,6 +25,7 @@ class Actions:
         self.connected = asyncio.Event()
         self.released = asyncio.Event()
         self.record = AsyncMock()
+        self.revoke = AsyncMock()
 
     async def model(self, call_id, grant, route):
         assert (call_id, grant, route) == (CHANNEL, TOKEN, None)
@@ -64,6 +65,7 @@ async def test_grant_requires_completed_digits_and_terminates_on_hangup(ending, 
     a.verify.assert_awaited_once_with(CHANNEL, EXT, PIN)
     assert await gate.end(CHANNEL)
     await task
+    a.revoke.assert_awaited_once_with(CHANNEL, TOKEN)
     assert not await gate.digit(CHANNEL, "3")
     a.hangup.assert_not_awaited()
     assert PIN not in caplog.text and TOKEN not in caplog.text
@@ -92,11 +94,11 @@ async def test_three_refusals_including_overlong_pin_do_not_connect():
     task = await enter(gate, a)
     for attempt, value in enumerate((PIN + "5", PIN, PIN), 1):
         await send(gate, value + "#")
-        await spin(lambda: a.verify.await_count == attempt)
+        await spin(lambda: a.verify.await_count == attempt - 1)
         if attempt < 3:
             await spin(lambda: sum(c.args[-1] == ENTER for c in a.play.await_args_list) > attempt)
     await task
-    assert a.verify.await_args_list[0].args[-1] == ""
+    assert [c.args[-1] for c in a.verify.await_args_list] == [PIN, PIN]
     assert a.play.await_args_list[-1].args[-1] == REFUSE
     a.hangup.assert_awaited_once_with(CHANNEL)
     assert not a.connected.is_set()
@@ -131,6 +133,7 @@ async def test_only_single_reserved_stasis_argument_selects_phone_even_when_agen
     gate = SimpleNamespace(enter=AsyncMock())
     e = Engine.__new__(Engine)
     e.phone_gate = gate
+    e.ari_client = SimpleNamespace(hangup_channel=AsyncMock())
     e._pre_stasis_channels = set()
     e._seen_caller_stasis_channels = set()
     e._handle_caller_stasis_start_hybrid = AsyncMock()
@@ -145,6 +148,13 @@ async def test_only_single_reserved_stasis_argument_selects_phone_even_when_agen
     e._handle_caller_stasis_start_hybrid.assert_not_called()
     e._handle_agent_action_stasis = AsyncMock()
     await e._handle_stasis_start({"channel": ch, "args": [RESERVED, "extra"]})
+    e.ari_client.hangup_channel.assert_awaited_once_with("leg")
+    for event in [
+        {"channel": {"id":"helper", "name":"Snoop/fixture"}, "args":[RESERVED, "extra"]},
+        {"channel": ch, "args":[RESERVED, "extra"], "replace_channel":{"id":"foreign"}},
+    ]:
+        await e._handle_stasis_start(event)
+    e.ari_client.hangup_channel.assert_awaited_once_with("leg")
     gate.enter.assert_awaited_once()
     await e._handle_stasis_start({"channel": ch, "args": []})
     e._handle_caller_stasis_start_hybrid.assert_awaited_once()
@@ -176,6 +186,10 @@ async def test_raw_ari_frames_and_dtmf_do_not_reach_normal_adapters_before_grant
             await engine._handle_dtmf_received({"channel": {"id": CHANNEL}, "digit": digit})
         await engine._websocket_handle_dtmf(CHANNEL, "6")
         await engine._audiosocket_handle_dtmf("stream", "6")
+        assert "Channel DTMF received" not in caplog.text
+        for rec in caplog.records:
+            for digit in PIN:
+                assert digit not in rec.getMessage()
         assert "WebSocket DTMF received" not in caplog.text
         assert "AudioSocket DTMF received" not in caplog.text
         conn.audio_frame_handler.assert_not_awaited()
@@ -256,3 +270,26 @@ async def test_live_agent_count_excludes_phone_but_operational_count_keeps_it():
         )
     stats = await store.get_session_stats()
     assert (stats["active_calls"], stats["active_agent_calls"]) == (3, 2)
+
+
+@pytest.mark.asyncio
+async def test_hangup_while_verification_is_in_flight_retires_its_late_grant():
+    a = Actions()
+    verifying = asyncio.Event()
+    acknowledge = asyncio.Event()
+
+    async def delayed(*_):
+        verifying.set()
+        await acknowledge.wait()
+        return {"granted": True, "grant": TOKEN, "reason": "granted", "engine": None}
+
+    a.verify.side_effect = delayed
+    gate = PhoneGate(SessionStore(), a)
+    task = await enter(gate, a)
+    await send(gate, PIN + "#")
+    await verifying.wait()
+    assert await gate.end(CHANNEL)
+    acknowledge.set()
+    await task
+    a.revoke.assert_awaited_once_with(CHANNEL, TOKEN)
+    assert not a.connected.is_set()

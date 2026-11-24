@@ -72,3 +72,56 @@ def test_audio_binds_subject_and_forwards_only_media(fixture):
     assert subjects == [{"agent": {"slug": "demo"}}]
     assert any(isinstance(f, bytes) for f in frames)
     assert "admin" not in str(frames)
+
+
+@pytest.mark.asyncio
+async def test_packaged_protocol_bounds_messages_before_asgi():
+    import asyncio
+    import re
+    import socket
+    from pathlib import Path
+
+    import uvicorn
+    from websockets.asyncio.client import connect
+    from websockets.exceptions import ConnectionClosed
+
+    admin = Path(__file__).resolve().parents[2]
+    bound = 96 * 1024
+    for path in [admin / "Dockerfile", admin / "backend" / "Dockerfile"]:
+        cmd = next(line for line in path.read_text().splitlines() if line.startswith("CMD"))
+        configured = re.search(r"--ws-max-size (\d+)", cmd)
+        assert configured and int(configured[1]) == bound
+    assert "ws_max_size=agent_audio_test.START_BYTES" in (admin / "backend/main.py").read_text()
+
+    delivered = []
+
+    async def app(scope, receive, send):
+        await receive()
+        await send({"type": "websocket.accept"})
+        message = await receive()
+        delivered.append(message["type"])
+        if message["type"] == "websocket.receive":
+            await send({"type": "websocket.send", "text": "accepted"})
+            await receive()
+
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        server = uvicorn.Server(uvicorn.Config(app, ws_max_size=bound, lifespan="off", log_level="error"))
+        task = asyncio.create_task(server.serve(sockets=[sock]))
+        try:
+            async with asyncio.timeout(3):
+                while not server.started:
+                    await asyncio.sleep(.01)
+                uri = f"ws://127.0.0.1:{sock.getsockname()[1]}/api/agents/test/audio"
+                async with connect(uri, proxy=None) as client:
+                    await client.send("a" * bound)
+                    assert await client.recv() == "accepted"
+                async with connect(uri, proxy=None) as client:
+                    await client.send("a" * (bound + 1))
+                    with pytest.raises(ConnectionClosed) as reason:
+                        await client.recv()
+                    assert reason.value.rcvd.code == 1009
+        finally:
+            server.should_exit = True
+            await task
+    assert delivered == ["websocket.receive", "websocket.disconnect"]

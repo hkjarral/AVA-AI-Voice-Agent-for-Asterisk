@@ -5,7 +5,7 @@ import {Button, Field, Select, TextInput, Toggle} from '../../components/ui';
 
 type Engine = {kind:'provider'|'pipeline';name:string};
 type Settings = {enabled:boolean;version:number;allowlist:string[];pin?:string;pin_set:boolean;
-    engine:Engine|null;engine_options?:Engine[];extension:string|null;locked_out:boolean;route_reason?:string|null};
+    engine:Engine|null;engine_options?:Engine[];extension:string|null;locked_out:boolean;extension_locks?:{id:string;extension:string;expires_at:number}[];route_reason?:string|null};
 type Pairing = {status:string;mounts?:string;topology?:string};
 const path='/api/call-ava';
 const pairPath='/api/system/phone-pairing';
@@ -58,6 +58,23 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
         }
         return ()=>{alive.current=false;controller.abort();};
     },[refresh,isAdmin]);
+
+    async function clearLock(id:string) {
+        if (!isAdmin || pending.current) return;
+        pending.current=true;setBusy(true);setError('');
+        try {
+            await axios.post(path+'/locks/'+encodeURIComponent(id)+'/clear');
+            if (alive.current) {
+                setSaved(prev=>prev ? {...prev,extension_locks:prev.extension_locks?.filter(lock=>lock.id!==id)} : prev);
+                setNotice('Extension lock cleared.');
+            }
+        } catch {
+            if (alive.current) setError('Could not confirm the lock was cleared. Load current settings.');
+        } finally {
+            pending.current=false;
+            if (alive.current) setBusy(false);
+        }
+    }
 
     const options=saved?.engine_options ?? [];
     const dirty=Boolean(saved && (enabled!==saved.enabled || allowlist!==saved.allowlist.join(', ') || engine!==key(saved.engine)));
@@ -113,6 +130,12 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
                 </Button>
                 {showExtension && <TestExtensionSetup targetAgent="ava-system-phone" canManage={isAdmin}
                     systemPhone onExtensionObserved={routeObserved}/>}
+                <p>A spoofed caller ID can lock an extension out for 15 minutes.</p>
+                {(saved.extension_locks ?? []).map(lock=><div key={lock.id}>
+                    <span>{lock.extension} is locked until {new Date(lock.expires_at*1000).toLocaleTimeString()}.</span>{' '}
+                    <Button variant="secondary" disabled={busy} aria-label={'Clear lock for '+lock.extension}
+                        onClick={()=>void clearLock(lock.id)}>Clear lock</Button>
+                </div>)}
                 <Field label="Enable Call AVA"><Toggle checked={enabled} disabled={busy} onChange={e=>setEnabled(e.target.checked)}/></Field>
                 <Field label="Voice engine"><Select value={engine} disabled={busy} onChange={e=>setEngine(e.target.value)}>
                     <option value="">Default Agent’s voice engine</option>

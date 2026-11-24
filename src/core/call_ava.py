@@ -21,6 +21,7 @@ class PhoneCall:
     collecting: bool = False
     overflow: bool = False
     granted: bool = False
+    grant: str | None = field(default=None, repr=False)
     digits: asyncio.Queue = field(default_factory=lambda: asyncio.Queue(maxsize=8))
 
 
@@ -80,9 +81,23 @@ class PhoneGate:
             state.collecting = False
             if state.ended:
                 raise asyncio.CancelledError
-            return await self.actions.verify(
-                state.call_id, caller, "" if state.overflow else digits.decode("ascii")
-            )
+            if not digits or state.overflow:
+                return {"granted": False}
+            # Admin may already have issued a grant when a hangup interrupts the reply.
+            # Retain the bounded acknowledgement so teardown can revoke that exact grant.
+            async def verify():
+                reply = await self.actions.verify(state.call_id, caller, digits.decode("ascii"))
+                token = reply.get("grant") if isinstance(reply, dict) and reply.get("granted") is True else None
+                if isinstance(token, str) and _GRANT.fullmatch(token):
+                    state.grant = token
+                return reply
+
+            checking = asyncio.create_task(asyncio.wait_for(verify(), 5))
+            try:
+                return await asyncio.shield(checking)
+            except asyncio.CancelledError:
+                await asyncio.gather(checking, return_exceptions=True)
+                raise
         finally:
             state.collecting = False
             digits.clear()
@@ -143,6 +158,14 @@ class PhoneGate:
                     pass
         finally:
             try:
+                if state.grant:
+                    try:
+                        await self.actions.revoke(call_id, state.grant)
+                    except Exception:
+                        # Admin can be offline at hangup. Its fixed expiry still bounds this grant.
+                        pass
+                    finally:
+                        state.grant = None
                 if not state.ended or state.hangup_requested:
                     await self.actions.hangup(call_id)
             finally:
@@ -187,6 +210,9 @@ class PhoneClient:
             "verify", {"call_id": call_id, "caller_extension": extension, "digits": digits}
         )
 
+    async def revoke(self, call_id, grant):
+        return await self._post("revoke", {"call_id": call_id, "grant": grant})
+
     async def tool(self, name, call_id, grant, arguments):
         from src.core.phone_tools import PHONE_TOOLS
 
@@ -215,6 +241,9 @@ class EnginePhone:
 
     async def verify(self, call_id, extension, digits):
         return await self.client.verify(call_id, extension, digits)
+
+    async def revoke(self, call_id, grant):
+        await self.client.revoke(call_id, grant)
 
     async def record(self, call_id, start, admitted):
         import logging

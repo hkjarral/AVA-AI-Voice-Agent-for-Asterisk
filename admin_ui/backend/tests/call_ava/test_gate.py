@@ -103,3 +103,24 @@ def test_parallel_failures_count_atomically_and_durable_alert_replays(site, monk
     assert gate.verify("other-call", "42", pin)["reason"] == "locked_out"
     with sqlite3.connect(state / "alerts.db") as db:
         assert db.execute("SELECT count(*) FROM alerts").fetchone()[0] == 1
+
+
+def test_no_digits_never_consume_failure_budget(site):
+    pin, _, state = site
+    for i in range(21):
+        assert not gate.verify(f"silent-{i}", "711", "")["granted"]
+    assert gate.verify("real", "711", pin)["granted"]
+    with sqlite3.connect(state / "accounts.db") as db:
+        assert db.execute("SELECT COUNT(*) FROM call_ava_failures").fetchone()[0] == 0
+
+
+def test_revocation_matches_both_grant_and_call_and_is_idempotent(site):
+    pin, _, _ = site
+    first = gate.verify("one", "811", pin)["grant"]
+    second = gate.verify("two", "812", pin)["grant"]
+    gate.revoke("two", first)
+    assert gate.authorize("two", second) == "812"
+    gate.revoke("one", first)
+    gate.revoke("one", first)
+    assert gate.authorize("one", first) is None
+    assert gate.authorize("two", second) == "812"
