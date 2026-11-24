@@ -136,7 +136,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 10:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 11:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -204,7 +204,15 @@ class AccountStore:
                 extension TEXT, version INTEGER NOT NULL DEFAULT 1)""")
             db.execute("INSERT OR IGNORE INTO call_ava_settings(id) VALUES(1)")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(10,?)", (self._now(),))
-            db.execute("PRAGMA user_version=10")
+            db.execute("CREATE TABLE IF NOT EXISTS call_ava_failures(caller TEXT NOT NULL,at REAL NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS call_ava_lockouts(
+                id TEXT PRIMARY KEY, caller TEXT, started REAL NOT NULL, expires REAL, cleared REAL,
+                reported INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS call_ava_grants(
+                call_id TEXT PRIMARY KEY, caller TEXT NOT NULL, digest BLOB NOT NULL, expires REAL NOT NULL,
+                version INTEGER NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(11,?)", (self._now(),))
+            db.execute("PRAGMA user_version=11")
 
     def accept_legacy_version(self, username, fingerprint):
         # Bind claim-free 7.x sessions to the password in use at the first 8.0

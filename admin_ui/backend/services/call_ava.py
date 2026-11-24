@@ -43,6 +43,8 @@ def read(*, reveal):
         result = {"enabled": bool(row["enabled"]), "allowlist": json.loads(row["allowlist"]),
                   "engine": json.loads(row["engine"]), "extension": row["extension"],
                   "version": row["version"], "pin_set": True}
+        result["locked_out"] = db.execute(
+            "SELECT 1 FROM call_ava_lockouts WHERE caller IS NULL AND cleared IS NULL").fetchone() is not None
         if reveal:
             result["pin"] = pin
         return result
@@ -67,10 +69,16 @@ def update(*, expected, actor, settings=None):
                     changes.append({"path": name, "before": before if name == "enabled" else "previous",
                                     "after": after if name == "enabled" else "updated"})
             if changes:
+                if enabled and not previous[0]:
+                    from services import call_ava_gate
+                    call_ava_gate.reenable(db, call_ava_gate._now())
                 db.execute("""UPDATE call_ava_settings SET enabled=?,allowlist=?,engine=?,version=version+1
                               WHERE id=1""", (int(enabled), json.dumps(allowlist), json.dumps(engine)))
             summary = "Call AVA settings changed"
         enqueue(db, actor=actor, target="call_ava", summary=summary, changes=changes)
         version = row["version"] + int(bool(changes))
     deliver_after_write(store)
+    if settings and settings[0]:
+        from services.call_ava_gate import sync_alerts
+        sync_alerts()
     return {"version": version}

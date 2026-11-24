@@ -14,6 +14,8 @@ from services.alert_providers import ProviderScope, configured_scope, provider_f
 from services.viewer_projection import display_id
 
 _RULES = {
+    "call_ava_caller_lockout": ("warning", "Call AVA caller locked out", "Repeated PIN failures locked a caller for 15 minutes.", "/asterisk#call-ava"),
+    "call_ava_global_lockout": ("danger", "Call AVA disabled", "Repeated access failures disabled the phone interface. Review Call AVA settings to re-enable it.", "/asterisk#call-ava"),
     "provider_down": ("danger", "Provider unavailable", "Two consecutive readiness checks failed.", "/providers"),
     "agent_failing": ("danger", "Agent calls failing", "At least two of this agent’s last five calls failed.", "/history"),
     "service_restarted": ("info", "Service restarted", "The container reported a newer start time.", "/?view=topology"),
@@ -227,6 +229,8 @@ def _apply(claim, facts, now):
 
 def _public(row, include_actor):
     result=dict(row)
+    if result["kind"] in {"call_ava_caller_lockout", "call_ava_global_lockout"}:
+        result["subject"] = "Call AVA"
     if result.pop("expired", False):
         result.update(state="resolved", resolution_reason="expired", last_seen=result["first_seen"]+_EVENT_TTL)
     if not include_actor:
@@ -265,6 +269,8 @@ async def list_alerts(*, state=None, limit=50, include_actor=False, include_call
 
 
 async def evaluate():
+    from services.call_ava_gate import sync_alerts
+    await asyncio.to_thread(sync_alerts)
     now=_now()
     claim=await asyncio.to_thread(_claim,now)
     if claim:
