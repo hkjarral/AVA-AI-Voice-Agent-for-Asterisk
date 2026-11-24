@@ -82,7 +82,8 @@ export const SetupGuard = ({ children }: { children: React.ReactNode }) => {
                 });
 
                 if (mounted) {
-                    // If not configured and not already on wizard, redirect
+                    // Apply the setup decision to the entry URL, including bookmarks. A slow response
+                    // must not take the operator away from a page they have since opened.
                     if ((!res.data.configured || res.data.resume_required) && locationPathRef.current === initialPath.current && locationPathRef.current !== '/wizard') {
                         setRedirectingToWizard(true);
                         navigateRef.current('/wizard');

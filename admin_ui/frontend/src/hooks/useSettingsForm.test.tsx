@@ -90,3 +90,15 @@ it('keeps an earlier rejected write out of the newly selected editor', async () 
     expect(form.result.current.value).toBe('another record');
     expect(form.result.current.error).toBeNull();
 });
+
+it('shows a plain save error for an HTTP failure and keeps the draft available for retry', async () => {
+    const { AxiosError } = await import('axios');
+    const save = vi.fn().mockRejectedValue(new AxiosError('Request failed with status code 503'));
+    const form = renderHook(() => useSettingsForm({ load: async () => 1, save }));
+    await waitFor(() => expect(form.result.current.value).toBe(1));
+    act(() => form.result.current.setValue(2));
+    await act(async () => { await form.result.current.save(); });
+    expect(form.result.current.error).toEqual(new Error('Could not save settings. Check the connection and try again.'));
+    expect(form.result.current.value).toBe(2);
+    expect(form.result.current.dirty).toBe(true);
+});

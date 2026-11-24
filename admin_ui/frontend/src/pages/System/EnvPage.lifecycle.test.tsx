@@ -337,3 +337,20 @@ it('preserves the original scoped environment patch and PBX normalization', asyn
     expect(axios.post).toHaveBeenCalledWith(originalRequest.endpoint,originalRequest.body,
         {headers:{Authorization:'Bearer synthetic-A'}});
 });
+
+it('omits a reverted public field, saves the remaining edit and keeps pending service actions', async () => {
+    render(page());
+    await flush();
+    const redaction = screen.getByLabelText('Tool Diagnostic Redaction');
+    fireEvent.change(redaction, {target:{value:'show_routing'}});
+    fireEvent.change(redaction, {target:{value:'strict'}});
+    expect(screen.getByRole('button', {name:'Save Changes'})).toBeDisabled();
+    expect(screen.getByRole('button', {name:'Apply Changes'})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Retention Days'), {target:{value:'14'}});
+    fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
+    await flush();
+    const write = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/env');
+    expect(write?.[1]).toHaveProperty('CALL_HISTORY_RETENTION_DAYS', '14');
+    expect(write?.[1]).not.toHaveProperty('CALL_HISTORY_TOOL_REDACTION_MODE');
+    expect(screen.getByRole('button', {name:'Apply Changes'})).toBeEnabled();
+});

@@ -1,3 +1,4 @@
+import axios from 'axios';
 import {useCallback, useEffect, useLayoutEffect, useRef, useState, type SetStateAction} from 'react';
 import {useQueryStore} from '../lib/query';
 import {registerSettingsDraft} from './settingsNavigation';
@@ -96,7 +97,11 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
             }
             return response;
         } catch (reason) {
-            if (mounted.current && attempt === epoch.current) setError(reason);
+            if (mounted.current && attempt === epoch.current) {
+                setError(axios.isAxiosError?.(reason)
+                    ? new Error('Could not save settings. Check the connection and try again.')
+                    : reason);
+            }
         } finally {
             writing.current=false;
             if (mounted.current) setSaving(false);
