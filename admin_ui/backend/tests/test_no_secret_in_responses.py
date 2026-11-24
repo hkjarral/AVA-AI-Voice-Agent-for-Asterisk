@@ -481,6 +481,79 @@ async def _scan_editor_roundtrip(app, token, root):
         path.write_bytes(original)
 
 
+def _agent_fixture(label):
+    def document(column):
+        def value(slot):
+            return "CANARY-ROW-" + hashlib.sha256(f"{label}/{column}/{slot}".encode()).hexdigest()[:20]
+
+        return {
+            "tool_overrides": {"lookup": {
+                "url": "https://tools.example.invalid/" + value("path"),
+                "webhook_url": "https://tools.example.invalid/" + value("webhook"),
+                "headers": {"X-Custom": value("header")},
+                "query_params": {"slot": value("query")},
+                "body_template": "token=" + value("template"),
+            }},
+            "mcp": {"servers": {"worker": {
+                "env": {"LABEL": value("env")}, "args": ["--api-key", value("argument")],
+            }}},
+        }
+
+    return {
+        "display_name": label, "slug": label, "prompt": PUBLIC, "provider": "local",
+        "extra_json": json.dumps(document("extra_json")), "mcp_json": json.dumps(document("mcp_json")),
+    }
+
+
+async def _scan_agent_rows(app, token, report):
+    from agents_store import AgentsStore
+    with AgentsStore() as store:
+        store.create(**_agent_fixture("row_fixture"))
+    route = "/api/agents/row_fixture"
+    cases = [("list","GET","/api/agents",None,200), ("detail","GET",route,None,200),
+             ("create","POST","/api/agents",_agent_fixture("row_created"),201),
+             ("patch","PATCH",route,{"greeting":PUBLIC},200),
+             ("activate","PATCH",route,{"is_active":True},200),
+             ("default","POST",route + "/default",None,200)]
+    for name,method,path,payload,expected in cases:
+        try:
+            status, body = await _request(app,path,token,method=method,payload=payload)
+            _assert_clean(body)
+            assert status == expected and PUBLIC.encode() in body
+        except Exception as exc:
+            report["errors"].append(f"Agent row {name}: {_case_failure(exc)}")
+    return len(cases)
+
+
+async def _scan_business_data(app, token, report, record_id):
+    import csv
+    from api.outbound import _get_outbound_store
+
+    store = _get_outbound_store()
+    campaign = await store.create_campaign({
+        "name": PUBLIC,
+        "voicemail_drop_media_uri": "https://user:CANARY-media@media.invalid/test?sig=CANARY-media-query",
+        "consent_media_uri": "https://media.invalid/consent?ticket=CANARY-consent-query",
+    })
+    base = "/api/outbound/campaigns/" + campaign["id"]
+    source = io.StringIO()
+    writer = csv.writer(source)
+    writer.writerow(["name", "phone_number", "custom_vars"])
+    writer.writerow([PUBLIC, "+15555550101", json.dumps({
+        "business": PUBLIC, "nested": {"db_pwd": "CANARY-lead-pass"},
+        "item": "postgres://user:CANARY-lead-url@fixture.invalid/db",
+    })])
+    await store.import_leads_csv(campaign["id"], source.getvalue().encode())
+    for path in (base, base + "/leads", "/api/calls/" + record_id,
+                 "/api/calls/export/json", "/api/calls/export/csv"):
+        try:
+            status, body = await _request(app, path, token)
+            _assert_clean(body)
+            assert status == 200 and PUBLIC.encode() in body
+        except Exception as exc:
+            report["errors"].append(f"Business data {path}: {_case_failure(exc)}")
+
+
 async def _scan(root, report):
     from fastapi.routing import iter_route_contexts
     from services import frontend_static
@@ -502,13 +575,19 @@ async def _scan(root, report):
     outbound._media_dir = lambda: str(root / "media")
     config.PROVIDER_SECRETS_ROOT = str(root / "credential-files" / "providers")
     now = datetime.now(timezone.utc)
-    assert await get_call_history_store().save(CallRecord(call_id="release-scan", start_time=now, end_time=now))
+    record = CallRecord(call_id="release-scan", start_time=now, end_time=now,
+                        call_metadata={"label": PUBLIC, "link": "ssh://user:CANARY-call@fixture.invalid/x"},
+                        external_metadata={"nested": [{"session_token": "CANARY-vici"}]})
+    assert await get_call_history_store().save(record)
+    record = await get_call_history_store().get_by_call_id("release-scan")
 
     form = urlencode({"username": "scanner", "password": password}).encode()
     status, result = await _request(app, "/api/auth/login", form=form)
     assert status == 200, "synthetic user login failed"
     token = json.loads(result)["access_token"]
 
+    await _scan_business_data(app, token, report, record.id)
+    agent_requests = await _scan_agent_rows(app, token, report)
     paths = {route.path for route in iter_route_contexts(app.routes)
              if "GET" in (route.methods or ()) and "{" not in route.path}
     schema = app.openapi()["paths"]
@@ -576,7 +655,7 @@ async def _scan(root, report):
     configured = await _scan_docker_success(app, token, docker_client, report)
     report["summary"] = (
         f"{len(paths)} fixed GET routes + 3 frontend probes, "
-        f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} configured Docker/update probes, {actions} configuration requests, {editor_requests} structural editor requests"
+        f"{len(names)} sample credential names, HTTP {dict(stats)}, {configured} configured Docker/update probes, {agent_requests} agent requests, {actions} configuration requests, {editor_requests} structural editor requests"
     )
 
 

@@ -347,6 +347,9 @@ def _resolve_agent(record, agent_names: Optional[Dict[str, str]]):
     return context_name, agent_name
 
 
+from src.core.credential_fields import mask_business_data
+
+
 def _record_to_response(record, agent_names: Optional[Dict[str, str]] = None) -> CallRecordResponse:
     """Convert a CallRecord to a response model."""
     agent_slug, agent_name = _resolve_agent(record, agent_names)
@@ -376,9 +379,9 @@ def _record_to_response(record, agent_names: Optional[Dict[str, str]] = None) ->
         external_call_id=getattr(record, "external_call_id", None),
         external_direction=getattr(record, "external_direction", None),
         external_disposition=getattr(record, "external_disposition", None),
-        external_metadata=getattr(record, "external_metadata", {}) or {},
-        call_metadata=getattr(record, "call_metadata", {}) or {},
-        call_metadata_updates=getattr(record, "call_metadata_updates", []) or [],
+        external_metadata=mask_business_data(getattr(record, "external_metadata", {}) or {}),
+        call_metadata=mask_business_data(getattr(record, "call_metadata", {}) or {}),
+        call_metadata_updates=mask_business_data(getattr(record, "call_metadata_updates", []) or []),
         tool_calls=_normalize_tool_calls(record.tool_calls or []),
         pre_call_tool_calls=_normalize_phase_tool_calls(
             getattr(record, "pre_call_tool_calls", None) or [], "pre_call"
@@ -1087,7 +1090,7 @@ async def export_calls_csv(
             r.transfer_destination or "", r.error_message or "",
             len(r.tool_calls), round(r.avg_turn_latency_ms, 2), round(r.max_turn_latency_ms, 2),
             r.total_turns, r.barge_in_count,
-            json.dumps(getattr(r, "call_metadata", {}) or {}, ensure_ascii=False, sort_keys=True),
+            json.dumps(mask_business_data(getattr(r, "call_metadata", {}) or {}), ensure_ascii=False, sort_keys=True),
         ]
         writer.writerow([_csv_safe_cell(value) for value in row])
     

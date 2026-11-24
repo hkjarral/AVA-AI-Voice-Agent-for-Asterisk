@@ -79,15 +79,9 @@ def _structure_only(raw: Any):
         data = json.loads(raw) if isinstance(raw, str) else raw
     except (json.JSONDecodeError, TypeError):
         return ["<unparseable>"]
-    if isinstance(data, list):
-        return [
-            item.get("name", "<tool>") if isinstance(item, dict)
-            else f"<tool len={len(item)}>" if isinstance(item, str)
-            else "<tool>"
-            for item in data
-        ]
-    if isinstance(data, dict):
-        return sorted(data.keys())
+    # A stored object key or a tool's "name" may itself contain private data.
+    if isinstance(data, (dict, list)):
+        return [f"<{type(data).__name__} entries={len(data)}>"]
     return ["<unknown>"]
 
 

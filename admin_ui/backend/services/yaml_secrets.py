@@ -31,12 +31,16 @@ _SELECTORS = {
     "key_file", "token_file", "bearer_token_env", "bearer_token_file",
     "destination_key", "live_agent_destination_key", "appointment_key", "default_mailbox_key", "token_cache_path",
 }
-_TOOLS = {"tools", "pre_call_tools", "post_call_tools", "in_call_tools"}
+_TOOLS = {"tools", "tool_overrides", "in_call_http_tools", "pre_call_tools", "post_call_tools", "in_call_tools"}
+_AGENT_ROWS = "__ava_agent_rows__"
 _AUTH_HEADERS = {"authorization", "proxy_authorization", "cookie", "set_cookie"}
 
 
 def _field_keys(path):
     # Instance IDs can be arbitrary text, including "prompt" and "api_token".
+    owner = _owner(path)
+    if owner:
+        return path[len(owner):]
     if path and path[0] in _TOOLS | {"providers", "contexts"}:
         return path[2:]
     if path[:2] == ("mcp", "servers"):
@@ -45,6 +49,9 @@ def _field_keys(path):
 
 
 def _secret_field(path):
+    # Per-agent voicemail's validated mailbox key selects a configured mailbox.
+    if path[:1] == (_AGENT_ROWS,) and path[2:] == ("tool_configs_json", "voicemail", "mailbox_key"):
+        return False
     path = _field_keys(path)
     if not path or not isinstance(path[-1], str):
         return False
@@ -106,11 +113,19 @@ def _walk(value, visit, path=(), active=None):
         active.remove(id(value))
 
 
-def _is_tool_url(path):
-    return bool(_field_keys(path)) and isinstance(path[-1], str) and (
-        path[-1].lower().endswith("webhook_url") or
-        (path[-1] in {"url", "agent_url"} and len(path) >= 3 and path[0] in _TOOLS)
-    )
+def _is_tool_url(path, value=None):
+    if not path or not isinstance(path[-1], str):
+        return False
+    field = path[-1].lower()
+    if field.endswith("webhook_url"):
+        return True
+    owner = _owner(path)
+    if not owner or _receiver_kind(owner) not in {"tool", "mcp"}:
+        return False
+    if _secret_field(path) or _prose(path):
+        return False
+    return (field in {"url", "uri", "endpoint"} or field.endswith(("_url", "_uri", "_endpoint"))
+            or isinstance(value, str) and bool(re.match(r"^(?:https?|wss?)://[^\s]+$", value, re.I)))
 
 
 def url_origin(value):
@@ -162,6 +177,14 @@ def _flag_value(config, path):
     return isinstance(flag, str) and flag.startswith("-") and "=" not in flag and private_name(flag.lstrip("-"))
 
 
+def _field_spans(path, value):
+    owner = _owner(path)
+    provider_url = bool(owner and _receiver_kind(owner) == "provider"
+                        and isinstance(value, str) and re.match(r"^(?:https?|wss?)://", value, re.I))
+    return credential_spans(value, template=_template(path) and not _prose(path),
+                            provider_url=provider_url)
+
+
 def _stored_paths(config):
     whole = {}
     parts = {}
@@ -169,10 +192,10 @@ def _stored_paths(config):
     def collect(path, value):
         policy = field_classification(path)
         private_field = policy == "credential" or _flag_value(config, path)
-        if ((policy == "stored URL" and value is not None) or path[:-1] in whole
+        if ((_is_tool_url(path, value) and value is not None) or path[:-1] in whole
                 or (private_field and not is_reference(value))):
             whole[path] = value
-        elif policy != "visible prose" and (ranges := credential_spans(value, template=policy == "template or arguments")):
+        elif ranges := _field_spans(path, value):
             parts[path] = [(a, b, value[a:b]) for a, b in ranges]
         return _MISSING
 
@@ -196,12 +219,36 @@ def credential_literals(config):
     for path, value in whole.items():
         if isinstance(value, str):
             values.update(value[a:b] for a, b in credential_spans(value, template=True))
-            if _is_tool_url(path) and url_origin(value):
+            if _is_tool_url(path, value) and url_origin(value):
                 u = urlsplit(value)
                 values.update(part for part in (u.password, u.username, u.path.lstrip("/"), u.query) if part)
                 values.update(unquote(part) for part in u.path.split("/") if part)
                 values.update(v for _, v in parse_qsl(u.query) if v)
     return values
+
+
+def omit_private_fields(config):
+    """Drop credential-bearing fields from a copy intended for portable export."""
+    whole, embedded = _stored_paths(config)
+    private = set(whole) | set(embedded)
+    # Removing a positional argument could assign another value to its flag.
+    # Omit the enclosing list whenever one of its entries contains a credential.
+    for path in tuple(private):
+        node = config
+        for index, key in enumerate(path):
+            if isinstance(node, list):
+                private.add(path[:index])
+                break
+            node = node[key]
+
+    def copy_public(node, path):
+        if isinstance(node, dict):
+            return {k: copy_public(v, path + (k,)) for k, v in node.items() if path + (k,) not in private}
+        if isinstance(node, list):
+            return [copy_public(v, path + (i,)) for i, v in enumerate(node)]
+        return node
+
+    return copy_public(config, ())
 
 
 def mask_config(config, *, raw=False, display_only=False):
@@ -215,7 +262,7 @@ def mask_config(config, *, raw=False, display_only=False):
 
     def mask(path, value):
         if path in whole:
-            if _is_tool_url(path):
+            if _is_tool_url(path, value):
                 origin = url_origin(value)
                 if display_only:
                     return origin
@@ -246,11 +293,34 @@ def has_markers(value):
 
 
 def _owner(path):
-    if len(path) >= 3 and path[0] in _TOOLS | {"providers"}:
-        return path[:2]
-    if len(path) >= 4 and path[:2] == ("mcp", "servers"):
-        return path[:3]
-    return ()
+    # Only a node's descendants are its fields. A map key naming the tool or
+    # server itself can be any string, including a credential-shaped name.
+    owner = ()
+    index = 0
+    while index < len(path) - 2:
+        key = path[index]
+        if (key in _TOOLS or key == "providers" and index == 0 or
+                key == "tools_json" and path[:1] == (_AGENT_ROWS,) and index == 2):
+            owner = path[:index + 2]
+            index += 2
+        elif key == "servers" and index and path[index - 1] in {"mcp", "mcp_json"}:
+            owner = path[:index + 2]
+            index += 2
+        else:
+            index += 1
+    if not owner and len(path) >= 4 and path[0] == _AGENT_ROWS:
+        owner = path[:3]
+    return owner
+
+
+def _receiver_kind(owner):
+    if owner[-2] in _TOOLS or owner[-2] == "tools_json":
+        return "tool"
+    if owner[-2] == "servers" or owner[-1] == "mcp_json":
+        return "mcp"
+    if owner[0] == "providers":
+        return "provider"
+    return "agent"
 
 
 def _origin_identity(location):
@@ -267,13 +337,17 @@ def _destination(document, owner):
     if not owner:
         return {}
     for key in owner:
-        document = document.get(key, {}) if isinstance(document, dict) else {}
+        if isinstance(document, list) and isinstance(key, int) and 0 <= key < len(document):
+            document = document[key]
+        else:
+            document = document.get(key, {}) if isinstance(document, dict) else {}
     if not isinstance(document, dict):
         return {}
-    if owner[0] in _TOOLS:
+    kind = _receiver_kind(owner)
+    if kind in {"tool", "agent"}:
         location = document.get("url") or document.get("agent_url") or document.get("webhook_url") or ""
         settings = {"origin": _origin_identity(location)}
-    elif owner[0] == "mcp":
+    elif kind == "mcp":
         settings = {"transport": document.get("transport") or "stdio"}
         if document.get("url"):
             settings["url"] = _origin_identity(document["url"])
@@ -298,6 +372,13 @@ def _destination(document, owner):
             host = next((v for k, v in headers.items() if str(k).lower() == "host"), None)
             if host is not None:
                 settings[key + ".host"] = host
+    if kind in {"tool", "mcp", "agent"}:
+        def endpoints(path, value):
+            full = owner + path
+            if path and _owner(full) == owner and _is_tool_url(full, value) and value:
+                settings["endpoint:" + _name(path)] = _origin_identity(value)
+            return _MISSING
+        _walk(document, endpoints)
     return settings
 
 
@@ -399,15 +480,19 @@ def restore_config(edited, current):
                 bind(path, {saved_destination(owner)})
             elif owners:
                 bind(path, {saved_destination(previous) for previous in owners})
+        if path[:1] == (_AGENT_ROWS,) and isinstance(value, dict) and set(value) in ({"set"}, {"origin", "set"}):
+            # Agent editors receive a signed, row-bound string. An unsigned
+            # YAML presence flag cannot stand in for a stored agent value.
+            raise ValueError("A signed stored agent marker is required. Reload the agent.")
         if isinstance(value, dict) and set(value) == {"origin", "set"}:
-            if (not _is_tool_url(path) or path not in whole or type(value["set"]) is not bool
+            if (not _is_tool_url(path, whole.get(path)) or path not in whole or type(value["set"]) is not bool
                     or value["origin"] != url_origin(whole[path]) or value["set"] != bool(whole[path])):
                 raise ValueError("Invalid stored URL. Re-enter the complete URL for the new destination.")
             if whole[path]:
                 bind(path, {saved_destination(owner)})
             return whole[path]
         if isinstance(value, dict) and set(value) == {"set"}:
-            if type(value["set"]) is bool and path in whole and not _is_tool_url(path):
+            if type(value["set"]) is bool and path in whole and not _is_tool_url(path, whole.get(path)):
                 if owner and whole[path]:
                     bind(path, {saved_destination(owner)})
                 return whole[path]
@@ -437,10 +522,12 @@ def restore_config(edited, current):
             if entry is None:
                 raise ValueError("The stored credential changed. Reload the configuration.")
             _, secret = entry
+            if path[:1] == (_AGENT_ROWS,) and (origin != _name(path) or _fingerprint(secret) != fingerprint):
+                raise ValueError("The stored agent field changed. Reload the agent.")
             if owner and secret:
                 bind(path, {destination})
             if index == -1:
-                if _is_tool_url(path):
+                if _is_tool_url(path, secret):
                     origin_text = url_origin(secret)
                     expected = (origin_text + "/" if origin_text else "") + match.group()
                     if value != expected:
@@ -457,7 +544,7 @@ def restore_config(edited, current):
             raise ValueError("Invalid secret placeholder. Reload the configuration.")
         result.append(value[cursor:])
         rebuilt = "".join(result)
-        secure = [] if _prose(path) else credential_spans(rebuilt, template=_template(path))
+        secure = _field_spans(path, rebuilt)
         if not _secret_field(path) and any(not any(a <= start and start + size <= b for a, b in secure)
                                            for start, size in offsets):
             raise ValueError("The pasted credential would be visible in this field.")

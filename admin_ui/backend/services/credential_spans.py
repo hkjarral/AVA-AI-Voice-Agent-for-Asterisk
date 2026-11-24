@@ -2,13 +2,12 @@
 import json
 import re
 
-from services.secret_keys import is_secret_key
+from services.secret_keys import connection_password_spans, is_secret_key
 
 _REFERENCE = re.compile(r"(?:Bearer |Basic )?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::[-=])?\})\Z")
 _PREFIXED = re.compile(r"(?<![A-Za-z0-9])(?:sk[-_]|xai-|gsk_|AIza|AKIA|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_.-]{12,}")
 _JWT = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
 _AUTH = re.compile(r"""\b(?:Bearer|Token|ApiKey)[ \t]+([^\s"'<>,;}{]{20,})""")
-_CONNECTION = re.compile(r"""\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/@?:#"\s]*:([^/@?#"\s]+)@""")
 _ASSIGN = re.compile(r"""(?:^|[\s?&;,"\'])(?:--?)?([\w.-]+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s,;&"\']+))""")
 _JSON_KEY = re.compile(r'"(?:\\.|[^"\\])*"\s*:\s*')
 
@@ -21,10 +20,16 @@ def private_name(name):
     return is_secret_key(name.replace("-", "_")) or name.lower() in {"apikey", "authorization", "x-auth"}
 
 
-def credential_spans(value, *, template=False):
+def credential_spans(value, *, template=False, provider_url=False):
     if not isinstance(value, str) or is_reference(value):
         return []
-    found = [m.span(1) for m in _CONNECTION.finditer(value)]
+    found = connection_password_spans(value)
+    if provider_url:
+        query_end = value.find("#")
+        query_end = len(value) if query_end < 0 else query_end
+        query = value.find("?", 0, query_end)
+        if 0 <= query < query_end - 1:
+            found.append((query + 1, query_end))
     if template:
         found.extend(m.span() for m in _PREFIXED.finditer(value))
         found.extend(m.span() for m in _JWT.finditer(value))
