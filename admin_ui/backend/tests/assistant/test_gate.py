@@ -10,6 +10,8 @@ from assistant.testing import FakePrincipal
 
 PROVIDER = 'fixture_llm'
 MODEL = 'fixture-text'
+from src.core.assistant_providers import qualification_id
+QUALIFICATION = qualification_id("openai", "https://api.openai.com/v1", PROVIDER, MODEL)
 
 
 @pytest.fixture
@@ -18,8 +20,9 @@ def operator(tmp_path, monkeypatch):
     monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(tmp_path))
     principal = FakePrincipal('calls.read', 'config.approve')
     principal.kind, principal.is_admin, principal.id = 'user', True, 'local-fixture'
-    config = {'enabled': True, 'provider': PROVIDER, 'model': MODEL}
+    config = {'enabled': True, 'provider': PROVIDER, 'model': MODEL, 'qualification': QUALIFICATION}
     monkeypatch.setattr(evaluation, 'settings', lambda **_: config)
+    monkeypatch.setattr(gate, 'settings', lambda **_: config)
     monkeypatch.setattr(runtime, 'settings', lambda **_: config)
     return principal
 
@@ -32,7 +35,7 @@ def scripted_model(monkeypatch, *, first_result=None, identity=MODEL):
         data = json.loads(body['messages'][0]['content'].rsplit('fixed fact. Provide commentary consistent with it: ', 1)[1])
         verdict = data['failing_stage'] or (
             'insufficient evidence' if any(s['status'] == 'unknown' for s in data['stages']) else 'no failure observed')
-        return {'provider': PROVIDER, 'model': identity, 'message': {
+        return {'provider': PROVIDER, 'model': identity, 'qualification': QUALIFICATION, 'message': {
             'role': 'assistant', 'content': first_result if len(requests) == 1 and first_result else verdict,
         }}
     monkeypatch.setattr(runtime, '_complete', complete)
@@ -84,7 +87,7 @@ async def test_shipped_pass_is_pair_specific_and_survives_failing_local_run(oper
     assert not gate.is_open(PROVIDER, MODEL)
     catalog = tmp_path / 'shipped.json'
     catalog.write_text(json.dumps([{'provider': PROVIDER, 'model': MODEL, 'fixtures': 36, 'passed': 36,
-                                    'date':'2026-11-24', 'ava_version':'8.0'}]))
+                                    'date':'2026-11-24', 'ava_version':'8.0', 'kind':'openai', 'endpoint':'https://api.openai.com/v1'}]))
     monkeypatch.setattr(gate, 'SHIPPED', catalog)
     assert gate.is_open(PROVIDER, MODEL)
     scripted_model(monkeypatch, first_result='No answer')
@@ -146,8 +149,9 @@ def test_check_endpoint_binds_click_to_saved_model_and_reports_results(operator,
     client = TestClient(app)
     requests = scripted_model(monkeypatch)
     assert client.get('/api/assistant/gate').json()['open'] is False
-    args = {'provider':PROVIDER,'model':MODEL,'run_all':False}
+    args = {'provider':PROVIDER,'model':MODEL,'qualification':QUALIFICATION,'run_all':False}
     assert client.post('/api/assistant/gate/check', json={**args, 'model':'old-model'}).status_code == 409
+    assert client.post('/api/assistant/gate/check', json={**args, 'qualification':'f'*64}).status_code == 409
     assert not requests
     response = client.post('/api/assistant/gate/check', json=args)
     assert response.status_code == 200
@@ -173,7 +177,7 @@ async def test_fixture_cannot_read_another_call_or_exceed_two_model_rounds(opera
     sent = []
     async def asks_for_live_call(body):
         sent.append(json.loads(json.dumps(body)))
-        return {"provider":PROVIDER, "model":MODEL, "model_binding":"0" * 64, "message":{
+        return {"provider":PROVIDER, "model":MODEL, "qualification":QUALIFICATION, "model_binding":"0" * 64, "message":{
             "role":"assistant", "tool_calls":[{"id":"fixture_"+str(len(sent)), "name":"get_call_stages",
                                              "arguments":{"call_id":"some-other-call"}}]}}
     monkeypatch.setattr(runtime, "_complete", asks_for_live_call)
@@ -200,7 +204,84 @@ async def test_changed_setting_mid_response_leaves_no_record(operator, monkeypat
     assert len(original) == 1 and gate.last_run(PROVIDER, MODEL) is None
 
 
-def test_bundled_qualification_is_for_the_recorded_provider_and_model_only(operator):
+def test_bundled_qualification_is_for_the_recorded_provider_and_model_only(tmp_path, monkeypatch):
+    from api import config
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "operator_assistant":{"enabled":True,"provider":"openai_llm"},
+        "providers":{"openai_llm":{"type":"openai","chat_model":"gpt-6-luna"}},
+    })
     assert gate.is_open("openai_llm", "gpt-6-luna")
     assert not gate.is_open("other_llm", "gpt-6-luna")
     assert not gate.is_open("openai_llm", "other-model")
+
+
+@pytest.mark.parametrize(("endpoint", "kind", "expected"), [
+    ("https://API.OpenAI.com:443/v1/", "openai", True),
+    ("https://fixture.invalid/v1", "openai", False),
+    ("http://api.openai.com/v1", "openai", False),
+    ("https://api.openai.com:9443/v1", "openai", False),
+    ("https://api.openai.com/v1/tenant", "openai", False),
+    ("https://api.openai.com/v1", "minimax", False),
+])
+def test_shipped_qualification_requires_official_adapter_and_exact_base(tmp_path, monkeypatch, endpoint, kind, expected):
+    from api import config
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "operator_assistant":{"enabled":True,"provider":"openai_llm"},
+        "providers":{"openai_llm":{"type":kind, "chat_model":"gpt-6-luna","chat_base_url":endpoint}},
+    })
+    assert gate.is_open("openai_llm", "gpt-6-luna") is expected
+
+
+@pytest.mark.asyncio
+async def test_unmatched_engine_endpoint_cannot_qualify_same_name_and_model(operator, monkeypatch):
+    scripted_model(monkeypatch)
+    original = runtime._complete
+    async def drift(wire):
+        reply = await original(wire)
+        return {**reply, "qualification": "e" * 64}
+    monkeypatch.setattr(runtime, "_complete", drift)
+    with pytest.raises(evaluation.ModelChanged):
+        await evaluation.run(operator)
+    assert gate.last_run(PROVIDER, MODEL) is None
+
+
+def test_local_qualification_is_scoped_and_legacy_rows_cannot_open_the_gate(tmp_path, monkeypatch):
+    import sqlite3
+    from api import config
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    block = {"type":"openai", "chat_model":MODEL, "chat_base_url":"https://fixture.invalid/v1"}
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "operator_assistant":{"enabled":True,"provider":PROVIDER}, "providers":{PROVIDER:block}
+    })
+    result = {"provider":PROVIDER,"model":MODEL,"passed":36,"total":36,"per_fixture":[],"at":"fixture"}
+    from contextlib import closing
+    with closing(sqlite3.connect(gate._path())) as db, db:
+        db.execute("CREATE TABLE evaluations(provider TEXT, model TEXT, result TEXT)")
+        db.execute("INSERT INTO evaluations VALUES(?,?,?)", (PROVIDER,MODEL,json.dumps(result)))
+    assert gate.last_run(PROVIDER, MODEL) is None and not gate.is_open(PROVIDER, MODEL)
+    scope = gate.settings(include_model=True)["qualification"]
+    gate.record(result, scope)
+    assert gate.is_open(PROVIDER, MODEL)
+    for kind, url in (("minimax","https://fixture.invalid/v1"), ("openai","https://fixture.invalid:8443/v1"),
+                      ("openai","https://fixture.invalid/other"), ("openai","https://other.invalid/v1")):
+        block.update(type=kind, chat_base_url=url)
+        assert gate.last_run(PROVIDER, MODEL) is None and not gate.is_open(PROVIDER, MODEL)
+    block.update(type="openai", chat_base_url="https://FIXTURE.invalid:443/v1/")
+    assert gate.last_run(PROVIDER, MODEL) == result and gate.is_open(PROVIDER, MODEL)
+
+
+@pytest.mark.asyncio
+async def test_endpoint_change_while_scoring_discards_the_entire_local_run(operator, monkeypatch):
+    original = scripted_model(monkeypatch)
+    complete = runtime._complete
+    async def change_endpoint(wire):
+        assert wire["qualification"] == QUALIFICATION
+        response = await complete(wire)
+        evaluation.settings()["qualification"] = "d" * 64
+        return response
+    monkeypatch.setattr(runtime, "_complete", change_endpoint)
+    with pytest.raises(evaluation.ModelChanged):
+        await evaluation.run(operator)
+    assert len(original) == 1 and gate.last_run(PROVIDER, MODEL, QUALIFICATION) is None

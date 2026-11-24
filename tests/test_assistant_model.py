@@ -373,3 +373,13 @@ async def test_assistant_requires_opt_in_and_only_the_named_provider(monkeypatch
         reply = await app._assistant_complete_handler(request({**BODY,"provider":requested}))
         assert reply.status == 503
         app.pipeline_orchestrator._build_component.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_qualified_request_rejects_a_different_endpoint_before_any_adapter_io():
+    from src.core.assistant_providers import qualification_id
+    app = engine({"native_llm": provider("https://other.invalid/v1")})
+    expected = qualification_id("openai", "https://expected.invalid/v1", "native_llm", "local-model")
+    response = await app._assistant_complete_handler(request({**BODY, "model_binding":"auto", "qualification":expected}))
+    assert response.status == 503
+    app.pipeline_orchestrator._build_component.assert_not_called()

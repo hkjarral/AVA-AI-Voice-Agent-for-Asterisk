@@ -106,10 +106,11 @@ def require_qualified_model():
 
     try:
         saved = settings(include_model=True)
-        actual = (saved.get("provider"), saved.get("model"))
+        actual = (saved.get("provider"), saved.get("model"), saved.get("qualification"))
         expected = completion_identity.get()
         if (
             saved["enabled"]
+            and all(actual)
             and (expected is None or actual == expected)
             and is_open(*actual)
         ):

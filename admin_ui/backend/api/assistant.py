@@ -47,6 +47,7 @@ class ModelCheck(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     provider: str = Field(min_length=1, max_length=96)
     model: str = Field(min_length=1, max_length=256)
+    qualification: str = Field(pattern=r"^[0-9a-f]{64}$")
     run_all: bool = False
 
 
@@ -54,14 +55,14 @@ def _gate_status():
     selected = evaluation.current_model()
     if not selected:
         return {"open": False, "reason": "assistant_off_or_unavailable", "provider": None, "model": None, "last_run": None}
-    provider, model = selected
+    provider, model, qualification = selected
     try:
-        latest = gate.last_run(provider, model)
-        opened = gate.is_open(provider, model)
+        latest = gate.last_run(*selected)
+        opened = gate.is_open(*selected)
     except (OSError, ValueError, sqlite3.Error, AdminStateError):
         raise HTTPException(503, "The saved model check could not be read.") from None
     return {"open": opened, "reason": "passed" if opened else "check_required",
-            "provider": provider, "model": model, "last_run": latest}
+            "provider": provider, "model": model, "qualification": qualification, "last_run": latest}
 
 
 @ask_router.get("/gate")
@@ -75,7 +76,7 @@ async def gate_status():
 async def check_model(body: ModelCheck, request: Request, principal=Depends(get_principal)):
     try:
         await _while_connected(request, evaluation.run(principal, run_all=body.run_all,
-                                                       expected=(body.provider, body.model)))
+                                                       expected=(body.provider, body.model, body.qualification)))
     except evaluation.CheckUnavailable:
         raise HTTPException(409, "Enable a configured text provider before checking it.") from None
     except evaluation.ModelChanged:

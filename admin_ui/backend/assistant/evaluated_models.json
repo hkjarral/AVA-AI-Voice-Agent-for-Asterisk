@@ -5,6 +5,8 @@
     "fixtures": 36,
     "passed": 36,
     "date": "2026-11-24",
-    "ava_version": "8.0"
+    "ava_version": "8.0",
+    "kind": "openai",
+    "endpoint": "https://api.openai.com/v1"
   }
 ]

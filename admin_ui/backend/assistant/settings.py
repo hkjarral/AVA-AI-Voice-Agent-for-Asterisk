@@ -5,7 +5,7 @@ import re
 from services.credential_spans import credential_spans
 from services.yaml_secrets import credential_literals
 
-from src.core.assistant_providers import _choices, opted_in_provider
+from src.core.assistant_providers import _choices, opted_in_provider, qualification_id
 
 
 def settings(*, include_model=False):
@@ -20,7 +20,8 @@ def settings(*, include_model=False):
         result = {"enabled": bool(selected and selected in providers),
                   "provider": chosen if chosen in providers else None, "providers": providers}
         if include_model:
-            model = next((c.model for c in choices if c.provider == selected), None)
+            choice = next((c for c in choices if c.provider == selected), None)
+            model = choice.model if choice else None
             if model and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@+-]{0,255}", model):
                 names = (selected, model)
                 literals = credential_literals(config)
@@ -28,6 +29,7 @@ def settings(*, include_model=False):
                        not any((secret in name if len(secret) >= 4 else secret == name) for secret in literals)
                        for name in names):
                     result["model"] = model
+                    result["qualification"] = qualification_id(choice.kind, choice.endpoint, choice.provider, choice.model)
         return result
     except (OSError, TypeError, ValueError, AttributeError):
         return {"enabled": False, "provider": None, "providers": []}

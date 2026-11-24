@@ -327,12 +327,12 @@ def test_model_checks_and_recent_check_quota_survive_private_state_switch(layout
                   at="2026-11-24T12:00:00+00:00")
     with monkeypatch.context() as direct:
         direct.delenv("AAVA_ADMIN_STATE_DIR")
-        gate.record(result)
+        gate.record(result, "d" * 64)
         old = AskLimits(clock=lambda: 1000)
         old.release(old.acquire("admin", evaluation=True))
     current = AskLimits(clock=lambda: 1000)
     current.release(current.acquire("unrelated"))
     migrate_admin_state(private)
-    assert gate.last_run("fixture_llm", "fixture-v1") == result
+    assert gate.last_run("fixture_llm", "fixture-v1", "d" * 64) == result
     with pytest.raises(Limited):
         current.acquire("admin", evaluation=True)

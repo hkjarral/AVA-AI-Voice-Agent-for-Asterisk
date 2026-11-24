@@ -41,14 +41,14 @@ def site(tmp_path, monkeypatch):
     local.write_text("{}\n")
 
     def configured(**_):
-        return {"enabled": True, "provider": "fixture", "model": "qualified"}
+        return {"enabled": True, "provider": "fixture", "model": "qualified", "qualification": "c" * 64}
 
     monkeypatch.setattr(assistant.settings, "settings", configured)
     monkeypatch.setattr(runtime, "settings", configured)
     monkeypatch.setattr(
         gate,
         "is_open",
-        lambda provider, model: (provider, model) == ("fixture", "qualified"),
+        lambda provider, model, qualification: qualification == "c" * 64 and (provider, model) == ("fixture", "qualified"),
     )
     monkeypatch.setattr(runtime, "AskLimits", lambda: AskLimits(tmp_path / "limits.db"))
     with AgentsStore() as db:
@@ -97,6 +97,7 @@ def script(monkeypatch, turns, *, model="qualified"):
             "provider": "fixture",
             "model": model,
             "model_binding": "a" * 64,
+            "qualification": "c" * 64,
             "message": {"role": "assistant", **message},
         }
 
@@ -167,6 +168,20 @@ async def test_committed_draft_reference_survives_later_model_failure(
     (row,) = proposals.list()
     (ref,) = answer.proposals
     assert ref.id == row["id"] and ref.id in answer.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("actual", [None, "e" * 64])
+async def test_same_model_without_matching_engine_endpoint_cannot_propose(site, monkeypatch, actual):
+    script(monkeypatch, [[greeting("Hello", "once")], "No draft."])
+    complete = runtime._complete
+    async def wrong_endpoint(wire):
+        response = await complete(wire)
+        response["qualification"] = actual
+        return response
+    monkeypatch.setattr(runtime, "_complete", wrong_endpoint)
+    answer = await runtime.ask(ADMIN, "Change the greeting")
+    assert not answer.proposals and not proposals.list()
 
 
 @pytest.mark.asyncio

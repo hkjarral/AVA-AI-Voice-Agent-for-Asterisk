@@ -46,6 +46,7 @@ class _Message(BaseModel):
 
 
 class _Completion(ModelInfo):
+    qualification: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     message: _Message
     model_binding: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
@@ -190,7 +191,7 @@ async def _release(limits, slot):
         logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
-async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None):
+async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None):
     schemas = tool_schemas(principal)
     if call_id:
         names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
@@ -248,16 +249,20 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 current = (await asyncio.to_thread(settings, include_model=True) if evaluation_model is not None
                            else await asyncio.to_thread(settings))
                 if evaluation_model is not None and (not current["enabled"] or current["provider"] != provider
-                                                     or current.get("model") != evaluation_model):
+                                                     or current.get("model") != evaluation_model
+                                                     or current.get("qualification") != evaluation_qualification):
                     raise ModelChanged
                 if not current["enabled"] or current["provider"] != provider:
                     return fallback("The assistant configuration changed.")
                 wire = {"messages": messages, "tools": schemas, "max_tokens": 1200, "model_binding": binding, "provider": provider}
+                if evaluation_model is not None:
+                    wire["qualification"] = evaluation_qualification
                 if len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode()) > 128 * 1024:
                     break
                 delivery = "unknown"
                 completion = _Completion.model_validate(await _complete(wire))
-                if evaluation_model is not None and (completion.model != evaluation_model or completion.provider != provider):
+                if evaluation_model is not None and (completion.model != evaluation_model or completion.provider != provider
+                                                     or completion.qualification != evaluation_qualification):
                     raise ModelChanged
                 identity = ModelInfo.model_validate(redact_for(principal, {"provider": completion.provider, "model": completion.model}))
                 if completion.provider != provider or (binding != "auto" and (completion.model_binding != binding or model != identity)):
@@ -307,7 +312,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             if read_results_seen:
                                 raise ToolError("forbidden")
                             from assistant.tools.propose import completion_identity
-                            identity_token = completion_identity.set((completion.provider, completion.model))
+                            identity_token = completion_identity.set((completion.provider, completion.model, completion.qualification))
                             session_token = active_session.set(drafts)
                             try:
                                 value = await call_tool(principal, call.name, call.arguments)

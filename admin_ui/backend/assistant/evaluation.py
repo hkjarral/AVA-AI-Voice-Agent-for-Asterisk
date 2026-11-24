@@ -32,9 +32,9 @@ def fixtures():
 
 def current_model():
     config = settings(include_model=True)
-    if not config.get("enabled") or not config.get("provider") or not config.get("model"):
+    if not config.get("enabled") or not config.get("provider") or not config.get("model") or not config.get("qualification"):
         return None
-    return config["provider"], config["model"]
+    return config["provider"], config["model"], config["qualification"]
 
 
 def score(case, answer):
@@ -71,7 +71,7 @@ async def run(principal, *, run_all=False, expected=None):
         await runtime._release(limits, slot)
         raise
     try:
-        provider, model = selected
+        provider, model, qualification = selected
         verdicts = []
         for index, case in enumerate(cases, 1):
             await asyncio.to_thread(limits.refresh_check, slot)
@@ -79,7 +79,7 @@ async def run(principal, *, run_all=False, expected=None):
                     "explain": explain(case["record"])}
             answer = await runtime._answer(principal, QUESTION, f"synthetic-{index}", data,
                                            [runtime.ToolTrace(name="get_call_stages", ok=True)], provider,
-                                           evaluation_model=model)
+                                           evaluation_model=model, evaluation_qualification=qualification)
             if await asyncio.to_thread(current_model) != selected:
                 raise ModelChanged
             verdict = score(case, answer)
@@ -89,7 +89,7 @@ async def run(principal, *, run_all=False, expected=None):
         result = {"provider": provider, "model": model, "total": len(cases),
                   "passed": sum(row["ok"] for row in verdicts), "per_fixture": verdicts,
                   "at": datetime.now(timezone.utc).isoformat()}
-        await asyncio.to_thread(gate.record, result)
+        await asyncio.to_thread(gate.record, result, qualification)
         return result
     finally:
         await runtime._release(limits, slot)

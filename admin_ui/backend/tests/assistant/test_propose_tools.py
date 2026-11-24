@@ -51,12 +51,12 @@ def proposals_site(tmp_path, monkeypatch):
     monkeypatch.setattr(
         assistant.settings,
         "settings",
-        lambda **kwargs: {"enabled": True, "provider": "studio", "model": "qualified"},
+        lambda **kwargs: {"enabled": True, "provider": "studio", "model": "qualified", "qualification": "c" * 64},
     )
     monkeypatch.setattr(
         gate,
         "is_open",
-        lambda provider, model: (provider, model) == ("studio", "qualified"),
+        lambda provider, model, qualification: qualification == "c" * 64 and (provider, model) == ("studio", "qualified"),
     )
     apply = ModuleType("assistant.proposal_apply")
     store = ModuleType("assistant.proposals")
