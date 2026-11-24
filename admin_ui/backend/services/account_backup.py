@@ -164,15 +164,18 @@ def archive_contains_issued_secret(archive):
         return False
     sensitive = [value.encode("ascii") for value in service_hashes]
     candidates = re.compile(rb"(?=((?:ava|avs)_[A-Za-z0-9_-]{43}))")
+    def contains(region):
+        lower = region.lower()
+        return (any(digest in lower for digest in sensitive)
+                or any(hashlib.sha256(match[1]).hexdigest() in token_hashes for match in candidates.finditer(region)))
     for member in archive.infolist():
+        if contains(member.filename.encode("utf-8")):
+            return True
         tail = b""
         with archive.open(name=member, mode="r") as stream:
             while chunk := stream.read(65536):
                 region = tail + chunk
-                lower = region.lower()
-                if any(digest in lower for digest in sensitive):
-                    return True
-                if any(hashlib.sha256(match[1]).hexdigest() in token_hashes for match in candidates.finditer(region)):
+                if contains(region):
                     return True
                 tail = region[-63:]
     return False

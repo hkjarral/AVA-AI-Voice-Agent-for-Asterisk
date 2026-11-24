@@ -57,3 +57,16 @@ it('asks for account restore reauthentication only after a protected ZIP challen
     await vi.waitFor(()=>expect(screen.queryByRole('dialog',{name:'Restore operator accounts'})).toBeNull());
     expect((post.mock.calls[post.mock.calls.length - 1][1] as FormData).get('password')).toBe('correct-fixture');
 });
+
+it('discloses confidential knowledge and distinguishes unavailable vault backups', async () => {
+    const post = vi.mocked(axios.post);
+    post.mockReset();
+    post.mockRejectedValueOnce({response:{status:409, headers:{'x-ava-backup-error':'knowledge_unavailable'}}});
+    render(<RawYamlPage/>);
+    fireEvent.click(screen.getByRole('button',{name:'Export'}));
+    const modal = within(await screen.findByRole('dialog'));
+    expect(modal.getByText(/confidential business notes and folder order/i)).toBeTruthy();
+    fireEvent.change(modal.getByLabelText(/current password/i),{target:{value:'synthetic-password'}});
+    fireEvent.click(modal.getByRole('button',{name:'Download backup'}));
+    expect((await modal.findByRole('alert')).textContent).toMatch(/knowledge vault/i);
+});

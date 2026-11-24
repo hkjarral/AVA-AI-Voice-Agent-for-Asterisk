@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Confidential configuration backups include accepted knowledge notes and folder order. Support packages omit knowledge files, retrieval payloads and knowledge request paths.
+
 - Add permission-checked knowledge browsing, conflict-aware note editing, recovered-copy inspection, explicit vault adoption after restore, and a read-only question inspector.
 
 - Administrators can review the note count and explicitly adopt a restored knowledge vault. Change History records their approval before AVA rebuilds the index.

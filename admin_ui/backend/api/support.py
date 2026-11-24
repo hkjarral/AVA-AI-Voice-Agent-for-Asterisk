@@ -140,12 +140,16 @@ _PHONE_CANDIDATE_RE = re.compile(r"(?<![\w.])\+?\d[\d() .-]{7,}\d(?![\w.])")
 
 def _sensitive_key(key: str) -> bool:
     normalized = str(key).strip().lower().replace("-", "_")
-    return any(part in normalized for part in _SENSITIVE_KEY_PARTS)
+    return normalized in {"knowledge", "search_knowledge", "passages"} or any(part in normalized for part in _SENSITIVE_KEY_PARTS)
 
 
 def _identity_key(key: str) -> bool:
     normalized = str(key).strip().lower().replace("-", "_")
     return any(part in normalized for part in _IDENTITY_KEY_PARTS)
+
+
+def _knowledge_tool_event(value):
+    return any(value.get(key) == "search_knowledge" for key in ("name", "tool", "tool_name"))
 
 
 def sanitize_text(value: str, *, mask_phones: bool = True) -> str:
@@ -156,6 +160,8 @@ def sanitize_text(value: str, *, mask_phones: bool = True) -> str:
         return sanitized_lines + ("\n" if trailing_newline else "")
 
     stripped = raw_text.strip()
+    if "/api/knowledge/" in stripped or "search_knowledge" in stripped:
+        return "[Knowledge operation omitted]"
     if stripped.startswith("{") and stripped.endswith("}"):
         try:
             parsed = json.loads(stripped)
@@ -199,6 +205,8 @@ def sanitize_value(value: Any, key: str = "") -> Any:
     if _identity_key(key):
         return "[IDENTITY_REDACTED]" if value not in (None, "") else value
     if isinstance(value, dict):
+        if _knowledge_tool_event(value):
+            return {"name": "search_knowledge", "content": "[REDACTED]"}
         return {str(k): sanitize_value(v, str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [sanitize_value(item) for item in value]
@@ -236,6 +244,8 @@ def _sanitize_for_call(value: Any, call: Any, key: str = "") -> Any:
     if _identity_key(key):
         return "[IDENTITY_REDACTED]" if value not in (None, "") else value
     if isinstance(value, dict):
+        if _knowledge_tool_event(value):
+            return {"name": "search_knowledge", "content": "[REDACTED]"}
         return {str(k): _sanitize_for_call(v, call, str(k)) for k, v in value.items()}
     if isinstance(value, (list, tuple)):
         return [_sanitize_for_call(item, call) for item in value]

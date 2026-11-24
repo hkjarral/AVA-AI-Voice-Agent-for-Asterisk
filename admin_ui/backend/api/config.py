@@ -2750,7 +2750,16 @@ async def export_configuration(
                 except Exception:
                     logger.warning("Agent database snapshot unavailable or contains unrelated tables; excluded from export")
 
-            from services import account_backup
+            from services import account_backup, knowledge_backup
+            try:
+                note_count = await asyncio.to_thread(knowledge_backup.add_snapshot, zip_file)
+            except knowledge_backup.KnowledgeBackupLimit:
+                raise HTTPException(413, "The knowledge vault exceeds the backup size or note limit.") from None
+            except (OSError, ValueError):
+                raise HTTPException(409, "The knowledge vault is unavailable or changed during export. Review Knowledge and retry.",
+                                    headers={"X-AVA-Backup-Error": "knowledge_unavailable"}) from None
+            knowledge_line = (f"Confidential business data: {note_count} Markdown notes and their folder order.\n"
+                              if note_count is not None else "")
             if include_secrets:
                 snapshot = await asyncio.to_thread(account_backup.export_snapshot)
                 zip_file.writestr(account_backup.MEMBER, snapshot)
@@ -2773,7 +2782,7 @@ async def export_configuration(
             readme = (
                 "AVA configuration export\n"
                 f"Created: {datetime.utcnow().isoformat()}Z\n\n"
-                + env_line + access_line
+                + env_line + access_line + knowledge_line
                 + ("operator/agents.db contains your agent configurations including prompts.\n" if agents_db_included else "")
             )
             zip_file.writestr("EXPORT_README.txt", readme)

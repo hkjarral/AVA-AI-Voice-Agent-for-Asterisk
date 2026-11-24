@@ -127,8 +127,11 @@ const RawYamlPage = () => {
             closeExport();
             toast.success('Configuration exported successfully');
         } catch (error) {
-            const status = (error as {response?: {status: number}}).response?.status;
+            const response = (error as {response?: {status: number; headers?: Record<string,string>}}).response;
+            const status = response?.status;
             setExportError(status === 401 ? 'Incorrect current password. Try again.'
+                : response?.headers?.['x-ava-backup-error'] === 'knowledge_unavailable' ? 'The knowledge vault is unavailable or changed. Review Knowledge and retry.'
+                : status === 413 ? 'The knowledge vault exceeds the backup size or note limit.'
                 : status === 409 ? 'Remove copied AVA credentials from exportable configuration before downloading.'
                 : status === 429 ? 'Too many failed attempts. Try again after the lockout expires.'
                 : 'The backup could not be downloaded. Try again.');
@@ -219,7 +222,7 @@ const RawYamlPage = () => {
                             onChange={e => setExportIncludeSecrets(e.target.checked)} />
                         Include credentials from .env and operator account and scoped API token hashes
                     </label>
-                    <p className="text-xs text-muted-foreground">The ZIP can contain credentials stored in configuration files. Keep it private.</p>
+                    <p className="text-xs text-muted-foreground">The ZIP includes confidential business notes and folder order when a knowledge vault is present. It can also contain credentials stored in configuration files. Keep it private.</p>
                     {exportError && <p role="alert" className="text-sm text-destructive">{exportError}</p>}
                     <button disabled={exporting || !exportPassword} className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50">
                         {exporting ? 'Preparing backup…' : 'Download backup'}

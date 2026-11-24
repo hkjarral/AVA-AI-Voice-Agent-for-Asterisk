@@ -175,3 +175,70 @@ def test_export_accepts_existing_sessions_without_jti(client, password):
     client.headers["Authorization"] = "Bearer " + legacy
     response = client.post("/api/config/export", json={"password": password})
     assert response.status_code == 200
+
+
+@pytest.fixture
+def knowledge_backup(tmp_path, monkeypatch):
+    from services import knowledge_writes as writes
+    from src.knowledge import vault, mount
+    data = tmp_path/"data"
+    data.mkdir()
+    location = vault.layout(data_dir=data)
+    monkeypatch.setattr(writes,"_layout",lambda:location)
+    mountfile=tmp_path/"mountinfo"
+    mountfile.write_text(f"51 1 8:8 /fixture {data} rw,relatime - ext4 /fixture rw\n")
+    monkeypatch.setattr(mount,"MOUNTINFO",mountfile)
+    writes.ensure_layout()
+    (location.vault/"Retail").mkdir()
+    (location.vault/"Retail"/"Price.md").write_bytes(b"---\nsource: Counter\n---\nPrivate price: 47.\n")
+    location.folder_order.write_text('["Retail"]')
+    for directory in (location.vault/".originals",location.history,location.pending):
+        directory.mkdir(exist_ok=True)
+        (directory/"Excluded.md").write_text("UNRECOVERED_PRIVATE_ORIGINAL")
+    (location.vault/"Shortcut.md").symlink_to(location.pending/"Excluded.md")
+    return location
+
+
+@pytest.mark.parametrize("credentials", [False, True])
+def test_confidential_backup_contains_only_canonical_notes_and_order(client, password, knowledge_backup, credentials):
+    response = client.post("/api/config/export",params={"include_secrets":credentials},json={"password":password})
+    assert response.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+        names = {name for name in archive.namelist() if name.startswith("knowledge/")}
+        assert names == {"knowledge/vault/Retail/Price.md", "knowledge/folders.json"}
+        assert archive.read("knowledge/vault/Retail/Price.md") == (knowledge_backup.vault/"Retail"/"Price.md").read_bytes()
+        import json
+        assert json.loads(archive.read("knowledge/folders.json")) == ["Retail"]
+        assert b"confidential" in archive.read("EXPORT_README.txt").lower()
+        assert all(b"UNRECOVERED_PRIVATE_ORIGINAL" not in archive.read(n) for n in archive.namelist())
+
+
+def test_backup_refuses_a_substituted_knowledge_folder(client, password, knowledge_backup):
+    knowledge_backup.vault.rename(knowledge_backup.root/"detached")
+    knowledge_backup.vault.mkdir()
+    (knowledge_backup.vault/"Unrelated.md").write_text("private replacement")
+    response=client.post("/api/config/export",json={"password":password})
+    assert response.status_code == 409 and "private replacement" not in response.text
+
+
+def test_knowledge_backup_limits_fail_the_whole_export(client,password,knowledge_backup,monkeypatch):
+    from services import knowledge_backup as backup
+    for attr in ("MAX_NOTES","MAX_BYTES"):
+        with monkeypatch.context() as patch:
+            patch.setattr(backup,attr,0)
+            response=client.post("/api/config/export",json={"password":password})
+            assert response.status_code == 413 and "Price.md" not in response.text
+
+
+def test_password_refusal_reads_no_knowledge_files(client, password, knowledge_backup, monkeypatch):
+    from services import knowledge_backup as backup
+    seen=[]
+    read=backup.add_snapshot
+    def observed(archive):
+        seen.append(True)
+        return read(archive)
+    monkeypatch.setattr(backup,"add_snapshot",observed)
+    assert client.post("/api/config/export",json={"password":"wrong-fixture"}).status_code==401
+    assert not seen
+    assert client.post("/api/config/export",json={"password":password}).status_code==200
+    assert seen==[True]
