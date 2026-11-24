@@ -65,6 +65,7 @@ interface AgentTemplate {
 }
 
 interface AgentFormProps {
+    actions?: React.ReactNode;
     isOpen: boolean;
     onClose: () => void;
     onSaved: (agent: Agent | undefined, receipt: SaveResult) => void;
@@ -90,7 +91,7 @@ function initialDraft(agent?: Agent | null) {
 }
 type AgentDraft = ReturnType<typeof initialDraft>;
 
-const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, initialSection = 'general', savedResult }) => {
+const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, initialSection = 'general', savedResult, actions }) => {
     const isNew = !agent;
     const [section, setSection] = useState(initialSection);
     const ownership = useTextOwnership(isOpen && !!agent && section === 'conversation');
@@ -470,9 +471,9 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                 actions={isNew ? <div className="flex flex-wrap items-center gap-2">
                     {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
                     <Button loading={saving || readingImage} onClick={()=>void form.save()}>Create agent</Button>
-                </div> : <SaveBar dirty={form.dirty} saving={saving || readingImage} error={form.error}
+                </div> : <div className="flex flex-wrap items-center gap-2">{actions}<SaveBar dirty={form.dirty} saving={saving || readingImage} error={form.error}
                     applyHint="Applies to new calls" lastResult={form.lastResult ?? savedResult}
-                    onSave={()=>{void form.save();}} onReset={()=>{form.reset();setSlugManuallyEdited(false);setSelectedTemplate('');}}/>}/>
+                    onSave={()=>{void form.save();}} onReset={()=>{form.reset();setSlugManuallyEdited(false);setSelectedTemplate('');}}/></div>}/>
             <div className="flex flex-wrap gap-2 border-b border-border pb-3" aria-label="Settings sections">
                 {sections.map(item => <button key={item.id} type="button" onClick={() => setSection(item.id)}
                     aria-current={section === item.id ? 'page' : undefined}

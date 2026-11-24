@@ -1,3 +1,4 @@
+import SavedAgentActions from '../components/agents/SavedAgentActions';
 import { Field, Select, TextArea, TextInput } from '@/components/ui';
 import {useQuery} from '../lib/query';
 import {Skeleton} from '../components/ui/Skeleton';
@@ -348,7 +349,7 @@ const AgentsPage = () => {
                 </div>
                 <div className={layout === 'cards' ? 'grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3' : 'space-y-3'}>
                     {visibleAgents.map(agent => <AgentOverview key={agent.slug} agent={agent} stats={statsMap[agent.slug]} tools={configuredTools(agent, catalog)}
-                        catalogAvailable={catalogAvailable} layout={layout} onDefault={() => handleMakeDefault(agent.slug)} onCopy={() => handleCopyDialplan(agent.slug)} onDelete={() => handleDelete(agent)} />)}
+                        catalogAvailable={catalogAvailable} layout={layout} actions={<SavedAgentActions agent={agent}/>} onDefault={() => handleMakeDefault(agent.slug)} onCopy={() => handleCopyDialplan(agent.slug)} onDelete={() => handleDelete(agent)} />)}
                 </div>
                 {!error && agents.length === 0 && <div className="rounded-xl border border-dashed border-border p-8 text-center">
                     <Users className="mx-auto mb-3 h-10 w-10 text-muted-foreground" /><h2 className="font-semibold">Create your first agent</h2>
