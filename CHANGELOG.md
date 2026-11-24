@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
+
 - New installations give only Admin write access to the engine trust volume. Administrators can inspect and restore pairing under System → Docker.
 
 - Admin now provisions the engine signing pair on startup while retaining access to system settings if pairing is unavailable.

@@ -155,3 +155,13 @@ A configuration ZIP excludes the proposal journal. Pending Ask AVA drafts surviv
 The assistant credential is read by the Admin backend. For a gateway integration, mount only `service-credentials/gateway` read-only into the gateway container (the named volume's `subpath`), and read `credential.token` inside it. Directory mounts observe atomic rotation. The Admin volume contains password hashes, token hashes, private service files and journal material. Keep the full volume accessible only to Admin and the trusted host backup operator.
 
 The local speech API continues to use its existing speech credential. Engine status publications continue to use the configured push credential. The release adds scoped API tokens for the documented reads under `/api/v1/`.
+
+### Engine pairing for privileged Admin requests
+
+The target 8.0 CLI rebuilds the running Admin and engine together and applies their Compose mounts on the first upgrade that introduces engine signing. The Web updater does this when it uses the target release image or builds its updater from the target branch. The ordinary active-call and interrupted-update checks still apply. A plan using `--rebuild=none` must be rerun with `--rebuild=auto`. Later updates keep the normal Admin inclusion preference.
+
+The 7.7.4 Web updater's Stable channel can reuse a cached 7.7.4 updater and skip Admin during this transition. Use the published target CLI for this upgrade. Support for crossing directly from that cached Web updater remains an 8.0 release-candidate decision.
+
+Compose gives Admin read-write access to the named `engine_trust` volume at `/var/lib/ava-engine-trust` and the engine read-only access. On a new volume both images supply the directory owned by UID 1000 with mode 0755, regardless of startup order. Admin publishes `admin.pub` there with mode 0644 and keeps `admin-engine.key` in its separate private state with mode 0600. On a native install, configure the private Admin state directory and provision the trust directory with the same permissions. Grant the engine only read access to the public file.
+
+Run `agent check` or open **System → Docker** for pairing status. If the engine is unpaired, check the volume mounts and permissions, then choose **Re-pair engine**. Re-pairing replaces the key and invalidates requests signed with the old key immediately. The Admin configuration ZIP excludes the private signing key. Fresh paired installations generate their own key. When Docker inspection is unavailable, the check reports that it could not verify mount permissions.

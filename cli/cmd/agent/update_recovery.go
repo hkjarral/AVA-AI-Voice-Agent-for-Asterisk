@@ -15,14 +15,15 @@ import (
 // Contains no config or credentials. Written under the existing update lock,
 // before checkout, and removed only after all Docker actions succeed.
 type pendingDockerActions struct {
-	Version        int      `json:"version"`
-	BaseSHA        string   `json:"base_sha"`
-	TargetSHA      string   `json:"target_sha"`
-	CheckoutSHA    string   `json:"checkout_sha,omitempty"`
-	Rebuild        []string `json:"rebuild"`
-	Restart        []string `json:"restart"`
-	ComposeChanged bool     `json:"compose_changed"`
-	Running        []string `json:"running"`
+	Version           int      `json:"version"`
+	BaseSHA           string   `json:"base_sha"`
+	TargetSHA         string   `json:"target_sha"`
+	CheckoutSHA       string   `json:"checkout_sha,omitempty"`
+	Rebuild           []string `json:"rebuild"`
+	Restart           []string `json:"restart"`
+	ComposeChanged    bool     `json:"compose_changed"`
+	PairingTransition *bool    `json:"pairing_transition,omitempty"`
+	Running           []string `json:"running"`
 }
 
 func pendingDockerPath(repoRoot string) string {
@@ -87,6 +88,13 @@ func validUpdateSHA(sha string) bool {
 func planDockerActions(ctx *updateContext) error {
 	// Explicit --rebuild=all applies even when HEAD already equals the target.
 	decideDockerActions(ctx)
+	if containsString(ctx.changedFiles, "docker-compose.yml") {
+		transition, err := detectPairingTransition(ctx.repoRoot, ctx.oldSHA, ctx.newSHA)
+		if err != nil {
+			return err
+		}
+		ctx.pairingTransition = transition
+	}
 	pending, err := readPendingDockerActions(ctx.repoRoot)
 	if err != nil {
 		return err
@@ -101,7 +109,17 @@ func planDockerActions(ctx *updateContext) error {
 		if rebuildMode(strings.ToLower(strings.TrimSpace(updateRebuild))) == rebuildNone && len(pending.Rebuild) > 0 {
 			return errors.New("pending Docker rebuilds cannot be completed with --rebuild=none; retry with --rebuild=auto or all")
 		}
-		if !updateIncludeUI && (containsString(pending.Rebuild, "admin_ui") || containsString(pending.Restart, "admin_ui")) {
+		if pending.PairingTransition != nil {
+			ctx.pairingTransition = ctx.pairingTransition || *pending.PairingTransition
+		} else if pending.ComposeChanged && !ctx.pairingTransition {
+			// 7.x recorded the Git revisions but did not distinguish the trust migration.
+			transition, err := detectPairingTransition(ctx.repoRoot, pending.BaseSHA, pending.TargetSHA)
+			if err != nil {
+				return err
+			}
+			ctx.pairingTransition = transition
+		}
+		if !ctx.includesAdmin() && (containsString(pending.Rebuild, "admin_ui") || containsString(pending.Restart, "admin_ui")) {
 			return errors.New("pending Admin UI actions require --include-ui=true to complete the interrupted update")
 		}
 		for _, service := range pending.Rebuild {
@@ -115,6 +133,13 @@ func planDockerActions(ctx *updateContext) error {
 		for _, service := range pending.Running {
 			ctx.runningBeforeUpdate[service] = true
 		}
+	}
+	if ctx.pairingTransition {
+		if rebuildMode(strings.ToLower(strings.TrimSpace(updateRebuild))) == rebuildNone {
+			return errors.New("engine signing requires rebuilding Admin and engine together; retry with --rebuild=auto")
+		}
+		ctx.servicesToRebuild["admin_ui"] = true
+		ctx.servicesToRebuild["ai_engine"] = true
 	}
 	for service := range ctx.servicesToRebuild {
 		delete(ctx.servicesToRestart, service)
@@ -134,8 +159,8 @@ func savePendingDockerActions(ctx *updateContext) error {
 		Version: 1, BaseSHA: ctx.oldSHA, TargetSHA: ctx.newSHA,
 		CheckoutSHA: ctx.checkoutSHA,
 		Rebuild:     sortedKeys(ctx.servicesToRebuild), Restart: sortedKeys(ctx.servicesToRestart),
-		ComposeChanged: ctx.composeChanged,
-		Running:        sortedKeys(ctx.runningBeforeUpdate),
+		ComposeChanged: ctx.composeChanged, PairingTransition: &ctx.pairingTransition,
+		Running: sortedKeys(ctx.runningBeforeUpdate),
 	}
 	data, err := json.MarshalIndent(pending, "", "  ")
 	if err != nil {
