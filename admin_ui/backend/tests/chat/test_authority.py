@@ -135,7 +135,7 @@ async def test_each_chat_delivery_records_one_safe_outcome(site, monkeypatch, ou
 
     async def respond(principal, text):
         if outcome == "withheld":
-            chat_links.unlink(principal.link_id, owner=operator.id)
+            chat_links.remove_link(principal.link_id, owner=operator.id)
         if outcome == "unavailable":
             raise gateway.ToolError("forbidden")
         if outcome == "model_off":

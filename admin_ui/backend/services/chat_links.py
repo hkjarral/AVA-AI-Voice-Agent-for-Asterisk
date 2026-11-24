@@ -91,7 +91,7 @@ def list_links(owner=None):
         return [dict(row) for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
 
 
-def unlink(link_id, *, owner=None):
+def remove_link(link_id, *, owner=None):
     with _store().transaction() as db:
         if owner is None:
             result = db.execute("DELETE FROM chat_links WHERE id=?", (link_id,))

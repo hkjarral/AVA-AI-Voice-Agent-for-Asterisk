@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
+
 - Assistant call counts retain their numeric values during redaction. Contact search returns reviewed opaque choices for the current conversation.
 
 - The v1 call statistics API retains its required rolling window and adds confirmed-answer and unknown-answer counts. Chat can report the current calendar day.

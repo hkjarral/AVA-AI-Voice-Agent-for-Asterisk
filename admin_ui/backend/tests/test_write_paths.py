@@ -396,6 +396,19 @@ class WriteVisitor(ast.NodeVisitor):
                             {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())
                 if ast.unparse(node) not in approved:
                     problem = 'unreviewed PBX target write'
+            elif destinations and self.file == "services/bot_control.py":
+                directory = self.bindings.get("directory")
+                if not (
+                    scope == "retry_install"
+                    and isinstance(directory, ast.Call)
+                    and self.name(directory.func) == "services.admin_state.validate_admin_state"
+                    and not directory.args and not directory.keywords
+                    and ast.unparse(node) == (
+                        "os.open(directory / 'optional-bot-retry.lock', "
+                        "os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 384)"
+                    )
+                ):
+                    problem = "unreviewed optional bot state operation"
             elif destinations and self.file == "services/engine_pairing.py":
                 if ast.unparse(node) not in _PAIRING_WRITES.get(scope, ()):
                     problem = "unreviewed pairing operation"
@@ -557,3 +570,28 @@ def test_private_pbx_journal_rejects_alternate_resource_destinations(tmp_path, s
     path.parent.mkdir()
     path.write_text("import os\n" + snippet)
     assert inspect_writes(path, tmp_path)
+
+
+@pytest.mark.parametrize(("before", "after"), [
+    ("retry_install", "other_owner"),
+    ("validate_admin_state()", "configured_state_dir()"),
+    ("validate_admin_state()", "validate_admin_state(other_directory)"),
+    ("    os.open", "    directory = other_directory\n    os.open"),
+    ("optional-bot-retry.lock", "another.lock"),
+    ("os.O_NOFOLLOW | ", ""),
+    ("os.O_WRONLY", "os.O_TRUNC"),
+    ("0o600", "0o644"),
+])
+def test_bot_retry_lock_only_opens_the_reviewed_private_state_file(tmp_path, before, after):
+    path = tmp_path / "services" / "bot_control.py"
+    path.parent.mkdir()
+    source = (
+        "import os\nfrom services.admin_state import validate_admin_state\n"
+        "def retry_install():\n"
+        "    directory = validate_admin_state()\n"
+        "    os.open(directory / 'optional-bot-retry.lock', os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)\n"
+    )
+    path.write_text(source)
+    assert inspect_writes(path, tmp_path) == []
+    path.write_text(source.replace(before, after))
+    assert len(inspect_writes(path, tmp_path)) == 1

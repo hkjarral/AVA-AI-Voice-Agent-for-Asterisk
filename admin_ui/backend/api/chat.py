@@ -66,7 +66,7 @@ def own_links(owner: str = Depends(own)):
 
 def remove(link_id, owner=None):
     with storage():
-        if not chat_links.unlink(link_id, owner=owner):
+        if not chat_links.remove_link(link_id, owner=owner):
             raise HTTPException(404, "Chat link unavailable.")
 
 

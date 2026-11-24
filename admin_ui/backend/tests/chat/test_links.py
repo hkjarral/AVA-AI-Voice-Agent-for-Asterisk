@@ -46,8 +46,8 @@ def test_racing_redemption_has_one_owner_and_does_not_replace_existing_link(site
     assert not links.redeem("telegram","person",links.issue(other,"telegram")["code"])
     own=links.list_links(owner)
     assert len(own)==1 and own[0]["external_id"]=="person"
-    assert not links.unlink(own[0]["id"],owner=other)
-    assert links.unlink(own[0]["id"],owner=owner)
+    assert not links.remove_link(own[0]["id"],owner=other)
+    assert links.remove_link(own[0]["id"],owner=owner)
     assert links.list_links(owner)==[]
 
 
