@@ -8,7 +8,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/agents/AgentToolPicker.tsx': 1,
     'components/agents/ResourceAccessEditor.tsx': 2,
     'components/agents/TransferAccessEditor.tsx': 3,
-    'components/config/PipelineForm.tsx': 5,
     'pages/Advanced/RawYamlPage.recovery.test.tsx': 1,
     'pages/AgentsPage.tsx': 4,
     'pages/ConfigPages.pendingActions.test.tsx': 1,
