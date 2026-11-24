@@ -1958,15 +1958,14 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                 {config.attended_transfer?.screening_mode === 'caller_recording' && (
                                     <>
                                         <div className="md:col-span-2 space-y-2">
-                                            <FormLabel tooltip="Spoken to the caller before screening capture begins. The AI/provider speaks this prompt, then the engine records the next caller utterance. Ensure your deployment satisfies any local caller notice or consent requirements before enabling caller recording.">
-                                                Caller Screening Prompt
-                                            </FormLabel>
-                                            <TextArea
-                                                className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
-                                                value={config.attended_transfer?.caller_screening_prompt || 'Before I connect you, please say your name and the reason for your call.'}
-                                                onChange={(e) => updateNestedConfig('attended_transfer', 'caller_screening_prompt', e.target.value)}
-                                                placeholder="Before I connect you, please say your name and the reason for your call."
-                                            />
+                                            <Field label="Caller Screening Prompt" help="Spoken to the caller before screening capture begins. The AI/provider speaks this prompt, then the engine records the next caller utterance. Ensure your deployment satisfies any local caller notice or consent requirements before enabling caller recording.">
+                                                <TextArea
+                                                    className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
+                                                    value={config.attended_transfer?.caller_screening_prompt || 'Before I connect you, please say your name and the reason for your call.'}
+                                                    onChange={(e) => updateNestedConfig('attended_transfer', 'caller_screening_prompt', e.target.value)}
+                                                    placeholder="Before I connect you, please say your name and the reason for your call."
+                                                />
+                                            </Field>
                                         </div>
                                         <FormInput
                                             label="Max Recording Seconds"
@@ -1987,15 +1986,14 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                 {config.attended_transfer?.screening_mode === 'ai_briefing' && (
                                     <>
                                         <div className="md:col-span-2 space-y-2">
-                                            <FormLabel tooltip="Spoken to the destination agent before the AI-generated summary. AI Briefing is experimental, needs Local AI Server LLM capability to write the summary, and falls back to Basic TTS when summary generation is unavailable.">
-                                                AI Briefing Intro Template (Experimental)
-                                            </FormLabel>
-                                            <TextArea
-                                                className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
-                                                value={config.attended_transfer?.ai_briefing_intro_template ?? DEFAULT_ATTENDED_AI_BRIEFING_INTRO_TEMPLATE}
-                                                onChange={(e) => updateNestedConfig('attended_transfer', 'ai_briefing_intro_template', e.target.value)}
-                                                placeholder={DEFAULT_ATTENDED_AI_BRIEFING_INTRO_TEMPLATE}
-                                            />
+                                            <Field label="AI Briefing Intro Template (Experimental)" help="Spoken to the destination agent before the AI-generated summary. AI Briefing is experimental, needs Local AI Server LLM capability to write the summary, and falls back to Basic TTS when summary generation is unavailable.">
+                                                <TextArea
+                                                    className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
+                                                    value={config.attended_transfer?.ai_briefing_intro_template ?? DEFAULT_ATTENDED_AI_BRIEFING_INTRO_TEMPLATE}
+                                                    onChange={(e) => updateNestedConfig('attended_transfer', 'ai_briefing_intro_template', e.target.value)}
+                                                    placeholder={DEFAULT_ATTENDED_AI_BRIEFING_INTRO_TEMPLATE}
+                                                />
+                                            </Field>
                                         </div>
                                         <FormInput
                                             label="Briefing Language"
@@ -2017,17 +2015,14 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                             </div>
 
                             {config.attended_transfer?.screening_mode === 'basic_tts' && (
-                                <div className="space-y-2">
-                                    <FormLabel tooltip="Spoken to the destination agent (one-way) before requesting DTMF acceptance. Placeholders: {caller_display}, {caller_name}, {caller_number}, {context_name}, {destination_description}, {screening_summary}, {screened_caller_name}, {screened_call_reason}, {screened_caller_display}, {screened_reason_display}. {caller_name} is the caller ID name. The screened_* placeholders are filled from the name and reason the caller told the AI agent during the call; {screened_caller_display} falls back to {caller_display}, and {screened_reason_display} falls back to the screening summary, then {context_name}.">
-                                        Agent Announcement Template
-                                    </FormLabel>
+                                <Field label="Agent Announcement Template" help="Spoken to the destination agent (one-way) before requesting DTMF acceptance. Placeholders: {caller_display}, {caller_name}, {caller_number}, {context_name}, {destination_description}, {screening_summary}, {screened_caller_name}, {screened_call_reason}, {screened_caller_display}, {screened_reason_display}. {caller_name} is the caller ID name. The screened_* placeholders are filled from the name and reason the caller told the AI agent during the call; {screened_caller_display} falls back to {caller_display}, and {screened_reason_display} falls back to the screening summary, then {context_name}." className="space-y-2">
                                     <TextArea
                                         className="p-3 bg-transparent min-h-[100px] focus:outline-none focus:ring-1 focus:ring-ring"
                                         value={config.attended_transfer?.announcement_template ?? DEFAULT_ATTENDED_ANNOUNCEMENT_TEMPLATE}
                                         onChange={(e) => updateNestedConfig('attended_transfer', 'announcement_template', e.target.value)}
                                         placeholder="Hi, this is Ava. I'm transferring {caller_display} regarding {context_name}."
                                     />
-                                </div>
+                                </Field>
                             )}
 
                             <div className="border border-border rounded-lg p-4 bg-background/40 space-y-4">
@@ -2039,17 +2034,14 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                     onChange={(e) => updateNestedConfig('attended_transfer', 'stream_fallback_to_file', e.target.checked)}
                                     className="mb-0 border-0 p-0 bg-transparent"
                                 />
-                                <div className="space-y-2">
-                                    <FormLabel tooltip="Spoken to the destination agent to request acceptance/decline (DTMF). Supports the same placeholders as the announcement template.">
-                                        Agent DTMF Prompt Template
-                                    </FormLabel>
+                                <Field label="Agent DTMF Prompt Template" help="Spoken to the destination agent to request acceptance/decline (DTMF). Supports the same placeholders as the announcement template." className="space-y-2">
                                     <TextArea
                                         className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
                                         value={config.attended_transfer?.agent_accept_prompt_template ?? DEFAULT_ATTENDED_AGENT_DTMF_PROMPT_TEMPLATE}
                                         onChange={(e) => updateNestedConfig('attended_transfer', 'agent_accept_prompt_template', e.target.value)}
                                         placeholder="Press 1 to accept this transfer, or 2 to decline."
                                     />
-                                </div>
+                                </Field>
 
                                 <FormInput
                                     label="Caller Connected Prompt (Optional)"
@@ -2292,29 +2284,27 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         </div>
                                         <div className="mt-1 grid grid-cols-1 md:grid-cols-2 gap-4">
                                             <div className="space-y-2">
-                                                <FormLabel tooltip="Caller-side phrases that indicate they want to end the call. If a transcript contains one of these markers, the hangup guardrail is more likely to allow call termination.">
-                                                    End Call Markers
-                                                </FormLabel>
-                                                <TextArea
-                                                    className="min-h-[120px]"
-                                                    value={endCallMarkerDraft}
-                                                    onChange={(e) => setEndCallMarkerDraft(e.target.value)}
-                                                    onBlur={() => updateHangupMarkers('end_call', parseMarkerList(endCallMarkerDraft))}
-                                                />
+                                                <Field label="End Call Markers" help="Caller-side phrases that indicate they want to end the call. If a transcript contains one of these markers, the hangup guardrail is more likely to allow call termination.">
+                                                    <TextArea
+                                                        className="min-h-[120px]"
+                                                        value={endCallMarkerDraft}
+                                                        onChange={(e) => setEndCallMarkerDraft(e.target.value)}
+                                                        onBlur={() => updateHangupMarkers('end_call', parseMarkerList(endCallMarkerDraft))}
+                                                    />
+                                                </Field>
                                                 <p className="text-xs text-muted-foreground">
                                                     One phrase per line. Focus on user intent language (for example, "that&apos;s all", "no thanks", "end call").
                                                 </p>
                                             </div>
                                             <div className="space-y-2">
-                                                <FormLabel tooltip="Assistant-side phrases used to recognize that the AI has delivered a farewell. Helps fallback logic avoid hanging up before the closing message is complete.">
-                                                    Assistant Farewell Markers
-                                                </FormLabel>
-                                                <TextArea
-                                                    className="min-h-[120px]"
-                                                    value={assistantFarewellMarkerDraft}
-                                                    onChange={(e) => setAssistantFarewellMarkerDraft(e.target.value)}
-                                                    onBlur={() => updateHangupMarkers('assistant_farewell', parseMarkerList(assistantFarewellMarkerDraft))}
-                                                />
+                                                <Field label="Assistant Farewell Markers" help="Assistant-side phrases used to recognize that the AI has delivered a farewell. Helps fallback logic avoid hanging up before the closing message is complete.">
+                                                    <TextArea
+                                                        className="min-h-[120px]"
+                                                        value={assistantFarewellMarkerDraft}
+                                                        onChange={(e) => setAssistantFarewellMarkerDraft(e.target.value)}
+                                                        onBlur={() => updateHangupMarkers('assistant_farewell', parseMarkerList(assistantFarewellMarkerDraft))}
+                                                    />
+                                                </Field>
                                                 <p className="text-xs text-muted-foreground">
                                                     One phrase per line. Include common assistant closings (for example, "goodbye", "thank you for calling").
                                                 </p>

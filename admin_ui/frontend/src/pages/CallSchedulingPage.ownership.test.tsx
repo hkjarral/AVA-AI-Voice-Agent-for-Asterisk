@@ -419,9 +419,8 @@ describe('voicemail campaign checkbox persistence', () => {
         fireEvent.click(screen.getByRole('button', { name: 'New Campaign' }));
         expect(voicemailCheckbox()).toBeChecked();
         fireEvent.click(voicemailCheckbox());
-        // The existing Name control is the first text field in the settings form.
         const dialog = screen.getByRole('dialog', { name: 'Create Campaign' });
-        fireEvent.change(within(dialog).getAllByRole('textbox')[0], { target: { value: 'Synthetic disabled campaign' } });
+        fireEvent.change(within(dialog).getByRole('textbox', {name: 'Name'}), { target: { value: 'Synthetic disabled campaign' } });
         vi.mocked(axios.post).mockResolvedValue({ data: { id: 'A' } });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Create' }));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/outbound/campaigns', expect.objectContaining({
