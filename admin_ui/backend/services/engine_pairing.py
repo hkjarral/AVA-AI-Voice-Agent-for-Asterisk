@@ -27,6 +27,7 @@ _MOUNT_INFO = Path("/proc/self/mountinfo")
 _POST_PATHS = {
     "/assistant/complete",
     "/agents/test/turn",
+    "/test/audio/grant",
     "/pbx/ari-probe",
     "/pbx/selftest",
 }

@@ -76,7 +76,9 @@
   "session(config.approve)": [
     "PATCH /api/assistant/proposals/{id}",
     "POST /api/assistant/proposals/{id}/approve",
-    "POST /api/assistant/proposals/{id}/reject"
+    "POST /api/assistant/proposals/{id}/reject",
+    "WS /api/agents/test/audio",
+    "WS /api/agents/{slug}/test/audio"
   ],
   "token(mcp)": [
     "POST /mcp"

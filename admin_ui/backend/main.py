@@ -286,7 +286,8 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from api import mcp_server
+from api import agent_audio_test, mcp_server
+agent_audio_test.register(app)
 app.add_middleware(mcp_server.MCPBoundary)
 
 

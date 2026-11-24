@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can talk to a saved or draft Agent from its existing test modal over a same-origin audio WebSocket. The modal shows microphone level, elapsed time, timing and simulated actions.
+
 - Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
 
 - Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.

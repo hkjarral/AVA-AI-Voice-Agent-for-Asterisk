@@ -129,8 +129,8 @@ async def exercise(root, report):
         labels.append(request.scope["endpoint"])
         raise HTTPException(418, "Policy admitted the fixture")
     app.dependency_overrides[route_policy.enforce] = after_real_policy
-    from tools.list_routes import inventory
-    routes = {(r.path, method): r for r in iter_route_contexts(app.routes) for method in (r.methods or {"MOUNT"})}
+    from tools.list_routes import inventory, methods_for
+    routes = {(r.path, method): r for r in iter_route_contexts(app.routes) for method in methods_for(r)}
     counts = {name: Counter() for name in identities}
     matrix = list(inventory(app))
     assert any(rule == "credential(speech)" for _, _, rule in matrix)
@@ -140,6 +140,17 @@ async def exercise(root, report):
     report["errors"].extend(differences({(m, p): r for m, p, r in matrix}, reviewed))
     for method, path, rule in matrix:
         route = routes[path, method]
+        if method == "WS":
+            from starlette.testclient import TestClient
+            from api import agent_audio_test
+            with patch.object(agent_audio_test, "_upstream") as upstream:
+                for identity, (token, _) in identities.items():
+                    with TestClient(app).websocket_connect(concrete(path), headers={"Origin":"http://testserver"}) as socket:
+                        socket.send_json({"type":"start", "token":token})
+                        assert socket.receive_json()["type"] == "error"
+                    counts[identity]["refused"] += 1
+                upstream.assert_not_called()
+            continue
         if method != "MOUNT":
             if not any(dependency.call is route_policy.enforce for dependency in route.dependant.dependencies):
                 report["errors"].append(f"{method} {path} lacks the application admission gate")

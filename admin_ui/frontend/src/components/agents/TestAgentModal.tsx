@@ -1,5 +1,6 @@
 import {useEffect, useRef, useState} from 'react';
 import axios from 'axios';
+import BrowserAudioTest from './test/BrowserAudioTest';
 import {Link} from 'react-router-dom';
 import {Button, Field, Select, TextInput} from '../ui';
 import {Modal} from '../ui/Modal';
@@ -29,6 +30,7 @@ function TestRoutes({subject,onClose}:Props) {
     const saved = 'slug' in subject;
     const report = useTextOwnership(saved);
     const [routeId,setRouteId] = useState('');
+    const [mode,setMode] = useState<'type'|'talk'>('type');
     const options = new Map<string,Route>();
     if (saved) {
         const fields = report.data?.agent_text[subject.slug];
@@ -45,12 +47,17 @@ function TestRoutes({subject,onClose}:Props) {
     const activeRoute=options.get(routeId) ?? null;
     const label=saved ? subject.display_name : subject.draft.display_name;
     return <Modal isOpen title={'Talk to '+label} onClose={onClose} size="xl">
-        <p className="mb-4 text-sm font-medium text-muted-foreground">Typed test · no phone call · tools are not run</p>
+        <div className="mb-3 flex gap-2" role="group" aria-label="Test mode">
+            <Button variant="secondary" aria-pressed={mode==='type'} onClick={()=>setMode('type')}>Type</Button>
+            <Button variant="secondary" aria-pressed={mode==='talk'} onClick={()=>setMode('talk')}>Talk</Button>
+        </div>
+        {mode==='type'&&<p className="mb-4 text-sm font-medium text-muted-foreground">Typed test · no phone call · tools are not run</p>}
         {options.size>0 && <Field label="Test route" className="mb-4"><Select value={activeRoute ? routeId : ''} onChange={e=>setRouteId(e.target.value)}>
             <option value="">Default route</option>
             {Array.from(options.entries()).map(([key,route])=><option key={key} value={key}>{route.selector==='pipeline' ? 'Pipeline' : 'Provider'} · {route.value}</option>)}
         </Select></Field>}
-        <Conversation key={activeRoute ? routeId : ''} subject={subject} route={activeRoute}/>
+        {mode==='talk'?<BrowserAudioTest key={routeId} subject={subject} route={activeRoute} onType={()=>setMode('type')}/>:
+            <Conversation key={activeRoute ? routeId : ''} subject={subject} route={activeRoute}/>}
     </Modal>;
 }
 

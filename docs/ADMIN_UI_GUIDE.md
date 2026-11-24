@@ -51,6 +51,12 @@ The wizard writes to `config/ai-agent.local.yaml` (operator overrides), so upstr
 #### Agents
 Create and edit operator-managed agents, select their provider or pipeline, configure prompts/tools/voice, and copy a ready-to-use dialplan snippet. Resource access for transfers, Google Calendar, Microsoft Calendar, and voicemail can inherit the global inventory, allow selected resource keys, or deny that family. Under **Caller Inactivity Overrides**, an agent can partially override the global watchdog timing/messages. Inbound agents inherit the global policy; outbound agents must explicitly enable it here.
 
+##### Enable HTTPS for browser audio
+
+Open the Admin UI through a trusted HTTPS reverse proxy or through a local tunnel on `localhost`. Configure the proxy to preserve the browser’s `Host`, forward the original HTTPS scheme, and pass WebSocket upgrades under `/api/agents/`. Keep Admin and the engine on the same host with a loopback engine URL. Open the Agent’s test modal, choose **Talk**, press **Start**, and grant microphone permission.
+
+Each test lasts up to five minutes. Two tests can run at once. Use headphones. A hosted ElevenLabs Agent must use **Type** because its dashboard controls tools and AVA cannot disable server-side actions for a test. A provider labelled **Not verified for browser test** has no recorded hosted audio check.
+
 #### Providers
 
 The optional [local transcription API](OpenAI-Compatible-Transcription.md) is

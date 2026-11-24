@@ -4,6 +4,8 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("WS", "/api/agents/test/audio"): "Test a draft using an administrator microphone session.",
+    ("WS", "/api/agents/{slug}/test/audio"): "Test a saved agent using an administrator microphone session.",
     ("PATCH", "/api/assistant/proposals/{id}"): "Revise the exact pending draft in an administrator session.",
     ("POST", "/api/assistant/proposals/{id}/approve"): "Apply the reviewed version once in an administrator session.",
     ("POST", "/api/assistant/proposals/{id}/reject"): "Dismiss the reviewed version in an administrator session.",
