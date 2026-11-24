@@ -16,7 +16,6 @@ router = APIRouter()
 @policy(cap("config.read"))
 async def read_alerts(state: Literal["open", "acknowledged", "resolved"] | None = None,
                       limit: int = Query(25, ge=1, le=100), principal: Principal = Depends(get_principal)):
-    await alerts.evaluate()
     options = {"include_actor": principal.is_admin, "include_calls": principal.has("calls.read")}
     rows = await alerts.list_alerts(state=state, limit=limit, **options)
     priority = await alerts.list_alerts(state="open", limit=1, priority=True, **options)

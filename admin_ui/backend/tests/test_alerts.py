@@ -39,8 +39,6 @@ async def test_provider_requires_distinct_consecutive_fresh_checks_and_records_r
     facts.providers, facts.provider_sample = None, None
     assert not await tick()
     facts.providers, facts.provider_sample = {"local":False}, "b"
-    assert not await tick()
-    facts.provider_sample = "c"
     first, = await tick()
     assert first["kind"] == "provider_down" and first["subject"] == "local"
     assert first["state"] == "open"
@@ -86,16 +84,28 @@ async def test_each_rule_preserves_open_episode_while_source_unknown_and_resolve
 
 @pytest.mark.asyncio
 async def test_restart_uses_real_container_start_and_initial_sample_is_a_baseline(observe):
-    _, facts, tick, _ = observe
+    alerts, facts, tick, _ = observe
     facts.starts = {"ai_engine":START-3600}
     assert not await tick()
     facts.starts = {"ai_engine":START+20}
-    episode, = await tick()
-    assert episode["kind"] == "service_restarted"
+    first, = await tick()
+    assert first["kind"] == "service_restarted"
+    assert (await tick(120))[0] == first
     facts.starts = None
-    assert (await tick())[0]["state"] == "open"
-    facts.starts = {"ai_engine":START+20}
-    assert (await tick())[0]["state"] == "resolved"
+    assert (await tick())[0] == first
+    facts.starts = {"ai_engine":START+160}
+    episodes = await tick()
+    assert len(episodes) == 2 and all(row["state"] == "open" for row in episodes)
+    second = next(row for row in episodes if row["id"] != first["id"])
+    assert (await alerts.acknowledge(first["id"], "actor-1"))["state"] == "acknowledged"
+    assert (await alerts.acknowledge(first["id"], "actor-2"))["acknowledged_by"] == "actor-1"
+    assert [row["id"] for row in await alerts.list_alerts(state="open")] == [second["id"]]
+    facts.starts = {}
+    await tick(24*3600)
+    assert not await alerts.list_alerts(state="open")
+    expired, = await alerts.list_alerts(state="resolved")
+    assert expired["id"] == second["id"]
+    assert (await alerts.acknowledge(second["id"], "late"))["acknowledged_by"] is None
 
 
 @pytest.mark.asyncio
@@ -126,7 +136,8 @@ async def test_hub_facts_drop_arbitrary_or_stale_labels_and_do_not_store_prose(o
     raw={"ai_engine":{"freshness":"fresh","state":"degraded","updated_at":"stamp",
          "details":{"providers":{"local":{"ready":False,"message":PRIVATE},PRIVATE:{"ready":False},
                                  "empty":{},"unknown":{"ready":"failure"}}}}}
-    assert alerts.provider_facts({"components":raw}) == ("stamp",{"local":False})
+    scope = alerts.ProviderScope({"local"}, {"local"}, {}, True)
+    assert alerts.provider_facts({"components":raw}, scope) == ("stamp",{"local":False})
     facts.providers, facts.provider_sample = {"local":False,PRIVATE:False},"a"
     await tick()
     facts.provider_sample="b"
@@ -134,7 +145,7 @@ async def test_hub_facts_drop_arbitrary_or_stale_labels_and_do_not_store_prose(o
     assert [row["subject"] for row in rows] == ["local"]
     assert PRIVATE not in str(rows)
     raw["ai_engine"]["freshness"]="stale"
-    assert alerts.provider_facts({"components":raw}) == (None,None)
+    assert alerts.provider_facts({"components":raw}, scope) == (None,None)
 
 
 def test_real_routes_check_grants_and_acknowledgement_actor(observe):
@@ -147,6 +158,7 @@ def test_real_routes_check_grants_and_acknowledgement_actor(observe):
     user = Principal("user","viewer-id","viewer",grants,False)
     app.dependency_overrides[get_principal]=lambda:user
     client=TestClient(app)
+    asyncio.run(alerts.evaluate())
     first=client.get("/api/alerts").json()["alerts"][0]
     endpoint=f"/api/alerts/{first['id']}/acknowledge"
     assert client.post(endpoint).status_code==403
@@ -310,3 +322,139 @@ def test_admin_tests_isolate_home_state_and_explicit_installations_select_the_pr
     assert alerts._path()==tmp_path/"direct"/"alerts.db"
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR",str(tmp_path/"mounted"))
     assert alerts._path()==tmp_path/"mounted"/"alerts.db"
+
+
+@pytest.mark.asyncio
+async def test_persisted_alert_get_is_independent_of_blocked_observation(observe, monkeypatch):
+    from api import alerts as routes
+    alerts, facts, tick, source = observe
+    facts.gap = True
+    original, = await tick()
+    import httpx
+    entered, release = asyncio.Event(), asyncio.Event()
+    async def wait():
+        entered.set()
+        await release.wait()
+        return facts
+    source.side_effect = wait
+    worker = asyncio.create_task(tick())
+    await entered.wait()
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(routes.router, prefix="/api")
+    principal = Principal("user", "operator", "viewer", frozenset({"calls.read", "config.read"}), False)
+    app.dependency_overrides[get_principal] = lambda: principal
+    try:
+        # Even if the slow worker's lease expires during a long pause, GET
+        # cannot acquire a second evaluation or wait for either observation.
+        monkeypatch.setattr(alerts, "_now", lambda: START + 160)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://fixture") as client:
+            response = await asyncio.wait_for(client.get("/api/alerts", params={"state":"open","limit":1}), timeout=2)
+        assert response.status_code == 200
+        visible = response.json()
+        assert visible["attention"]["id"] == visible["alerts"][0]["id"] == original["id"]
+        assert source.await_count == 2
+    finally:
+        release.set()
+        await worker
+
+
+@pytest.mark.asyncio
+async def test_used_provider_instances_and_pipeline_readiness_ignore_unused_and_reconcile_removal(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+    import settings
+    import yaml
+    from services import alerts
+    from api import live_status, call_export
+    from services import home_health, config_writers
+
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    db = tmp_path/"agents.db"
+    monkeypatch.setenv("AGENTS_DB_PATH", str(db))
+    base = tmp_path/"base.yaml"
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(base))
+    monkeypatch.setattr(settings, "LOCAL_CONFIG_PATH", str(tmp_path/"override.yaml"))
+    with closing(sqlite3.connect(db)) as conn, conn:
+        conn.execute("CREATE TABLE agents(provider TEXT, extra_json TEXT, is_active INTEGER)")
+        conn.executemany("INSERT INTO agents VALUES (?,?,?)", [
+            ("blue", "{}", 1), ("blue", "{}", 1), ("idle", "{}", 0),
+            ("overridden", '{"pipeline":"agent_pipe"}', 1)])
+    cfg = {"default_provider": "default_pipe", "providers": {name: {"type": "deepgram"} for name in
+           ("blue","idle","overridden","unused","agent_pipe","shared_llm","spare_llm")},
+           "pipelines": {name: {"stt":"local_stt","llm":llm,"tts":"local_tts"} for name,llm in
+           [("default_pipe","shared_llm"),("agent_pipe","shared_llm"),("unused_pipe","spare_llm")]}}
+    base.write_text(yaml.safe_dump(cfg))
+    def pipe(llm, healthy):
+        return {"llm":llm, "stt":"local_stt", "tts":"local_tts", "valid":True, "healthy":healthy,
+                "failures":[] if healthy else [{"component":"llm","key":llm,"error":PRIVATE}]}
+    engine = {"freshness":"fresh","state":"degraded","updated_at":"a", "details":{
+        "providers": {name: {"ready":False, "reason":"missing_config"} for name in ("blue","idle","overridden","unused","agent_pipe")},
+        "pipelines": {"default_pipe":pipe("shared_llm", False), "agent_pipe":pipe("shared_llm", True),
+                      "unused_pipe":pipe("spare_llm", False)}}}
+    monkeypatch.setattr(live_status,"get_live_status",AsyncMock(return_value={"components":{"ai_engine":engine}}))
+    monkeypatch.setattr(call_export,"get_export_status",AsyncMock(return_value=None))
+    monkeypatch.setattr(alerts,"_starts",lambda:{})
+    monkeypatch.setattr(alerts,"_pending_recovery",lambda:False)
+    monkeypatch.setattr(config_writers,"history_incomplete",lambda:False)
+    monkeypatch.setattr(home_health,"agent_health",lambda **kwargs:{})
+    now = [START]
+    monkeypatch.setattr(alerts, "_now", lambda: now[0])
+    async def advance():
+        now[0] += 16
+        return await alerts.evaluate()
+    assert await advance() == []
+    engine["freshness"] = "stale"
+    assert await advance() == []
+    engine.update(freshness="fresh", updated_at="b")
+    rows = await advance()
+    assert {r["subject"] for r in rows if r["state"]=="open"} == {"blue","shared_llm"}
+    engine["details"]["providers"].pop("blue")
+    engine["updated_at"] = "c"
+    assert all(row["state"] == "open" for row in await advance())
+    saved = base.read_text()
+    base.write_text("{")
+    assert all(row["state"] == "open" for row in await advance())
+    base.write_text(saved)
+    del cfg["providers"]["blue"]
+    base.write_text(yaml.safe_dump(cfg))
+    rows = {r["subject"]:r for r in await advance()}
+    assert rows["blue"]["state"] == "resolved" and rows["blue"]["resolution_reason"] == "provider_removed"
+    assert rows["shared_llm"]["state"] == "open"
+    assert PRIVATE not in str(rows)
+
+
+@pytest.mark.asyncio
+async def test_expired_event_in_an_existing_database_is_history_before_worker_poll(observe, monkeypatch):
+    alerts, facts, tick, _ = observe
+    facts.starts = {}
+    await tick()
+    facts.starts = {"ai_engine":START+20}
+    event, = await tick()
+    monkeypatch.setattr(alerts, "_now", lambda: START + 20 + 86400)
+    assert not await alerts.list_alerts(state="open")
+    expired, = await alerts.list_alerts(state="resolved")
+    assert expired["id"] == event["id"] and expired["resolution_reason"] == "expired"
+    assert (await alerts.acknowledge(event["id"], "late"))["state"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_existing_alert_schema_and_acknowledged_condition_survive_worker_upgrade(observe):
+    from contextlib import closing
+    import sqlite3
+    alerts, facts, tick, _ = observe
+    with closing(sqlite3.connect(alerts._path())) as db, db:
+        db.execute("""CREATE TABLE alerts(id TEXT PRIMARY KEY,kind TEXT,subject TEXT,severity TEXT,summary TEXT,
+                      detail TEXT,first_seen REAL,last_seen REAL,state TEXT,acknowledged_by TEXT,acknowledged_at REAL)""")
+        db.execute("CREATE UNIQUE INDEX live_alert ON alerts(kind,subject) WHERE state != 'resolved'")
+        db.execute("CREATE TABLE observations(kind TEXT,subject TEXT,sample TEXT,count INTEGER,PRIMARY KEY(kind,subject))")
+        db.execute("INSERT INTO observations VALUES ('service_sample','clock',?,0)", (str(START-10),))
+        db.execute("""INSERT INTO alerts VALUES ('previous','history_gap','history','warning','fixture','fixture',
+                      ?,?,'acknowledged','fixture-actor',?)""", (START-10,START-10,START-8))
+    facts.gap = True
+    facts.starts = {"admin_ui": START+5}
+    await tick()
+    facts.starts = {"admin_ui": START+19}
+    await tick()
+    assert len(await alerts.list_alerts(state="open")) == 2
+    old, = await alerts.list_alerts(state="acknowledged",include_actor=True)
+    assert old["id"] == "previous" and old["acknowledged_by"] == "fixture-actor"

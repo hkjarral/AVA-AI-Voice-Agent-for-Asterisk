@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Restart events stay visible until acknowledgment or 24 hours. Provider alerts follow deployed routes and resolve on removal. Reading alerts uses stored observations while the background evaluator refreshes them.
+
 - Long configuration paths and conflicting values now wrap inside the Change History panel at mobile widths.
 
 - Home and the command palette always link to Live System Topology. Administrators can reach the existing guarded recovery actions when the health request fails.

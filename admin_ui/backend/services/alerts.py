@@ -10,6 +10,7 @@ import time
 import uuid
 
 from services.accounts import account_db_path
+from services.alert_providers import ProviderScope, configured_scope, provider_facts
 from services.viewer_projection import display_id
 
 _RULES = {
@@ -21,6 +22,7 @@ _RULES = {
     "import_recovery": ("danger", "Backup import needs recovery", "An interrupted restore needs administrator attention.", "/changes"),
 }
 _CONTAINERS = {"ai_engine", "admin_ui", "local_ai_server"}
+_EVENT_TTL = 24 * 3600
 _now = time.time
 
 
@@ -33,18 +35,7 @@ class Facts:
     export: dict | None = None
     gap: bool | None = None
     recovery: bool | None = None
-
-
-def provider_facts(snapshot):
-    engine = (snapshot.get("components") or {}).get("ai_engine") or {}
-    details = engine.get("details") or {}
-    providers = details.get("providers")
-    stamp = engine.get("updated_at")
-    if (engine.get("freshness") != "fresh" or engine.get("state") not in {"ready", "degraded"}
-            or not isinstance(providers, dict) or not isinstance(stamp, str)):
-        return None, None
-    return stamp, {key: value["ready"] for key, value in providers.items()
-                   if display_id(key, None) and isinstance(value, dict) and type(value.get("ready")) is bool}
+    provider_scope: ProviderScope | None = None
 
 
 def _starts():
@@ -89,11 +80,12 @@ async def observe():
             return await asyncio.wait_for(job, timeout=8)
         except Exception:
             return None
-    snapshot, agents, starts, export, gap, recovery = await asyncio.gather(*map(safe, (
+    snapshot, agents, starts, export, gap, recovery, scope = await asyncio.gather(*map(safe, (
         live_status.get_live_status(), asyncio.to_thread(agent_health, require_observed_sources=True), asyncio.to_thread(_starts),
-        call_export.get_export_status(), asyncio.to_thread(history_incomplete), asyncio.to_thread(_pending_recovery))))
-    sample, providers = provider_facts(snapshot or {})
-    return Facts(providers, sample, agents, starts, export.model_dump() if export else None, gap, recovery)
+        call_export.get_export_status(), asyncio.to_thread(history_incomplete), asyncio.to_thread(_pending_recovery),
+        asyncio.to_thread(configured_scope))))
+    sample, providers = provider_facts(snapshot or {}, scope)
+    return Facts(providers, sample, agents, starts, export.model_dump() if export else None, gap, recovery, scope)
 
 
 def _path():
@@ -116,8 +108,12 @@ def _db():
         db.execute("""CREATE TABLE IF NOT EXISTS alerts(id TEXT PRIMARY KEY,kind TEXT NOT NULL,subject TEXT NOT NULL,
             severity TEXT NOT NULL,summary TEXT NOT NULL,detail TEXT NOT NULL,first_seen REAL NOT NULL,last_seen REAL NOT NULL,
             state TEXT NOT NULL,acknowledged_by TEXT,acknowledged_at REAL)""")
-        # A subject may have any number of resolved episodes, and exactly one ongoing episode.
-        db.execute("""CREATE UNIQUE INDEX IF NOT EXISTS live_alert ON alerts(kind,subject) WHERE state != 'resolved'""")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 1:
+            db.execute("ALTER TABLE alerts ADD COLUMN resolution_reason TEXT")
+            db.execute("DROP INDEX IF EXISTS live_alert")
+            db.execute("""CREATE UNIQUE INDEX live_alert ON alerts(kind,subject)
+                          WHERE state != 'resolved' AND kind != 'service_restarted'""")
+            db.execute("PRAGMA user_version=1")
         db.execute("CREATE INDEX IF NOT EXISTS alert_recency ON alerts(last_seen DESC,id)")
         db.execute("CREATE TABLE IF NOT EXISTS evaluator(id INTEGER PRIMARY KEY,claim TEXT,started REAL,until REAL)")
         db.execute("CREATE TABLE IF NOT EXISTS observations(kind TEXT,subject TEXT,sample TEXT,count INTEGER,PRIMARY KEY(kind,subject))")
@@ -134,7 +130,7 @@ def _claim(now):
         return claim
 
 
-def _episode(db, kind, subject, condition, now):
+def _episode(db, kind, subject, condition, now, *, reason=None):
     if condition is None:
         return
     old = db.execute("SELECT id FROM alerts WHERE kind=? AND subject=? AND state!='resolved'", (kind,subject)).fetchone()
@@ -142,18 +138,27 @@ def _episode(db, kind, subject, condition, now):
         if condition:
             db.execute("UPDATE alerts SET last_seen=? WHERE id=?", (now,old[0]))
         else:
-            db.execute("UPDATE alerts SET state='resolved',last_seen=? WHERE id=?", (now,old[0]))
+            db.execute("UPDATE alerts SET state='resolved',last_seen=?,resolution_reason=? WHERE id=?", (now,reason,old[0]))
     elif condition:
         severity, summary, detail, _ = _RULES[kind]
-        db.execute("INSERT INTO alerts VALUES(?,?,?,?,?,?,?,?, 'open',NULL,NULL)",
+        db.execute("""INSERT INTO alerts(id,kind,subject,severity,summary,detail,first_seen,last_seen,state)
+                      VALUES(?,?,?,?,?,?,?,?, 'open')""",
                    (uuid.uuid4().hex,kind,subject,severity,summary,detail,now,now))
 
 
 def _providers(db, facts, now):
     observations = {r["subject"]:r for r in db.execute("SELECT * FROM observations WHERE kind='provider_down'")}
     observed = facts.providers or {}
-    for subject in observations.keys()-observed.keys():
-        db.execute("DELETE FROM observations WHERE kind='provider_down' AND subject=?", (subject,))
+    scope = facts.provider_scope
+    if scope is not None:
+        ongoing = {row[0] for row in db.execute(
+            "SELECT subject FROM alerts WHERE kind='provider_down' AND state!='resolved'")}
+        for subject in (observations.keys() | ongoing) - scope.used:
+            removed = subject not in scope.configured
+            if removed or scope.roster_known:
+                _episode(db, "provider_down", subject, False, now,
+                         reason="provider_removed" if removed else "provider_unused")
+                db.execute("DELETE FROM observations WHERE kind='provider_down' AND subject=?", (subject,))
     for subject, ready in observed.items():
         if not display_id(subject,None) or type(ready) is not bool or not facts.provider_sample:
             continue
@@ -164,6 +169,33 @@ def _providers(db, facts, now):
         count = 0 if ready else min(2, (old["count"] if old else 0)+1)
         db.execute("INSERT OR REPLACE INTO observations VALUES('provider_down',?,?,?)",(subject,sample,count))
         _episode(db,"provider_down",subject,False if ready else (True if count==2 else None),now)
+
+
+def _expire_restarts(db, now):
+    db.execute("""UPDATE alerts SET state='resolved',resolution_reason='expired',last_seen=first_seen+?
+                  WHERE kind='service_restarted' AND state='open' AND first_seen<=?""",
+               (_EVENT_TTL, now-_EVENT_TTL))
+
+
+def _restarts(db, starts, now):
+    _expire_restarts(db, now)
+    if starts is None:
+        return
+    baseline = db.execute("SELECT sample FROM observations WHERE kind='service_sample' AND subject='clock'").fetchone()
+    for name in _CONTAINERS:
+        stamp = starts.get(name)
+        if type(stamp) not in (int, float) or not 0 < stamp <= now:
+            continue
+        previous = db.execute("SELECT sample FROM observations WHERE kind='service_start' AND subject=?", (name,)).fetchone()
+        if previous and stamp <= float(previous[0]):
+            continue
+        if baseline and (previous or stamp > float(baseline[0])) and stamp > now - _EVENT_TTL:
+            severity, summary, detail, _ = _RULES["service_restarted"]
+            db.execute("""INSERT INTO alerts(id,kind,subject,severity,summary,detail,first_seen,last_seen,state)
+                          VALUES(?,'service_restarted',?,?,?,?,?,?,'open')""",
+                       (uuid.uuid4().hex,name,severity,summary,detail,stamp,stamp))
+        db.execute("INSERT OR REPLACE INTO observations VALUES('service_start',?,?,0)", (name,str(stamp)))
+    db.execute("INSERT OR REPLACE INTO observations VALUES('service_sample','clock',?,0)", (now,))
 
 
 def _apply(claim, facts, now):
@@ -180,16 +212,7 @@ def _apply(claim, facts, now):
                     failed, unknown = counts["failed"], counts["unknown"]
                     condition = True if failed>=2 else (False if failed+unknown<2 else None)
                     _episode(db,"agent_failing",subject,condition,now)
-        if facts.starts is not None:
-            prior = db.execute("SELECT sample FROM observations WHERE kind='service_sample' AND subject='clock'").fetchone()
-            if prior:
-                for subject in _CONTAINERS:
-                    stamp = facts.starts.get(subject)
-                    if stamp is None:
-                        _episode(db,"service_restarted",subject,False,now)
-                    elif type(stamp) in (int,float) and 0 < stamp <= now:
-                        _episode(db,"service_restarted",subject,stamp > float(prior[0]),now)
-            db.execute("INSERT OR REPLACE INTO observations VALUES('service_sample','clock',?,0)", (now,))
+        _restarts(db, facts.starts, now)
         if facts.export is not None:
             state=facts.export
             oldest=state.get("oldest_enqueued_at")
@@ -204,6 +227,8 @@ def _apply(claim, facts, now):
 
 def _public(row, include_actor):
     result=dict(row)
+    if result.pop("expired", False):
+        result.update(state="resolved", resolution_reason="expired", last_seen=result["first_seen"]+_EVENT_TTL)
     if not include_actor:
         result.pop("acknowledged_by",None)
     for key in ("first_seen","last_seen","acknowledged_at"):
@@ -224,9 +249,14 @@ def _read(state,limit,include_actor,include_calls,priority):
         if not db.execute("SELECT 1 FROM sqlite_schema WHERE name='alerts'").fetchone():
             return []
         order = "CASE severity WHEN 'danger' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END," if priority else ""
-        rows=db.execute(f"""SELECT * FROM alerts WHERE (? IS NULL OR state=?) AND (? OR kind!='agent_failing')
-                         ORDER BY {order} last_seen DESC,first_seen DESC,id LIMIT ?""",
-                        (state,state,include_calls,min(100,max(1,limit))))
+        # A worker may already be probing, or may just have restarted after a
+        # long outage. The event deadline applies immediately on read as well.
+        rows=db.execute(f"""WITH events AS (SELECT *, kind='service_restarted' AND state='open'
+                                AND first_seen<=? AS expired FROM alerts)
+                           SELECT * FROM events WHERE (? IS NULL OR (CASE WHEN expired THEN 'resolved' ELSE state END)=?)
+                               AND (? OR kind!='agent_failing')
+                           ORDER BY {order} (CASE WHEN expired THEN first_seen+? ELSE last_seen END) DESC,first_seen DESC,id LIMIT ?""",
+                        (_now()-_EVENT_TTL,state,state,include_calls,_EVENT_TTL,min(100,max(1,limit))))
         return [_public(row,include_actor) for row in rows]
 
 
@@ -246,6 +276,7 @@ async def evaluate():
 async def acknowledge(ident,actor):
     def update():
         with _db() as db:
+            _expire_restarts(db, _now())
             db.execute("""UPDATE alerts SET state='acknowledged',acknowledged_by=?,acknowledged_at=?
                           WHERE id=? AND state='open'""", (actor,_now(),ident))
             row=db.execute("SELECT * FROM alerts WHERE id=?",(ident,)).fetchone()
