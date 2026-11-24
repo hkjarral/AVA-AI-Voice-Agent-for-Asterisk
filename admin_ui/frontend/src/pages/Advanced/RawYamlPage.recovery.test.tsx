@@ -63,7 +63,7 @@ it('preserves a failed replacement draft without logging request or import data'
     expect(saveButton().disabled).toBe(false);
     const file = new File(['archive'], 'backup.zip', {type:'application/zip'});
     fireEvent.change(container.querySelector('input[type=file]')!, {target: {files:[file]}});
-    expect(confirmImport).toHaveBeenCalledWith(expect.objectContaining({description:expect.stringContaining('The ZIP does not contain the agents database.')}));
+    expect(confirmImport).toHaveBeenCalledWith(expect.objectContaining({description:expect.stringContaining('This import does not restore agents. The backup may contain an agent database snapshot. Agent text migration uses the database installed on this host.')}));
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
     expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain(value);
     expect(log).not.toHaveBeenCalled();
