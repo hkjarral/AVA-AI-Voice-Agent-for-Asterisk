@@ -1,14 +1,16 @@
+import {useResourceConfig} from '../hooks/useResourceConfig';
+import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
+import {SaveBar} from '../components/ui/SaveBar';
+import {Button, PageHeader, Select, Skeleton, TextInput} from '../components/ui';
 import { providerDefault } from '../config/providerCatalog';
 import { connectionRecoveryError } from '../utils/connectionRecovery';
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
-import yaml from 'js-yaml';
-import { sanitizeConfigForSave } from '../utils/configSanitizers';
-import { getCachedConfig, loadConfigYaml } from '../utils/configCache';
+import { loadConfigYaml } from '../utils/configCache';
 import { Plus, Settings, Trash2, Server, AlertCircle, CheckCircle2, Loader2, RefreshCw, Wand2, Star } from 'lucide-react';
-import { YamlErrorBanner, YamlErrorInfo } from '../components/ui/YamlErrorBanner';
+import { YamlErrorBanner } from '../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../components/ui/ConfigSection';
 import { ConfigCard } from '../components/ui/ConfigCard';
 import { Modal } from '../components/ui/Modal';
@@ -51,14 +53,27 @@ const testErrorMessage = (error: any): string => {
 
 const ProvidersPage: React.FC = () => {
     const { confirm } = useConfirmDialog();
-    const [config, setConfig] = useState<any>(() => getCachedConfig()?.config ?? {});
-    const [loading, setLoading] = useState(() => getCachedConfig() == null);
-    const [error, setError] = useState<string | null>(null);
-    const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(() => getCachedConfig()?.yamlError ?? null);
+    const directory = useResourceConfig('providers');
+    const config = directory.query.data?.config ?? {};
+    const yamlError = directory.query.data?.yamlError;
+    const error = directory.query.error ? 'Could not refresh configuration. Try again.' : null;
+    const editorDocument = useRef(config);
     const [editingProvider, setEditingProvider] = useState<string | null>(null);
     const editingProviderRef = useRef<string | null>(null);
     const editorGenerationRef = useRef(0);
-    const [providerForm, setProviderForm] = useState<any>({});
+    const form = useSettingsForm<any>({
+        initial: () => ({}), load: async () => ({}), active: !!editingProvider, save: handleSaveProvider,
+    });
+    const providerForm = form.value ?? {};
+    const setProviderForm = form.setValue;
+    const [lastSave,setLastSave] = useState<SaveResult>();
+    async function closeEditor() {
+        if (form.saving) return;
+        if (form.dirty && !await confirm({title:'Discard changes?',description:'Your unsaved provider settings will be discarded.',confirmText:'Discard changes',variant:'destructive'})) return;
+        form.begin({});
+        updateEditingProvider(null);
+    }
+
     const deletedProviderFieldsRef = useRef<Set<string>>(new Set());
     const [isNewProvider, setIsNewProvider] = useState(false);
     const [testingProviders, setTestingProviders] = useState<Set<string>>(new Set());
@@ -81,10 +96,6 @@ const ProvidersPage: React.FC = () => {
     const [providerHealthUnavailable, setProviderHealthUnavailable] = useState(false);
 
     useEffect(() => {
-        // Cache-first: seed from the shared cache (no flash on revisit). The write
-        // interceptor invalidates the cache on every save, so a background
-        // revalidate is unnecessary and could clobber in-progress form edits.
-        fetchConfig();
         fetchProviderHealth();
         const healthInterval = setInterval(fetchProviderHealth, 30000);
         // Fetch local AI status for live model info on cards
@@ -111,28 +122,6 @@ const ProvidersPage: React.FC = () => {
         return () => { clearInterval(interval); clearInterval(healthInterval); };
     }, []);
 
-    const fetchConfig = async (force = false) => {
-        try {
-            const r = await loadConfigYaml(force);
-            setConfig(r.config);
-            setYamlError(r.yamlError);
-            setError(null);
-            return r.config;
-        } catch (err) {
-            console.error('Failed to load config', err);
-            const status = (err as any)?.response?.status;
-            if (status === 401) {
-                setError('Not authenticated. Please refresh and log in again.');
-            } else {
-                setError('Failed to load configuration. Check backend logs and try again.');
-            }
-            setYamlError(null);
-            return null;
-        } finally {
-            setLoading(false);
-        }
-    };
-
     const updateEditingProvider = (providerKey: string | null) => {
         deletedProviderFieldsRef.current.clear();
         editorGenerationRef.current += 1;
@@ -140,13 +129,16 @@ const ProvidersPage: React.FC = () => {
         setEditingProvider(providerKey);
     };
 
-    const handleProviderAudioResetComplete = async (resetProvider: string) => {
-        const refreshed = await fetchConfig(true);
+    const handleProviderAudioResetComplete = async (resetProvider: string, generation:number) => {
+        const fresh = await loadConfigYaml(true);
+        await directory.query.refetch();
+        const refreshed = fresh.yamlError ? undefined : fresh.config;
         await refetch();
-        if (refreshed && editingProviderRef.current === resetProvider) {
+        if (refreshed && editingProviderRef.current === resetProvider && editorGenerationRef.current===generation) {
             const providerData = refreshed.providers?.[resetProvider];
             if (providerData) {
-                setProviderForm({ ...providerData, name: resetProvider });
+                editorDocument.current = refreshed;
+                form.begin({ ...providerData, name: resetProvider });
             }
         }
     };
@@ -200,22 +192,20 @@ const ProvidersPage: React.FC = () => {
         return { ...nextConfig, providers: normalizedProviders };
     };
 
-    const saveConfig = async (newConfig: any) => {
-        try {
-            const normalized = normalizeProviderCapabilities(newConfig);
-            const sanitized = sanitizeConfigForSave(normalized);
-            await axios.post('/api/config/yaml', { content: yaml.dump(sanitized) });
-            setConfig(sanitized);
-            await refetch();
-            return true;
-        } catch (err) {
-            console.error('Failed to save config', err);
-            toast.error('Failed to save configuration', {
-                description: err instanceof Error ? err.message : undefined,
-            });
+    async function writeSettings(next: any, base: any): Promise<SaveResult> {
+        const result = await directory.write(normalizeProviderCapabilities(next), base);
+        await refetch();
+        setLastSave(result);
+        return result;
+    }
+
+    async function saveConfig(next: any) {
+        try { await writeSettings(next, config); return true; }
+        catch (err) {
+            toast.error('Failed to save configuration', {description:err instanceof Error ? err.message : undefined});
             return false;
         }
-    };
+    }
 
     const handleEditProvider = (name: string) => {
         updateEditingProvider(name);
@@ -258,13 +248,15 @@ const ProvidersPage: React.FC = () => {
             }
         }
 
-        setProviderForm({ ...providerData, name });
+        editorDocument.current = config;
+        form.begin({ ...providerData, name });
         setIsNewProvider(false);
     };
 
     const handleAddProvider = () => {
+        editorDocument.current = config;
         updateEditingProvider('new');
-        setProviderForm({
+        form.begin({
             name: '',
             type: 'openai_realtime',
             capabilities: ['stt', 'llm', 'tts'],
@@ -469,7 +461,7 @@ const ProvidersPage: React.FC = () => {
     };
 
     const handleSetAsDefault = async (name: string) => {
-        const newConfig = { ...config };
+        const newConfig = { ...config, providers:{...config.providers} };
         newConfig.default_provider = name;
         // Clear active_pipeline for full agents
         if (isFullAgentProvider(config.providers?.[name], name)) {
@@ -477,7 +469,7 @@ const ProvidersPage: React.FC = () => {
         }
         // Auto-enable the provider when setting as default
         if (newConfig.providers?.[name]) {
-            newConfig.providers[name].enabled = true;
+            newConfig.providers[name] = {...newConfig.providers[name],enabled:true};
         }
         await saveConfig(newConfig);
     };
@@ -553,7 +545,7 @@ const ProvidersPage: React.FC = () => {
             warnings.push(`Used by pipelines: ${inUsePipelines.map(([n]) => n).join(', ')}`);
         }
         if (usingContexts.length > 0) {
-            warnings.push(`Used by contexts (provider override): ${usingContexts.join(', ')}`);
+            warnings.push(`Used by agents (provider override): ${usingContexts.join(', ')}`);
         }
 
         if (warnings.length > 0) {
@@ -607,10 +599,10 @@ const ProvidersPage: React.FC = () => {
         await saveConfig({ ...config, providers: newProviders });
     };
 
-    const handleSaveProvider = async () => {
+    async function handleSaveProvider(): Promise<SaveResult> {
         if (!providerForm.name) {
             toast.error('Provider name is required.');
-            return;
+            throw new Error('Provider name is required.');
         }
 
         const isFull = isFullAgentProvider(providerForm);
@@ -630,7 +622,7 @@ const ProvidersPage: React.FC = () => {
                     capabilities = [cap];
                 } else {
                     toast.error('Capability is required for modular providers. Select STT, LLM, or TTS.');
-                    return;
+                    throw new Error('Capability is required for modular providers. Select STT, LLM, or TTS.');
                 }
             }
 
@@ -644,34 +636,34 @@ const ProvidersPage: React.FC = () => {
             fullAgentKind = getEffectiveFullAgentKind(providerForm, fullAgentKey);
             if (!fullAgentKind || !FULL_AGENT_TYPES.includes(fullAgentKind)) {
                 toast.error('Select a full-agent provider type.');
-                return;
+                throw new Error('Select a full-agent provider type.');
             }
             if (fullAgentKind !== 'local') {
                 const recoveryError = connectionRecoveryError(providerForm);
                 if (recoveryError) {
                     toast.error(recoveryError);
-                    return;
+                    throw new Error(recoveryError);
                 }
             }
             capabilities = ['stt', 'llm', 'tts'];
         }
 
         const providerKey = isNewProvider ? finalName : editingProvider;
-        if (!providerKey) return;
+        if (!providerKey) throw new Error('Choose a provider.');
 
         const newConfig = { ...config, providers: { ...config.providers } };
 
         if ((isNewProvider || editingProvider !== finalName) && newConfig.providers[finalName]) {
             toast.error(`Provider "${finalName}" already exists.`);
-            return;
+            throw new Error(`Provider "${finalName}" already exists.`);
         }
         if (!isNewProvider && editingProvider !== finalName) {
             toast.error('Provider keys are immutable. Clone the provider to create a new key.');
-            return;
+            throw new Error('Provider keys are immutable. Clone the provider to create a new key.');
         }
         if (isNewProvider && newConfig.pipelines?.[finalName]) {
             toast.error(`Provider "${finalName}" collides with an existing pipeline name.`);
-            return;
+            throw new Error(`Provider "${finalName}" collides with an existing pipeline name.`);
         }
         if (isNewProvider && String(providerForm.type || '').toLowerCase() === 'local') {
             // Match both `type: local` AND the legacy `type: full` shape
@@ -685,7 +677,7 @@ const ProvidersPage: React.FC = () => {
             });
             if (hasLocal) {
                 toast.error('Only one local full-agent provider can be configured.');
-                return;
+                throw new Error('Only one local full-agent provider can be configured.');
             }
         }
 
@@ -705,7 +697,7 @@ const ProvidersPage: React.FC = () => {
                 Object.assign(providerData, grokSpeechSettingsForSave(providerData));
             } catch (error) {
                 toast.error(error instanceof Error ? error.message : 'Invalid Grok speech settings.');
-                return;
+                throw new Error(error instanceof Error ? error.message : 'Invalid Grok speech settings.');
             }
         }
         if (fullAgentKind === 'deepgram') {
@@ -747,12 +739,12 @@ const ProvidersPage: React.FC = () => {
 
         if (!isFull && providerData.capabilities.length !== 1) {
             toast.error('Modular providers must have exactly one capability.');
-            return;
+            throw new Error('Modular providers must have exactly one capability.');
         }
 
         if (!isFull && !providerData.capabilities[0]) {
             toast.error('Capability is required for modular providers.');
-            return;
+            throw new Error('Capability is required for modular providers.');
         }
 
         if (!isFull) {
@@ -779,8 +771,16 @@ const ProvidersPage: React.FC = () => {
 
         newConfig.providers[finalName] = providerData;
 
-        if (await saveConfig(newConfig)) updateEditingProvider(null);
-    };
+        try {
+            const result = await writeSettings(newConfig,editorDocument.current);
+            updateEditingProvider(null);
+            return result;
+        } catch (err) {
+            const message = err instanceof Error && !axios.isAxiosError?.(err) ? err.message : 'Failed to save configuration';
+            toast.error('Failed to save configuration', {description:message});
+            throw new Error(message);
+        }
+    }
 
     const handleTestConnection = async (name: string, providerData: any) => {
         const requestId = (testRequestRef.current.get(name) || 0) + 1;
@@ -836,6 +836,7 @@ const ProvidersPage: React.FC = () => {
         setProviderForm({ ...providerForm, name: normalizedName, capabilities: [cap] });
     };
 
+    const editorGeneration = editorGenerationRef.current;
     const renderProviderForm = () => {
         // Functional setState so async callbacks (e.g. credential uploads
         // resolving after the user has edited other fields) don't merge against
@@ -936,7 +937,8 @@ const ProvidersPage: React.FC = () => {
         }
     };
 
-    if (loading) return <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>;
+    if (directory.query.loading) return <Skeleton label="Loading configuration…"/>;
+    if (!directory.query.data) return <div role="alert" className="p-6">Could not load configuration. <button onClick={()=>void directory.query.refetch()}>Retry</button></div>;
     if (yamlError) {
         return (
             <div className="space-y-4 p-6">
@@ -947,7 +949,7 @@ const ProvidersPage: React.FC = () => {
                         Provider editing is disabled while `config/ai-agent.yaml` has YAML errors. Fix the YAML and reload.
                     </div>
                     <button
-                        onClick={() => window.location.reload()}
+                        onClick={() => void directory.query.refetch()}
                         className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
                     >
                         Reload
@@ -958,7 +960,7 @@ const ProvidersPage: React.FC = () => {
     }
 
     return (
-        <div className="space-y-6">
+        <fieldset className="min-w-0 space-y-6" disabled={directory.writing || form.saving}>
             {restartRequired && (
                 <div className="bg-orange-500/15 border-orange-500/30 border text-yellow-800 dark:text-yellow-500 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
@@ -981,13 +983,13 @@ const ProvidersPage: React.FC = () => {
             )}
 
             {error && (
-                <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
+                <div role="alert" className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
                     <div className="flex items-center">
                         <AlertCircle className="w-5 h-5 mr-2" />
                         {error}
                     </div>
                     <button
-                        onClick={() => window.location.reload()}
+                        onClick={() => void directory.query.refetch()}
                         className="flex items-center text-xs px-3 py-1.5 rounded transition-colors bg-red-500 text-white hover:bg-red-600 font-medium"
                     >
                         Reload
@@ -997,17 +999,11 @@ const ProvidersPage: React.FC = () => {
 
             <AudioEnvironmentOverrideWarning />
 
-            <div className="flex justify-between items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Providers</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Manage connections to external AI services (STT, LLM, TTS).
+            <PageHeader title="Providers" description={<>Manage connections to external AI services (STT, LLM, TTS).
                         <span className="block text-xs mt-1">
                             Modular providers are auto-suffixed (e.g., <code>_stt</code>) to match engine factories. Full agents stay unsuffixed.
-                        </span>
-                    </p>
-                </div>
-                <div className="flex gap-2">
+                        </span></>}
+                actions={<div className="flex gap-2">
                     <button
                         onClick={handleOpenAddProvidersModal}
                         className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
@@ -1022,8 +1018,8 @@ const ProvidersPage: React.FC = () => {
                         <Plus className="w-4 h-4 mr-2" />
                         Add Provider
                     </button>
-                </div>
-            </div>
+                </div>}/>
+            {!editingProvider && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
 
             <ConfigSection title="Full Agents" description="End-to-end agents (STT+LLM+TTS) that bypass pipelines.">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -1124,7 +1120,7 @@ const ProvidersPage: React.FC = () => {
                             <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/50">
                                 <div className="flex items-center gap-2">
                                     <label className="relative inline-flex items-center cursor-pointer">
-                                        <input
+                                        <TextInput
                                             type="checkbox"
                                             className="sr-only peer"
                                             checked={providerData.enabled ?? true}
@@ -1228,7 +1224,7 @@ const ProvidersPage: React.FC = () => {
                             <div className="flex items-center justify-between mt-3 pt-3 border-t border-border/50">
                                 <div className="flex items-center gap-2">
                                     <label className="relative inline-flex items-center cursor-pointer">
-                                        <input
+                                        <TextInput
                                             type="checkbox"
                                             className="sr-only peer"
                                             checked={providerData.enabled ?? true}
@@ -1294,7 +1290,13 @@ const ProvidersPage: React.FC = () => {
 
             <Modal
                 isOpen={!!editingProvider}
-                onClose={() => updateEditingProvider(null)}
+                headerActions={isNewProvider ? <div className="flex flex-wrap items-center gap-2">
+                    {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
+                    <Button loading={form.saving} onClick={()=>void form.save()}>Create provider</Button>
+                </div> : <SaveBar dirty={form.dirty} saving={form.saving} lastResult={form.lastResult} error={form.error}
+                    onReset={()=>{deletedProviderFieldsRef.current.clear();form.reset();}} onSave={()=>{void form.save();}}/>}
+                busy={form.saving}
+                onClose={()=>void closeEditor()}
                 title={isNewProvider ? 'Add Provider' : `Edit Provider: ${editingProvider}`}
                 size="lg"
                 footer={
@@ -1319,16 +1321,10 @@ const ProvidersPage: React.FC = () => {
                         </div>
                         <div className="flex gap-2">
                             <button
-                                onClick={() => updateEditingProvider(null)}
+                                onClick={()=>void closeEditor()}
                                 className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-4 py-2"
                             >
                                 Cancel
-                            </button>
-                            <button
-                                onClick={handleSaveProvider}
-                                className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                            >
-                                Save Changes
                             </button>
                         </div>
                     </div>
@@ -1336,7 +1332,7 @@ const ProvidersPage: React.FC = () => {
             >
                 <div className="space-y-4">
                     {getTestResult(providerForm.name || 'new_provider', providerForm) && (
-                        <div role="status" className={`rounded-lg border p-3 text-sm break-words ${getTestResult(providerForm.name || 'new_provider', providerForm)?.success ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400' : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'}`}>
+                        <div role="status" aria-label="Connection test result" className={`rounded-lg border p-3 text-sm break-words ${getTestResult(providerForm.name || 'new_provider', providerForm)?.success ? 'border-green-500/30 bg-green-500/10 text-green-700 dark:text-green-400' : 'border-red-500/30 bg-red-500/10 text-red-700 dark:text-red-400'}`}>
                             {getTestResult(providerForm.name || 'new_provider', providerForm)?.message}
                         </div>
                     )}
@@ -1359,7 +1355,7 @@ const ProvidersPage: React.FC = () => {
                                         }
                                     />
                                 </div>
-                                <input
+                                <TextInput
                                     className="w-full p-2 rounded border border-input bg-background"
                                     value={providerForm.name || ''}
                                     disabled={!isNewProvider}
@@ -1387,7 +1383,7 @@ const ProvidersPage: React.FC = () => {
                                             }
                                         />
                                     </div>
-                                    <select
+                                    <Select
                                         className="w-full p-2 rounded border border-input bg-background"
                                         // Show the resolved concrete kind so a canonical legacy
                                         // entry (e.g. google_live: { type: full }) displays correctly
@@ -1402,7 +1398,7 @@ const ProvidersPage: React.FC = () => {
                                         <option value="elevenlabs_agent">ElevenLabs Agent</option>
                                         <option value="grok">xAI Grok Voice Agent</option>
                                         <option value="local">Local</option>
-                                    </select>
+                                    </Select>
                                 </div>
                             )}
                             <div className="space-y-2">
@@ -1421,7 +1417,7 @@ const ProvidersPage: React.FC = () => {
                                         }
                                     />
                                 </div>
-                                <input
+                                <TextInput
                                     className="w-full p-2 rounded border border-input bg-background"
                                     value={providerForm.display_name || ''}
                                     onChange={(e) => setProviderForm({ ...providerForm, display_name: e.target.value })}
@@ -1461,7 +1457,7 @@ const ProvidersPage: React.FC = () => {
                                         }
                                     />
                                 </div>
-                                <input
+                                <TextInput
                                     className="w-full p-2 rounded border border-input bg-background"
                                     value={providerForm.customer || ''}
                                     onChange={(e) => setProviderForm({ ...providerForm, customer: e.target.value })}
@@ -1495,7 +1491,7 @@ const ProvidersPage: React.FC = () => {
                                             }
                                         />
                                     </div>
-                                    <select
+                                    <Select
                                         className="w-full p-2 rounded border border-input bg-background"
                                         value={Array.isArray(providerForm.capabilities) && providerForm.capabilities.length === 1 ? providerForm.capabilities[0] : ''}
                                         disabled={!isNewProvider && Array.isArray(providerForm.capabilities) && providerForm.capabilities.length === 1}
@@ -1505,7 +1501,7 @@ const ProvidersPage: React.FC = () => {
                                         <option value="stt">Speech-to-Text (STT)</option>
                                         <option value="llm">Large Language Model (LLM)</option>
                                         <option value="tts">Text-to-Speech (TTS)</option>
-                                    </select>
+                                    </Select>
                                     <p className="text-xs text-muted-foreground">
                                         Determines which pipeline slot this provider appears in. Saved providers will persist this in YAML.
                                     </p>
@@ -1546,7 +1542,7 @@ const ProvidersPage: React.FC = () => {
                             <AudioResetButton
                                 scope="provider"
                                 target={editingProvider}
-                                onResetComplete={() => handleProviderAudioResetComplete(editingProvider)}
+                                onResetComplete={() => handleProviderAudioResetComplete(editingProvider,editorGeneration)}
                             />
                         </div>
                     )}
@@ -1679,7 +1675,7 @@ const ProvidersPage: React.FC = () => {
                             },
                         ].map(template => (
                             <label key={template.id} className="flex items-start gap-3 p-3 border rounded-lg hover:bg-accent/50 cursor-pointer">
-                                <input
+                                <TextInput
                                     type="checkbox"
                                     checked={selectedTemplates.includes(template.id)}
                                     onChange={(e) => {
@@ -1719,7 +1715,7 @@ const ProvidersPage: React.FC = () => {
                     <div className="space-y-2">
                         <h4 className="text-sm font-medium">Modular Providers (Local)</h4>
                         <label className="flex items-start gap-3 p-3 border rounded-lg hover:bg-accent/50 cursor-pointer">
-                            <input
+                            <TextInput
                                 type="checkbox"
                                 checked={selectedTemplates.includes('local_modular')}
                                 onChange={(e) => {
@@ -1852,7 +1848,7 @@ const ProvidersPage: React.FC = () => {
                             },
                         ].map(template => (
                             <label key={template.id} className="flex items-start gap-3 p-3 border rounded-lg hover:bg-accent/50 cursor-pointer">
-                                <input
+                                <TextInput
                                     type="checkbox"
                                     checked={selectedTemplates.includes(template.id)}
                                     onChange={(e) => {
@@ -1886,7 +1882,7 @@ const ProvidersPage: React.FC = () => {
                     </div>
                 </div>
             </Modal>
-        </div>
+        </fieldset>
     );
 };
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Provider settings retain edits during background refresh, show the registered revision on save, and warn when another edit has changed the saved provider.
+
 - Audio profile editing retains the draft on failure, checks the saved profile before writing, and links the confirmed revision after saving.
 
 - Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.

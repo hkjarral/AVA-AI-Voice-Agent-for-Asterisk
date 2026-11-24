@@ -7,7 +7,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'pages/Advanced/RawYamlPage.recovery.test.tsx': 1,
     'pages/ConfigPages.pendingActions.test.tsx': 1,
     'pages/PipelinesPage.tsx': 1,
-    'pages/ProvidersPage.tsx': 10,
     'pages/System/EnvPage.tsx': 3,
     'pages/ToolsPage.test.tsx': 1,
     'pages/ToolsPage.tsx': 2,

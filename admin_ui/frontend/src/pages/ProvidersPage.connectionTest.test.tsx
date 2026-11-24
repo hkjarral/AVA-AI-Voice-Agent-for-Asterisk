@@ -41,10 +41,10 @@ describe('provider connection results', () => {
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/providers/test', {
             name: 'custom_llm', config: expect.objectContaining({ chat_base_url: editedUrl, api_key: 'not-needed' }),
         }));
-        expect(await within(dialog).findByRole('status')).toHaveTextContent('HTTP 401');
-        expect(within(dialog).getByRole('status')).toHaveTextContent('http://192.168.10.10:9090');
+        expect(await within(dialog).findByRole('status',{name:'Connection test result'})).toHaveTextContent('HTTP 401');
+        expect(within(dialog).getByRole('status',{name:'Connection test result'})).toHaveTextContent('http://192.168.10.10:9090');
         fireEvent.change(within(dialog).getByDisplayValue(editedUrl), { target: { value: originalUrl } });
-        expect(within(dialog).queryByRole('status')).not.toBeInTheDocument();
+        expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
     });
 
     it('ignores a test response after the URL changed during the request', async () => {
@@ -54,7 +54,7 @@ describe('provider connection results', () => {
         fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
         fireEvent.change(within(dialog).getByDisplayValue(originalUrl), { target: { value: editedUrl } });
         await act(async () => resolve({ data: { success: true, message: 'Obsolete success' } }));
-        expect(within(dialog).queryByRole('status')).not.toBeInTheDocument();
+        expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         expect(screen.queryByText('Obsolete success')).not.toBeInTheDocument();
         expect(within(dialog).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
     });
@@ -78,7 +78,7 @@ describe('provider connection results', () => {
         fireEvent.click(screen.getByRole('button', { name: 'Settings for custom_llm' }));
         const reopened = await screen.findByRole('dialog', { name: 'Edit Provider: custom_llm' });
         await act(async () => resolve({ data: { success: true, message: 'Obsolete reopened success' } }));
-        expect(within(reopened).queryByRole('status')).not.toBeInTheDocument();
+        expect(within(reopened).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         expect(screen.queryByText('Obsolete reopened success')).not.toBeInTheDocument();
         expect(within(reopened).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
     });
@@ -117,7 +117,7 @@ describe('provider connection results', () => {
         const dialog = await screen.findByRole('dialog', { name: 'Edit Provider: other_llm' });
         expect(within(dialog).getByRole('button', { name: 'Test Connection' })).toBeEnabled();
         await act(async () => resolve({ data: { success: true, message: 'Card connected independently' } }));
-        expect(within(dialog).queryByRole('status')).not.toBeInTheDocument();
+        expect(within(dialog).queryByRole('status',{name:'Connection test result'})).not.toBeInTheDocument();
         fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }));
         expect(screen.getByText('Card connected independently')).toBeInTheDocument();
     });
@@ -126,7 +126,7 @@ describe('provider connection results', () => {
         const dialog = await openEditor();
         vi.mocked(axios.post).mockRejectedValueOnce({ response: { data: { detail: { message: 'Blocked metadata destination' } } } });
         fireEvent.click(within(dialog).getByRole('button', { name: 'Test Connection' }));
-        expect(await within(dialog).findByRole('status')).toHaveTextContent('Blocked metadata destination');
+        expect(await within(dialog).findByRole('status',{name:'Connection test result'})).toHaveTextContent('Blocked metadata destination');
     });
 
     it('preserves an edited endpoint through save and reopen', async () => {

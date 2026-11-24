@@ -1,0 +1,6 @@
+{
+  "endpoint": "/api/config/yaml",
+  "body": {
+    "content": "providers:\n  fixture:\n    type: openai_realtime\n    enabled: true\n    capabilities:\n      - stt\n      - llm\n      - tts\n    name: fixture\n    display_name: Front desk\n    output_encoding: linear16\n    output_sample_rate_hz: 24000\n"
+  }
+}
