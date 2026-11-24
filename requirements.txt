@@ -45,3 +45,8 @@ google-api-python-client>=2.198.0
 msal>=1.37.0
 portalocker>=3.2.0
 azure-cognitiveservices-speech>=1.41.0
+
+# Optional external reporting database (SQLAlchemy Core; loaded by the export worker).
+SQLAlchemy>=2.0.45,<2.2
+psycopg[binary]>=3.2,<4
+PyMySQL[rsa]>=1.1,<2
