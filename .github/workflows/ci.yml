@@ -150,12 +150,19 @@ jobs:
           cache: 'pip'
           cache-dependency-path: |
             admin_ui/backend/requirements.txt
+            admin_ui/backend/tests/requirements-mcp.txt
             requirements-dev.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           pip install -r admin_ui/backend/requirements.txt -r requirements-dev.txt
+
+      - name: Install independent MCP test client
+        run: |
+          python -m venv "$RUNNER_TEMP/ava-mcp-client"
+          "$RUNNER_TEMP/ava-mcp-client/bin/python" -m pip install -r admin_ui/backend/tests/requirements-mcp.txt
+          echo "MCP_SDK_TEST_PYTHON=$RUNNER_TEMP/ava-mcp-client/bin/python" >> "$GITHUB_ENV"
 
       - name: Install recording codec fixture dependency
         run: sudo apt-get update && sudo apt-get install -y sox

@@ -10,7 +10,7 @@ from services.admin_state import AdminStateError, validate_admin_state
 from services.agent_writes import _agent_reader
 from src.core.call_ava_agent import phone_route_reason
 
-HOSTED_ACTIONS = ("The hosted ElevenLabs Agent can run tools outside AVA. "
+HOSTED_ACTIONS = ("Call AVA cannot use provider-run tools. Hosted ElevenLabs Agents and Grok routes with native tools can run actions outside AVA. "
                   "Choose a supported voice provider or pipeline.")
 UNAVAILABLE = "Choose an available voice provider or pipeline, or configure the default Agent’s voice engine."
 
@@ -59,7 +59,26 @@ def describe(selector, *, choices):
         return "Call AVA could not read its voice configuration.", []
 
 
+async def verified_extension():
+    """Read an installed route only when a completed local setup supplies its ownership."""
+    import asyncio
+    from pbx_helper.extensions import PHONE_CONTEXT
+    from services import pbx_journal, pbx_setup
+    from services.pbx_setup_runtime import Runtime
+    try:
+        if (await asyncio.to_thread(pbx_journal.open_run)
+                or not (await asyncio.to_thread(pbx_setup._ownership)).get("dialplan")):
+            return None
+        runtime = Runtime()
+        detected = await runtime.detect()
+        installed = await pbx_setup.installed_extensions(detected, runtime)
+        return next((r["number"] for r in installed or [] if r["agent"] == PHONE_CONTEXT), None)
+    except (OSError, ValueError, RuntimeError):
+        return None
+
+
 def connection_check():
+    from services.pbx_detect import recent_phone_extension
     status = "warning"
     message = "Call AVA private settings are unavailable."
     try:
@@ -67,7 +86,7 @@ def connection_check():
         if directory:
             path = directory / "accounts.db"
             with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=.5)) as db:
-                row = db.execute("SELECT enabled,engine,extension FROM call_ava_settings WHERE id=1").fetchone()
+                row = db.execute("SELECT enabled,engine FROM call_ava_settings WHERE id=1").fetchone()
             if row:
                 if not row[0]:
                     status, message = "ok", "Call AVA is off."
@@ -75,8 +94,8 @@ def connection_check():
                     reason, _ = describe(json.loads(row[1]), choices=False)
                     if reason:
                         message = "Call AVA is on but not usable. " + reason
-                    elif not row[2]:
-                        message = "Call AVA is on but unreachable. Set up its extension in System → Asterisk."
+                    elif not recent_phone_extension():
+                        message = "Call AVA is on. Open System → Asterisk to verify its managed extension or set one up."
                     else:
                         status, message = "ok", "Call AVA has a configured voice engine and extension."
     except (AdminStateError, OSError, ValueError, sqlite3.Error):

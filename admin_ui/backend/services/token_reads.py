@@ -67,19 +67,30 @@ async def retention(*, interval=3600):
         await task
 
 
-def _begin(ident, tool):
+def _begin(ident, tool, *, allow_upgrade=True):
     now = int(_clock())
     bucket = now // 60
     with closing(_connect()) as db, db:
         if db.execute("PRAGMA user_version").fetchone()[0] < 9:
-            # A pre-upgrade token may be used before anyone opens the accounts UI.
+            # Only a verified token may upgrade a legacy store on demand.
+            if not allow_upgrade:
+                raise sqlite3.OperationalError("Token read audit unavailable")
             AccountStore()
+        marker = (bucket, "limited:" + ident)
+        seen = "SELECT 1 FROM token_read_windows WHERE bucket=? AND who=?"
+        # A committed marker lets all workers refuse a burst without taking a write lock.
+        if db.execute(seen, marker).fetchone():
+            return None, 60 - now % 60
         db.execute("BEGIN IMMEDIATE")
-        db.execute("DELETE FROM token_read_windows WHERE bucket<>?", (bucket,))
+        if db.execute(seen, marker).fetchone():
+            return None, 60 - now % 60
+        db.execute("DELETE FROM token_read_windows WHERE bucket<?", (bucket,))
         used = dict(db.execute("SELECT who,used FROM token_read_windows WHERE bucket=? AND who IN (?, '')",
                                (bucket, ident)))
         limited = used.get(ident, 0) >= PER_TOKEN or used.get("", 0) >= GLOBAL
-        if not limited:
+        if limited:
+            db.execute("INSERT INTO token_read_windows VALUES (?,?,0)", marker)
+        else:
             db.executemany("""INSERT INTO token_read_windows VALUES (?,?,1)
                 ON CONFLICT(bucket,who) DO UPDATE SET used=used+1""", ((bucket, ident), (bucket, "")))
         row = db.execute("""INSERT INTO token_read_outcomes(ts,token_id,tool,outcome,duration_ms)
@@ -94,6 +105,23 @@ def _finish(ident, outcome, elapsed):
     with closing(_connect()) as db, db:
         db.execute("UPDATE token_read_outcomes SET outcome=?,duration_ms=? WHERE id=?",
                    (outcome, int(elapsed * 1000), ident))
+
+
+async def mcp_auth_failure(label, token_id=None):
+    # A fixed anonymous bucket prevents random or absent credentials creating
+    # unbounded identities. Only a verified API token may supply a token ID.
+    def record():
+        row, retry = _begin(token_id or "mcp:anonymous", label, allow_upgrade=False)
+        if not retry:
+            _finish(row, "forbidden", 0)
+        return retry
+
+    try:
+        retry = await asyncio.to_thread(record)
+    except (OSError, sqlite3.Error):
+        raise HTTPException(503, "Token read audit unavailable") from None
+    if retry:
+        raise HTTPException(429, "Token read limit reached", headers={"Retry-After": str(retry)})
 
 
 async def invoke(principal, name, args, dispatcher, *, allowed=True, invalid=False):

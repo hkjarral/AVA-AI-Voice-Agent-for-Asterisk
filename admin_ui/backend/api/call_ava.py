@@ -1,5 +1,6 @@
 """Operator settings for the built-in Call AVA phone interface."""
 from contextlib import contextmanager
+import asyncio
 import sqlite3
 from typing import Annotated, Literal
 
@@ -52,12 +53,13 @@ def errors():
 
 @router.get("")
 @policy(cap("config.read"))
-def get_settings(response: Response, principal: Principal = Depends(get_principal)):
+async def get_settings(response: Response, principal: Principal = Depends(get_principal)):
     response.headers["Cache-Control"] = "no-store"
     own_admin = principal.kind == "user" and principal.is_admin and principal.on_behalf_of is None
     with errors():
-        settings = call_ava.read(reveal=own_admin)
-        reason, options = call_ava_routes.describe(settings["engine"], choices=own_admin)
+        settings = await asyncio.to_thread(call_ava.read, reveal=own_admin)
+        settings["extension"] = await call_ava_routes.verified_extension()
+        reason, options = await asyncio.to_thread(call_ava_routes.describe, settings["engine"], choices=own_admin)
         settings["route_reason"] = reason
         if own_admin:
             settings["engine_options"] = options

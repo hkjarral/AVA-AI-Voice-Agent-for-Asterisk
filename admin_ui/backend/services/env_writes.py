@@ -1,5 +1,7 @@
 """Record environment edits in the configuration journal before persisting them."""
 import io
+import os
+import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 from datetime import datetime
@@ -14,6 +16,9 @@ from services.fs import EnvUpdateResult, STANDALONE_ENV, atomic_write_text, edit
 
 
 def _persist_env(path, text, backup):
+    if text is None:
+        path.unlink(missing_ok=True)
+        return
     if backup and path.exists():
         from api.config import _rotate_backups
         with tempfile.NamedTemporaryFile(
@@ -133,3 +138,47 @@ def restore_env_fields(document, inverse, *, actor, summary, undo_of, expected_h
         return record_file_text("env", text, path=path, persist=lambda: _persist_env(path, text, False),
                                 actor=actor, summary=summary, undo_of=undo_of,
                                 expected_hash=expected_hash if expected_hash is not None else file_hash(raw))
+
+_PBX_ENV_LIMIT = 2 * 1024 * 1024
+
+
+def read_setup_env():
+    """Read the mounted dotenv without following a link or blocking on a special file."""
+    try:
+        fd = os.open(settings.ENV_PATH, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(fd, "rb") as document:
+            meta = os.fstat(fd)
+            if not stat.S_ISREG(meta.st_mode) or meta.st_size > _PBX_ENV_LIMIT:
+                raise ValueError("Environment file unavailable.")
+            value = document.read(_PBX_ENV_LIMIT + 1)
+            if len(value) > _PBX_ENV_LIMIT:
+                raise ValueError("Environment file unavailable.")
+            return value
+    except FileNotFoundError:
+        return None
+    except OSError:
+        raise ValueError("Environment file unavailable.") from None
+
+
+def replace_setup_env(before, after, actor):
+    """Commit a captured PBX dotenv edit or restoration through the configuration journal."""
+    if after is not None and (type(after) is not bytes or len(after) > _PBX_ENV_LIMIT):
+        raise ValueError("Invalid environment document.")
+    text = None if after is None else after.decode()
+    path = Path(settings.ENV_PATH)
+
+    def check_current():
+        if read_setup_env() != before:
+            raise ValueError("Environment changed during setup.")
+
+    def persist():
+        check_current()
+        _persist_env(path, text, False)
+
+    with configuration_lock:
+        check_current()
+        if before != after:
+            record_file_text("env", text or "", path=path, persist=persist, actor=actor,
+                             summary="Asterisk setup updated the environment",
+                             expected_hash=file_hash(before or b""), require_history=True,
+                             record_unchanged=(before or b"") == (after or b""))

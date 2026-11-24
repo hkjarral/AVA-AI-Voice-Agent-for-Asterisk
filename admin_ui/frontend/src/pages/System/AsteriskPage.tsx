@@ -1,4 +1,5 @@
 import CallAvaPanel from './CallAvaPanel';
+import SetupPanel from '../../components/pbx/SetupPanel';
 import {ConnectionSettings} from '../../components/config/ConnectionSettings';
 import { useState, useEffect, useCallback } from 'react';
 import {
@@ -464,8 +465,9 @@ const AsteriskDiagnostics = () => {
 
 export default function AsteriskPage({isAdmin=false}:{isAdmin?:boolean}={}) {
     return <div className="mx-auto max-w-5xl space-y-6 p-6">
-        <ConnectionSettings kind="asterisk"/>
+        <SetupPanel location="asterisk" canManage={isAdmin}/>
+        {isAdmin && <ConnectionSettings kind="asterisk"/>}
         <CallAvaPanel isAdmin={isAdmin}/>
-        <AsteriskDiagnostics/>
+        {isAdmin && <AsteriskDiagnostics/>}
     </div>;
 }

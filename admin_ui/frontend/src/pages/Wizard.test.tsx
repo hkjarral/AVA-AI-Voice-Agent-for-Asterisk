@@ -45,6 +45,38 @@ describe('Fresh setup journey', () => {
         expect(screen.queryByText('Setup Complete!')).toBeNull();
         expect(axios.post).toHaveBeenCalledWith('/api/wizard/save', expect.objectContaining({ deployment_topology: 'remote', media_advertise_host: '192.0.2.20', asterisk_app: 'custom-app' }));
     });
+    it('pins PBX preview to saved connection settings and keeps the newly managed ARI login through Finish Setup', async () => {
+        const prior = vi.mocked(axios.get).getMockImplementation()!;
+        let managed = false;
+        vi.mocked(axios.get).mockImplementation(async (url, options) => {
+            if (url === '/api/wizard/load-config') return { data: { ...saved, asterisk_password: {set:managed}, asterisk_username: managed ? 'ava_bound' : '' } };
+            if (url === '/api/pbx/detect') return { data: { detection: { mode:'automatic', guidance:'Ready.', already_connected:managed }, undo_targets:[] } };
+            return prior(url, options);
+        });
+        vi.mocked(axios.post).mockImplementation(async url => {
+            if (url === '/api/pbx/plan') return { data: {plan_id:'b'.repeat(32), plan:{status:'ready', targets:[]}} };
+            if (url === '/api/pbx/apply') { managed = true; return {data:{outcome:'applied',message:'Applied.',steps:[]}}; }
+            return { data: { valid:true, status:'success' } };
+        });
+        render(<MemoryRouter><Wizard /></MemoryRouter>);
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/wizard/load-config'));
+        fireEvent.click(screen.getByText('Next')); fireEvent.click(screen.getByText('Next'));
+        await screen.findByText('Set'); fireEvent.click(screen.getByText('Next'));
+        await screen.findByRole('button',{name:'Preview changes'});
+        const host = screen.getByDisplayValue('127.0.0.1');
+        fireEvent.change(host,{target:{value:'192.0.2.10'}});
+        expect(screen.queryByRole('button',{name:'Preview changes'})).toBeNull();
+        fireEvent.change(host,{target:{value:'127.0.0.1'}});
+        fireEvent.click(await screen.findByRole('button',{name:'Preview changes'}));
+        fireEvent.click(await screen.findByRole('checkbox',{name:'I approve these changes'}));
+        fireEvent.click(screen.getByRole('button',{name:'Apply changes'}));
+        await screen.findByDisplayValue('ava_bound');
+        fireEvent.click(screen.getByText('Finish Setup'));
+        await screen.findByText('Configuration saved');
+        const payload = vi.mocked(axios.post).mock.calls.find(([url])=>url==='/api/wizard/save')?.[1];
+        expect(payload).toEqual(expect.objectContaining({asterisk_username:'ava_bound',asterisk_app:'custom-app'}));
+        expect(payload).not.toHaveProperty('asterisk_password');
+    });
     it('keeps a password edited while the previous value is being saved', async () => {
         let completeSave!: () => void;
         const pending = new Promise<void>(resolve => { completeSave = resolve; });

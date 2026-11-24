@@ -34,7 +34,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
     monkeypatch.setattr(auth, "SECRET_KEY", "fixture-mcp-signing-key")
     auth.save_users({"admin":{"username":"admin","hashed_password":"unused"}})
-    monkeypatch.setattr(mcp_settings, "is_enabled", lambda: True)
+    mcp_settings.set_enabled(True, expected=False, actor="fixture")
     app = FastAPI(dependencies=[Depends(enforce)])
     app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
     app.add_middleware(mcp_server.MCPBoundary)
@@ -300,3 +300,75 @@ def test_refused_proposal_is_recognizable_without_retaining_supplied_values(site
     with sqlite3.connect(AccountStore().path) as db:
         assert db.execute("SELECT tool,outcome FROM token_read_outcomes ORDER BY id").fetchall()==[
             ("propose_agent_create","forbidden"),("unlisted","forbidden")]
+
+
+def test_one_rate_limit_audit_per_token_and_window_including_concurrent_denials(site, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    import sqlite3
+    from services import token_reads
+
+    _, issue = site
+    first = issue(["mcp"])["id"]
+    second = issue(["mcp"])["id"]
+    now = [6005]
+    monkeypatch.setattr(token_reads, "_clock", lambda:now[0])
+    monkeypatch.setattr(token_reads, "PER_TOKEN", 1)
+    monkeypatch.setattr(token_reads, "MAX_OUTCOMES", 5)
+    assert token_reads._begin(first, "list_calls")[1] == 0
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        assert list(workers.map(lambda _:token_reads._begin(first, "list_calls")[1], range(12))) == [55]*12
+    with sqlite3.connect(AccountStore().path) as observer:
+        version = observer.execute("PRAGMA data_version").fetchone()
+        assert token_reads._begin(first, "list_calls")[1] == 55
+        assert observer.execute("PRAGMA data_version").fetchone() == version
+    assert token_reads._begin(second, "list_calls")[1] == 0
+    assert token_reads._begin(second, "list_calls")[1] == 55
+    now[0] += 60
+    assert token_reads._begin(first, "list_calls")[1] == 0
+    with sqlite3.connect(AccountStore().path) as db:
+        rows = db.execute("SELECT token_id,outcome FROM token_read_outcomes ORDER BY id").fetchall()
+    assert rows == [(first,"interrupted"),(first,"rate_limited"),(second,"interrupted"),
+                    (second,"rate_limited"),(first,"interrupted")]
+
+
+def test_initialize_and_discovery_consume_the_same_quota_as_reads(site, monkeypatch):
+    import sqlite3
+    from services import token_reads
+    client, issue = site
+    token = issue(["mcp", "config.read"])
+    monkeypatch.setattr(token_reads, "PER_TOKEN", 2)
+    assert post(client, token["token"], "initialize", INIT).status_code == 200
+    assert post(client, token["token"], "tools/list").status_code == 200
+    assert post(client, token["token"], "tools/call", {"name":"get_agent","arguments":{"slug":"desk"}}).status_code == 429
+    with sqlite3.connect(AccountStore().path) as db:
+        assert db.execute("SELECT tool,outcome FROM token_read_outcomes ORDER BY id").fetchall() == [
+            ("mcp_initialize","ok"), ("mcp_list","ok"), ("get_agent","rate_limited")
+        ]
+
+
+def test_failed_credentials_have_bounded_anonymous_audit_and_leave_valid_token_usable(site, monkeypatch):
+    import sqlite3
+    from services import token_reads
+    client, issue = site
+    valid = issue(["mcp"])
+    monkeypatch.setattr(token_reads, "PER_TOKEN", 2)
+    assert client.post("/mcp", json={}).status_code == 401
+    assert post(client,"ava_"+SECRET,"tools/list").status_code == 401
+    assert post(client,"ava_"+SECRET,"tools/list").status_code == 429
+    assert post(client, valid["token"],"tools/list").status_code == 200
+    with sqlite3.connect(AccountStore().path) as db:
+        rows = db.execute("SELECT token_id,tool,outcome FROM token_read_outcomes ORDER BY id").fetchall()
+    assert rows[:3] == [("mcp:anonymous","mcp_auth_missing","forbidden"),
+                        ("mcp:anonymous","mcp_auth_invalid","forbidden"),
+                        ("mcp:anonymous","mcp_auth_invalid","rate_limited")]
+    assert SECRET not in repr(rows)
+
+
+def test_disabled_install_with_no_account_database_does_not_create_one_on_mcp_requests(site):
+    from services.accounts import account_db_path
+    client, _ = site
+    path = account_db_path()
+    path.rename(path.with_suffix(".fixture-backup"))
+    response = client.post("/mcp", headers={"Authorization":"Bearer ava_"+SECRET}, json={})
+    assert response.status_code == 404
+    assert not path.exists()

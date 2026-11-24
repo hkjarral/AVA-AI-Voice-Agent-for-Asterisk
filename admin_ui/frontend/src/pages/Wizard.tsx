@@ -1,4 +1,5 @@
-import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
+import SetupPanel from '../components/pbx/SetupPanel';
+import { Button, Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Loader2, Cloud, Server, Shield, Zap, SkipForward, CheckCircle, CheckCircle2, XCircle, HardDrive, Play, RefreshCw, Info, AlertTriangle } from 'lucide-react';
@@ -59,6 +60,16 @@ interface SetupConfig extends Partial<Record<WizardSecret, EnvValue>> {
     local_llm_model?: string;
     local_llm_custom_url?: string;
     local_llm_custom_filename?: string;
+}
+
+function connectionIdentity(value: Partial<SetupConfig>) {
+    return JSON.stringify([
+        value.asterisk_host ?? '127.0.0.1', value.asterisk_port ?? 8088,
+        value.asterisk_scheme ?? 'http', value.asterisk_ssl_verify ?? true,
+        value.asterisk_app ?? 'asterisk-ai-voice-agent', value.asterisk_server_ip ?? '',
+        value.deployment_topology ?? 'same_host', value.audio_transport ?? 'audiosocket',
+        value.media_advertise_host ?? '', value.asterisk_username ?? 'asterisk',
+    ]);
 }
 
 type LocalModelsStatus = {
@@ -147,6 +158,24 @@ const Wizard = () => {
     const isUsingHostname = !isIPAddress(config.asterisk_host) && config.asterisk_host !== 'localhost';
 
     const [loadError, setLoadError] = useState(false);
+    const [savedConnection, setSavedConnection] = useState<string | null>(null);
+    const [setupBusy, setSetupBusy] = useState(false);
+    const [bindingUnknown, setBindingUnknown] = useState(false);
+    const hasSavedTarget = savedConnection === connectionIdentity(config) &&
+        (typeof config.asterisk_password !== 'string' || config.asterisk_password === '');
+
+    async function syncManagedBinding() {
+        setBindingUnknown(true);
+        try {
+            const { data } = await axios.get('/api/wizard/load-config');
+            if (typeof data?.asterisk_username !== 'string' || !isSecretMarker(data.asterisk_password)) return;
+            if (isMounted()) {
+                setConfig(prev => ({ ...prev, asterisk_username:data.asterisk_username, asterisk_password:{set:data.asterisk_password.set} }));
+                setSavedConnection(connectionIdentity(data));
+                setBindingUnknown(false);
+            }
+        } catch { /* Keep Finish Setup disabled until the saved ARI binding can be read. */ }
+    }
 
     const showToast = useCallback((message: string, type: 'success' | 'error' | 'warning') => {
         if (!isMounted()) return;
@@ -267,6 +296,7 @@ const Wizard = () => {
                 const res = await axios.get('/api/wizard/load-config');
                 if (cancelled) return;
                 if (res.data) {
+                    setSavedConnection(connectionIdentity(res.data));
                     const draft = ['configuration_saved', 'verified', 'existing'].includes(res.data.onboarding?.stage) ? null : readWizardDraft();
                     setConfig(prev => ({
                         ...prev,
@@ -776,7 +806,7 @@ const Wizard = () => {
 
     const handleNext = async () => {
         if (loadError) return;
-        if (step === 4 && (localDownloadBusy || downloadOwner.current || downloadSubmitting.current)) return;
+        if (step === 4 && (setupBusy || bindingUnknown || localDownloadBusy || downloadOwner.current || downloadSubmitting.current)) return;
 
         // Basic required-field validation for non-technical users
         if (step === 4) {
@@ -1002,6 +1032,7 @@ const Wizard = () => {
                 await axios.post('/api/wizard/save', Object.fromEntries(
                     Object.entries(config).filter(([, value]) => !isSecretMarker(value)),
                 ));
+                setSavedConnection(connectionIdentity(config));
                 setConfig(previous => ({ ...previous, ...storedWizardSecrets(previous, config) }));
                 clearWizardDraft();
 
@@ -2672,6 +2703,10 @@ const Wizard = () => {
                 {step === 4 && (
                     <div className="space-y-4">
                         <h2 className="text-xl font-semibold mb-4">Agent Configuration</h2>
+                        {hasSavedTarget ? <SetupPanel location="wizard" canManage onBusyChange={setSetupBusy} onOperation={syncManagedBinding} />
+                            : <p className="rounded border p-3 text-sm">Finish saving your PBX connection settings before reviewing setup for this destination.</p>}
+                        {bindingUnknown && <div role="alert">The saved ARI login could not be verified. <Button variant="secondary" onClick={() => void syncManagedBinding()}>Reload saved ARI login</Button></div>}
+                        <fieldset disabled={setupBusy} className="min-w-0 space-y-4">
                         <div className="rounded-lg border p-4 space-y-3">
                             <label className="block text-sm font-medium">Where is Asterisk?
                                 <Select aria-label="Deployment topology" className="block mt-1" value={config.deployment_topology} onChange={e => setConfig({ ...config, deployment_topology: e.target.value as 'same_host' | 'remote' })}>
@@ -3012,11 +3047,13 @@ const Wizard = () => {
                                 placeholder="e.g., Hello! Thank you for calling. How can I help you today?"
                             />
                         </div>
+                        </fieldset>
                     </div>
                 )}
 
                 {step === 5 && (
                     <div className="space-y-6 text-center">
+                        <div className="text-left"><SetupPanel location="wizard" canManage onBusyChange={setSetupBusy} onOperation={syncManagedBinding} /></div>
                         {/* Show different header based on local server readiness */}
                         {config.provider === 'local' && (startingLocalServer || localAIStatus.serverStarted) && !localAIStatus.serverReady ? (
                             <>
@@ -3432,7 +3469,7 @@ const Wizard = () => {
                         )}
 
                         <SetupHandoff />
-                        <button type="button" className="text-sm underline" onClick={() => setStep(4)}>Edit setup settings</button>
+                        <button type="button" className="text-sm underline" disabled={setupBusy} onClick={() => setStep(4)}>Edit setup settings</button>
                         <p className="text-xs text-muted-foreground">Existing Agents keep their configured provider and conversation. Edit them in Agents; rerunning setup does not overwrite them.</p>
 
                     </div>
@@ -3453,7 +3490,7 @@ const Wizard = () => {
                         <button
                             onClick={() => setStep(step - 1)}
                             className="px-4 py-2 rounded-md border border-input hover:bg-accent hover:text-accent-foreground"
-                            disabled={loading}
+                            disabled={loading || setupBusy}
                         >
                             Back
                         </button>
@@ -3464,7 +3501,7 @@ const Wizard = () => {
                             onClick={handleNext}
                             disabled={
                                 !loaded || loadError || loading ||
-                                (step === 4 && localDownloadBusy) ||
+                                (step === 4 && (setupBusy || bindingUnknown || localDownloadBusy)) ||
                                 (step === 3 &&
                                     ((config.provider === 'local' &&
                                         (localDownloadBusy ||

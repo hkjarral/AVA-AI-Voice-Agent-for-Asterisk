@@ -41,7 +41,7 @@ def read(*, reveal):
             pin = _new_pin()
             db.execute("UPDATE call_ava_settings SET pin=? WHERE id=1", (pin,))
         result = {"enabled": bool(row["enabled"]), "allowlist": json.loads(row["allowlist"]),
-                  "engine": json.loads(row["engine"]), "extension": row["extension"],
+                  "engine": json.loads(row["engine"]), "extension": None,
                   "version": row["version"], "pin_set": True}
         result["locked_out"] = db.execute(
             "SELECT 1 FROM call_ava_lockouts WHERE caller IS NULL AND cleared IS NULL").fetchone() is not None

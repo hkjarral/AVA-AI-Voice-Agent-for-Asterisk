@@ -371,3 +371,9 @@ vad:
 ---
 
 **Remember**: Every bug is a learning opportunity. When you fix a bug, add it here to help future contributors! 🚀
+
+### Verifying managed Asterisk changes
+
+Use the [Asterisk setup procedure](../asterisk-setup.md) to check the loaded dialplan, ARI user and registered Stasis application after a reload. A changed file or successful reload command alone cannot establish which route Asterisk will execute. Keep the machine echo test and a person’s two-way audio observation separate. Always resolve an open setup journal before starting another operation.
+
+When checking an optional internal number, include exact, pattern and caller-ID routes across the loaded include chain. A generated route in a shared context must also match the managed file and line. Verify removal alongside at least one operator-owned extension in the same context.

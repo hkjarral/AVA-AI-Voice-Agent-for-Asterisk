@@ -135,3 +135,11 @@ def test_only_hosted_install_without_default_row_explains_restriction(client, mo
         "providers": {"hosted": {"type":"elevenlabs_agent"}}, "default_provider":"hosted"})
     assert "ElevenLabs" in c.get("/api/call-ava").json()["route_reason"]
     assert "ElevenLabs" in call_ava_routes.connection_check()["message"]
+
+
+def test_legacy_extension_column_cannot_prove_telephone_reachability(client):
+    c, _, state = client
+    assert c.get("/api/call-ava").status_code == 200
+    with sqlite3.connect(state / "accounts.db") as db:
+        db.execute("UPDATE call_ava_settings SET extension='0781'")
+    assert c.get("/api/call-ava").json()["extension"] is None

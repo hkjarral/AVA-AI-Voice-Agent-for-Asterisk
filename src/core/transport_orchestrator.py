@@ -880,6 +880,9 @@ class TransportOrchestrator:
         ``routing_method`` carries the dialplan channel-variable INTENT (Finding 1):
         ``'ai_context'`` (legacy original-name selector) resolves display_name-first;
         ``'ai_agent'``/``'default'``/None resolve slug-first (canonical, anti-shadow)."""
+        if routing_method == "system_phone":
+            from src.core.call_ava_agent import fixed_context
+            return fixed_context()
         if not context_name:
             return None
         if self.agent_store.available():

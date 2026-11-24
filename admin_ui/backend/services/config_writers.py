@@ -245,7 +245,7 @@ def detect_external(target):
         return observe(store, target, doc, file_hash(raw), names)
 
 
-def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None, apply_steps=None, group_id=None, require_history=False):
+def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None, apply_steps=None, group_id=None, require_history=False, record_unchanged=False):
     with writer_lock(_history_path()):
         raw = read_file(path)
         # Use the bytes captured under the lock for the final compare, even
@@ -264,7 +264,7 @@ def record_file_text(target, text, *, path, persist, actor, summary, approved_by
             new_hash = file_hash(text.encode())
             observe(store, target, before, base_hash, names)
             entry = dict(target=target, before=before, after=after, base_hash=base_hash,
-                         new_hash=new_hash, secret_names=names,
+                         new_hash=new_hash, secret_names=names, record_unchanged=record_unchanged,
                          apply_plan={"steps": apply_steps} if apply_steps is not None else _file_apply_plan(target, before, after, names))
         except Exception as exc:
             _history_gap(_history_path(), exc)

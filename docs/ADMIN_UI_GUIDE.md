@@ -245,6 +245,8 @@ The "best-effort" framing is genuine: catalog URL liveness, GGUF magic verificat
 
 Open **System → Asterisk → Call AVA** to select the voice engine, set allowed extensions or rotate the six-digit PIN. The default selection follows the active default Agent’s voice engine. The page shows whether an extension is routed. On a split-host installation the phone interface requires a same-host Admin and engine connection. If the page reports a pairing problem, check the trust volume permissions and use **Re-pair phone interface**.
 
+Select **Add an extension for Call AVA**, enter an unused internal number, review the dialplan and approve the change. The ordinary Agent test extension and Call AVA can use different numbers. Each can be changed or removed independently. The page verifies the loaded internal route and its fixed Stasis handler against the managed block. On a plain or remote PBX, the panel provides a dialplan to copy into your internal calling context. Check the number for conflicts, reload and verify the route on that PBX. Manual routes lack an AVA setup receipt.
+
 The PIN stays hidden until an administrator selects **Show PIN**. Leaving the allowlist empty asks every caller who reaches the extension for the PIN. Caller ID can be forged on the PBX. Five failed PIN attempts from one extension in fifteen minutes lock that extension for fifteen minutes. Twenty access failures in an hour disable Call AVA until an administrator enables it again. Home reports the lockout. Regenerating the PIN invalidates active grants.
 
 A verified caller can ask for overall health, the number of active calls, call outcomes or recorded failure counts by stage. Time windows range from one hour to seven days. An unavailable source is reported as unavailable.
@@ -254,6 +256,8 @@ A verified caller can ask for overall health, the number of active calls, call o
 | Feature | Hosted ElevenLabs Agent behavior |
 | --- | --- |
 | Call AVA | AVA refuses the hosted route because its dashboard can run tools outside the phone permission checks. Select a supported provider or pipeline. This also applies when the default Agent selects the hosted route. |
+
+Call AVA also refuses Grok routes with configured xAI-native `extra_tools`, including search and remote MCP. This applies to explicit routes and the current default Agent. Choose a Grok instance with no native tools, another supported provider, or a pipeline for phone access.
 | Browser **Talk** test | AVA refuses the connection before starting the hosted session. Use **Type**. |
 | **Type** test | AVA can use an explicitly enabled, labelled text stand-in. Without one the test reports that no text path is available. |
 | In-call Knowledge | To use assigned folders, configure a local Agent prompt and declare the client tool `search_knowledge` with the string parameter `question` in the hosted dashboard. Without the local boundary AVA returns no passages. |

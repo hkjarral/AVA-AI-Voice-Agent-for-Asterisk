@@ -138,6 +138,20 @@ describe('CallHistoryPage deep links', () => {
         });
     });
 
+    it('identifies a system phone call in the history row and its details', async () => {
+        const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+        const phone = { ...callDetail, context_name: null, routing_method: 'system_phone', provider_name: 'call_ava' };
+        vi.mocked(axios.get).mockImplementation(async (url, options) => {
+            if (url === '/api/calls') return {data: {calls: [phone], total: 1, total_pages: 1}};
+            if (url === '/api/calls/record-1') return {data: phone};
+            return originalGet(url, options);
+        });
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
+        expect(await screen.findByRole('heading', {name: 'What happened'})).toBeVisible();
+        expect(screen.getAllByText('Call AVA · System call')).toHaveLength(2);
+        expect(screen.queryByText('system_phone')).toBeNull();
+    });
+
     it.each([false,true])('explains a masked call as a viewer and retains recorded stages on error (%s)', async fails => {
         mocks.admin = false;
         const get = vi.mocked(axios.get).getMockImplementation()!;

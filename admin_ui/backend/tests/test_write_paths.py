@@ -21,6 +21,7 @@ BACKEND = Path(__file__).resolve().parents[1]
     "from services import config_writers as history\nhistory._persist_yaml(destination, base, document)",
     "from agents_store import AgentsStore as DB\nwith DB() as data:\n data._update('x', greeting='y')",
     "from agents_store import AgentsStore\nmodify = AgentsStore()._delete\nmodify('x')",
+    "from pbx_helper.blocks import write_target as change\nchange(path, digest, body)",
     "statement = 'UPDATE agents SET greeting=?'\ndatabase.execute(statement, ['y'])",
     "connection.executescript('SELECT 1; DELETE FROM agents;')",
 ])
@@ -36,6 +37,22 @@ def test_allowlisted_function_cannot_write_live_configuration(tmp_path):
     path.parent.mkdir()
     path.write_text("from settings import ENV_PATH as target\nimport shutil as files\ndef _backup_env_file():\n files.copy2('backup', target)\n")
     assert inspect_writes(path, tmp_path)[0].startswith('api/rebuild_jobs.py:4:')
+
+
+def test_pbx_helper_cannot_publish_through_another_directory_descriptor(tmp_path):
+    path = tmp_path / "pbx_helper" / "blocks.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef write_target():\n os.replace(stage_name, target.name, "
+                    "src_dir_fd=parent_fd, dst_dir_fd=another_fd)\n")
+    assert inspect_writes(path, tmp_path)
+
+
+def test_pbx_cleanup_cannot_unlink_a_different_name_or_directory(tmp_path):
+    path = tmp_path / "pbx_helper" / "blocks.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef _remove_stage():\n os.unlink(target, dir_fd=parent_fd)\n"
+                    " os.unlink(name, dir_fd=other)\n")
+    assert len(inspect_writes(path, tmp_path)) == 2
 
 
 def test_public_writer_and_read_only_handle_are_allowed(tmp_path):
@@ -165,7 +182,19 @@ _OWNERS = {
 # Only the two journal persistence functions own rotation of their live file.
 _RESOURCE_HELPERS = {scope.rsplit('.', 1)[-1] for file, table in _DESTINATIONS.items()
                      for scope in table if scope not in _OWNERS.get(file, ())}
+_PBX_JOURNAL_OPS = {
+    "_pbx_publish": {"os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 384)",
+                     "os.fdopen(fd, 'wb')", "os.replace(tmp, path)", "tmp.unlink(missing_ok=True)"},
+    "lock": {"os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK, 384)"},
+    "_settle": {"(folder / (kind + '.before')).unlink(missing_ok=True)", "pending.unlink()"},
+}
 _PATH_HELPER_CALLS = {
+    "_pbx_publish": {("services/pbx_journal.py", "_pbx_json", "path"),
+                     ("services/pbx_journal.py", "save_preimage", "_folder(row['run_id']) / file_name")},
+    "_pbx_json": {("services/pbx_journal.py", "save", "_folder(row['run_id']) / 'journal.json'"),
+                  ("services/pbx_journal.py", "create", "root / 'index.json'"),
+                  ("services/pbx_journal.py", "_settle", "_root() / 'index.json'")},
+    "write_target": {("pbx_helper/ops.py", "_mutate", "path")},
     '_rotate_backups': {
         ('services/env_writes.py', '_persist_env', 'str(path)'),
         ('services/config_writers.py', '_persist_yaml', 'path'),
@@ -174,7 +203,8 @@ _PATH_HELPER_CALLS = {
     'remove_gap_marker': {('services/config_writers.py', '_settle_gap', 'marker')},
     '_persist_env': {
         ('services/env_writes.py', scope, 'path') for scope in ('patch_env', 'write_env_text', 'restore_env_fields')
-    } | {('services/backup_import.py', 'apply', 'target')},
+    } | {('services/backup_import.py', 'apply', 'target'),
+         ('services/env_writes.py', 'replace_setup_env.persist', 'path')},
     '_persist_yaml': {
         ('services/config_writers.py', 'write_yaml', 'path'),
         ('services/backup_import.py', 'apply', 'str(target)'),
@@ -195,6 +225,13 @@ _IMPORT_RECOVERY_OPS = {
     "recover": {"path.unlink()", "_key_path(path, group).unlink(missing_ok=True)",
                 "_key_path(path, orphan).unlink(missing_ok=True)"},
 }
+_PBX_WRITE_OPS = {
+    "os.open(stage_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 384, dir_fd=parent_fd)",
+    "os.fdopen(stage_fd, 'wb')",
+    "os.replace(stage_name, target.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)",
+    "os.unlink(stage_name, dir_fd=parent_fd)",
+}
+
 _PAIRING_WRITES = {
     "_write": {
         "os.unlink(temporary, dir_fd=directory)",
@@ -351,6 +388,14 @@ class WriteVisitor(ast.NodeVisitor):
             if destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
+            elif destinations and self.file == 'services/pbx_journal.py':
+                if ast.unparse(node) not in _PBX_JOURNAL_OPS.get(scope, ()):
+                    problem = 'unreviewed PBX journal operation'
+            elif destinations and self.file == 'pbx_helper/blocks.py':
+                approved = (_PBX_WRITE_OPS if scope == 'write_target' else
+                            {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())
+                if ast.unparse(node) not in approved:
+                    problem = 'unreviewed PBX target write'
             elif destinations and self.file == "services/engine_pairing.py":
                 if ast.unparse(node) not in _PAIRING_WRITES.get(scope, ()):
                     problem = "unreviewed pairing operation"
@@ -499,3 +544,16 @@ def test_only_key_basename_and_reviewed_material_are_published_by_pairing():
     names = {ast.unparse(n.targets[0]): ast.literal_eval(n.value) for n in module.body
              if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in {"_NEXT", "_PRIVATE"}}
     assert names == {"_NEXT": "admin-engine.next", "_PRIVATE": "admin-engine.key"}
+
+
+@pytest.mark.parametrize("snippet", [
+    "def _pbx_publish(path, raw):\n os.replace(tmp, alternate)",
+    "def _settle(row):\n (folder / kind).unlink(missing_ok=True)",
+    "def save(row):\n _pbx_json(settings.ENV_PATH, row)",
+    "def save_preimage(row, kind, raw):\n _pbx_publish(operator_path, raw)",
+])
+def test_private_pbx_journal_rejects_alternate_resource_destinations(tmp_path, snippet):
+    path = tmp_path / "services" / "pbx_journal.py"
+    path.parent.mkdir()
+    path.write_text("import os\n" + snippet)
+    assert inspect_writes(path, tmp_path)

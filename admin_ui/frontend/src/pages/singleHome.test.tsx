@@ -31,7 +31,7 @@ it('edits existing ARI values on Asterisk even when PBX diagnostics are unavaila
         return {data:{ASTERISK_HOST:'old-host',ARI_USERNAME:'legacy-admin',ARI_PASSWORD:{set:true},ASTERISK_ARI_PORT:'8088',OPENAI_API_KEY:{set:true}}};
     });
     vi.mocked(axios.post).mockResolvedValue({data:{save_receipt:{revisions:[{rev:31,target:'env'}]}}});
-    render(<MemoryRouter><AsteriskPage/></MemoryRouter>);
+    render(<MemoryRouter><AsteriskPage isAdmin/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'Edit ARI connection'}));
     const dialog=await screen.findByRole('dialog',{name:'ARI connection'});
     const host=await within(dialog).findByLabelText('Asterisk Host');

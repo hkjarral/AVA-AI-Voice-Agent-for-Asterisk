@@ -99,7 +99,6 @@ def _service(token, behalf):
 
 
 async def get_principal(request: Request) -> Principal | None:
-    from auth import oauth2_scheme
     from services.route_policy import CHAT_SIGNED, MCP_TOKEN, PUBLIC, request_policy
 
     rule = request_policy(request)
@@ -120,6 +119,26 @@ async def get_principal(request: Request) -> Principal | None:
         if header[0].casefold() == "bearer" and header[2].startswith(("avs_", "ava_")):
             raise HTTPException(403, "Credential not allowed here")
         return None
+    if rule != MCP_TOKEN:
+        return await _bearer_principal(request, rule)
+
+    from services import token_reads
+    try:
+        principal = await _bearer_principal(request, rule)
+    except HTTPException as error:
+        if error.status_code in {401, 403}:
+            label = "mcp_auth_invalid" if "authorization" in request.headers else "mcp_auth_missing"
+            await token_reads.mcp_auth_failure(label)
+        raise
+    if principal.kind != "token" or not principal.has("mcp"):
+        await token_reads.mcp_auth_failure("mcp_auth_denied", principal.id if principal.kind == "token" else None)
+    return principal
+
+
+async def _bearer_principal(request, rule):
+    from auth import oauth2_scheme
+    from services.route_policy import MCP_TOKEN
+
     token = await oauth2_scheme(request)
     if token.startswith("avs_"):
         if rule.kind != "service":

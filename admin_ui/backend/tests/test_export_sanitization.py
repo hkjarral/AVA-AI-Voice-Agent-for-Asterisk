@@ -175,3 +175,17 @@ def test_export_accepts_existing_sessions_without_jti(client, password):
     client.headers["Authorization"] = "Bearer " + legacy
     response = client.post("/api/config/export", json={"password": password})
     assert response.status_code == 200
+
+
+def test_private_pbx_preimages_never_enter_an_export_even_if_a_config_path_points_there(client, password, tmp_path, monkeypatch):
+    state = tmp_path/"private"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR",str(state))
+    preimage = state/"pbx-setup"/("a"*32)/"dialplan.before"
+    preimage.parent.mkdir(parents=True)
+    preimage.write_text("private fixture PBX preimage text")
+    (tmp_path/"ai-agent.yaml").unlink()
+    (tmp_path/"ai-agent.yaml").symlink_to(preimage)
+    result = client.post("/api/config/export",json={"password":password})
+    assert result.status_code == 409
+    assert "private fixture" not in result.text

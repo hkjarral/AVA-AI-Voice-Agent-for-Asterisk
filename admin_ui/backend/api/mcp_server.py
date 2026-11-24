@@ -91,6 +91,18 @@ def _accepts(header):
     return {"application/json","text/event-stream"} <= media
 
 
+async def _discovery(principal, operation, params):
+    if operation == "mcp_list":
+        if set(params) - {"_meta"}:
+            raise ToolError("bad_args")
+        return {"tools": visible_tools(principal)}
+    client = params.get("clientInfo")
+    if (params.get("protocolVersion") != VERSION or not isinstance(params.get("capabilities"), dict)
+            or not isinstance(client, dict) or not all(isinstance(client.get(k), str) for k in ("name", "version"))):
+        raise ToolError("bad_args")
+    return {"protocolVersion": VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "AVA", "version": "1"}}
+
+
 @router.post("/mcp", include_in_schema=False)
 @policy(MCP_TOKEN)
 async def rpc(request: Request, principal: Principal = Depends(get_principal)):
@@ -124,22 +136,19 @@ async def rpc(request: Request, principal: Principal = Depends(get_principal)):
     version = request.headers.get("mcp-protocol-version")
     if version != VERSION and (version is not None or method != "initialize"):
         return _error(-32600, "Unsupported protocol version", ident, status=400)
-    if not isinstance(params, dict) and method != "tools/call":
+    if not isinstance(params, dict) and method not in {"tools/call", "initialize", "tools/list"}:
         return _error(-32602, "Invalid parameters", ident)
     if "id" not in msg:
         if method == "notifications/initialized":
             return Response(status_code=202)
         return Response(status_code=400)
-    if method == "initialize":
-        client = params.get("clientInfo")
-        if (params.get("protocolVersion") != VERSION or not isinstance(params.get("capabilities"), dict)
-                or not isinstance(client, dict) or not all(isinstance(client.get(k), str) for k in ("name","version"))):
-            return _error(-32602, "Invalid initialization parameters or unsupported protocol version", ident)
-        result = {"protocolVersion":VERSION, "capabilities":{"tools":{}}, "serverInfo":{"name":"AVA","version":"1"}}
-    elif method == "tools/list":
-        if set(params) - {"_meta"}:
-            return _error(-32602, "Invalid parameters", ident)
-        result = {"tools":visible_tools(principal)}
+    if method in {"initialize", "tools/list"}:
+        operation = "mcp_initialize" if method == "initialize" else "mcp_list"
+        try:
+            result = await token_reads.invoke(principal, operation, params, _discovery, invalid=not isinstance(params, dict))
+        except ToolError:
+            return _error(-32602, "Invalid initialization parameters or unsupported protocol version"
+                          if method == "initialize" else "Invalid parameters", ident)
     elif method == "tools/call":
         name = params.get("name") if isinstance(params, dict) else None
         args = params.get("arguments", {}) if isinstance(params, dict) else None

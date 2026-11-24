@@ -29,6 +29,15 @@ def setup(tmp_path,monkeypatch):
                     "local_ai_server":{"state":"ready","freshness":"fresh","details":{"models":{key:{"loaded":True}
                                     for key in ("stt","llm","tts")}}}}}
     monkeypatch.setattr(live_status,"get_live_status",AsyncMock(return_value=snapshot))
+    from services import connection_check
+    async def connection():
+        from types import SimpleNamespace
+        engine = snapshot["components"]["ai_engine"]
+        state = "unknown"
+        if engine["freshness"] == "fresh" and engine["state"] in ("ready", "degraded"):
+            state = "pass" if engine["details"]["ari_connected"] else "fail"
+        return [SimpleNamespace(id="asterisk_connected", status=state)]
+    monkeypatch.setattr(connection_check, "run_checks", connection)
     monkeypatch.setattr(checklist,"_key",lambda: b"generated synthetic signing fixture")
     return checklist,snapshot,tmp_path
 
@@ -40,7 +49,7 @@ def states(result):
 @pytest.mark.asyncio
 async def test_current_facts_regress_and_dismissal_persists_without_freezing_progress(setup):
     svc,snapshot,tmp=setup
-    assert states(await svc.read())=={"pbx":"done","provider":"done","agent":"todo","test_call":"unknown","chat":"todo"}
+    assert states(await svc.read())=={"pbx":"done","provider":"done","agent":"todo","test_call":"unknown","chat":"todo","dialplan":"unknown","test_agent":"unknown"}
     svc.dismiss()
     with closing(sqlite3.connect(tmp/"agents.db")) as db, db:
         db.execute("INSERT INTO agents VALUES('desk',1)")
@@ -378,3 +387,18 @@ async def test_chat_promotion_and_optional_checklist_track_different_observation
     svc.dismiss("chat")
     assert not (await svc.read())["show_chat_card"]
     assert states(await svc.read())["chat"] == "todo"
+
+
+@pytest.mark.asyncio
+async def test_explicit_setup_observations_drive_checklist_independently_of_historical_calls(setup, monkeypatch):
+    from services import connection_check
+    from types import SimpleNamespace
+    svc, _, _ = setup
+    monkeypatch.setattr(connection_check, "run_checks", AsyncMock(return_value=[
+        SimpleNamespace(id="asterisk_connected", status="unknown"),
+        SimpleNamespace(id="dialplan_loaded", status="pass"),
+        SimpleNamespace(id="test_call", status="fail"),
+    ]))
+    facts = states(await svc.read())
+    assert facts["pbx"] == "unknown" and facts["dialplan"] == "done"
+    assert facts["test_agent"] == "todo" and facts["test_call"] == "unknown"
