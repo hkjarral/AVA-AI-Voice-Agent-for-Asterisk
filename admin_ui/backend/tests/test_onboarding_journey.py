@@ -327,3 +327,32 @@ def test_wizard_persona_only_seeds_new_agents_and_preserves_existing_sources(ins
     assert client.post("/wizard/save", json=setup(greeting="An unrelated revisit")).status_code == 200
     with AgentsStore() as store:
         assert store.get_by_slug("receptionist")["greeting"] == "Welcome to the gallery"
+
+
+@pytest.mark.parametrize("port", ["18088", "${PBX_PORT}"])
+def test_load_config_resolves_only_the_numeric_ari_port(install, port):
+    client, root = install
+    (root / ".env").write_text(
+        f"PBX_PORT=18088\nASTERISK_ARI_PORT={port}\nOPENAI_API_KEY=private-fixture\nAI_NAME=${{OPENAI_API_KEY}}\n"
+    )
+    result = client.get("/wizard/load-config")
+    assert result.status_code == 200
+    assert result.json()["asterisk_port"] == 18088
+    assert result.json()["ai_name"] == "${OPENAI_API_KEY}"
+    assert result.json()["openai_key"] == {"set": True}
+    assert "private-fixture" not in result.text
+
+
+@pytest.mark.parametrize("port", ["${MISSING_FIXTURE_PORT}", "private-fixture", "65536"])
+def test_load_config_rejects_invalid_port_without_echoing_value(install, port):
+    client, root = install
+    (root / ".env").write_text(f"ASTERISK_ARI_PORT={port}\n")
+    result = client.get("/wizard/load-config")
+    assert result.status_code == 422 and "ASTERISK_ARI_PORT" in result.text
+    assert port not in result.text
+
+def test_ari_port_cannot_expose_an_aliased_numeric_credential(install):
+    client, root = install
+    (root / ".env").write_text("OPENAI_API_KEY=45123\nPBX_PORT=${OPENAI_API_KEY}\nASTERISK_ARI_PORT=${PBX_PORT}\n")
+    result = client.get("/wizard/load-config")
+    assert result.status_code == 422 and "45123" not in result.text

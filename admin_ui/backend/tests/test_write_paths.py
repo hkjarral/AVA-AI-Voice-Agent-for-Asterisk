@@ -126,7 +126,7 @@ _DESTINATIONS = {
     'auth.py': {
         '_write_first_run_password_file': {'fd'},
         'ensure_default_user': {'USERS_PATH', 'fd'},
-        'save_users': {'USERS_PATH'},
+        'save_users': {'os.path.realpath(USERS_PATH)'},
     },
     'main.py': {
         '_ensure_outbound_prompt_assets': {'dst'},
