@@ -111,12 +111,12 @@ function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: num
             <button type="button" className={button} disabled={busy} aria-busy={busy} onClick={() => void submit()}>
                 {busy ? 'Undoing…' : group.length > 1 ? `Undo ${group.length} revisions` : 'Undo revision'}
             </button>}
-        {failure && <div role="alert" className="space-y-2 rounded border border-destructive/40 p-3">
+        {failure && <div role="alert" className="min-w-0 space-y-2 rounded border border-destructive/40 p-3 [overflow-wrap:anywhere]">
             <p>{failure.reason}</p>
             {failure.conflicts.length > 0 && <ul className="space-y-2">{failure.conflicts.map((conflict, i) => <li key={i}>
                 <p><code>{conflict.path}</code> · {conflict.target}</p>
                 {hasMarker(conflict.expected, 'secret') || hasMarker(conflict.current, 'secret') ? <p>Changed</p> :
-                    <dl className="grid grid-cols-[auto_1fr] gap-x-2"><dt>Expected</dt><dd>{displayValue(conflict.expected)}</dd>
+                    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-2"><dt>Expected</dt><dd>{displayValue(conflict.expected)}</dd>
                         <dt>Current</dt><dd>{displayValue(conflict.current)}</dd></dl>}
                 <p>{conflict.actor_id ? <span>{conflict.actor_id}</span> : 'Attribution unavailable'}
                     {conflict.ts && <> · <time dateTime={conflict.ts}>{new Date(conflict.ts).toLocaleString()}</time></>}

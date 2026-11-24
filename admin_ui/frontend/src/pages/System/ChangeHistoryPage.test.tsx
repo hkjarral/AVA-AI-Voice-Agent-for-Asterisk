@@ -121,6 +121,21 @@ it('keeps the revision open and identifies conflicting fields, who and when',asy
     expect(screen.getByRole('region',{name:'Revision 18'})).toBeVisible();
 });
 
+it('wraps uninterrupted conflict paths and values without cutting off the information',async()=>{
+    const path='providers.'+'desk'.repeat(60)+'.model';
+    const expected='original_'.repeat(35), current='replacement_'.repeat(35);
+    get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[{path:'voice',before:'a',after:'b'}]}} : page());
+    vi.mocked(axios.post).mockRejectedValue({response:{status:409,data:{reason:'Field changed',
+        conflicts:[{path,target:'yaml',expected,current}]}}});
+    open('/changes?rev=18');
+    await userEvent.click(await screen.findByRole('button',{name:'Undo revision'}));
+    const conflict=await screen.findByRole('alert');
+    expect(conflict).toHaveClass('[overflow-wrap:anywhere]');
+    expect(within(conflict).getByText(path)).toBeVisible();
+    expect(within(conflict).getByText(expected).closest('dl')).toHaveClass('grid-cols-[auto_minmax(0,1fr)]');
+    expect(within(conflict).getByText(current)).toBeVisible();
+});
+
 it('explains formatting-only revisions without submitting an undo',async()=>{
     get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[],undo_blocked_reason:'No field changes are available to undo.'}} : page());
     open('/changes?rev=18');
