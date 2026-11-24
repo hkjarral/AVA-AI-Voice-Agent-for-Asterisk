@@ -43,3 +43,19 @@ def test_current_application_declares_all_routes(tmp_path,monkeypatch):
     assert {path for (_, path), access in routes.items() if access == "public"} <= PUBLIC_PATHS
 
     assert routes["GET","/api/support/call-logs"] == "cap(calls.content)"
+    assert routes["POST","/api/alerts/{id}/acknowledge"] == "admin"
+    assert routes["POST","/api/home/checklist/dismiss"] == "admin"
+
+
+def test_reviewed_routes_detect_new_missing_and_reclassified_permissions():
+    from reviewed_access import differences
+
+    entries = {("GET", "/fixture"): "cap(config.read)"}
+    assert differences(entries, entries) == []
+    narrowed = {("GET", "/fixture"): "admin"}
+    assert differences(narrowed, entries)
+    assert differences({}, entries)
+    widened = {**entries, ("POST", "/future-setting"): "cap(config.read)"}
+    assert differences(widened, entries)
+    # Even editing the fixture cannot admit an unreviewed non-read method.
+    assert any("non-read" in problem for problem in differences(widened, widened))

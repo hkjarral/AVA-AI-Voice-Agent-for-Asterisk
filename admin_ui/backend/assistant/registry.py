@@ -53,6 +53,9 @@ def tool_schemas(principal: Principal) -> list[dict]:
     for name, spec in sorted(REGISTRY.items()):
         if principal.has(spec.capability):
             params = spec.args.model_json_schema()
+            if name == "get_call" and not principal.has("calls.content"):
+                for field in ("turns_from", "turns_limit"):
+                    params["properties"].pop(field, None)
             params['additionalProperties'] = False
             schemas.append({'type': 'function', 'function': {'name': name, 'description': spec.summary,
                                                               'parameters': params}})

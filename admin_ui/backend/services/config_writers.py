@@ -462,7 +462,7 @@ def import_backup(yaml_text, env_text, *, actor, accounts=None):
             if accounts is None:
                 backup_import.apply(path, group, originals, texts)
             else:
-                backup_import.apply(path, group, originals, texts, accounts=accounts, actor=actor.id)
+                backup_import.apply(path, group, originals, texts, accounts=accounts, actor=actor)
 
         if not texts:
             try:

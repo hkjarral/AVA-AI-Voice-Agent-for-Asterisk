@@ -12,6 +12,14 @@ from assistant.tools import calls
 from src.core.call_history import CallRecord
 
 
+@pytest.fixture(autouse=True)
+def opted_in_fixture(monkeypatch, tmp_path):
+    from assistant import runtime
+    from assistant.limits import AskLimits
+    monkeypatch.setattr(runtime, "settings", lambda: {"enabled":True,"provider":"fixture"})
+    monkeypatch.setattr(runtime, "AskLimits", lambda: AskLimits(tmp_path / "asks.db", per_user=100))
+
+
 @pytest.mark.asyncio
 async def test_tool_data_cannot_expand_grants_or_selected_call(monkeypatch):
     now = datetime.now(timezone.utc)
@@ -41,8 +49,9 @@ async def test_tool_data_cannot_expand_grants_or_selected_call(monkeypatch):
     answer = await runtime.ask(FakePrincipal("calls.read","calls.content"), "Explain", call_id="selected")
     assert [args.args for args in store.get_by_call_id.await_args_list] == [("selected",), ("selected",)]
     assert [(entry.name, entry.ok) for entry in answer.tool_trace] == [
-        ("get_call", True), ("unavailable", False), ("get_call_logs", False), ("get_call_stages", True)]
-    assert answer.model is None and answer.text.startswith("No model was used.")
+        ("get_call_stages", True), ("get_call", True), ("unavailable", False), ("get_call_logs", False)]
+    assert answer.model is not None and answer.commentary == "The requested evidence was unavailable."
+    assert len(answer.stages) == 9
 
 
 @pytest.mark.asyncio

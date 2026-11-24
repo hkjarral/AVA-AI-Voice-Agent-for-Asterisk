@@ -54,12 +54,18 @@ def _resolve_session(token):
         account, password_hash = snapshot
         if (account.disabled or type(claims["tv"]) is not int or account.token_version != claims["tv"]
                 or claims.get("ag", "") != account.session_generation
-                or any(name.casefold() == account.username.casefold() for name in auth.load_users())):
+                or any(name.casefold() == account.username.casefold() for name in auth.read_login_directory()[0])):
             raise _unauthorized()
         user = named_user(account, password_hash)
     else:
         user = auth.get_user(subject)
         if user is None or user.disabled:
+            raise _unauthorized()
+        version = auth.recovery_password_version(subject,user.hashed_password)
+        if 'pv' in claims:
+            if not isinstance(claims['pv'],str) or not auth.secrets.compare_digest(claims['pv'],version):
+                raise _unauthorized()
+        elif user.previous_sessions_revoked or not AccountStore().accept_legacy_version(subject,version):
             raise _unauthorized()
         user.capabilities = sorted(ROLE_CAPABILITIES["admin"])
     principal = Principal("user", user.account_id, user.username, frozenset(user.capabilities), user.role == "admin")
@@ -95,7 +101,7 @@ def _service(token, behalf):
     account = store.get(behalf)
     import auth
     if (account is None or account.is_recovery or account.disabled
-            or any(n.casefold() == account.username.casefold() for n in auth.load_users())):
+            or any(n.casefold() == account.username.casefold() for n in auth.read_login_directory()[0])):
         raise HTTPException(403, "Delegated account unavailable")
     delegated = Principal("user", account.id, account.username, account.capabilities, account.role == "admin")
     return Principal("service", name, name, delegated.capabilities, False, on_behalf_of=delegated)

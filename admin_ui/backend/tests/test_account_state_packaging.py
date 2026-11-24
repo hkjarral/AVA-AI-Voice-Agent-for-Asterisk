@@ -16,6 +16,8 @@ from services.revisions import RevisionStore
 ROOT = Path(__file__).resolve().parents[3]
 PRIVATE_ARTIFACTS = (
     "accounts.db", "accounts.db-journal", "accounts.db-wal", "accounts.db-shm",
+    "alerts.db", "alerts.db-journal", "alerts.db-wal", "alerts.db-shm",
+    "assistant-usage.db", "assistant-usage.db-journal", "assistant-usage.db-wal", "assistant-usage.db-shm",
     "service-credentials/assistant/credential.token", "service-credentials/gateway/credential.next",
 )
 COMPAT_PATHS = tuple("config/"+name for name in PRIVATE_ARTIFACTS)
@@ -78,7 +80,7 @@ def test_state_location_is_shared_by_provision_verify_and_audit(tmp_path,monkeyp
     legacy=(config/"users.json").read_bytes()
     store=AccountStore()
     assert store.path == private/"accounts.db"
-    account=store.create("test-user","fixture","viewer")
+    account=store.create("test-user","fixture-password","viewer")
     token=api_tokens.issue(store,name="test",scopes=["calls.read"],expires_at=None,actor="test",creator_id=account.id)
     credential=service_identities.issue_service_token("assistant")
     assert service_identities.service_token_path("assistant") == private/"service-credentials/assistant/credential.token"

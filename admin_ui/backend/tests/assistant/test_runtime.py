@@ -54,6 +54,14 @@ def fixture_call(monkeypatch):
     return record
 
 
+@pytest.fixture(autouse=True)
+def opted_in_fixture(monkeypatch, tmp_path):
+    from assistant import runtime
+    from assistant.limits import AskLimits
+    monkeypatch.setattr(runtime, "settings", lambda: {"enabled":True,"provider":"fixture_llm"})
+    monkeypatch.setattr(runtime, "AskLimits", lambda: AskLimits(tmp_path / "asks.db", per_user=100))
+
+
 @pytest.mark.asyncio
 async def test_two_rounds_use_same_principal_and_the_engine_message_contract(fixture_call, monkeypatch):
     from assistant import runtime
@@ -69,8 +77,8 @@ async def test_two_rounds_use_same_principal_and_the_engine_message_contract(fix
     monkeypatch.setattr(runtime, "call_tool", observed)
     answer = await runtime.ask(READER, "What happened?", call_id="synthetic")
     assert principals == [READER, READER]
-    assert answer.text == "The greeting failed." and answer.model.model == "fixture-text"
-    assert [(entry.name, entry.ok) for entry in answer.tool_trace] == [("get_call", True), ("get_call_stages", True)]
+    assert answer.commentary == "The greeting failed." and answer.failing_stage == "greeting" and answer.model.model == "fixture-text"
+    assert [(entry.name, entry.ok) for entry in answer.tool_trace] == [("get_call_stages", True), ("get_call", True), ("get_call_stages", True)]
     assert answer.evidence == explain(fixture_call)["evidence"] and answer.not_observed == explain(fixture_call)["not_observed"]
     offered = {spec["function"]["name"] for spec in script.requests[0]["tools"]}
     assert "get_call" in offered and "get_call_logs" not in offered
@@ -110,11 +118,11 @@ async def test_engine_unavailability_renders_deterministic_explanation_or_settin
     monkeypatch.setattr(runtime, "_complete", AsyncMock(side_effect=RuntimeError("private provider diagnostic")))
     deterministic = explain(fixture_call)
     answer = await runtime.ask(READER, "Explain", call_id="synthetic")
-    assert answer.model is None and answer.text.startswith("No model was used.")
+    assert answer.model is None and "Delivery to fixture_llm could not be confirmed." in answer.disclosure
     assert deterministic["failing_stage"] in answer.text and deterministic["next_step"] in answer.text
     assert answer.evidence == deterministic["evidence"] and answer.not_observed == deterministic["not_observed"]
     plain = await runtime.ask(READER, "Explain")
-    assert plain.model is None and "configure" in plain.text.lower()
+    assert plain.model is None and "providers page" in plain.text.lower()
     assert "private provider" not in (answer.text + plain.text)
 
 
@@ -174,7 +182,7 @@ async def test_eval_uses_synthetic_stage_evidence_and_distinguishes_model_failur
     monkeypatch.setattr(runtime, "_complete", Script(reply(calls=[invoke("get_call_stages", {"call_id":"fixture-1"}, "stages")]),
                                                      reply("transfer")))
     assert not await evaluation.evaluate(tmp_path)
-    assert "answer transfer | FAIL" in capsys.readouterr().out
+    assert "answer inconsistent commentary | FAIL" in capsys.readouterr().out
 
 
 @pytest.mark.asyncio
@@ -288,3 +296,133 @@ def test_ask_route_rejects_whitespace_and_strips_valid_input(monkeypatch):
         ask.assert_not_awaited()
         assert client.post("/api/assistant/ask",json={"question":"  Hello?  "}).status_code == 200
     ask.assert_awaited_once_with(READER, "Hello?",call_id=None)
+
+
+@pytest.mark.asyncio
+async def test_selected_call_limit_returns_all_recorded_stages_and_provider_disclosure(fixture_call, monkeypatch):
+    from assistant import runtime
+    script = Script(*[reply(calls=[invoke("get_call", {"call_id": "synthetic"}, f"r{n}")]) for n in range(6)])
+    monkeypatch.setattr(runtime, "_complete", script)
+    answer = await runtime.ask(READER, "Explain", call_id="synthetic")
+    assert answer.failing_stage == explain(fixture_call)["failing_stage"] and len(answer.stages) == 9
+    assert answer.evidence == explain(fixture_call)["evidence"]
+    assert answer.commentary is None and answer.model is None
+    assert "Call data was sent to fixture_llm" in answer.disclosure
+
+
+@pytest.mark.asyncio
+async def test_contradictory_model_and_refusal_never_replace_recorded_finding(fixture_call, monkeypatch):
+    from assistant import runtime
+    for text in ("The failing stage was transfer.", "I cannot answer this question.", ""):
+        script = Script(reply(calls=[invoke("get_call_stages", {"call_id":"synthetic"}, "s")]), reply(text))
+        monkeypatch.setattr(runtime, "_complete", script)
+        answer = await runtime.ask(READER, "Explain", call_id="synthetic")
+        assert answer.failing_stage == explain(fixture_call)["failing_stage"]
+        assert len(answer.stages) == 9 and answer.commentary is None and text not in (answer.text,) and answer.model is None
+        assert "fixture_llm" in answer.disclosure
+        if "transfer" in text:
+            assert "inconsistent" in answer.disclosure
+        assert 'failing_stage' in script.requests[0]["messages"][0]["content"]
+
+
+@pytest.mark.asyncio
+async def test_selected_call_cannot_choose_another_comparison_or_enumerate_other_calls(fixture_call, monkeypatch):
+    from assistant import runtime
+    script = Script(reply(calls=[invoke("compare_calls", {"call_id":"synthetic","other":"unrelated"}, "a"),
+                                      invoke("list_calls", {}, "b")]), reply("No other calls were read."))
+    monkeypatch.setattr(runtime, "_complete", script)
+    reader = AsyncMock(wraps=runtime.call_tool)
+    monkeypatch.setattr(runtime, "call_tool", reader)
+    await runtime.ask(READER, "Explain", call_id="synthetic")
+    assert all(call.args[1] == "get_call_stages" for call in reader.await_args_list)
+    assert "list_calls" not in {s["function"]["name"] for s in script.requests[0]["tools"]}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("delivery","reported"), [("confirmed","Call data was sent"), ("none","No model was used"), ("unknown","could not be confirmed")])
+async def test_first_engine_failure_discloses_only_confirmed_provider_delivery(fixture_call, monkeypatch, delivery, reported):
+    from assistant import runtime
+    monkeypatch.setattr(runtime, "_complete", AsyncMock(side_effect=runtime.CompletionUnavailable(delivery)))
+    result = await runtime.ask(READER, "Explain", call_id="synthetic")
+    assert reported in result.disclosure and len(result.stages) == 9
+
+
+@pytest.mark.asyncio
+async def test_no_failure_finding_discards_a_model_that_blames_the_greeting(monkeypatch):
+    from assistant import runtime
+    from src.core.call_stages import STAGES
+    evidence = {"found":True,"stages":[{"name":stage,"status":"ok"} for stage in STAGES],
+                "explain":{"failing_stage":None,"evidence":["Observed call completion."],"not_observed":[],"next_step":"Review the recorded events."}}
+    monkeypatch.setattr(runtime, "call_tool", AsyncMock(return_value=evidence))
+    monkeypatch.setattr(runtime, "_complete", Script(reply("The failing stage was greeting.")))
+    answer = await runtime.ask(READER, "Explain", call_id="synthetic")
+    assert answer.failing_stage is None and len(answer.stages) == 9
+    assert answer.commentary is None and "inconsistent" in answer.disclosure
+    assert "no failing stage" in answer.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "limited", "unavailable", "open-failed"])
+async def test_selected_call_always_has_its_builtin_explanation(fixture_call, monkeypatch, tmp_path, mode):
+    import sqlite3
+    from assistant import runtime
+    from assistant.limits import AskLimits
+
+    principal = FakePrincipal("calls.read")
+    principal.id = "explain-review"
+    quota = AskLimits(tmp_path / "usage.db", per_user=1)
+    if mode == "limited":
+        quota.release(quota.acquire(principal.id))
+    elif mode == "unavailable":
+        def unavailable(_account):
+            raise sqlite3.OperationalError("Synthetic database error")
+        monkeypatch.setattr(quota, "acquire", unavailable)
+
+    def budget():
+        if mode == "off":
+            pytest.fail("A local explanation touched the model budget")
+        if mode == "open-failed":
+            raise OSError("Synthetic state directory error")
+        return quota
+
+    monkeypatch.setattr(runtime, "AskLimits", budget)
+    monkeypatch.setattr(runtime, "settings", lambda: {"enabled":mode != "off", "provider":"fixture_llm"})
+    complete = AsyncMock()
+    monkeypatch.setattr(runtime, "_complete", complete)
+    for _ in range(21 if mode == "off" else 1):
+        answer = await runtime.ask(principal, "Explain this call", call_id="synthetic")
+        assert answer.failing_stage == explain(fixture_call)["failing_stage"]
+        assert len(answer.stages) == 9 and answer.evidence and answer.model is None
+        assert "No model was used" in answer.disclosure
+        if mode != "off":
+            assert "built-in explanation" in answer.disclosure
+    complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_initial_model_prompt_carries_only_observed_stage_times(fixture_call, monkeypatch):
+    from assistant import runtime
+    script = Script(reply("The greeting failed."))
+    monkeypatch.setattr(runtime, "_complete", script)
+    answer = await runtime.ask(FakePrincipal("calls.read"), "Explain", call_id="synthetic")
+    system = script.requests[0]["messages"][0]["content"]
+    finding = json.loads(system.split("consistent with it: ", 1)[1])
+    assert finding["stages"] == [{"name":stage.name, "status":stage.status, "at_ms":stage.at_ms} for stage in answer.stages]
+    assert any(stage.at_ms is not None for stage in answer.stages)
+
+
+@pytest.mark.asyncio
+async def test_release_error_keeps_completed_call_explanation(fixture_call, monkeypatch):
+    import sqlite3
+    from assistant import runtime
+    from unittest.mock import Mock
+
+    quota = Mock()
+    quota.acquire.return_value = "slot"
+    quota.release.side_effect = sqlite3.OperationalError("Synthetic release failure")
+    monkeypatch.setattr(runtime, "AskLimits", lambda: quota)
+    monkeypatch.setattr(runtime, "_complete", Script(reply("The greeting failed.")))
+    answer = await runtime.ask(FakePrincipal("calls.read"), "Explain", call_id="synthetic")
+    assert answer.failing_stage == explain(fixture_call)["failing_stage"]
+    assert len(answer.stages) == 9
+    quota.release.assert_called_once_with("slot")

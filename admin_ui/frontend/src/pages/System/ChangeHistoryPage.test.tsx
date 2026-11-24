@@ -185,3 +185,8 @@ it('keeps recent revisions visible while a background refresh fails and retries 
     await userEvent.click(retry);
     await waitFor(()=>expect(screen.queryByRole('alert')).toBeNull());
 });
+
+it('badges verified recovery identity only, including historical identical display names',async()=>{
+    get.mockResolvedValue({data:{next_before:null,revisions:[{...row,actor_id:'admin',actor_principal_id:'recovery'}, {...row,rev:19,actor_id:'admin',actor_principal_id:'1234'}, {...row,rev:20,actor_id:'admin'}]}});
+    open();expect(await screen.findAllByText('admin')).toHaveLength(3);expect(screen.getAllByText('Recovery administrator')).toHaveLength(1);
+});

@@ -28,7 +28,7 @@ _PUBLIC_REFUSALS = {
     'This environment binding cannot be restored exactly. Edit it manually.',
     'The current configuration no longer supports this change.',
 }
-_PUBLIC_FIELDS = ('rev', 'ts', 'actor_id', 'actor_type', 'approved_by', 'target', 'summary', 'state',
+_PUBLIC_FIELDS = ('rev', 'ts', 'actor_id', 'actor_type', 'actor_principal_id', 'approved_by', 'target', 'summary', 'state',
                   'has_secret_change', 'undo_of')
 
 

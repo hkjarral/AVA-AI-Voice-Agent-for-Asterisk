@@ -46,14 +46,6 @@ logger = get_logger(__name__)
 _DEFAULT_BASE_URL = "http://localhost:11434"
 _DEFAULT_MODEL = "llama3.2"
 
-# Models known to support tool calling
-_TOOL_CAPABLE_MODELS = {
-    "llama3.2", "llama3.1", "llama3", "llama3.2:1b", "llama3.2:3b",
-    "mistral", "mistral-nemo", "mistral:7b",
-    "qwen2.5", "qwen2.5:7b", "qwen2.5:14b", "qwen2",
-    "command-r", "command-r-plus",
-    "nemotron", "granite3-dense",
-}
 
 
 class OllamaLLMAdapter(LLMComponent):
@@ -115,8 +107,8 @@ class OllamaLLMAdapter(LLMComponent):
     @staticmethod
     def _model_supports_tools(model: str) -> bool:
         """Check if model is known to support tool calling."""
-        model_base = model.split(":")[0].lower()
-        return model_base in _TOOL_CAPABLE_MODELS
+        from ..core.assistant_providers import ollama_supports_tools
+        return ollama_supports_tools(model)
 
     @staticmethod
     def _parse_tool_calls(tool_calls_raw: List[Dict[str, Any]]) -> List[Dict[str, Any]]:

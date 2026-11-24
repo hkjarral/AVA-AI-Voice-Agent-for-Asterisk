@@ -582,6 +582,23 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
         "/api/v1/calls/release-scan": "/api/v1/calls/{id}", "/api/v1/calls/release-scan/stages": "/api/v1/calls/{id}/stages",
         "/api/v1/agents/row_fixture": "/api/v1/agents/{slug}", f"/api/v1/changes/{revision}": "/api/v1/changes/{rev}",
     }
+    from services import alerts, api_tokens
+
+    # Seed a genuinely open call alert and a config-only alert. Safe schema
+    # and authorization assertions then operate on populated Home/v1/tool reads.
+    now = datetime.now(timezone.utc).timestamp()
+    claim = alerts._claim(now)
+    assert claim
+    alerts._apply(claim, alerts.Facts(agents={"row_fixture":{"failed":2,"unknown":0},
+                                              PRIVATE_TRANSCRIPT:{"failed":3,"unknown":0}}, gap=True), now)
+    health_token = api_tokens.issue(store, name="fixture health", scopes=["config.read"], expires_at=None,
+                                    actor="fixture", creator_id=administrator.id)["token"]
+    status, body = await _request(app, "/api/v1/health", health_token)
+    assert status == 200
+    _assert_clean(body)
+    assert {row["kind"] for row in json.loads(body)["alerts"]} == {"history_gap"}
+    assert b"row_fixture" not in body
+
     viewer_paths = sorted(paths | dynamic.keys() | {"/", "/index.html", ASSET})
     for path in viewer_paths:
         status = None
@@ -599,6 +616,12 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
                 assert status in (401,403)
             else:
                 assert status == OFFLINE_STATUS.get(path, 200)
+            if path in {"/api/alerts", "/api/v1/health"}:
+                alerts_page = json.loads(body)["alerts"]
+                assert {row["kind"] for row in alerts_page} == {"agent_failing", "history_gap"}
+                assert all("acknowledged_by" not in row for row in alerts_page)
+                if path == "/api/v1/health":
+                    assert all(set(row) == {"id","kind","subject","severity","summary","href"} for row in alerts_page)
             if path == f"/api/calls/{record.id}":
                 assert json.loads(body)["call_id"] == record.call_id and "conversation_history" not in json.loads(body)
             if path == "/api/v1/calls/release-scan":
@@ -636,6 +659,10 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
                         assert detail["caller_number"] == PRIVATE_CALLER and PRIVATE_TRANSCRIPT.encode() in response
                     else:
                         assert detail["caller_number"].endswith("0143")
+                if name == "system_health":
+                    public_alerts = json.loads(response)["alerts"]
+                    assert {row["kind"] for row in public_alerts} == {"agent_failing", "history_gap"}
+                    assert all(set(row) == {"id","kind","subject","severity","summary","href"} for row in public_alerts)
                 if name == "get_call_stages":
                     assert json.loads(response)["found"] and len(json.loads(response)["stages"]) == 9
                 if name == "get_agent":

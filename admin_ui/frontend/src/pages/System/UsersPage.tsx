@@ -65,10 +65,10 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
     return <form aria-label={title} onChange={()=>{editRequestId.current=null;}} onSubmit={submit} className="space-y-4 rounded-lg border bg-card p-5">
         <h2 className="font-semibold">{title}{user && <span className="ml-2 font-normal text-muted-foreground">{user.username}</span>}</h2>
         <fieldset disabled={busy} className="grid max-w-2xl gap-4 sm:grid-cols-2">
-            {editor.mode==='create' && <label>Username<TextInput required maxLength={128} autoComplete="off" className={field}
+            {editor.mode==='create' && <label>Username<TextInput required minLength={3} maxLength={64} pattern="[A-Za-z][A-Za-z0-9._\x2d]{2,63}" autoComplete="off" className={field}
                 value={name} onChange={event=>setName(event.target.value)}/></label>}
             {editor.mode!=='access' && <label>{editor.mode==='create'?'Password':'New password'}
-                <TextInput required type="password" maxLength={1024} autoComplete="new-password" className={field}
+                <TextInput required type="password" minLength={10} maxLength={1024} autoComplete="new-password" className={field}
                     value={password} onChange={event=>setPassword(event.target.value)}/></label>}
             {editor.mode!=='password' && <>
                 <label>Role<Select className={field} value={role} onChange={event=>setRole(event.target.value as Role)}>

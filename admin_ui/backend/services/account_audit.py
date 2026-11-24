@@ -5,12 +5,17 @@ import logging
 import uuid
 
 
+def identity(actor):
+    from services.revisions import Actor
+    return (actor.id, actor.principal_id) if isinstance(actor, Actor) else (actor, None)
+
+
 def enqueue(db, *, actor, target, summary, changes):
     if not changes:
         return
-    db.execute("""INSERT INTO account_audit(event_id,ts,actor,target,summary,changes)
-                  VALUES (?,?,?,?,?,?)""", (uuid.uuid4().hex, datetime.now(timezone.utc).isoformat(),
-                actor, target, summary, json.dumps(changes, allow_nan=False)))
+    db.execute("""INSERT INTO account_audit(event_id,ts,actor,actor_principal_id,target,summary,changes)
+                  VALUES (?,?,?,?,?,?,?)""", (uuid.uuid4().hex, datetime.now(timezone.utc).isoformat(),
+                *identity(actor), target, summary, json.dumps(changes, allow_nan=False)))
 
 
 def flush_pending(store=None, history=None):

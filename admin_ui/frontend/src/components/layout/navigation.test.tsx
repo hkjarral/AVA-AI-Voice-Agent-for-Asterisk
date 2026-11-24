@@ -5,6 +5,8 @@ import userEvent from '@testing-library/user-event';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import '@testing-library/jest-dom/vitest';
 import AppShell from './AppShell';
+import axios from 'axios';
+vi.mock('axios');
 import { NAV } from './nav';
 import snapshot from './nav.snapshot.json';
 const access = vi.hoisted(() => ({
@@ -34,6 +36,7 @@ const mount = (path = '/') =>
     );
 let mobile = false;
 beforeEach(() => {
+    vi.mocked(axios.get).mockResolvedValue({data:{enabled:true}});
     localStorage.clear();
     mobile = false;
     access.hadExistingSession = false;
@@ -128,7 +131,6 @@ it('filters viewer navigation and search by the same grant', async () => {
 });
 
 it('lets a submitted Home prompt use the same drawer and call API as a typed question', async () => {
-    const axios = (await import('axios')).default;
     const send = vi.spyOn(axios, 'post').mockResolvedValue({data:{text:'Fixture answer',evidence:[],not_observed:[],model:null}});
     try {
         const {openAskAva} = await import('../assistant/AskAvaDrawer');

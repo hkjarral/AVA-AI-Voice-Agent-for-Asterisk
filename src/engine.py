@@ -4,6 +4,7 @@ import copy
 import logging
 import math
 import os
+import hmac
 import random
 import re
 import signal
@@ -23005,7 +23006,7 @@ class Engine:
             auth_header = request.headers.get('Authorization', '')
             if auth_header.startswith('Bearer '):
                 provided_token = auth_header[7:]
-                if provided_token == expected_token:
+                if hmac.compare_digest(provided_token.encode('utf-8'), expected_token.encode('utf-8')):
                     return True
         
         return False

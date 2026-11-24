@@ -38,6 +38,8 @@ Run `python -m pytest -q tests/assistant` from the Admin backend with the reposi
 
 ## Model round trips
 
-Ask starts a conversation with `model_binding: "auto"` on the internal engine completion request. The engine returns an opaque binding for its selected provider, model and endpoint. Ask echoes that binding on each subsequent round before sending tool results. A binding expires when the engine restarts or that destination changes. If the selected model becomes unavailable, the operator sees the deterministic call explanation or the general model-availability message.
+Each request names the provider explicitly enabled in Providers. Ask starts with `model_binding: "auto"` to obtain a binding for that provider only. The engine checks the running configuration before it contacts the provider and returns an opaque binding for the provider, model and endpoint. Ask echoes that binding on each subsequent round before sending tool results. A binding expires when the engine restarts or that destination changes. If the selected model becomes unavailable, the operator sees the deterministic call explanation or the general model-availability message.
 
 A model-backed call explanation requires a successful `get_call_stages` read for the selected call. An ordinary question without a selected call can finish without that read. Closing the drawer cancels its request. A browser or proxy disconnect stops the Admin tool loop, and the engine releases the completion slot when its client disconnects.
+
+The dispatcher bounds each redacted result at 64 KiB. Oversized revision values carry a preview, `truncated: true`, and their original character count. A response that omits list entries reports `truncated: true` and the number `omitted`. Pagination cursors resume after the last returned row.

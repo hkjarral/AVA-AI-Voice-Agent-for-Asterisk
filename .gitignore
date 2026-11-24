@@ -207,6 +207,7 @@ config/users.json
 config/login_origins.db*
 config/accounts.db*
 config/alerts.db*
+config/assistant-usage.db*
 config/config_revisions.db*
 config/revision-state.key
 config/service-credentials/

@@ -9,7 +9,7 @@ const LoginPage: React.FC = () => {
     const [password, setPassword] = useState('');
     const [error, setError] = useState('');
     const [loading, setLoading] = useState(false);
-    const { login } = useAuth();
+    const { login, recoveryPasswordChanged } = useAuth();
     const navigate = useNavigate();
     const location = useLocation();
 
@@ -46,6 +46,11 @@ const LoginPage: React.FC = () => {
                     </p>
                 </div>
 
+                {recoveryPasswordChanged && (
+                    <p role="status" className="rounded-md border border-border p-3 text-sm">
+                        Password updated. Sign in with your new password.
+                    </p>
+                )}
                 {error && (
                     <div className="bg-destructive/10 border border-destructive/20 text-destructive p-3 rounded-md flex items-center gap-2 text-sm">
                         <AlertCircle className="w-4 h-4" />

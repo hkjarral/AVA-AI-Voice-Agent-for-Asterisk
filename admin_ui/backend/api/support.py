@@ -148,11 +148,11 @@ def _identity_key(key: str) -> bool:
     return any(part in normalized for part in _IDENTITY_KEY_PARTS)
 
 
-def sanitize_text(value: str) -> str:
+def sanitize_text(value: str, *, mask_phones: bool = True) -> str:
     raw_text = str(value or "")
     if "\n" in raw_text:
         trailing_newline = raw_text.endswith("\n")
-        sanitized_lines = "\n".join(sanitize_text(line) for line in raw_text.splitlines())
+        sanitized_lines = "\n".join(sanitize_text(line, mask_phones=mask_phones) for line in raw_text.splitlines())
         return sanitized_lines + ("\n" if trailing_newline else "")
 
     stripped = raw_text.strip()
@@ -186,7 +186,8 @@ def sanitize_text(value: str) -> str:
     text = _KV_SECRET_RE.sub(r"\1\2[REDACTED]", text)
     text = _KV_PRIVATE_TEXT_RE.sub(r"\1\2[REDACTED]", text)
     text = _KV_IDENTITY_RE.sub(r"\1\2[IDENTITY_REDACTED]", text)
-    text = _PHONE_CANDIDATE_RE.sub(redact_phone, text)
+    if mask_phones:
+        text = _PHONE_CANDIDATE_RE.sub(redact_phone, text)
     for token, original in protected.items():
         text = text.replace(token, original)
     return text

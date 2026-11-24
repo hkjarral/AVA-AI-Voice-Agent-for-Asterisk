@@ -184,3 +184,26 @@ def test_content_grant_cannot_restore_a_credential_reused_as_a_number():
           'caller_number':'2025550161', 'called_number':12025550162, 'echo':[12025550162]}
     result=str(redact_for(content, data))
     assert '2025550161' not in result and '12025550162' not in result
+
+
+def test_long_revision_values_keep_the_small_neighbor_and_report_original_lengths():
+    from assistant.dispatcher import _bounded
+    changes = [{"path": "prompt", "before": "a" * 38000, "after": "b" * 38000},
+               {"path": "voice", "before": "one", "after": "two"}]
+    result = _bounded({"found": True, "revision": {"changes": changes}})
+    actual = result["revision"]["changes"]
+    assert len(actual) == 2 and actual[1] == changes[1]
+    for field in ("before", "after"):
+        assert actual[0][field]["truncated"] is True
+        assert actual[0][field]["original_length"] == 38000
+    assert result["truncated"] is True and result.get("omitted", 0) == 0
+
+
+@pytest.mark.parametrize(("rows", "identity", "cursor"), [("revisions", "rev", "next_before"), ("agents", "slug", "next_after")])
+def test_bounded_page_cursor_resumes_after_last_row_actually_returned(rows, identity, cursor):
+    from assistant.dispatcher import _bounded
+    page = [{identity: 100 - i if identity == "rev" else f"slug-{i:02d}", "description":"x"*3500} for i in range(40)]
+    result = _bounded({rows:page,cursor:None})
+    assert 0 < len(result[rows]) < len(page) and result["truncated"]
+    assert result["omitted"] == len(page)-len(result[rows])
+    assert result[cursor] == result[rows][-1][identity]

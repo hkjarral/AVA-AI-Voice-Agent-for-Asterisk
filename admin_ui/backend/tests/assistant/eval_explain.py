@@ -72,9 +72,9 @@ async def evaluate(fixtures=FIXTURES):
         if changed:
             print("Evaluation stopped because the provider or model changed.")
             return False
-        first = (answer.text.splitlines() or [""])[0].strip().lower().strip("`* .")
+        first = ((answer.commentary or "").splitlines() or [""])[0].strip().lower().strip("`* .")
         if answer.model is None:
-            actual = "no model result"
+            actual = "inconsistent commentary" if "inconsistent" in answer.disclosure else "no model result"
         elif not any(t.name == "get_call_stages" and t.ok for t in answer.tool_trace):
             actual = "missing tool evidence"
         else:

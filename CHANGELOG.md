@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
+
 - Home gives alerts the full available row on larger screens once the installation checklist closes.
 
 - Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
@@ -118,6 +120,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
 
 - Add contrast-tested brand, surface and status colors for light and dark themes.
+- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
+
+- Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
+
+- Operators can explain a call when the assistant is off, its quota is exhausted or its ledger is unavailable. Stage observations retain their call-relative times in model requests.
+
+- Moving admin state preserves recent assistant requests and active reservations. Local assistant usage files are excluded from Git and the container build context.
+
+- After the recovery password changes, the UI clears the revoked session, explains the next sign-in and returns to the login screen. Named accounts retain their renewed session.
+
+- Failed logins now share a response and throttle behavior when the host recovery store is unreadable. Valid named accounts retain access.
+
+- Admin tests isolate generated first-run passwords and local account state in a disposable directory.
+
+- Ask AVA requires an administrator-selected provider and enforces per-user and installation-wide limits. Explain Call keeps the observed finding and discloses what reached the provider. Read tools preserve call IDs and report transcript windows, omitted items and shortened fields.
+
+- Suspend scoped tokens when their issuer loses access. Password changes end recovery sessions, account restores require fresh authentication, and change history distinguishes the recovery administrator from named operators by immutable identity.
+
+- Preserve named accounts and service credentials when a direct installation enables private Admin storage. Verify live-status push credentials in constant time. Pin the access matrix and the original v1 schema so future changes must preserve their contracts.
 
 - Detect stale access edits when multiple operators manage an account. Retrying an old form cannot silently undo a later change to grants, login status or password.
 

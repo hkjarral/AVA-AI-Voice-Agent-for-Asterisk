@@ -41,7 +41,7 @@ class Site:
         with zipfile.ZipFile(buffer, "w") as archive:
             for name, content in members.items():
                 archive.writestr(name, content)
-        return self.client.post("/api/config/import", files={"file": ("snapshot.zip", buffer.getvalue())})
+        return self.client.post("/api/config/import", files={"file": ("snapshot.zip", buffer.getvalue())},data={"password":self.password})
 
     def login(self):
         response = self.client.post("/api/auth/login", data={"username":"desk", "password":self.named_password})
@@ -374,10 +374,29 @@ def test_api_token_only_replacement_and_empty_service_reissue_both_leave_group_a
     assert api_tokens.verify_token(site.issued["token"]) is None
 
 
-def test_existing_operator_labels_roundtrip(site):
-    name = "Night\t" + "shift" * 26
-    extra = site.store.create(name, secrets.token_urlsafe(24), "viewer")
+def test_longest_supported_operator_name_roundtrips(site):
+    name = 'a' * 64
+    extra = site.store.create(name, secrets.token_urlsafe(24), 'viewer')
     archive = site.archive()
     site.store.delete(extra.id)
     assert site.restore(archive).status_code == 200
     assert site.store.get(extra.id).username == name
+
+
+def test_access_import_needs_current_password_before_any_write(site):
+    members=site.archive();before=site.store.get(site.account.id)
+    buffer=io.BytesIO()
+    with zipfile.ZipFile(buffer,'w') as z:
+        for name,data in members.items():z.writestr(name,data)
+    for password in (None,'incorrect-reentry'):
+        result=site.client.post('/api/config/import',files={'file':('backup.zip',buffer.getvalue())},data={'password':password} if password else {})
+        assert result.status_code==401 and result.headers['x-ava-reauthentication']=='required'
+        assert site.store.get(site.account.id)==before
+
+
+def test_import_enforces_current_username_and_hash_policy(site):
+    from services.account_backup import parse,InvalidSnapshot
+    snapshot=json.loads(site.archive()[MEMBER]);saved=snapshot['accounts'][0].copy()
+    for field,value in [('username','reserved name'),('username','Admin'),('username','A'*65),('password_hash', __import__('passlib.hash',fromlist=['pbkdf2_sha256']).pbkdf2_sha256.using(rounds=1000).hash('synthetic fixture'))]:
+        snapshot['accounts'][0]={**saved,field:value}
+        with pytest.raises(InvalidSnapshot):parse(json.dumps(snapshot).encode())

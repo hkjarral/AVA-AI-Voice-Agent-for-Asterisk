@@ -1,0 +1,28 @@
+"""Independent access contract for the real route matrix and its structural guard."""
+import json
+from pathlib import Path
+
+# Body-based reads need a separate review even when listed in the access fixture.
+NON_READ_CAPABILITIES = {
+    ("POST", "/api/assistant/ask"): "Answer a read-only operator question supplied in the request body.",
+    ("POST", "/api/assistant/tools/{name}"): "Invoke a scoped read tool with structured arguments.",
+    ("POST", "/api/support/call-bundle"): "Download the diagnostics selected for a call.",
+}
+
+
+def reviewed_routes():
+    groups = json.loads(Path(__file__).with_name("fixtures").joinpath("reviewed_route_access.json").read_text())
+    return {tuple(entry.split(" ", 1)): access for access, entries in groups.items() for entry in entries}
+
+
+def differences(mounted, reviewed):
+    problems = []
+    actual = {pair: access for pair, access in mounted.items() if access != "admin"}
+    for pair in sorted(actual.keys() | reviewed.keys()):
+        if actual.get(pair) != reviewed.get(pair):
+            problems.append(f"{pair}: expected {reviewed.get(pair)}, mounted {actual.get(pair)}")
+    for pair, access in actual.items():
+        if (access.startswith(("cap(", "service(")) and pair[0] not in {"GET", "HEAD"}
+                and pair not in NON_READ_CAPABILITIES):
+            problems.append(f"Unreviewed non-read method for {access}: {pair}")
+    return problems

@@ -3,7 +3,7 @@ import {useEffect,useRef,useState} from 'react';
 import yaml from 'js-yaml';
 import {useQuery, useQueryStore} from '../lib/query';
 import {loadConfigYaml} from '../utils/configCache';
-import {sanitizeConfigForSave} from '../utils/configSanitizers';
+import {sanitizeConfigForSave, type ConfigSaveOptions} from '../utils/configSanitizers';
 import {equalSettings} from './useSettingsForm';
 import {settingsSaveResult, type SettingsResponse} from './settingsSaveResult';
 
@@ -17,7 +17,7 @@ export function useResourceConfig(kind: 'providers' | 'pipelines') {
     const [writing,setWriting] = useState(false);
     useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
     const query = useQuery(kind + '/configuration', () => loadConfigYaml(true));
-    async function checkedWrite(next: unknown, expected: unknown) {
+    async function checkedWrite(next: unknown, expected: unknown, options?: ConfigSaveOptions) {
         let current;
         try { current = await loadConfigYaml(true); }
         catch { throw new Error('Could not check the current configuration. Try again.'); }
@@ -27,18 +27,18 @@ export function useResourceConfig(kind: 'providers' | 'pipelines') {
             throw new Error('Configuration changed. Reopen the editor and review the current settings.');
         }
         const response = await axios.post<SettingsResponse>('/api/config/yaml', {
-            content:yaml.dump(sanitizeConfigForSave(next)),
+            content:yaml.dump(sanitizeConfigForSave(next, options)),
         });
         const receipt = settingsSaveResult(response.data ?? {});
         store.invalidate(related);
         if (mounted.current) await query.refetch();
         return receipt;
     }
-    async function write(next:unknown, expected:unknown) {
+    async function write(next:unknown, expected:unknown, options?: ConfigSaveOptions) {
         if (pending.current) throw new Error('A configuration change is already being saved.');
         pending.current=true;
         setWriting(true);
-        try { return await checkedWrite(next,expected); }
+        try { return await checkedWrite(next,expected,options); }
         finally { pending.current=false; if (mounted.current) setWriting(false); }
     }
     return {query, write, writing};

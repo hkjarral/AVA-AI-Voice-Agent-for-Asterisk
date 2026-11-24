@@ -2,6 +2,7 @@ import {useResourceConfig} from '../hooks/useResourceConfig';
 import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
 import {Button, PageHeader, Select, Skeleton, TextInput} from '../components/ui';
+import AssistantSettings from '../components/assistant/AssistantSettings';
 import { providerDefault } from '../config/providerCatalog';
 import { connectionRecoveryError } from '../utils/connectionRecovery';
 import React, { useState, useEffect, useRef } from 'react';
@@ -59,6 +60,7 @@ const ProvidersPage: React.FC = () => {
     const error = directory.query.error ? 'Could not refresh configuration. Try again.' : null;
     const editorDocument = useRef(config);
     const [editingProvider, setEditingProvider] = useState<string | null>(null);
+    const [assistantDocument, setAssistantDocument] = useState<typeof config | null>(null);
     const editingProviderRef = useRef<string | null>(null);
     const editorGenerationRef = useRef(0);
     const form = useSettingsForm<any>({
@@ -1019,7 +1021,20 @@ const ProvidersPage: React.FC = () => {
                         Add Provider
                     </button>
                 </div>}/>
-            {!editingProvider && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
+            {!editingProvider && !assistantDocument && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
+
+            <ConfigCard title="Ask AVA" action={<Button variant="secondary" onClick={()=>setAssistantDocument(config)}>Configure Ask AVA</Button>}>
+                <p className="text-sm text-muted-foreground">Choose a text provider for operator questions and call explanations.</p>
+            </ConfigCard>
+            {assistantDocument && <AssistantSettings onClose={()=>setAssistantDocument(null)} onSave={async selection=>{
+                const next = {...assistantDocument, operator_assistant: selection};
+                const result = await directory.write(next, assistantDocument, {preserveLegacyPipelineTools:true});
+                // This editor can save again without closing. Advance only after the checked write succeeds.
+                setAssistantDocument(next);
+                await refetch();
+                setLastSave(result);
+                return result;
+            }}/>}
 
             <ConfigSection title="Full Agents" description="End-to-end agents (STT+LLM+TTS) that bypass pipelines.">
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">

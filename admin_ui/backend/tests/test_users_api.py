@@ -28,13 +28,13 @@ def test_viewer_cannot_read_or_mutate_and_recovery_is_immutable(site):
     client, _ = site
     recovery = client.get("/api/users").json()["users"][0]
     assert recovery["id"] == "recovery" and recovery["is_recovery"] and "outbound.call" not in recovery["capabilities"]
-    for method, path, body in [("PATCH","/recovery",{"role":"viewer"}),("POST","/recovery/password",{"password":"ignored"}),
+    for method, path, body in [("PATCH","/recovery",{"role":"viewer"}),("POST","/recovery/password",{"password":"ignored-fixture"}),
                                 ("POST","/recovery/disabled",{"disabled":True})]:
         assert client.request(method,"/api/users"+path,json=body).status_code == 409
     viewer = AccountStore().create("viewer","fixture-viewer","viewer")
     client.headers["Authorization"] = "Bearer " + auth.create_access_token({"sub":"u:"+viewer.id,"tv":viewer.token_version})
-    for method,path,body in [("GET","",None),("POST","",{"username":"test","password":"ignored","role":"viewer"}),
-             ("PATCH","/recovery",{"role":"viewer"}),("POST","/recovery/password",{"password":"ignored"}),
+    for method,path,body in [("GET","",None),("POST","",{"username":"test","password":"ignored-fixture","role":"viewer"}),
+             ("PATCH","/recovery",{"role":"viewer"}),("POST","/recovery/password",{"password":"ignored-fixture"}),
              ("POST","/recovery/disabled",{"disabled":True})]:
         assert client.request(method,"/api/users"+path,json=body).status_code == 403
 
@@ -117,7 +117,7 @@ def test_retry_after_history_append_does_not_duplicate_audit(site, monkeypatch):
 @pytest.mark.parametrize("action", ["access", "disabled"])
 def test_delayed_retry_preserves_intervening_operator_decision(site, action):
     client, _ = site
-    user = client.post("/api/users", json={"username":"staff", "role":"viewer", "password":"fixture"}).json()
+    user = client.post("/api/users", json={"username":"staff", "role":"viewer", "password":"fixture-password"}).json()
     base = "/api/users/"+user["id"]
     submit = (lambda value, headers: client.patch(base, json={"extra_capabilities":value},headers=headers)
               ) if action == "access" else (
@@ -139,7 +139,7 @@ def test_delayed_retry_preserves_intervening_operator_decision(site, action):
 
 def test_compacted_receipt_cannot_reapply_grant_and_restore_rejects_old_intent(site):
     client, _ = site
-    user = client.post("/api/users",json={"username":"staff","role":"viewer","password":"fixture"}).json()
+    user = client.post("/api/users",json={"username":"staff","role":"viewer","password":"fixture-password"}).json()
     path = "/api/users/"+user["id"]
     first={"Idempotency-Key":str(uuid.uuid4()),"If-Match":'"'+user["edit_version"]+'"'}
     body = {"extra_capabilities":["calls.content"]}
@@ -165,7 +165,7 @@ def test_compacted_receipt_cannot_reapply_grant_and_restore_rejects_old_intent(s
 def test_key_only_request_replays_after_restore_and_returns_current_account(site):
     from services import account_backup
     client, _ = site
-    user = client.post("/api/users",json={"username":"staff","role":"viewer","password":"fixture"}).json()
+    user = client.post("/api/users",json={"username":"staff","role":"viewer","password":"fixture-password"}).json()
     path = "/api/users/"+user["id"]+"/disabled"
     headers={"Idempotency-Key":str(uuid.uuid4())}
     assert client.post(path,json={"disabled":True},headers=headers).status_code == 200

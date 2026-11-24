@@ -288,8 +288,8 @@ def test_only_admin_can_accept_current_files_after_failed_restore_and_audit_must
     app.include_router(changes.router, prefix="/api/changes")
     client = TestClient(app)
     from services.accounts import AccountStore
-    account = AccountStore().create("recovery-lead", "fixture", "admin")
-    viewer = AccountStore().create("auditor", "fixture", "viewer")
+    account = AccountStore().create("recovery-lead", "fixture-password", "admin")
+    viewer = AccountStore().create("auditor", "fixture-password", "viewer")
     def user(name):
         subject = (account if name == "admin" else viewer) if named else None
         claims = {"sub": "u:" + subject.id, "tv": subject.token_version} if subject else {"sub": name}

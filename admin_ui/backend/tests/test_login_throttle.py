@@ -100,7 +100,7 @@ async def test_account_lock_is_case_insensitive_and_checked_before_lookup(login,
             assert (await post(name)).status_code == 401
     assert (await post(uuid4().hex)).status_code == 401
 
-    monkeypatch.setattr(auth, "get_user", lambda _: pytest.fail("lookup during lockout"))
+    monkeypatch.setattr(auth, "_verify_login", lambda *_: pytest.fail("lookup during lockout"))
     known_reply = await post(username, password)
     unknown_reply = await post(unknown)
     assert known_reply.status_code == unknown_reply.status_code == 429

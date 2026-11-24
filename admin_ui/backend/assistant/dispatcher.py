@@ -2,6 +2,7 @@
 import json
 
 from assistant import registry
+from assistant.bounds import fit_turn
 from assistant.redaction import redact_for
 from assistant.registry import Principal, tool_schemas
 
@@ -19,30 +20,82 @@ def _size(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode())
 
 
-def _trim(value, limit):
-    if isinstance(value, list):
-        return [_trim(item, limit) for item in value[:limit]]
-    if isinstance(value, dict):
-        return {key: _trim(child, limit) for key, child in value.items()}
-    return value
-
-
-def _bounded(value: dict) -> dict:
-    if _size(value) <= _MAX_BYTES:
+def _short_change(value):
+    # A change value is arbitrary JSON. Keep its marker outside the preview
+    # so a truncated dictionary is never mistaken for the original document.
+    text = value if isinstance(value, str) else json.dumps(value, ensure_ascii=False, separators=(',', ':'))
+    if len(text.encode()) <= 2048:
         return value
-    best = _trim(value, 0)
-    if _size(best) > _MAX_BYTES:
-        raise ToolError('too_large')
-    # Even an array of nulls cannot contain 64K elements within the byte limit.
-    low, high = 1, _MAX_BYTES
+    return {"preview": text.encode()[:2048].decode("utf-8", "ignore"),
+            "truncated": True, "original_length": len(text)}
+
+
+def _page_prefix(value, limit):
+    if isinstance(value, list):
+        return value[:limit], len(value) - min(limit, len(value))
+    if isinstance(value, dict):
+        copy, omitted = {}, 0
+        for key, child in value.items():
+            copy[key], count = _page_prefix(child, limit)
+            omitted += count
+        return copy, omitted
+    return value, 0
+
+
+def _bounded(value: dict, *, max_bytes=_MAX_BYTES) -> dict:
+    if _size(value) <= max_bytes:
+        return value
+    revision = value.get("revision")
+    if isinstance(revision, dict) and isinstance(revision.get("changes"), list):
+        fields = [{**change, **{k: _short_change(change[k]) for k in ("before", "after") if k in change}}
+                  for change in revision["changes"]]
+        value = {**value, "revision": {**revision, "changes": fields}, "truncated": True}
+        if _size(value) <= max_bytes:
+            return value
+
+    def candidate(limit):
+        result, omitted = _page_prefix(value, limit)
+        result.update(truncated=True, omitted=omitted)
+        for array, cursor, identity in (("agents", "next_after", "slug"), ("revisions", "next_before", "rev")):
+            if cursor in result and len(result[array]) < len(value[array]):
+                result[cursor] = result[array][-1][identity] if result[array] else None
+        call = result.get("call")
+        if isinstance(call, dict) and "turns_from" in call and "conversation_history" in call:
+            if len(call["conversation_history"]) < len(value["call"]["conversation_history"]):
+                call["next_turn"] = call["turns_from"] + len(call["conversation_history"])
+        return result
+
+    best = candidate(0)
+    if _size(best) > max_bytes:
+        raise ToolError("too_large")
+    call = value.get("call")
+    turns = call.get("conversation_history") if isinstance(call, dict) else None
+    low, high = 1, len(turns) if turns else max_bytes
     while low <= high:
         limit = (low + high) // 2
-        trimmed = _trim(value, limit)
-        if _size(trimmed) <= _MAX_BYTES:
-            best = trimmed
-            low = limit + 1
+        result = candidate(limit)
+        if _size(result) <= max_bytes:
+            best, low = result, limit + 1
         else:
             high = limit - 1
+    if turns and not best["call"]["conversation_history"]:
+        # Only the first remaining turn can block this cursor. Return a marked
+        # excerpt as one consumed turn, retaining the next offset (or EOF).
+        result = candidate(1)
+        call = result["call"]
+
+        def fits(sample):
+            call["conversation_history"] = [sample]
+            return _size(result) <= max_bytes
+
+        sample = fit_turn(turns[0], fits, max_bytes)
+        if sample is None:
+            raise ToolError("too_large")
+        call["conversation_history"] = [sample]
+        return result
+    if any(cursor in best and value[array] and not best[array]
+           for array, cursor in (("agents", "next_after"), ("revisions", "next_before"))):
+        raise ToolError("too_large")
     return best
 
 

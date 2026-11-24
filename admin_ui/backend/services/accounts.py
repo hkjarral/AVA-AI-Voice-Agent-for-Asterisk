@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import uuid
 from contextlib import closing, contextmanager
@@ -10,7 +11,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
-from services.account_audit import enqueue
+from services.account_audit import enqueue, identity
 from services.admin_state import state_path
 
 
@@ -73,9 +74,25 @@ def _claim_action(db, row, operation, action):
     return True
 
 
+RESERVED_NAMES = frozenset({'admin', 'recovery', 'system', 'assistant', 'gateway', 'external', 'migration'})
+
+
+def validate_username(name):
+    if not isinstance(name, str) or not re.fullmatch(r'[A-Za-z][A-Za-z0-9._-]{2,63}', name):
+        raise ValueError('Invalid username')
+    if name.casefold() in RESERVED_NAMES:
+        raise ValueError('reserved')
+    return name
+
+
+def validate_password(password):
+    if not isinstance(password, str) or not 10 <= len(password) <= 1024:
+        raise ValueError('Use a password between 10 and 1024 characters')
+
+
 def _legacy():
     import auth
-    return auth.load_users()
+    return auth.read_login_directory()[0]
 
 
 def _legacy_login_enabled(entry):
@@ -119,7 +136,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 6:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 7:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -164,7 +181,30 @@ class AccountStore:
                 account_id TEXT NOT NULL,actor_id TEXT NOT NULL,operation TEXT NOT NULL,request_id TEXT NOT NULL,
                 versioned INTEGER NOT NULL,PRIMARY KEY(account_id,actor_id,operation,request_id))""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(6,?)", (self._now(),))
-            db.execute("PRAGMA user_version=6")
+            for table in ('api_tokens','account_import_token_bindings'):
+                if 'recovery_creator' not in {row[1] for row in db.execute(f'PRAGMA table_info({table})')}:
+                    db.execute(f'ALTER TABLE {table} ADD COLUMN recovery_creator TEXT')
+                    names = list(_legacy())
+                    # Old tokens recorded only the shared recovery ID. A unique
+                    # legacy login can be bound; an ambiguous issuer stays suspended.
+                    db.execute(f"UPDATE {table} SET recovery_creator=? WHERE created_by='recovery'",(names[0] if len(names)==1 else '',))
+            db.execute("CREATE TABLE IF NOT EXISTS recovery_session_baselines(username TEXT PRIMARY KEY,fingerprint TEXT NOT NULL)")
+            if 'actor_principal_id' not in {row[1] for row in db.execute('PRAGMA table_info(account_audit)')}:
+                db.execute('ALTER TABLE account_audit ADD COLUMN actor_principal_id TEXT')
+            db.execute('INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(7,?)',(self._now(),))
+            db.execute("PRAGMA user_version=7")
+
+    def accept_legacy_version(self, username, fingerprint):
+        # Bind claim-free 7.x sessions to the password in use at the first 8.0
+        # startup. Once the password changes, that compatibility window closes.
+        with closing(self._connect()) as reader:
+            old = reader.execute('SELECT fingerprint FROM recovery_session_baselines WHERE username=?',(username,)).fetchone()
+            if old and old[0] in ('',fingerprint):
+                return old[0] == fingerprint
+        with self.transaction() as db:
+            db.execute('INSERT OR IGNORE INTO recovery_session_baselines VALUES (?,?)',(username,fingerprint))
+            db.execute("UPDATE recovery_session_baselines SET fingerprint='' WHERE username=? AND fingerprint!=? AND fingerprint!=''",(username,fingerprint))
+            return db.execute('SELECT fingerprint FROM recovery_session_baselines WHERE username=?',(username,)).fetchone()[0] == fingerprint
 
     @staticmethod
     def _now():
@@ -183,17 +223,15 @@ class AccountStore:
 
     def create(self, username, password, role, extra_capabilities=(), *, actor=None):
         import auth
-        if not isinstance(username, str) or not username.strip() or username.strip() != username:
-            raise ValueError("Invalid username")
-        if not isinstance(password, str) or not password:
-            raise ValueError("A password is required")
+        validate_username(username)
+        validate_password(password)
         grants = _grants(role, extra_capabilities)
         user_key = username.casefold()
         digest = auth.get_password_hash(password)
         account_id = uuid.uuid4().hex
         stamp = self._now()
         with self.transaction() as db:
-            if any(name.casefold() == user_key for name in _legacy()):
+            if any(name.casefold() == user_key for name in auth.load_users()):
                 raise ValueError("reserved")
             try:
                 db.execute("""INSERT INTO accounts
@@ -288,8 +326,7 @@ class AccountStore:
 
     def set_password(self, account_id, password, *, expected_hash=None, actor=None, request_id=None, action=None):
         import auth
-        if not isinstance(password, str) or not password:
-            raise ValueError("A password is required")
+        validate_password(password)
         digest = auth.get_password_hash(password)
         with self.transaction() as db:
             row = self._editable(db, account_id)
@@ -298,9 +335,14 @@ class AccountStore:
             if expected_hash is not None and row["password_hash"] != expected_hash:
                 raise ValueError("Password changed during this request")
             if request_id is not None:
+                name, principal_id = identity(actor)
+                if principal_id and db.execute('SELECT 1 FROM account_password_reset_requests WHERE account_id=? AND actor=? AND request_id=?',
+                                               (account_id,name,str(request_id))).fetchone():
+                    # A pre-identity receipt used the actor's display name.
+                    return _account(row)
                 receipt = db.execute(
                     "INSERT OR IGNORE INTO account_password_reset_requests(account_id,actor,request_id) VALUES(?,?,?)",
-                    (account_id, actor, str(request_id)),
+                    (account_id, principal_id or name, str(request_id)),
                 )
                 if receipt.rowcount == 0:
                     return _account(row)

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api import live_status
 from api.system import _ai_engine_health_urls, _get_health_api_token
 from src.core.assistant_settings import public_settings
+from assistant.bounds import BoundedResult
 from assistant.registry import direct_admin, tool
 from services.viewer_projection import display_id
 
@@ -39,7 +40,7 @@ class OpenAlert(BaseModel):
     href: str
 
 
-class Health(BaseModel):
+class Health(BoundedResult):
     state: HealthState
     components: list[Component]
     alerts: list[OpenAlert] = Field(default_factory=list)

@@ -35,3 +35,9 @@ it('issues and copies the token once, dismisses it, and revokes the credential',
     expect(axios.delete).toHaveBeenCalledWith('/api/users/tokens/t1');
     expect(await within(row).findByText('Revoked')).toBeVisible();
 });
+
+it('explains suspended tokens separately from revoked and expired tokens',async()=>{
+    const token={id:'id',name:'Reporting',scopes:['calls.content'],created_at:'2030-01-01T00:00:00Z',last_used_at:null,revoked_at:null,expires_at:null,suspended_reason:'creator no longer has calls.content'};
+    vi.mocked(axios.get).mockResolvedValue({data:{tokens:[token],scopes:['calls.content']}});
+    render(<ApiTokensCard/>);expect(await screen.findByText('Suspended: creator no longer has calls.content')).toBeVisible();
+});

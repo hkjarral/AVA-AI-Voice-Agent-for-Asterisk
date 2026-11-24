@@ -66,3 +66,43 @@ it('ignores an expired request from a previous principal but ends the current re
     await rejected('current-test-session');
     expect(screen.queryByText('calls.read')).toBeNull();
 });
+
+it.each(['replacement-session', null])('ignores a named password renewal completed after another tab selected %s', async next => {
+    localStorage.setItem('token', 'original-session');
+    const me = vi.spyOn(axios, 'get').mockImplementation(async (_url, config) => {
+        const replacement = config?.headers?.Authorization === 'Bearer replacement-session';
+        return {data: {username: replacement ? 'reader' : 'operator', role: replacement ? 'viewer' : 'admin',
+            is_recovery: false, capabilities: replacement ? ['calls.read'] : ['config.read']}};
+    });
+    let finish!: (response: object) => void;
+    const post = vi.spyOn(axios, 'post').mockImplementation(async url => url === '/api/auth/change-password'
+        ? {data: {}} : new Promise(resolve => { finish = resolve; }));
+    function Change() {
+        const {changePassword} = useAuth();
+        return <button onClick={() => void changePassword('fixture-old-password', 'fixture-new-password')}>Change</button>;
+    }
+    render(<AuthProvider><Identity/><Change/></AuthProvider>);
+    await screen.findByText('Administrator');
+    await act(async () => { fireEvent.click(screen.getByText('Change')); });
+    expect(post.mock.calls.map(([url]) => url)).toEqual(['/api/auth/change-password', '/api/auth/login']);
+    if (next) localStorage.setItem('token', next);
+    else localStorage.removeItem('token');
+    await act(async () => { window.dispatchEvent(new StorageEvent('storage', {key:'token', newValue:next})); });
+    await act(async () => { finish({data:{access_token:'obsolete-renewal'}}); });
+    expect(localStorage.getItem('token')).toBe(next);
+    expect(screen.queryByText('Administrator')).toBeNull();
+    expect(me.mock.calls.some(([, config]) => config?.headers?.Authorization === 'Bearer obsolete-renewal')).toBe(false);
+});
+
+it('retains a replacement session when an earlier identity lookup rejects before its storage event', async () => {
+    localStorage.setItem('token', 'original-session');
+    let fail!: (error: Error) => void;
+    vi.spyOn(axios, 'get').mockImplementationOnce(() => new Promise((_resolve, reject) => { fail = reject; }))
+        .mockResolvedValueOnce({data:{username:'reader', role:'viewer', capabilities:['calls.read']}});
+    render(<AuthProvider><Identity/></AuthProvider>);
+    localStorage.setItem('token', 'replacement-session');
+    await act(async () => { fail(new Error('old identity unavailable')); });
+    expect(localStorage.getItem('token')).toBe('replacement-session');
+    act(() => window.dispatchEvent(new StorageEvent('storage', {key:'token', newValue:'replacement-session'})));
+    await screen.findByText('calls.read');
+});

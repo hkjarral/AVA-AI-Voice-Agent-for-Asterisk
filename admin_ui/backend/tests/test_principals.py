@@ -14,6 +14,7 @@ from services.principal import Principal, get_principal
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
     monkeypatch.setattr(auth, "SECRET_KEY", "local-fixture-session-signing")
     auth.save_users({"admin":{"username":"admin", "hashed_password":auth.get_password_hash("legacy-fixture")}})
@@ -70,7 +71,14 @@ def test_previous_release_handler_accepts_new_recovery_token(site, tmp_path):
     legacy.SECRET_KEY,legacy.USERS_PATH=auth.SECRET_KEY,auth.USERS_PATH
     app=FastAPI()
     app.include_router(legacy.router,prefix="/api/auth")
-    assert TestClient(app).get("/api/auth/me",headers=bearer(token)).json()["username"]=="admin"
+    legacy_client = TestClient(app)
+    assert legacy_client.get('/api/auth/me',headers=bearer(token)).json()['username']=='admin'
+    previous = login(legacy_client, 'admin', 'legacy-fixture')
+    assert client.get('/api/auth/me',headers=bearer(previous)).status_code == 200
+    assert client.post('/api/auth/change-password',headers=bearer(token),json={'old_password':'legacy-fixture','new_password':'new-recovery-password'}).status_code == 200
+    assert client.get('/api/auth/me',headers=bearer(previous)).status_code == 401
+    fresh = login(client,'admin','new-recovery-password')
+    assert legacy_client.get('/api/auth/me',headers=bearer(fresh)).status_code == 200
 
 
 def test_named_session_reloads_grants_and_rejects_disable_reset_delete(site):
@@ -114,13 +122,13 @@ def test_shadowed_named_identity_and_forged_version_type_denied(site):
 
 def test_named_user_changes_own_password_without_updating_recovery(site):
     client,store=site
-    store.create("staff","old","viewer")
+    store.create("staff","old-password","viewer")
     before=auth.load_users()
-    headers=bearer(login(client,"staff","old"))
-    assert client.post("/api/auth/change-password",headers=headers,json={"old_password":"incorrect","new_password":"changed"}).status_code==400
-    assert client.post("/api/auth/change-password",headers=headers,json={"old_password":"old","new_password":"changed"}).status_code==200
+    headers=bearer(login(client,"staff","old-password"))
+    assert client.post("/api/auth/change-password",headers=headers,json={"old_password":"incorrect","new_password":"changed-password"}).status_code==400
+    assert client.post("/api/auth/change-password",headers=headers,json={"old_password":"old-password","new_password":"changed-password"}).status_code==200
     assert client.get("/api/auth/me",headers=headers).status_code==401 and auth.load_users()==before
-    assert login(client,"staff","changed")
+    assert login(client,"staff","changed-password")
 
 
 def test_delegated_principal_requires_grants_on_both_parties():
@@ -134,8 +142,8 @@ async def test_open_stream_rechecks_grants_then_closes_after_disablement(site, m
     from starlette.requests import Request
     from services import principal as identities
     client, store = site
-    account = store.create("stream-viewer", "fixture", "viewer")
-    token = login(client, "stream-viewer", "fixture")
+    account = store.create("stream-viewer", "fixture-password", "viewer")
+    token = login(client, "stream-viewer", "fixture-password")
     request = Request({"type":"http","method":"GET","path":"/api/system/live-status/stream",
                        "headers":[(b"authorization",("Bearer "+token).encode())]})
     before = await identities.get_principal(request)
@@ -149,3 +157,87 @@ async def test_open_stream_rechecks_grants_then_closes_after_disablement(site, m
     store.set_disabled(account.id,True)
     now[0] += 31
     assert await identities.stream_principal(request,changed) is None
+
+
+def test_recovery_password_change_invalidates_current_and_legacy_sessions(site):
+    client,_=site
+    old=auth.create_access_token({'sub':'admin'})
+    new=login(client,'admin','legacy-fixture')
+    for token in (old,new):assert client.get('/api/auth/me',headers=bearer(token)).status_code==200
+    assert client.post('/api/auth/change-password',headers=bearer(new),json={'old_password':'legacy-fixture','new_password':'longer-replacement'}).status_code==200
+    for token in (old,new):assert client.get('/api/auth/me',headers=bearer(token)).status_code==401
+    fresh=login(client,'admin','longer-replacement')
+    assert client.get('/api/auth/me',headers=bearer(fresh)).status_code==200
+
+
+def test_unreadable_legacy_file_preserves_named_login_and_reports_recovery_unavailable(site):
+    client,store=site
+    store.create('weekday','fixture-password','viewer')
+    Path(auth.USERS_PATH).write_text('{')
+    assert auth.ensure_default_user() is None
+    named=login(client,'weekday','fixture-password')
+    assert client.get('/api/auth/me',headers=bearer(named)).status_code==200
+    assert client.post('/api/auth/login',data={'username':'admin','password':'legacy-fixture'}).status_code==503
+    assert Path(auth.USERS_PATH).read_text()=='{'
+
+
+@pytest.mark.parametrize("outage", ["invalid_json", "read_error"])
+def test_failed_logins_share_recovery_outage_response_and_budget(site, monkeypatch, outage):
+    from services.login_throttle import LoginThrottle
+
+    client, store = site
+    store.create("duty-admin", "named-fixture-password", "admin")
+    disabled = store.create("off-duty", "disabled-fixture-password", "viewer")
+    store.set_disabled(disabled.id, True)
+    if outage == "invalid_json":
+        Path(auth.USERS_PATH).write_text("{")
+    else:
+        def unavailable():
+            raise PermissionError("fixture read error")
+        monkeypatch.setattr(auth, "load_users", unavailable)
+
+    now = [0.0]
+    for name in ("_pair_throttle", "_known_pair_throttle", "_address_throttle",
+                 "_username_throttle", "_unregistered_throttle"):
+        monkeypatch.setattr(auth, name, LoginThrottle(max_failures=2 if name == "_pair_throttle" else 20, clock=lambda: now[0]))
+
+    verifications = []
+    verify = auth.verify_password
+
+    def observe_verifier(password, digest):
+        verifications.append(digest == auth._dummy_password_hash)
+        return verify(password, digest)
+
+    monkeypatch.setattr(auth, "verify_password", observe_verifier)
+
+    def post(username, password):
+        return client.post("/api/auth/login", data={"username": username, "password": password})
+
+    # A missing name and the inaccessible recovery identity use the dummy hash.
+    failures = [("duty-admin", "incorrect"), ("off-duty", "disabled-fixture-password"),
+                ("unknown-person", "incorrect"), ("admin", "legacy-fixture")]
+    for _ in range(2):
+        for username, password in failures:
+            response = post(username, password)
+            assert response.status_code == 503
+            assert response.json() == {"detail": "Host recovery credentials are unreadable. Repair users.json."}
+            assert "www-authenticate" not in response.headers
+    assert verifications == [False, False, True, True] * 2
+    for username, password in failures:
+        response = post(username, password)
+        assert response.status_code == 429
+        assert int(response.headers["retry-after"]) > 0
+    assert len(verifications) == 8
+
+    now[0] += 901
+    named = login(client, "duty-admin", "named-fixture-password")
+    assert client.get("/ordinary", headers=bearer(named)).status_code == 200
+
+
+def test_previous_names_and_passwords_continue_to_sign_in_without_new_account_validation(site):
+    client,store=site
+    acc=store.create('existing-name','long-fixture-password','viewer')
+    with store.transaction() as db:
+        db.execute('UPDATE accounts SET username=?,username_key=?,password_hash=? WHERE id=?',('Résumé','résumé',auth.get_password_hash('old'),acc.id))
+    token=login(client,'Résumé','old')
+    assert client.get('/api/auth/me',headers=bearer(token)).json()['username']=='Résumé'

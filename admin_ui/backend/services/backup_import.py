@@ -106,6 +106,8 @@ def _database(path):
             db.execute("CREATE TABLE IF NOT EXISTS operations(id TEXT PRIMARY KEY, phase TEXT NOT NULL, key_check TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS acceptances(
                 op TEXT PRIMARY KEY, actor TEXT NOT NULL)""")
+            if 'actor_principal_id' not in {row[1] for row in db.execute('PRAGMA table_info(acceptances)')}:
+                db.execute('ALTER TABLE acceptances ADD COLUMN actor_principal_id TEXT')
             db.execute("""CREATE TABLE IF NOT EXISTS targets(
                 op TEXT NOT NULL, key TEXT NOT NULL, path_hash TEXT NOT NULL, previous BLOB,
                 before_hash TEXT, desired_hash TEXT NOT NULL, mode INTEGER NOT NULL,
@@ -385,7 +387,7 @@ def accept_current_files(store, group, actor):
                     # Commit the decision before attempting the journal. A crash
                     # can only resume acceptance, never restart a declined restore.
                     with db:
-                        db.execute("INSERT INTO acceptances VALUES (?,?)", (group, actor.id))
+                        db.execute("INSERT INTO acceptances VALUES (?,?,?)", (group, actor.id, actor.principal_id))
                         db.execute("UPDATE operations SET phase='accepting' WHERE id=?", (group,))
             recover(store.path, retry_restores=False)
             break
@@ -449,14 +451,14 @@ def recover(history, *, sweep_orphans=False, retry_restores=True):
                     if phase == "retained":
                         continue
                     if phase == "accepting":
-                        decision = db.execute("SELECT actor FROM acceptances WHERE op=?", (group,)).fetchone()
+                        decision = db.execute("SELECT actor,actor_principal_id FROM acceptances WHERE op=?", (group,)).fetchone()
                         store = store or RevisionStore(history)
                         initial = dict(db.execute("SELECT key,status FROM targets WHERE op=?", (group,)))
                         store.finish_import_group(group, initial)
                         # Do not erase the recovery record or unblock writers until
                         # the exact operator decision and its observations are durable.
                         store.append_import_resolution(group, _current_states(db, path, op),
-                                                       Actor(decision["actor"], "user"), accepted=True)
+                                                       Actor(decision["actor"], "user", decision["actor_principal_id"]), accepted=True)
                         with db:
                             db.execute("UPDATE operations SET phase='accepted' WHERE id=?", (group,))
                             db.execute("UPDATE targets SET previous=NULL WHERE op=?", (group,))

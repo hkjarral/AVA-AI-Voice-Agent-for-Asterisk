@@ -38,8 +38,15 @@ async def call_stats(principal: Caller, filters: Annotated[calls.StatsArgs, Quer
 
 @router.get("/calls/{id}", response_model=calls.CallResult, summary="Get a recorded call")
 @policy(cap("calls.read"))
-async def get_call(id: calls.Identifier, principal: Caller):
-    return await _read(principal, "get_call", {"call_id": id})
+async def get_call(id: calls.Identifier, principal: Caller,
+                   turns_from: Annotated[int | None, Query(ge=0, le=2**31-1)] = None,
+                   turns_limit: Annotated[int | None, Query(ge=1, le=100)] = None):
+    args = {"call_id": id}
+    if turns_from is not None:
+        args["turns_from"] = turns_from
+    if turns_limit is not None:
+        args["turns_limit"] = turns_limit
+    return await _read(principal, "get_call", args)
 
 
 @router.get("/calls/{id}/stages", response_model=calls.StagesResult, summary="Get observed call stages and explanation")
@@ -93,6 +100,8 @@ def schema_for(*, calls_read: bool, calls_content: bool, config_read: bool):
     if calls_read and not calls_content:
         listing = schema["paths"][BASE + "/calls"]["get"]
         listing["parameters"] = [p for p in listing["parameters"] if p["name"] != "caller_contains"]
+        detail = schema["paths"][BASE + "/calls/{id}"]["get"]
+        detail["parameters"] = [p for p in detail["parameters"] if p["name"] not in ("turns_from", "turns_limit")]
         models = components["schemas"]
         choices = models["CallResult"]["properties"]["call"]["anyOf"]
         choices[:] = [item for item in choices if item.get("$ref") != "#/components/schemas/CallWithContent"]

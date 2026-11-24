@@ -83,3 +83,15 @@ def test_revision_database_is_private_on_creation_and_reopen(tmp_path):
     path.chmod(0o644)
     RevisionStore(path)
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_first_key_published_between_stat_and_private_state_check_is_reused(tmp_path, monkeypatch):
+    from services import journal_rekey
+    from src.core.revision_privacy import _installation_key_and_identity
+    store=RevisionStore(tmp_path/'journal.db')
+    published=[]
+    def other_worker_committed(path):
+        published.append(_installation_key_and_identity(path)[0])
+        return True
+    monkeypatch.setattr(journal_rekey, 'contains_private_state', other_worker_committed)
+    assert store.privacy_key == published[0]

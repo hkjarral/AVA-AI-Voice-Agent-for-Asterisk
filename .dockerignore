@@ -80,6 +80,8 @@ venv.bak/
 # Private Admin state and compatibility paths in older checkouts
 admin-state/
 config/accounts.db*
+config/alerts.db*
+config/assistant-usage.db*
 config/config_revisions.db*
 config/revision-state.key
 config/service-credentials/

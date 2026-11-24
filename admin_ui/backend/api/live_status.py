@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from services.route_policy import AUTHENTICATED, cap, credential, policy
 import asyncio
+import hmac
 import json
 import logging
 import os
@@ -67,7 +68,7 @@ def _require_push_auth(authorization: str | None) -> None:
     if not token:
         raise HTTPException(status_code=503, detail="live-status push is not configured")
     expected = f"Bearer {token}"
-    if authorization != expected:
+    if not hmac.compare_digest((authorization or "").encode(), expected.encode()):
         raise HTTPException(status_code=403, detail="invalid live-status push token")
 
 

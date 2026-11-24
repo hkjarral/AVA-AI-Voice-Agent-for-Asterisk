@@ -10,7 +10,7 @@ from typing import Annotated, Literal
 from passlib.hash import pbkdf2_sha256
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from services.accounts import AccountStore, CAPABILITIES, account_db_path, _legacy_login_enabled
+from services.accounts import AccountStore, CAPABILITIES, account_db_path, _legacy_login_enabled, validate_username
 from services.api_tokens import SCOPES
 
 MEMBER = "operator/accounts.json"
@@ -18,7 +18,7 @@ MAX_BYTES = 16 * 1024 * 1024
 Id = Annotated[str, Field(pattern="^[0-9a-f]{32}$")]
 Label = Annotated[str, Field(min_length=1, max_length=128)]
 _ACCOUNT_COLUMNS = "id,username,role,extra_capabilities,disabled,password_hash,token_version"
-_TOKEN_COLUMNS = "id,name,token_hash,scopes,created_by,created_at,expires_at,revoked_at"
+_TOKEN_COLUMNS = "id,name,token_hash,scopes,created_by,created_at,expires_at,revoked_at,recovery_creator"
 
 
 class InvalidSnapshot(ValueError):
@@ -37,9 +37,16 @@ class _Input(BaseModel):
         return value
 
 
+def _current_password_rounds():
+    import auth
+    return auth.pwd_context.handler('pbkdf2_sha256').default_rounds
+
+
 class Named(_Input):
     id: Id
-    username: str = Field(min_length=1, max_length=MAX_BYTES)
+    username: str = Field(min_length=3, max_length=64)
+
+    _username = field_validator("username")(validate_username)
     role: Literal["admin", "viewer"]
     extra_capabilities: list[str] = Field(max_length=len(CAPABILITIES))
     disabled: bool
@@ -57,7 +64,7 @@ class Named(_Input):
     @classmethod
     def supported_hash(cls, value):
         hashed = pbkdf2_sha256.from_string(value)
-        if not hashed.checksum or len(hashed.checksum) != 32 or not 1 <= hashed.rounds <= 1_000_000:
+        if not hashed.checksum or len(hashed.checksum) != 32 or not _current_password_rounds() <= hashed.rounds <= 1_000_000:
             raise ValueError
         return value
 
@@ -68,6 +75,7 @@ class Scoped(_Input):
     token_hash: str = Field(pattern=r"^[0-9a-f]{64}$")
     scopes: list[str] = Field(min_length=1, max_length=len(SCOPES))
     created_by: Id | Literal["recovery"]
+    recovery_creator: str | None = Field(default=None, max_length=1024)
     created_at: AwareDatetime
     expires_at: AwareDatetime | None
     revoked_at: AwareDatetime | None
@@ -177,19 +185,21 @@ def _stamp(value):
 def _enqueue_restore(db, group, actor, target, change, before, after):
     # The outbox and access tables commit together. Its event ID also binds the
     # immutable revision to the same group as the YAML and environment members.
-    db.execute("""INSERT INTO account_audit(event_id,ts,actor,target,summary,changes) VALUES(?,?,?,?,?,?)""",
-               ("import:" + group + ":" + target, AccountStore._now(), actor, target, "Backup imported",
+    from services.account_audit import identity
+    db.execute("""INSERT INTO account_audit(event_id,ts,actor,actor_principal_id,target,summary,changes) VALUES(?,?,?,?,?,?,?)""",
+               ("import:" + group + ":" + target, AccountStore._now(), *identity(actor), target, "Backup imported",
                 json.dumps([{"path": change, "before": before, "after": after}])))
 
 
 def _token_bindings(db, snapshot):
-    columns = "id,token_hash,created_by,scopes,expires_at,revoked_at"
+    columns = "id,token_hash,created_by,scopes,expires_at,revoked_at,recovery_creator"
     rows = db.execute(f"SELECT {columns} FROM account_import_token_bindings UNION ALL SELECT {columns} FROM api_tokens")
     known = {row["id"]: row for row in rows}
     ids = {row["token_hash"]: row["id"] for row in known.values()}
     for token in snapshot.api_tokens:
         old = known.get(token.id)
         if old and (old["token_hash"] != token.token_hash or old["created_by"] != token.created_by
+                    or (token.recovery_creator is not None and old["recovery_creator"] != token.recovery_creator)
                     or set(json.loads(old["scopes"])) != set(token.scopes) or old["expires_at"] != _stamp(token.expires_at)):
             raise InvalidSnapshot()
         if token.token_hash in ids and ids[token.token_hash] != token.id:
@@ -215,7 +225,7 @@ def restore(snapshot, group, actor):
         # A later archive cannot revive a locally revoked bearer, change its
         # immutable grants or repeat a previously completed issuance request.
         db.execute("""INSERT OR REPLACE INTO account_import_token_bindings
-                      SELECT id,token_hash,created_by,scopes,expires_at,revoked_at FROM api_tokens""")
+                      SELECT id,token_hash,created_by,scopes,expires_at,revoked_at,recovery_creator FROM api_tokens""")
         db.execute("""INSERT OR IGNORE INTO account_import_issuance
                       SELECT created_by,issuance_id FROM api_tokens WHERE issuance_id IS NOT NULL""")
         db.execute("DELETE FROM accounts")
@@ -236,12 +246,17 @@ def restore(snapshot, group, actor):
             revoked = (old["revoked_at"] if old else None) or _stamp(token.revoked_at)
             if token.created_by != "recovery" and token.created_by not in desired:
                 revoked = revoked or now
+            recovery_creator = token.recovery_creator
+            if token.created_by == 'recovery' and recovery_creator is None:
+                import auth
+                names = list(auth.load_users())
+                recovery_creator = old['recovery_creator'] if old else (names[0] if len(names)==1 else '')
             current = live_tokens.pop(token.id, None)
             db.execute("""INSERT INTO api_tokens(id,name,token_hash,scopes,created_by,created_at,
-                          expires_at,revoked_at,last_used_at) VALUES(?,?,?,?,?,?,?,?,?)""",
+                          expires_at,revoked_at,last_used_at,recovery_creator) VALUES(?,?,?,?,?,?,?,?,?,?)""",
                        (token.id, token.name, token.token_hash, json.dumps(sorted(token.scopes)), token.created_by,
                         _stamp(token.created_at), _stamp(token.expires_at), revoked,
-                        current["last_used_at"] if current else None))
+                        current["last_used_at"] if current else None,recovery_creator))
             if current is None:
                 _enqueue_restore(db, group, actor, "api_token:" + token.id, "exists", False, True)
             elif current["revoked_at"] != revoked or current["name"] != token.name:
@@ -251,7 +266,7 @@ def restore(snapshot, group, actor):
         if not db.execute("SELECT 1 FROM account_audit WHERE event_id GLOB ?", ("import:" + group + ":*",)).fetchone():
             _enqueue_restore(db, group, actor, "service identities", "credentials", {"secret": True}, {"secret": True})
         db.execute("""INSERT OR REPLACE INTO account_import_token_bindings
-                      SELECT id,token_hash,created_by,scopes,expires_at,revoked_at FROM api_tokens""")
+                      SELECT id,token_hash,created_by,scopes,expires_at,revoked_at,recovery_creator FROM api_tokens""")
         if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_tokens'").fetchone():
             db.execute("DELETE FROM service_tokens")
         db.execute("INSERT INTO account_import_receipts(id) VALUES(?)",(group,))

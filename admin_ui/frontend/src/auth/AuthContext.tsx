@@ -16,6 +16,7 @@ const getTokenExpiry = (jwt: string): number | null => {
 interface User {
     username: string;
     disabled?: boolean;
+    is_recovery?: boolean;
     role: 'admin' | 'viewer';
     capabilities: string[];
 }
@@ -29,7 +30,8 @@ interface AuthContextType {
     capabilities: string[];
     login: (username: string, password: string) => Promise<void>;
     logout: () => void;
-    changePassword: (oldPassword: string, newPassword: string) => Promise<void>;
+    changePassword: (oldPassword: string, newPassword: string) => Promise<'sign-in' | 'renewed'>;
+    recoveryPasswordChanged: boolean;
     isAuthenticated: boolean;
     loading: boolean;
     mustChangePassword: boolean;
@@ -49,6 +51,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     const [hadExistingSession, setHadExistingSession] = useState(false);
     const [loading, setLoading] = useState(true);
     const [mustChangePassword, setMustChangePassword] = useState(false);
+    const [recoveryPasswordChanged,setRecoveryPasswordChanged] = useState(false);
 
     // Ensure auth headers are available synchronously during initial render.
     // Many pages fetch config on mount; relying only on async interceptor setup can race and produce 401s + empty UI.
@@ -66,14 +69,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 headers: { Authorization: `Bearer ${token}` }
             })
                 .then(response => {
-                    if (!active) return;
+                    if (!active || token !== localStorage.getItem('token')) return;
                     setUser(response.data);
                     setHadExistingSession(token === initialToken);
                     setMustChangePassword(response.data.must_change_password || false);
                     setLoading(false);
                 })
                 .catch(() => {
-                    if (!active) return;
+                    if (!active || token !== localStorage.getItem('token')) return;
                     logout();
                     setLoading(false);
                 });
@@ -84,14 +87,18 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, [token]);
 
     const login = async (username: string, password: string) => {
+        const previousToken = localStorage.getItem('token');
         const formData = new FormData();
         formData.append('username', username);
         formData.append('password', password);
 
         const response = await axios.post('/api/auth/login', formData);
+        // Another tab can replace or end the session during a password renewal.
+        if (localStorage.getItem('token') !== previousToken) return;
         const newToken = response.data.access_token;
         const needsPasswordChange = response.data.must_change_password || false;
 
+        setRecoveryPasswordChanged(false);
         setLoading(true);
         setUser(null);
         localStorage.setItem('token', newToken);
@@ -113,6 +120,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             if (event.key !== null && event.key !== 'token') return;
             const next = localStorage.getItem('token');
             if (next === token) return;
+            setRecoveryPasswordChanged(false);
             setUser(null);
             setMustChangePassword(false);
             setLoading(Boolean(next));
@@ -129,8 +137,16 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, {
             headers: { Authorization: `Bearer ${token}` }
         });
-        // Clear the flag after successful password change
-        setMustChangePassword(false);
+        // Older /me responses also represent the single host recovery account.
+        if (user?.is_recovery !== false) {
+            if (token === localStorage.getItem('token')) {
+                setRecoveryPasswordChanged(true);
+                logout();
+            }
+            return 'sign-in' as const;
+        }
+        if (token === localStorage.getItem('token')) await login(user.username, newPassword);
+        return 'renewed' as const;
     };
 
     // Add interceptor to attach token to all requests
@@ -203,7 +219,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, token, hadExistingSession, hadNavigationPreferences, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword }}>
+        <AuthContext.Provider value={{ user, token, hadExistingSession, hadNavigationPreferences, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword, recoveryPasswordChanged }}>
             {children}
         </AuthContext.Provider>
     );

@@ -12,12 +12,10 @@ structured tool calls. Realtime voice configurations are never text-model candid
 
 import asyncio
 import hmac
-import ipaddress
 import json
 import re
 import secrets
-from dataclasses import dataclass
-from urllib.parse import urlsplit
+from src.core.assistant_providers import _choices, opted_in_provider, select_provider
 from uuid import uuid4
 
 import aiohttp
@@ -43,70 +41,6 @@ class ProviderError(Exception):
 
 class PeerDisconnected(Exception):
     pass
-
-
-@dataclass(frozen=True)
-class ProviderChoice:
-    provider: str
-    model: str
-    kind: str
-    endpoint: str
-
-
-def _local(host):
-    if host in {"localhost", "host.docker.internal", "host.containers.internal", "ollama"}:
-        return True
-    try:
-        return ipaddress.ip_address(host).is_private
-    except ValueError:
-        return False
-
-
-def _choices(config):
-    from src.pipelines.ollama import OllamaLLMAdapter
-
-    result = []
-    hosted_order = ("openai_llm", "groq_llm", "deepseek_llm")
-    for key, settings in config.providers.items():
-        if (not isinstance(settings, dict) or not key.endswith("_llm") or settings.get("enabled") is False
-                or settings.get("tools_enabled") is False or settings.get("use_realtime")
-                or not isinstance(settings.get("capabilities", ["llm"]), (tuple, list))
-                or "llm" not in settings.get("capabilities", ["llm"])):
-            continue
-        kind = settings.get("type")
-        if kind not in ("openai", "ollama", "minimax"):
-            continue
-        model = settings.get("chat_model") or settings.get("model")
-        if not isinstance(model, str) or not model.strip():
-            continue
-        endpoint = settings.get("chat_base_url") or settings.get("base_url") or {
-            "openai": "https://api.openai.com/v1", "ollama": "http://localhost:11434",
-            "minimax": "https://api.minimax.io/v1",
-        }[kind]
-        try:
-            url = urlsplit(endpoint)
-            if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
-                continue
-            local = _local(url.hostname)
-        except (ValueError, TypeError):
-            continue
-        if kind == "ollama":
-            if not local or not OllamaLLMAdapter._model_supports_tools(model):
-                continue
-            priority = 1
-        elif kind == "minimax":
-            priority = 3
-        else:
-            if url.hostname == "api.openai.com" and model.startswith("gpt-6.2-"):
-                continue
-            priority = 0 if local else 2
-        result.append((priority, hosted_order.index(key) if key in hosted_order else 3, key, ProviderChoice(key, model, kind, endpoint)))
-    return [item[-1] for item in sorted(result)]
-
-
-def select_provider(config, *, available=None):
-    """Select the first eligible configured model, optionally restricted to observed availability."""
-    return next((c for c in _choices(config) if available is None or c.provider in available), None)
 
 
 async def _read_bounded(stream, limit, error):
@@ -144,7 +78,10 @@ def _call(call, offered, *, incoming):
 
 
 def _validate(body):
-    if not isinstance(body, dict) or body.keys() - {"messages", "tools", "max_tokens", "model_binding"}:
+    if not isinstance(body, dict) or body.keys() - {"messages", "tools", "max_tokens", "model_binding", "provider"}:
+        raise InvalidRequest()
+    provider = body.get("provider")
+    if "provider" in body and (not isinstance(provider, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_-]{0,95}", provider)):
         raise InvalidRequest()
     binding = body.get("model_binding")
     if "model_binding" in body and (
@@ -194,15 +131,17 @@ def _validate(body):
                 raise InvalidRequest()
             item["tool_call_id"] = identifier
         wire.append(item)
-    return AssistantTurn(wire, schemas, limit, binding)
+    return AssistantTurn(wire, schemas, limit, binding, provider)
 
 
 class AssistantTurn(dict):
     """A typed context created by the health endpoint, never by live call routing."""
 
-    def __init__(self, messages, schemas, limit, binding=None):
+    def __init__(self, messages, schemas, limit, binding=None, provider=None):
         super().__init__(messages=messages)
         self.schemas = schemas
+        self.provider = provider
+        self.delivery = "none"
         self.limit = limit
         self.binding = binding
 
@@ -228,12 +167,16 @@ class AssistantTurn(dict):
 
         if self.schemas:
             payload["tools"] = list(self.schemas.values())
+        self.delivery = "unknown"
         async with session.post(url, json=payload, headers=headers, allow_redirects=False) as response:
+            self.delivery = "confirmed"
             if response.status != 200:
                 raise ProviderError()
             doc = await _read_bounded(response.content, _MAX_BODY, ProviderError)
         try:
             message = doc["message"] if ollama else doc["choices"][0]["message"]
+            if message.get("refusal"):
+                raise ProviderError()
             text = message.get("content")
             raw = message.get("tool_calls", [])
             if (not isinstance(text, (str, type(None))) or not isinstance(raw, list) or len(raw) > 12
@@ -287,6 +230,7 @@ class AssistantModel:
         if self.in_flight >= 2:
             return web.json_response({"error":"busy"}, status=429)
         self.in_flight += 1
+        turn = None
         try:
             async with asyncio.timeout(self.timeout):
                 if request.content_type != "application/json":
@@ -312,9 +256,9 @@ class AssistantModel:
         except InvalidRequest:
             return web.json_response({"error":"invalid_request"}, status=400)
         except asyncio.TimeoutError:
-            return web.json_response({"error":"timeout"}, status=504)
+            return web.json_response({"error":"timeout"}, status=504, headers={"X-AVA-Delivery": turn.delivery if turn else "none"})
         except Exception:
-            return web.json_response({"error":"provider_error"}, status=502)
+            return web.json_response({"error":"provider_error"}, status=502, headers={"X-AVA-Delivery": turn.delivery if turn else "none"})
         finally:
             self.in_flight -= 1
 
@@ -324,7 +268,12 @@ class AssistantModel:
         from src.pipelines.openai import OpenAILLMAdapter, _make_http_headers
 
         expected = {"openai":OpenAILLMAdapter, "minimax":MiniMaxLLMAdapter, "ollama":OllamaLLMAdapter}
+        selected = opted_in_provider(getattr(engine.config, "operator_assistant", None))
+        if not selected or (turn.provider is not None and turn.provider != selected):
+            return None
         for choice in _choices(engine.config):
+            if choice.provider != selected:
+                continue
             if turn.binding not in (None, "auto") and not hmac.compare_digest(turn.binding, self._binding(choice)):
                 continue
             options = {"chat_model":choice.model, "model":choice.model, "max_tokens":turn.limit,

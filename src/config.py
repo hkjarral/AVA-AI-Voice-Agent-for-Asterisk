@@ -1468,7 +1468,13 @@ def _normalize_pipelines(config_data: Dict[str, Any]) -> None:
     config_data.setdefault("active_pipeline", next(iter(normalized.keys())))
 
 
+class OperatorAssistantConfig(BaseModel):
+    enabled: bool = Field(default=False, strict=True)
+    provider: Optional[str] = Field(default=None, max_length=96)
+
+
 class AppConfig(BaseModel):
+    operator_assistant: OperatorAssistantConfig = Field(default_factory=OperatorAssistantConfig)
     _legacy_contexts_for_hash: Optional[Dict[str, Any]] = PrivateAttr(default=None)
 
     # Config schema marker used by migration tooling and release docs.

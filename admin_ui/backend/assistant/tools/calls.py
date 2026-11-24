@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Annotated, Literal
@@ -14,6 +15,7 @@ from api.logs import _extract_ids_from_kv, _read_container_logs_sync
 from api.system import _fetch_ai_engine_sessions_stats
 from assistant.dispatcher import ToolError
 from assistant.redaction import redact_for
+from assistant.bounds import BoundedResult
 from assistant.registry import Principal, direct_admin, tool
 from services.viewer_projection import call_reference, display_id
 from services.revisions import JournalNotReady, RevisionStore
@@ -59,6 +61,11 @@ class CallArgs(Arguments):
     call_id: Identifier
 
 
+class GetCallArgs(CallArgs):
+    turns_from: int | None = Field(None, ge=0, le=2**31-1, description="Zero-based transcript message offset. Requires calls.content.")
+    turns_limit: int = Field(30, ge=1, le=100, description="User and assistant messages per page. Defaults to the latest 30.")
+
+
 class CompareArgs(CallArgs):
     other: Identifier = "last_good"
 
@@ -85,17 +92,46 @@ class CallSummary(BaseModel):
 class Message(BaseModel):
     role: Literal["user", "assistant"]
     content: str
+    at_ms: int | None = Field(None, ge=0, description="Recorded message time in milliseconds after call start. Unknown for untimed turns.")
+    truncated: bool | None = Field(None, exclude_if=lambda value: value is None)
+    original_length: int | None = Field(None, ge=0, exclude_if=lambda value: value is None,
+                                        description="Character count of the redacted text before shortening.")
+
+
+def _message_offset_ms(timestamp, start):
+    if not isinstance(start, datetime) or start.tzinfo is None or timestamp is None or isinstance(timestamp, bool):
+        return None
+    try:
+        if isinstance(timestamp, str) and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", timestamp):
+            observed = datetime.fromisoformat(timestamp.replace("Z", "+00:00"))
+            if observed.tzinfo is None:
+                return None
+        else:
+            # Current engines store Unix seconds. The call history UI also reads legacy milliseconds.
+            seconds = float(timestamp)
+            if seconds >= 1e12:
+                seconds /= 1000
+            observed = datetime.fromtimestamp(seconds, tz=timezone.utc)
+        delta = observed - start
+        if delta.days < 0:
+            return None
+        return delta // timedelta(milliseconds=1)
+    except (ValueError, TypeError, OverflowError, OSError):
+        return None
 
 
 class CallWithContent(CallSummary):
     conversation_history: list[Message]
+    turns_from: int = 0
+    turns_total: int = 0
+    next_turn: int | None = None
 
 
-class CallsResult(BaseModel):
+class CallsResult(BoundedResult):
     calls: list[CallSummary]
 
 
-class CallResult(BaseModel):
+class CallResult(BoundedResult):
     found: bool
     call: CallWithContent | CallSummary | None = None
 
@@ -132,7 +168,7 @@ class Explanation(BaseModel):
     legacy: bool
 
 
-class StagesResult(BaseModel):
+class StagesResult(BoundedResult):
     found: bool
     stages: list[Stage] = Field(default_factory=list)
     explain: Explanation | None = None
@@ -241,9 +277,11 @@ async def list_active_calls(principal: Principal, args: Arguments):
                          for item in stats.get("sessions", [])]}
 
 
-@tool("get_call", capability="calls.read", args=CallArgs, returns=CallResult,
+@tool("get_call", capability="calls.read", args=GetCallArgs, returns=CallResult,
       summary="Read a call by call ID. Transcript messages require calls.content.")
-async def get_call(principal: Principal, args: CallArgs):
+async def get_call(principal: Principal, args: GetCallArgs):
+    if not principal.has("calls.content") and args.model_fields_set & {"turns_from", "turns_limit"}:
+        raise ToolError("forbidden")
     _require_public_lookup(principal, call_ids=(args.call_id,))
     store = await get_call_history_store_async()
     record = await store.get_by_call_id(args.call_id)
@@ -252,12 +290,20 @@ async def get_call(principal: Principal, args: CallArgs):
     data = _routing_labels(principal, CallSummary.model_validate(record, from_attributes=True).model_dump(), vars(record))
     if principal.has("calls.content"):
         messages = [
-            {"role": msg["role"], "content": msg["content"]}
-            for msg in record.conversation_history or []
+            msg for msg in record.conversation_history or []
             if isinstance(msg, dict) and msg.get("role") in ("user", "assistant")
             and isinstance(msg.get("content"), str)
         ]
-        data["conversation_history"] = redact_for(principal, messages, source=vars(record))
+        total = len(messages)
+        start = max(0, total-args.turns_limit) if args.turns_from is None else min(total, args.turns_from)
+        stop = min(start + args.turns_limit, total)
+        data.update(turns_from=start, turns_total=total, next_turn=stop if stop < total else None)
+        page = messages[start:stop]
+        content = [{"role": msg["role"], "content": msg["content"]} for msg in page]
+        data["conversation_history"] = [
+            {**safe, "at_ms": _message_offset_ms(msg.get("timestamp"), record.start_time)}
+            for safe, msg in zip(redact_for(principal, content, source=vars(record)), page)
+        ]
     return {"found": True, "call": data}
 
 

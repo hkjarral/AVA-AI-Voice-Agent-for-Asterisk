@@ -22,6 +22,7 @@ IMPORT_FILE_STATES = frozenset({"restored", "unchanged", "external change", "res
 class Actor:
     id: str
     type: Literal["user", "assistant-approved", "system", "migration", "external"]
+    principal_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -43,6 +44,7 @@ class Revision:
     fail_reason: str | None
     undo_of: int | None
     group_id: str | None
+    actor_principal_id: str | None = None
 
     @classmethod
     def from_row(cls, row):
@@ -141,6 +143,8 @@ class RevisionStore:
                 db.execute("CREATE INDEX revisions_by_group ON config_revisions(group_id,rev)")
                 db.execute("INSERT INTO schema_migrations VALUES (3,?)", (self._now(),))
 
+            if 'actor_principal_id' not in {row[1] for row in db.execute('PRAGMA table_info(config_revisions)')}:
+                db.execute('ALTER TABLE config_revisions ADD COLUMN actor_principal_id TEXT')
             from services.revision_privacy import upgrade
             db.execute("CREATE TABLE IF NOT EXISTS revision_privacy_cleanup(version INTEGER PRIMARY KEY)")
             upgrade(self, db)
@@ -168,11 +172,14 @@ class RevisionStore:
             if stamp != cached[1]:
                 raise RuntimeError("The private key changed; reopen the revision journal.")
             return cached[0]
-        if stamp is None and contains_private_state(self.path):
-            # An older open store may first request its key after the file was
-            # lost. Do not mint a key outside the durable recovery transaction.
-            raise RuntimeError("The private key is missing; reopen the revision journal.")
-        self._key_cache = _installation_key_and_identity(self.path)
+        may_create = stamp is None and not contains_private_state(self.path)
+        try:
+            # A second worker can publish the first key and commit keyed rows
+            # between our lstat and state query. Read that key without minting a
+            # replacement for a journal whose published key really was lost.
+            self._key_cache = _installation_key_and_identity(self.path, create=may_create)
+        except FileNotFoundError:
+            raise RuntimeError("The private key is missing; reopen the revision journal.") from None
         return self._key_cache[0]
 
     def document_digest(self, fingerprint):
@@ -239,9 +246,9 @@ class RevisionStore:
             db.execute("BEGIN IMMEDIATE")
             if db.execute("SELECT 1 FROM config_revisions WHERE group_id=? AND target=?", (group, target)).fetchone():
                 return
-            db.execute("""INSERT INTO config_revisions(ts,actor_id,actor_type,target,summary,changes,inverse,
-                base_hash,new_hash,has_secret_change,state,group_id) VALUES(?,?,?,?,?,?,'[]','','',?,'committed',?)""",
-                (event["ts"], event["actor"] or "system", "user" if event["actor"] else "system", target,
+            db.execute("""INSERT INTO config_revisions(ts,actor_id,actor_principal_id,actor_type,target,summary,changes,inverse,
+                base_hash,new_hash,has_secret_change,state,group_id) VALUES(?,?,?,?,?,?,?,'[]','','',?,'committed',?)""",
+                (event["ts"], event["actor"] or "system", event["actor_principal_id"], "user" if event["actor"] else "system", target,
                  event["summary"], forward, secret, group))
 
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
@@ -261,10 +268,10 @@ class RevisionStore:
         )
         with self._connect() as db:
             row = db.execute("""INSERT INTO config_revisions(
-                ts,actor_id,actor_type,approved_by,target,summary,changes,inverse,base_hash,
+                ts,actor_id,actor_principal_id,actor_type,approved_by,target,summary,changes,inverse,base_hash,
                 new_hash,has_secret_change,apply_plan,state,undo_of,group_id)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)""", (
-                    self._now(), actor.id, actor.type, approved_by, target, summary, forward, backward,
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)""", (
+                    self._now(), actor.id, actor.principal_id, actor.type, approved_by, target, summary, forward, backward,
                     self.document_digest(base_hash), self.document_digest(new_hash), has_secret_change,
                     json.dumps({"steps": public_steps(apply_plan)}) if apply_plan is not None else None, undo_of, group_id,
                 ))
@@ -417,9 +424,9 @@ class RevisionStore:
             if existing:
                 return existing[0]
             return db.execute("""INSERT INTO config_revisions
-                (ts,actor_id,actor_type,target,summary,changes,inverse,base_hash,new_hash,
-                 has_secret_change,state,group_id) VALUES (?,?,?,'import recovery',?,'[]','[]','','',0,'committed',?)""",
-                (self._now(), actor.id, actor.type, summary, group_id)).lastrowid
+                (ts,actor_id,actor_principal_id,actor_type,target,summary,changes,inverse,base_hash,new_hash,
+                 has_secret_change,state,group_id) VALUES (?,?,?,?,'import recovery',?,'[]','[]','','',0,'committed',?)""",
+                (self._now(), actor.id, actor.principal_id, actor.type, summary, group_id)).lastrowid
 
     def group(self, rev: int) -> list[Revision]:
         row = self.get(rev)

@@ -4,7 +4,7 @@ import {newRequestId} from '../../utils/newRequestId';
 import {useEffect, useState, type FormEvent} from 'react';
 
 type Token = {id:string; name:string; scopes:string[]; expires_at:string|null;
-    revoked_at:string|null; last_used_at:string|null};
+    suspended_reason?:string|null; revoked_at:string|null; last_used_at:string|null};
 type TokenList = {tokens:Token[];scopes:string[]};
 const scopeLabels:Record<string,string>={'calls.read':'Read call history','calls.content':'See call transcripts and full numbers',
     'config.read':'Read configuration'};
@@ -91,7 +91,7 @@ export default function ApiTokensCard(){
                     <th scope="row" className="p-2">{t.name}</th><td className="p-2">{t.scopes.map(s=>scopeLabels[s]??s).join(', ')}</td>
                     <td className="p-2">{t.expires_at?<time dateTime={t.expires_at}>{new Date(t.expires_at).toLocaleString()}</time>:'No expiry'}</td>
                     <td className="p-2">{t.last_used_at?<time dateTime={t.last_used_at}>{new Date(t.last_used_at).toLocaleString()}</time>:'Never'}</td>
-                    <td className="p-2">{t.revoked_at?'Revoked':t.expires_at&&Date.parse(t.expires_at)<=Date.now()?'Expired':'Active'}</td>
+                    <td className="p-2">{t.revoked_at?'Revoked':t.expires_at&&Date.parse(t.expires_at)<=Date.now()?'Expired':t.suspended_reason?'Suspended: '+t.suspended_reason:'Active'}</td>
                     <td className="p-2">{!t.revoked_at&&<button className={action} disabled={busy} onClick={()=>revoke(t.id)}>Revoke</button>}</td>
                 </tr>)}</tbody>
             </table></div>)}
