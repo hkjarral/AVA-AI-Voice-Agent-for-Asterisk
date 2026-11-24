@@ -253,6 +253,16 @@ def _owner(path):
     return ()
 
 
+def _origin_identity(location):
+    # Opaque/environment-supplied authorities have to match the complete
+    # configured expression. Never resolve a secret to compare destinations.
+    origin = url_origin(location)
+    if not origin:
+        return location
+    scheme = urlsplit(origin).scheme
+    return origin.removesuffix(":443" if scheme in {"https", "wss"} else ":80")
+
+
 def _destination(document, owner):
     if not owner:
         return {}
@@ -260,22 +270,76 @@ def _destination(document, owner):
         document = document.get(key, {}) if isinstance(document, dict) else {}
     if not isinstance(document, dict):
         return {}
-    settings = {key: value for key, value in document.items()
-                if isinstance(key, str) and (key in {"url", "host", "port", "command", "args", "cwd",
-                                                      "transport", "kind", "proxy", "endpoint", "region"}
-                                             or key.endswith(("_url", "_host", "_endpoint", "_region")))}
     if owner[0] in _TOOLS:
         location = document.get("url") or document.get("agent_url") or document.get("webhook_url") or ""
-        # Unknown/dynamic authorities are compared as complete server-side
-        # expressions. Ordinary URLs are bound to their canonical origin.
-        settings = {"origin": url_origin(location) or location}
-    if owner[0] == "providers":
+        settings = {"origin": _origin_identity(location)}
+    elif owner[0] == "mcp":
+        settings = {"transport": document.get("transport") or "stdio"}
+        if document.get("url"):
+            settings["url"] = _origin_identity(document["url"])
+        if settings["transport"] == "stdio":
+            for key in ("command", "args", "cwd"):
+                if document.get(key):
+                    settings[key] = document[key]
+    else:
         from src.config.provider_instances import credential_provider_kind
-        settings["provider_type"] = credential_provider_kind(str(owner[1]), document)
-    host = next((v for k, v in (document.get("headers") or {}).items() if str(k).lower() == "host"), None) if isinstance(document.get("headers"), dict) else None
-    if host is not None:
-        settings["host_header"] = host
+        settings = {"provider_type": credential_provider_kind(str(owner[1]), document)}
+        for key, value in document.items():
+            if not isinstance(key, str) or value is None or value == "":
+                continue
+            if key in {"url", "endpoint", "proxy"} or key.endswith(("_url", "_endpoint")):
+                settings[key] = _origin_identity(value)
+            elif key in {"host", "port", "region", "vertex_location"} or key.endswith(("_host", "_region")):
+                settings[key] = value
+        if document.get("use_vertex_ai"):
+            settings["use_vertex_ai"] = True
+    for key, headers in document.items():
+        if isinstance(key, str) and (key in {"headers", "extra_headers"} or key.endswith("_extra_headers")) and isinstance(headers, dict):
+            host = next((v for k, v in headers.items() if str(k).lower() == "host"), None)
+            if host is not None:
+                settings[key + ".host"] = host
     return settings
+
+
+# Only fixed field names can reach a refusal. In particular, header and env
+# map keys, tool/instance IDs and credential reference strings are user data.
+_CREDENTIAL_SOURCES = {"api_key_env", "api_key_file", "api_key_ref", "password_env", "credentials_path",
+                       "bearer_token_env", "bearer_token_file", "agent_id_file", "token_file", "key_file"}
+_DIAGNOSTIC_FIELDS = _CREDENTIAL_SOURCES | {
+    "url", "agent_url", "webhook_url", "api_key", "password", "token", "secret", "credentials",
+    "headers", "extra_headers", "ws_extra_headers", "env", "query_params", "body", "payload",
+    "body_template", "payload_template", "args", "command", "service_account_json",
+}
+
+
+def _retained_field(path):
+    return next((key for key in _field_keys(path) if key in _DIAGNOSTIC_FIELDS), "credential field")
+
+
+class CredentialDestinationError(ValueError):
+    """A public refusal identifying only the affected configuration fields."""
+
+
+def _credential_reference(document, path, value):
+    if not _owner(path) or not isinstance(value, str) or not value:
+        return False
+    private = _secret_field(path)
+    if not private and path[-1] in _CREDENTIAL_SOURCES:
+        return True
+    return is_reference(value) and (private or _flag_value(document, path))
+
+
+def credential_references(document):
+    """Find explicit credential selectors without opening a file or resolving an environment variable."""
+    references = {}
+
+    def collect(path, value):
+        if _credential_reference(document, path, value):
+            references[path] = value
+        return _MISSING
+
+    _walk(document, collect)
+    return references
 
 
 def _field_shape(name):
@@ -292,22 +356,43 @@ def restore_config(edited, current):
     entries = {(_name(path), -1): (path, value) for path, value in whole.items()}
     entries.update({(_name(path), index): (path, part[2])
                     for path, values in parts.items() for index, part in enumerate(values)})
-    moved = set()
+    bindings = []
     by_fingerprint = {}
+    references = credential_references(current)
+    source_destinations = {}
+
+    def saved_destination(owner):
+        if owner not in source_destinations:
+            source_destinations[owner] = _fingerprint(_destination(current, owner))
+        return source_destinations[owner]
+
+    reference_origins = {}
+    for path, ref in references.items():
+        reference_origins.setdefault((_field_shape(_name(path)), ref), set()).add(saved_destination(_owner(path)))
+
+    def bind(path, destinations):
+        bindings.append((_owner(path), _retained_field(path), destinations))
 
     def restore(path, value):
         owner = _owner(path)
-        tool = owner and owner[0] in _TOOLS
+        if _credential_reference(edited, path, value):
+            # A visible selector can be kept, renamed or replaced. Reusing its
+            # saved source in a clone carries its original recipient binding.
+            if references.get(path) == value:
+                bind(path, {saved_destination(owner)})
+            elif allowed := reference_origins.get((_field_shape(_name(path)), value)):
+                bind(path, allowed)
         if isinstance(value, dict) and set(value) == {"origin", "set"}:
             if (not _is_tool_url(path) or path not in whole or type(value["set"]) is not bool
                     or value["origin"] != url_origin(whole[path]) or value["set"] != bool(whole[path])):
                 raise ValueError("Invalid stored URL. Re-enter the complete URL for the new destination.")
-            moved.add((_fingerprint(_destination(current, owner)), owner))
+            if whole[path]:
+                bind(path, {saved_destination(owner)})
             return whole[path]
         if isinstance(value, dict) and set(value) == {"set"}:
             if type(value["set"]) is bool and path in whole and not _is_tool_url(path):
-                if tool:
-                    moved.add((_fingerprint(_destination(current, owner)), owner))
+                if owner and whole[path]:
+                    bind(path, {saved_destination(owner)})
                 return whole[path]
             raise ValueError("No stored credential for the presence marker")
         if not isinstance(value, str) or _PREFIX not in value:
@@ -332,12 +417,11 @@ def restore_config(edited, current):
                     entry = by_fingerprint.get((_field_shape(origin), index, fingerprint))
                 if index == -1 and not (_secret_field(path) or _is_tool_url(path) or _flag_value(edited, path)):
                     raise ValueError("A stored credential requires a secret destination field.")
-                moved.add((destination, _owner(path)))
             if entry is None:
                 raise ValueError("The stored credential changed. Reload the configuration.")
             _, secret = entry
-            if tool:
-                moved.add((destination, owner))
+            if owner and secret:
+                bind(path, {destination})
             if index == -1:
                 if _is_tool_url(path):
                     origin_text = url_origin(secret)
@@ -363,9 +447,10 @@ def restore_config(edited, current):
         return rebuilt
 
     result = _walk(edited, restore)
-    for destination, target in moved:
-        if destination != _fingerprint(_destination(result, target)):
-            raise ValueError("Stored credentials require their saved destination. Re-enter the credentials for the new destination.")
+    target_destinations = {owner: _fingerprint(_destination(result, owner)) for owner in {entry[0] for entry in bindings}}
+    refused = sorted({field for owner, field, allowed in bindings if target_destinations[owner] not in allowed})
+    if refused:
+        raise CredentialDestinationError("Re-enter the stored value for the new destination in " + ", ".join(refused) + ".")
     return result
 
 

@@ -28,7 +28,7 @@ from typing import Dict, Any, Optional, Union
 import settings
 import auth
 from services.secret_keys import is_secret_key, redact_mapping
-from services.yaml_secrets import (has_markers, mask_config, mask_yaml_secrets, recover_flat_override,
+from services.yaml_secrets import (CredentialDestinationError, credential_references, has_markers, mask_config, mask_yaml_secrets, recover_flat_override,
                                    repair_revision, restore_config, restore_yaml_secrets)
 
 PROJECT_SOURCE_ROOT = Path(settings.PROJECT_ROOT)
@@ -2388,18 +2388,21 @@ async def test_provider_connection(request: ProviderTestRequest):
         import httpx
         import os
         
-        if has_markers(request.config):
+        marker_input = has_markers(request.config)
+        draft = {"providers": {request.name: request.config}}
+        if marker_input or credential_references(draft):
             current = _read_merged_config_dict()
             saved = (current.get("providers") or {}).get(request.name)
-            draft = {"providers": {request.name: request.config}}
             try:
                 resolved = restore_config(draft, current)["providers"][request.name]
+            except CredentialDestinationError as exc:
+                return {"success": False, "message": str(exc)}
             except ValueError:
                 return {"success": False, "message": "Reload the provider's saved configuration and retry."}
             # Untrusted form changes may alter both the destination and the
             # provider branch performing the probe. Bind stored inputs to the
             # complete saved instance before sending its credential.
-            if not isinstance(saved, dict) or not _same(resolved, saved):
+            if marker_input and (not isinstance(saved, dict) or not _same(resolved, saved)):
                 return {"success": False, "message": "Save provider changes before testing with a stored credential."}
             request = request.model_copy(update={"config": resolved})
 
