@@ -15,6 +15,7 @@ import json
 import logging
 import os
 import audioop
+from src.core.route_persona import hosted_override
 from ..audio.resampler import resample_audio, resolve_output_resampler_policy
 import struct
 import time
@@ -325,22 +326,14 @@ class ElevenLabsAgentProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         # This bypasses ElevenLabs template rendering which fails if variable is in first message
         if context.get("greeting"):
             # Substitute variables in greeting
-            greeting = context["greeting"]
-            try:
-                greeting = greeting.format(caller_name=caller_name, caller_id=caller_id)
-            except (KeyError, ValueError) as e:
-                logger.warning(f"[elevenlabs] [{self._call_id}] Greeting format failed: {e}. Using as-is.")
+            greeting = hosted_override(context["greeting"], caller_name, caller_id)
             conversation_override["agent"]["first_message"] = greeting
             logger.info(f"[elevenlabs] [{self._call_id}] Override first_message: {greeting[:50]}...")
         
         # Add custom system prompt if provided (overrides ElevenLabs dashboard prompt)
         if context.get("instructions"):
             # Substitute variables in system prompt too
-            prompt = context["instructions"]
-            try:
-                prompt = prompt.format(caller_name=caller_name, caller_id=caller_id)
-            except (KeyError, ValueError) as e:
-                logger.warning(f"[elevenlabs] [{self._call_id}] System prompt format failed: {e}. Using as-is.")
+            prompt = hosted_override(context["instructions"], caller_name, caller_id)
             conversation_override["agent"]["prompt"] = {"prompt": prompt}
             logger.info(f"[elevenlabs] [{self._call_id}] Override system_prompt: {len(prompt)} chars")
         

@@ -106,7 +106,10 @@ from .core import SessionStore, PlaybackManager, ConversationCoordinator
 from .core.vad_manager import EnhancedVADManager, VADResult
 from .core.upstream_speech_evidence import UpstreamSpeechEvidence
 from .core.streaming_playback_manager import StreamingPlaybackManager
-from .core.transport_orchestrator import TransportOrchestrator, TransportProfile, apply_context_voice
+from .core.transport_orchestrator import (
+    TransportOrchestrator, TransportProfile, agent_selector, apply_context_voice,
+    selected_provider, use_default_pipeline,
+)
 from .core.models import CallSession
 from .core.call_diagnostics import build_call_diagnostics_snapshot
 from .core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
@@ -116,6 +119,8 @@ from .core.outbound_store import get_outbound_store
 from .utils.audio_capture import AudioCaptureManager
 from .utils.diagnostic_paths import DEFAULT_DIAGNOSTIC_CAPTURE_DIR
 from .utils.voice_catalog import GROK_FOREIGN_VOICE_IDS, known_voice_map
+from src.core.prompt_template import render_call_template
+from src.core.route_persona import agent_text_overrides, pipeline_greeting, pipeline_prompt, realtime_defaults
 from src.pipelines.base import LLMResponse
 from .pipelines.google import GoogleGenerationIncompleteError
 from src.tools.telephony.hangup_policy import (
@@ -7315,7 +7320,7 @@ class Engine:
                     else:
                         await self._handle_pipeline_resolution_failure(session)
                         return
-                elif session.provider_name and session.provider_name in self.providers:
+                elif not use_default_pipeline(context_pipeline, session.provider_name, self.providers):
                     # Skip pipeline resolution if context already set a monolithic provider
                     logger.info(
                         "Skipping pipeline resolution - context already set valid provider",
@@ -8579,144 +8584,7 @@ class Engine:
         session: CallSession,
         extra_substitutions: Optional[Dict[str, Any]] = None,
     ) -> str:
-        """Apply template variable substitution to prompts and greetings.
-        
-        Available variables (with defaults if not available):
-        - {caller_name}: Caller ID name (default: "there")
-        - {caller_number}: Caller phone number/ANI (default: "unknown")
-        - {caller_id}: Alias for {caller_number} (default: "unknown")
-        - {call_id}: Unique call identifier (always available)
-        - {context_name}: AI_CONTEXT from dialplan (default: "")
-        - {call_direction}: "inbound" or "outbound" (default: "inbound")
-        - {campaign_id}: Outbound campaign ID (default: "")
-        - {lead_id}: Outbound lead/contact ID (default: "")
-        - {current_date}: Today's date in ISO form, e.g. "2026-04-24"
-        - {current_weekday}: Today's day-of-week, e.g. "Friday"
-        - {current_time}: Current time HH:MM (24h)
-        - {current_datetime_iso}: Current UTC datetime in ISO form
-        - {today}: Human-readable date, e.g. "Friday, April 24, 2026"
-
-        The date/time placeholders matter for any prompt that involves
-        scheduling — without them, the LLM can't reliably map "tomorrow",
-        "next Tuesday", "April 28", etc. Live test calls revealed real
-        bugs from missing date context: local_hybrid passed time_min in
-        2023 (model thought current year was 2023), and elevenlabs said
-        "Tuesday April 27" when April 27, 2026 is actually a Monday.
-        Pinning today's date in the prompt fixes both classes of error.
-
-        Unknown placeholders are left as-is (safe fallback).
-        Uses regex-based substitution to handle partial matches correctly.
-        """
-        if not text:
-            return text
-        
-        import re
-        
-        # Single instant snapshot — derive both UTC and local from the same
-        # base so the date/time placeholders can't disagree across day
-        # boundaries (CodeRabbit minor finding: two separate datetime.now()
-        # calls could see e.g. 23:59:59 UTC and 00:00:00 local on the same
-        # rendering pass, producing inconsistent {today} vs
-        # {current_datetime_iso} values).
-        # Note on TZ: host TZ inside Docker is typically UTC; calendar TZ is
-        # tool-scoped and can differ. Calendar tool surfaces its own TZ
-        # explicitly via get_free_slots' calendar_timezone field, so the
-        # model can resolve any cross-zone mismatch when it matters.
-        _now_utc = datetime.now(timezone.utc)
-        _now_local = _now_utc.astimezone()
-
-        caller_name = getattr(session, 'caller_name', None) or "there"
-        if getattr(session, "external_platform", None) == "vicidial":
-            # VICIdial commonly puts its opaque Y/V/M call code in SIP
-            # CallerID(name). Hydration keeps a synthetic label for Call
-            # History when no real CNAM exists, but neither value should be
-            # spoken to the customer as their name.
-            external_call_id = str(
-                getattr(session, "external_call_id", None) or ""
-            ).strip()
-            synthetic_label = (
-                f"VICIdial {getattr(session, 'caller_number', None)}"
-                if getattr(session, "caller_number", None)
-                else ""
-            )
-            if str(caller_name).strip() in {external_call_id, synthetic_label}:
-                caller_name = "there"
-
-        substitutions = {
-            "caller_name": caller_name,
-            "caller_number": getattr(session, 'caller_number', None) or "unknown",
-            "caller_id": getattr(session, 'caller_number', None) or "unknown",
-            "call_id": session.call_id,
-            "context_name": getattr(session, 'context_name', None) or "",
-            "call_direction": "outbound" if getattr(session, 'is_outbound', False) else "inbound",
-            "campaign_id": getattr(session, 'outbound_campaign_id', None) or "",
-            "lead_id": getattr(session, 'outbound_lead_id', None) or "",
-            # Date/time placeholders — see docstring above for rationale.
-            "current_date": _now_local.strftime("%Y-%m-%d"),
-            "current_weekday": _now_local.strftime("%A"),
-            "current_time": _now_local.strftime("%H:%M"),
-            "current_datetime_iso": _now_utc.isoformat(timespec="seconds"),
-            "today": _now_local.strftime("%A, %B %d, %Y"),
-        }
-        built_in_substitution_keys = set(substitutions)
-        
-        # Add pre-call tool results (Milestone 24 - CRM enrichment variables)
-        pre_call_results = getattr(session, 'pre_call_results', None) or {}
-        for key, value in pre_call_results.items():
-            # Don't override built-in variables
-            if key not in substitutions:
-                substitutions[key] = str(value) if value else ""
-
-        # Selected call metadata is the effective enrichment layer. It may
-        # replace an initial pre-call value but never a built-in variable.
-        call_metadata = getattr(session, 'call_metadata', None) or {}
-        for key, value in call_metadata.items():
-            if key not in built_in_substitution_keys:
-                substitutions[key] = str(value) if value is not None else ""
-
-        # Avoid awkward optional-enrichment output such as "from ," when a
-        # lookup succeeds but does not return a mapped value. This deliberately
-        # handles only a small phrase immediately preceding an empty pre-call
-        # placeholder; unknown placeholders remain untouched.
-        effective_enrichment = {**pre_call_results, **call_metadata}
-        for key, value in effective_enrichment.items():
-            if value not in (None, ""):
-                continue
-            escaped = re.escape(str(key))
-            text = re.sub(
-                rf"\s+(?:from|at|with|for)\s+\{{{escaped}\}}(?=\s*[,.;:!?]|$)",
-                "",
-                text,
-                flags=re.IGNORECASE,
-            )
-
-        if isinstance(extra_substitutions, dict):
-            for key, value in extra_substitutions.items():
-                if value is None:
-                    continue
-                substitutions[str(key)] = str(value)
-        
-        def replace_match(match):
-            key = match.group(1)
-            # Try exact match first
-            if key in substitutions:
-                return substitutions[key]
-            # Convert dot notation to underscore (e.g., patient.name -> patient_name)
-            underscore_key = key.replace('.', '_')
-            if underscore_key in substitutions:
-                return substitutions[underscore_key]
-            return match.group(0)  # Leave unknown as-is
-        
-        try:
-            # Match both {word} and {word.subword} patterns
-            return re.sub(r'\{([\w.]+)\}', replace_match, text)
-        except Exception as e:
-            logger.debug(
-                "Prompt template substitution failed, leaving unchanged",
-                call_id=session.call_id,
-                error=str(e),
-            )
-            return text
+        return render_call_template(text, session, extra_substitutions)
 
     def _build_attended_transfer_ai_briefing_prompt(
         self,
@@ -15014,18 +14882,9 @@ class Engine:
                 legacy_env_names=("OPENAI_API_KEY",),
             )
             
-            try:
-                instr = (merged.get("instructions") or "").strip()
-            except Exception:
-                instr = ""
-            if not instr:
-                merged["instructions"] = getattr(self.config.llm, "prompt", None)
-            try:
-                greet = (merged.get("greeting") or "").strip()
-            except Exception:
-                greet = ""
-            if not greet:
-                merged["greeting"] = getattr(self.config.llm, "initial_greeting", None)
+            persona = realtime_defaults(merged, self.config.llm, name=provider_key)
+            merged["greeting"] = persona.greeting
+            merged["instructions"] = persona.prompt
 
             cfg = OpenAIRealtimeProviderConfig(**merged)
             if not cfg.enabled:
@@ -15065,18 +14924,9 @@ class Engine:
                 legacy_env_names=("XAI_API_KEY",),
             )
 
-            try:
-                instr = (merged.get("instructions") or "").strip()
-            except Exception:
-                instr = ""
-            if not instr:
-                merged["instructions"] = getattr(self.config.llm, "prompt", None)
-            try:
-                greet = (merged.get("greeting") or "").strip()
-            except Exception:
-                greet = ""
-            if not greet:
-                merged["greeting"] = getattr(self.config.llm, "initial_greeting", None)
+            persona = realtime_defaults(merged, self.config.llm, name=provider_key)
+            merged["greeting"] = persona.greeting
+            merged["instructions"] = persona.prompt
 
             cfg = GrokProviderConfig(**merged)
             if not cfg.enabled:
@@ -15110,18 +14960,9 @@ class Engine:
             )
             
             # Fill in defaults from llm config if not provided
-            try:
-                instr = (merged.get("instructions") or "").strip()
-            except Exception:
-                instr = ""
-            if not instr:
-                merged["instructions"] = getattr(self.config.llm, "prompt", None)
-            try:
-                greet = (merged.get("greeting") or "").strip()
-            except Exception:
-                greet = ""
-            if not greet:
-                merged["greeting"] = getattr(self.config.llm, "initial_greeting", None)
+            persona = realtime_defaults(merged, self.config.llm, name=provider_key)
+            merged["greeting"] = persona.greeting
+            merged["instructions"] = persona.prompt
 
             cfg = ElevenLabsAgentConfig.from_dict(merged)
             if not cfg.enabled:
@@ -17743,51 +17584,19 @@ class Engine:
             llm_options = pipeline.llm_options or {}
             prompt_source = "pipeline_default"
             try:
-                # Priority 1: Check if context has a custom prompt
-                # Use session.context_name (persisted string) instead of transport_profile.context (object may not persist)
-                context_prompt_injected = False
-                context_name = getattr(session, 'context_name', None)
-                if context_name:
-                    context_config = self.transport_orchestrator.get_context_config(
-                        context_name, getattr(session, 'routing_method', None))
-                    if context_config and context_config.prompt:
-                        # Create a copy to avoid mutating the pipeline's original options
-                        llm_options = dict(llm_options)
-                        # Apply template substitution for caller context variables
-                        llm_options['system_prompt'] = self._apply_prompt_template_substitution(context_config.prompt, session)
-                        prompt_source = "context_injection"
-                        context_prompt_injected = True
-                        logger.info(
-                            "Pipeline LLM prompt resolved from context",
-                            call_id=call_id,
-                            context=context_name,
-                            prompt_length=len(context_config.prompt),
-                            prompt_preview=context_config.prompt[:80] + "..." if len(context_config.prompt) > 80 else context_config.prompt,
-                        )
-                
-                # Priority 2: If no context prompt, check if pipeline has default or use global
-                if not context_prompt_injected:
-                    # Check if system_prompt already in llm_options (pipeline default)
-                    if llm_options.get('system_prompt'):
-                        prompt_source = "pipeline_default"
-                        logger.info(
-                            "Pipeline LLM prompt using pipeline default",
-                            call_id=call_id,
-                            prompt_length=len(llm_options['system_prompt']),
-                        )
-                    else:
-                        # Priority 3: Fall back to global llm_config
-                        global_prompt = getattr(self.config.llm, 'prompt', None)
-                        if global_prompt:
-                            llm_options = dict(llm_options)
-                            # Apply template substitution for caller context variables
-                            llm_options['system_prompt'] = self._apply_prompt_template_substitution(global_prompt, session)
-                            prompt_source = "global_llm_config"
-                            logger.info(
-                                "Pipeline LLM prompt resolved from global config",
-                                call_id=call_id,
-                                prompt_length=len(global_prompt),
-                            )
+                context_name = getattr(session, "context_name", None)
+                context_config = (self.transport_orchestrator.get_context_config(
+                    context_name, getattr(session, "routing_method", None)) if context_name else None)
+                prompt, origin = pipeline_prompt(
+                    context_config, llm_options, self.config.llm,
+                    getattr(pipeline, "pipeline_name", getattr(session, "pipeline_name", None)),
+                    lambda text: self._apply_prompt_template_substitution(text, session),
+                )
+                if origin in {"agent", "llm_defaults"}:
+                    llm_options = {**llm_options, "system_prompt": prompt}
+                    prompt_source = "context_injection" if origin == "agent" else "global_llm_config"
+                logger.info("Pipeline LLM prompt resolved", call_id=call_id, source=prompt_source,
+                            context=context_name, prompt_length=len(prompt or ""))
             except Exception as exc:
                 logger.error(
                     "Failed to inject context prompt into pipeline LLM options",
@@ -17974,40 +17783,16 @@ class Engine:
             greeting = ""
             greeting_source = "none"
             try:
-                # Priority 1: Check if context has a custom greeting
-                # Use session.context_name (persisted string) instead of transport_profile.context
-                context_name = getattr(session, 'context_name', None)
-                if context_name:
-                    context_config = self.transport_orchestrator.get_context_config(
-                        context_name, getattr(session, 'routing_method', None))
-                    if context_config and context_config.greeting:
-                        greeting = self._apply_prompt_template_substitution(context_config.greeting.strip(), session)
-                        greeting_source = "context_injection"
-                        logger.info(
-                            "Pipeline greeting resolved from context",
-                            call_id=call_id,
-                            context=context_name,
-                            greeting_length=len(greeting),
-                        )
-                
-                # Priority 2: Fall back to global config greeting
-                if not greeting:
-                    global_greeting = (getattr(self.config.llm, "initial_greeting", None) or "").strip()
-                    if global_greeting:
-                        greeting = self._apply_prompt_template_substitution(global_greeting, session)
-                        greeting_source = "global_llm_config"
-                        logger.info(
-                            "Pipeline greeting resolved from global config",
-                            call_id=call_id,
-                            greeting_length=len(greeting),
-                        )
-                
-                # Log if no greeting found
-                if not greeting:
-                    logger.info(
-                        "Pipeline greeting not configured (no greeting will be played)",
-                        call_id=call_id,
-                    )
+                context_name = getattr(session, "context_name", None)
+                context_config = (self.transport_orchestrator.get_context_config(
+                    context_name, getattr(session, "routing_method", None)) if context_name else None)
+                greeting, origin = pipeline_greeting(
+                    context_config, self.config.llm,
+                    lambda text: self._apply_prompt_template_substitution(text, session),
+                )
+                greeting_source = {"agent": "context_injection", "llm_defaults": "global_llm_config"}.get(origin, "none")
+                logger.info("Pipeline greeting resolved", call_id=call_id, source=greeting_source,
+                            context=context_name, greeting_length=len(greeting or ""))
             except Exception as exc:
                 logger.error(
                     "Pipeline greeting resolution failed",
@@ -20082,6 +19867,16 @@ class Engine:
 
         return canonical, sample_rate, reported
 
+    def _agent_provider_text(self, context, session):
+        overrides = agent_text_overrides(
+            context, lambda value: self._apply_prompt_template_substitution(value, session),
+        )
+        if "prompt" in overrides and getattr(session, "is_outbound", False) and getattr(session, "outbound_custom_vars", None):
+            overrides["prompt"] = self._append_outbound_custom_vars_to_prompt(
+                overrides["prompt"], session.outbound_custom_vars,
+            )
+        return overrides
+
     async def _resolve_audio_profile(self, session: CallSession, channel_id: str) -> None:
         """
         P1: Resolve audio profile using TransportOrchestrator.
@@ -20137,26 +19932,16 @@ class Engine:
         # AI_AGENT (new) takes precedence over the legacy AI_CONTEXT variable.
         # When neither is set, fall back to the agents.db default agent slug
         # (None when no agents.db — preserves the existing YAML/headless behavior).
-        resolved_context = (
-            channel_vars.get('AI_AGENT')
-            or channel_vars.get('AI_CONTEXT')
-            or self.transport_orchestrator.agent_store.default_slug()
+        resolved_context, session.routing_method = agent_selector(
+            channel_vars, self.transport_orchestrator.agent_store
         )
         session.context_name = resolved_context
-        if channel_vars.get('AI_AGENT'):
-            session.routing_method = 'ai_agent'
-        elif channel_vars.get('AI_CONTEXT'):
-            session.routing_method = 'ai_context'
-            if not getattr(self, "_legacy_context_warning_emitted", False):
-                self._legacy_context_warning_emitted = True
-                logger.warning(
-                    "AI_CONTEXT is deprecated; use AI_AGENT with the Agent slug",
-                    compatibility="display-name-first Agent lookup remains available in v7.4",
-                )
-        elif resolved_context:
-            session.routing_method = 'default'   # neither var set; used agents.db default agent
-        else:
-            session.routing_method = None        # no DB default + no vars (headless/YAML edge)
+        if session.routing_method == "ai_context" and not getattr(self, "_legacy_context_warning_emitted", False):
+            self._legacy_context_warning_emitted = True
+            logger.warning(
+                "AI_CONTEXT is deprecated; use AI_AGENT with the Agent slug",
+                compatibility="display-name-first Agent lookup remains available in v7.4",
+            )
         await self._save_session(session)
         logger.debug(
             "Stored context_name in session",
@@ -20287,19 +20072,9 @@ class Engine:
                 )
 
         # Get provider name (precedence: AI_PROVIDER > context > session.provider_name)
-        provider_name = channel_vars.get('AI_PROVIDER')
-        if not provider_name:
-            # Check if context specifies provider
-            if resolved_context:
-                context_config = self.transport_orchestrator.get_context_config(
-                    resolved_context, session.routing_method)
-                if context_config and context_config.provider:
-                    provider_name = str(context_config.provider).strip()
-        
-        if not provider_name:
-            provider_name = session.provider_name or self.config.default_provider
-
-        provider_name = str(provider_name or "").strip()
+        provider_name = selected_provider(
+            channel_vars.get("AI_PROVIDER"), no_input_context, session.provider_name, self.config.default_provider
+        )
 
         # Persist provider selection for the rest of the call flow. This is critical when
         # pipeline mode is enabled globally (active_pipeline), but a context wants a
@@ -20486,53 +20261,7 @@ class Engine:
                 )
                 if context_config:
                     try:
-                        greeting_to_apply = context_config.greeting
-                        if greeting_to_apply:
-                            try:
-                                caller_name = getattr(session, "caller_name", None) or "there"
-                                greeting_to_apply = self._apply_prompt_template_substitution(
-                                    str(greeting_to_apply), session
-                                )
-                                logger.debug(
-                                    "Applied greeting template substitution for provider",
-                                    call_id=session.call_id,
-                                    caller_name=caller_name,
-                                )
-                            except (KeyError, ValueError) as e:
-                                logger.warning(
-                                    "Greeting template substitution failed for provider",
-                                    call_id=session.call_id,
-                                    error=str(e),
-                                )
-
-                        if greeting_to_apply:
-                            session.provider_overrides["greeting"] = greeting_to_apply
-                            logger.info(
-                                "Stored context greeting for provider session",
-                                call_id=session.call_id,
-                                context=transport.context,
-                                greeting_preview=(
-                                    (greeting_to_apply[:50] + "...")
-                                    if len(greeting_to_apply) > 50
-                                    else greeting_to_apply
-                                ),
-                            )
-                        if context_config.prompt:
-                            prompt_to_apply = context_config.prompt
-                            # Apply template substitution for caller context variables
-                            prompt_to_apply = self._apply_prompt_template_substitution(prompt_to_apply, session)
-                            if getattr(session, "is_outbound", False) and getattr(session, "outbound_custom_vars", None):
-                                prompt_to_apply = self._append_outbound_custom_vars_to_prompt(
-                                    prompt_to_apply,
-                                    getattr(session, "outbound_custom_vars", {}) or {},
-                                )
-                            session.provider_overrides["prompt"] = prompt_to_apply
-                            logger.info(
-                                "Stored context prompt for provider session",
-                                call_id=session.call_id,
-                                context=transport.context,
-                                prompt_length=len(prompt_to_apply or ""),
-                            )
+                        session.provider_overrides.update(self._agent_provider_text(context_config, session))
                         # Thread per-agent post-call email overrides onto the session (H5)
                         # so the email tool sees them at dispatch. None preserves fallback.
                         session.email_recipient = getattr(context_config, "email_recipient", None)
@@ -22305,19 +22034,7 @@ class Engine:
                                 session.context_name, getattr(session, "routing_method", None))
                             if ctx_cfg:
                                 session.provider_overrides = dict(getattr(session, "provider_overrides", {}) or {})
-                                greeting_tpl = getattr(ctx_cfg, "greeting", None)
-                                if greeting_tpl:
-                                    session.provider_overrides["greeting"] = self._apply_prompt_template_substitution(
-                                        str(greeting_tpl), session
-                                    )
-                                prompt_tpl = getattr(ctx_cfg, "prompt", None)
-                                if prompt_tpl:
-                                    prompt_to_apply = self._apply_prompt_template_substitution(str(prompt_tpl), session)
-                                    if getattr(session, "is_outbound", False) and getattr(session, "outbound_custom_vars", None):
-                                        prompt_to_apply = self._append_outbound_custom_vars_to_prompt(
-                                            prompt_to_apply, getattr(session, "outbound_custom_vars", {}) or {}
-                                        )
-                                    session.provider_overrides["prompt"] = prompt_to_apply
+                                session.provider_overrides.update(self._agent_provider_text(ctx_cfg, session))
                                 await self._save_session(session)
                     except Exception:
                         logger.debug(

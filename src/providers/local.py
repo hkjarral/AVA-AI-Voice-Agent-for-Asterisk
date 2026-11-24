@@ -13,6 +13,7 @@ from websockets.asyncio.client import ClientConnection
 from structlog import get_logger
 
 import audioop
+from src.core.route_persona import local_prompt
 from ..config import LocalProviderConfig
 from ..audio.resampler import resample_audio
 from .base import AIProviderInterface, ProviderCapabilities, ProviderCapabilitiesMixin
@@ -1412,7 +1413,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         call_tool_registry = getattr(self, "_call_tool_registry", None)
         try:
             if isinstance(context, dict):
-                prompt = str(context.get("prompt") or context.get("instructions") or "").strip()
+                prompt = local_prompt(context, getattr(self.config, "instructions", None))
                 tools_raw = context.get("context_tools", context.get("tools"))
                 if isinstance(tools_raw, (list, tuple, set)):
                     allowed_tools = [str(x).strip() for x in tools_raw if str(x).strip()]
@@ -1429,7 +1430,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         self._effective_tool_policy = self._resolve_tool_policy(context=context)
         if not prompt:
             try:
-                prompt = str(getattr(self.config, "instructions", None) or "").strip()
+                prompt = local_prompt({}, getattr(self.config, "instructions", None))
             except Exception:
                 prompt = ""
         if prompt:

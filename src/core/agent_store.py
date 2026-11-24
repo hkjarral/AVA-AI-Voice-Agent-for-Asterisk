@@ -146,6 +146,9 @@ class EngineAgentStore:
             )
             raise AgentStoreReadError(str(exc)) from exc
         return ContextConfig(
+            agent_slug=r["slug"],
+            legacy_context_name=(r["display_name"] if "source_file" in cols and
+                                 r["source_file"] == "legacy YAML Context" else None),
             prompt=r["prompt"], greeting=r["greeting"], profile=r["audio_profile"],
             provider=r["provider"],
             voice=r["voice"] if "voice" in cols else None,

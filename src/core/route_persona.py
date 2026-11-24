@@ -1,0 +1,175 @@
+"""Operator persona chosen before tool guidance and transport-specific instructions."""
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from hashlib import sha256
+from types import SimpleNamespace
+from typing import Callable
+
+from src.config.provider_instances import provider_kind
+
+
+@dataclass(frozen=True)
+class Persona:
+    greeting: str | None
+    prompt: str | None
+    greeting_source: str
+    prompt_source: str
+
+
+def _identity(text):
+    return text
+
+
+def agent_text_overrides(context, render):
+    """Prepare the call's Agent overrides before any outbound enrichment."""
+    result = {}
+    greeting = getattr(context, "greeting", None)
+    if greeting:
+        try:
+            greeting = render(str(greeting))
+        except (KeyError, ValueError):
+            pass  # Preserve the original phrase if an optional placeholder cannot be expanded.
+        if greeting:
+            result["greeting"] = greeting
+    prompt = getattr(context, "prompt", None)
+    if prompt:
+        result["prompt"] = render(prompt)
+    return result
+
+
+def pipeline_prompt(context, options, llm, pipeline_name, render=_identity):
+    if context and context.prompt:
+        return render(context.prompt), "agent"
+    if options.get("system_prompt"):
+        return options["system_prompt"], f"provider:{pipeline_name}"
+    if getattr(llm, "prompt", None):
+        return render(llm.prompt), "llm_defaults"
+    return None, "builtin"
+
+
+def pipeline_greeting(context, llm, render=_identity):
+    if context and context.greeting:
+        greeting = render(context.greeting.strip())
+        if greeting:
+            return greeting, "agent"
+    greeting = (getattr(llm, "initial_greeting", None) or "").strip()
+    return (render(greeting), "llm_defaults") if greeting else (None, "builtin")
+
+
+def realtime_defaults(block, llm, *, name, base=None):
+    """Realtime providers inherit a blank value from LLM Defaults; named Grok may inherit its base."""
+    def choose(field, fallback):
+        if field not in block and isinstance(base, dict) and isinstance(base.get(field), str) and base[field].strip():
+            return base[field], "provider:grok"
+        if isinstance(block.get(field), str) and block[field].strip():
+            return block[field], f"provider:{name}"
+        value = getattr(llm, fallback, None)
+        return value, "llm_defaults" if value else "builtin"
+    greeting, gs = choose("greeting", "initial_greeting")
+    prompt, ps = choose("instructions", "prompt")
+    return Persona(greeting, prompt, gs, ps)
+
+
+def deepgram_defaults(greeting, instructions, legacy_prompt, llm, name):
+    greeting = (greeting or "").strip()
+    gs = ps = f"provider:{name}"
+    if not greeting:
+        greeting = (getattr(llm, "initial_greeting", None) or "").strip()
+        gs = "llm_defaults"
+    if not greeting:
+        greeting, gs = "Hello, how can I help you today?", "builtin"
+    prompt = instructions or legacy_prompt
+    if not prompt:
+        prompt, ps = getattr(llm, "prompt", None), "llm_defaults"
+    if not prompt:
+        prompt, ps = "You are a helpful assistant.", "builtin"
+    return Persona(greeting, prompt, gs, ps)
+
+
+def local_prompt(context, configured):
+    value = str(context.get("prompt") or context.get("instructions") or "").strip()
+    return value or str(configured or "").strip()
+
+
+def hosted_override(value, caller_name, caller_id):
+    if value:
+        try:
+            return value.format(caller_name=caller_name, caller_id=caller_id)
+        except (ValueError, KeyError):
+            return value
+    return value
+
+
+def _resolve(config, context, provider_name, pipeline_name, render: Callable, *, hosted_render=False):
+    if pipeline_name:
+        entry = config.pipelines[pipeline_name]
+        options = (entry.options or {}).get("llm", {})
+        greeting, gs = pipeline_greeting(context, config.llm, render)
+        prompt, ps = pipeline_prompt(context, options, config.llm, pipeline_name, render)
+        return Persona(greeting or None, prompt or None, gs, ps)
+
+    if not provider_name:
+        return Persona(None, None, "builtin", "builtin")
+    block = config.providers[provider_name]
+    kind = provider_kind(provider_name, block)
+    origin = f"provider:{provider_name}"
+    overrides = agent_text_overrides(context, render)
+    agent_greeting = overrides.get("greeting")
+    agent_prompt = overrides.get("prompt")
+    if kind in {"openai_realtime", "grok"}:
+        base = config.providers.get("grok") if kind == "grok" and provider_name != "grok" else None
+        selected = realtime_defaults(block, config.llm, name=provider_name, base=base)
+    elif kind == "deepgram":
+        # The engine builds a typed Deepgram config. Its undeclared legacy
+        # 'prompt' alias is only accepted by directly supplied dictionary configs.
+        selected = deepgram_defaults(agent_greeting or block.get("greeting"),
+                                     agent_prompt or block.get("instructions"), None, config.llm, provider_name)
+        return Persona(selected.greeting, selected.prompt,
+                       "agent" if agent_greeting and agent_greeting.strip() else selected.greeting_source,
+                       "agent" if agent_prompt else selected.prompt_source)
+    elif kind == "elevenlabs_agent":
+        # The vendor's hosted values are unavailable. Its initiation payload
+        # takes optional agent overrides; provider config defaults are not sent.
+        if hosted_render:
+            agent_greeting = hosted_override(agent_greeting, "there", "")
+            agent_prompt = hosted_override(agent_prompt, "there", "")
+        return Persona(agent_greeting, agent_prompt,
+                       "agent" if agent_greeting else origin, "agent" if agent_prompt else origin)
+    elif kind in {"local", "google_live"}:
+        # Local call-owned instances queue only their injected greeting. Google
+        # reads its provider's greeting; neither inherits LLM Defaults.
+        greeting = block.get("greeting") if kind == "google_live" else None
+        prompt = block.get("instructions")
+        selected = Persona(greeting, prompt, origin if greeting else "builtin", origin if prompt else "builtin")
+    else:
+        raise ValueError(f"Unsupported full-agent persona source: {kind}")
+
+    greeting = (agent_greeting or selected.greeting or "").strip() or None
+    prompt = agent_prompt or selected.prompt or None
+    if kind == "local":
+        prompt = local_prompt(overrides, agent_prompt or selected.prompt) or None
+    return Persona(greeting, prompt,
+                   ("agent" if agent_greeting else selected.greeting_source) if greeting else "builtin",
+                   ("agent" if agent_prompt else selected.prompt_source) if prompt else "builtin")
+
+
+def resolve_persona(config, context, provider_name, pipeline_name) -> Persona:
+    """Return raw selected templates. No credentials, provider connections or call state are required."""
+    return _resolve(config, context, provider_name, pipeline_name, _identity)
+
+
+def observe_text(config, context, provider_name, pipeline_name, *, context_name=None, instant=None):
+    """Render an anonymous inbound call with a reproducible instant and hash the resulting prompt."""
+    from src.core.prompt_template import render_call_template
+
+    session = SimpleNamespace(call_id="snapshot-call", context_name=context_name)
+    current = instant or datetime(2026, 1, 1, 12, tzinfo=timezone.utc)
+    if current.utcoffset() is None:
+        raise ValueError("A snapshot instant must include a time zone")
+    def render(text):
+        return render_call_template(text, session, instant=current)
+
+    selection = _resolve(config, context, provider_name, pipeline_name, render, hosted_render=True)
+    return {"greeting": selection.greeting, "greeting_source": selection.greeting_source,
+            "prompt_sha256": sha256(selection.prompt.encode()).hexdigest() if selection.prompt is not None else None,
+            "prompt_source": selection.prompt_source}

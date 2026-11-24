@@ -105,6 +105,30 @@ class ContextConfig:
     # Partial per-agent override of the global no_input policy. Missing fields
     # inherit their global value.
     no_input: Optional[Dict[str, Any]] = None
+    agent_slug: Optional[str] = None
+    legacy_context_name: Optional[str] = None
+
+
+def agent_selector(variables, store):
+    """Use the same dialplan selection intent for live and offline resolution."""
+    if variables.get("AI_AGENT"):
+        return variables["AI_AGENT"], "ai_agent"
+    if variables.get("AI_CONTEXT"):
+        return variables["AI_CONTEXT"], "ai_context"
+    slug = store.default_slug()
+    return slug, "default" if slug else None
+
+
+def selected_provider(channel_provider, context, session_provider, default_provider):
+    name = channel_provider
+    if not name and context and context.provider:
+        name = str(context.provider).strip()
+    return str(name or session_provider or default_provider or "").strip()
+
+
+def use_default_pipeline(context_pipeline, session_provider, providers):
+    """A context pipeline overrides a full agent. Otherwise an eligible full agent wins."""
+    return bool(context_pipeline) or session_provider not in providers
 
 
 def resolve_effective_voice(

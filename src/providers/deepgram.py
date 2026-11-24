@@ -13,6 +13,7 @@ from websockets.asyncio.client import ClientConnection
 
 from structlog import get_logger
 from prometheus_client import Gauge, Info
+from src.core.route_persona import deepgram_defaults
 from ..utils.provider_catalog import provider_models
 from ..utils.voice_catalog import known_voice_map
 from ..audio.resampler import (
@@ -925,18 +926,11 @@ class DeepgramProvider(AIProviderInterface):
         input_format = self._canonicalize_encoding(input_encoding)
         output_format = self._canonicalize_encoding(output_encoding)
 
-        # Determine greeting precedence: provider override > global LLM greeting > safe default
-        try:
-            greeting_val = (self._get_config_value('greeting', None) or "").strip()
-        except Exception:
-            greeting_val = ""
-        if not greeting_val:
-            try:
-                greeting_val = (getattr(self.llm_config, 'initial_greeting', None) or "").strip()
-            except Exception:
-                greeting_val = ""
-        if not greeting_val:
-            greeting_val = "Hello, how can I help you today?"
+        persona = deepgram_defaults(
+            self._get_config_value("greeting"), self._get_config_value("instructions"),
+            self._get_config_value("prompt"), self.llm_config, self.provider_event_name(),
+        )
+        greeting_val = persona.greeting
 
         # Final fallback aligned with DeepgramProviderConfig + shipped YAML defaults.
         # In normal config flow this fallback never fires (config provides "nova-3"),
@@ -976,14 +970,8 @@ class DeepgramProvider(AIProviderInterface):
             from ..utils.provider_catalog import provider_default
             think_model = provider_default("deepgram", "think_model")
         think_provider = build_think_provider_block(think_model)
-        # Try context-injected prompt first (can be 'instructions' or 'prompt' key), then provider config, then llm_config, then default
-        think_prompt = (
-            self._get_config_value('instructions', None) or  # Context injection uses 'instructions' for Deepgram
-            self._get_config_value('prompt', None) or
-            getattr(self.llm_config, 'prompt', None) or
-            "You are a helpful assistant."
-        )
-        
+        think_prompt = persona.prompt
+
         # Log prompt source for debugging
         prompt_source = "hardcoded_default"
         if self._get_config_value('instructions', None):
