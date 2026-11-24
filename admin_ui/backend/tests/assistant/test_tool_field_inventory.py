@@ -32,7 +32,8 @@ INVENTORY = {
     "propose_agent_update": PROPOSAL,
     "propose_setting_change": PROPOSAL,
     "list_calls": paths("calls", CALL) + " " + BOUND,
-    "call_stats": "avg_duration_seconds completed failed total transferred window_hours",
+    "find_contact": "count matches.handle matches.match matches.observed_on matches.source truncated",
+    "call_stats": "answer_unknown answered avg_duration_seconds completed failed period total transferred window_hours",
     "list_active_calls": "active_calls available " + paths("sessions","call_id context conversation_state pipeline provider status"),
     "get_call": "found " + BOUND + " " + paths("call",CALL+" conversation_history.at_ms conversation_history.content conversation_history.original_length conversation_history.role conversation_history.truncated next_turn turns_from turns_total"),
     "get_call_stages": "found " + BOUND + " " + paths("stages","at_ms detail name source status") + " " +
@@ -51,11 +52,12 @@ INVENTORY = {
 
 # Timestamp strings and dynamic, previously authorized change values remain text.
 # Counts/durations/flags are typed values rather than telephone numbers.
+# Contact handles use cc_ plus lowercase letters, so text scrubbing preserves them.
 CLASSES = {
     "phone": "called_number caller_number",
     "identifier": "proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
-    "value": "version avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
-    "text": "reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix",
+    "value": "version count answered answer_unknown avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
+    "text": "handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix",
 }
 
 
@@ -69,3 +71,19 @@ def test_all_registered_scalar_and_dynamic_result_fields_have_reviewed_privacy_s
         assert {".".join(path) for path in actual} == set(fields.split()), name
         for path in actual:
             assert field_kind(path) == classes[path[-1]], (name, path)
+
+
+def test_chat_counts_and_contact_handles_keep_their_values_after_redaction():
+    from assistant.redaction import redact_for
+    from services.principal import Principal
+
+    viewer = Principal("user", "fixture", "fixture", frozenset({"calls.read"}), False)
+    contact = {"handle": "cc_" + "a" * 24, "match": "partial",
+               "source": "call_history", "observed_on": "2026-11-24"}
+    result = {"count": 1234567890, "matches": [contact], "truncated": True}
+    assert redact_for(viewer, result) == result
+    stats = {"period": "today", "answered": 1234567890, "answer_unknown": 3}
+    assert redact_for(viewer, stats) == stats
+
+    arbitrary = {"before": {"matches": [{"handle": "2025550141"}]}}
+    assert redact_for(viewer, arbitrary)["before"]["matches"][0]["handle"] == "••••0141"

@@ -58,7 +58,7 @@ def field_kind(path):
         return "phone"
     if path == ("content_hash",):
         return "identifier"
-    if path == ("version",):
+    if path in {("version",), ("count",), ("answered",), ("answer_unknown",)}:
         return "value"
     if key == "subject" and path[0] == "alerts":
         return "identifier"
