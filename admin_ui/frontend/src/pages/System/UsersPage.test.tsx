@@ -54,7 +54,8 @@ it('can edit grants, reset a password and disable a named user',async()=>{
     await userEvent.click(within(row).getByRole('button',{name:'Edit access'}));
     await userEvent.click(screen.getByLabelText('See call transcripts and full numbers'));
     await userEvent.click(screen.getByRole('button',{name:'Save access'}));
-    expect(axios.patch).toHaveBeenCalledWith('/api/users/u1',{role:'viewer',extra_capabilities:['calls.content']});
+    expect(axios.patch).toHaveBeenCalledWith('/api/users/u1',{role:'viewer',extra_capabilities:['calls.content']},
+        {headers:{'Idempotency-Key':expect.any(String)}});
     await userEvent.click(within(row).getByRole('button',{name:'Reset password'}));
     await userEvent.type(screen.getByLabelText('New password'),'fixture-reset');
     await userEvent.click(within(screen.getByRole('form',{name:/Reset password/})).getByRole('button',{name:'Save password'}));
@@ -62,4 +63,27 @@ it('can edit grants, reset a password and disable a named user',async()=>{
         {headers:{'Idempotency-Key':expect.any(String)}});
     await userEvent.click(within(row).getByRole('button',{name:'Disable'}));
     expect(await within(row).findByText('Disabled')).toBeVisible();
+});
+
+it.each(['access','disabled'])('retries %s with the original intent and uses the server’s current decision',async(action)=>{
+    const initial={...staff, edit_version:'b'.repeat(32), disabled:action==='disabled'};
+    accounts([recovery,initial]);
+    const request=action==='access'?vi.mocked(axios.patch):vi.mocked(axios.post);
+    request.mockRejectedValueOnce(new Error('reply lost')).mockResolvedValueOnce({data:{...initial,edit_version:'c'.repeat(32)}});
+    render(<UsersPage/>);
+    const row=await screen.findByRole('row',{name:/Dana/});
+    if(action==='access') {
+        await userEvent.click(within(row).getByRole('button',{name:'Edit access'}));
+        await userEvent.click(screen.getByLabelText('See call transcripts and full numbers'));
+    }
+    const actionButton=()=>action==='access'?screen.getByRole('button',{name:'Save access'}):within(row).getByRole('button',{name:'Enable'});
+    await userEvent.click(actionButton());
+    await screen.findByText('The change could not be saved.');
+    await userEvent.click(actionButton());
+    const configs=request.mock.calls.map(call=>call[2]);
+    expect(configs).toHaveLength(2);
+    expect(configs[0]).toEqual({headers:{'Idempotency-Key':expect.any(String),'If-Match':'"'+initial.edit_version+'"'}});
+    expect(configs[1]).toEqual(configs[0]);
+    if(action==='disabled') expect(within(row).getByText('Disabled')).toBeVisible();
+    else expect(within(row).queryByText('See call transcripts and full numbers')).not.toBeInTheDocument();
 });

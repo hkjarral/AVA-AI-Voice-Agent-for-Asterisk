@@ -1,5 +1,6 @@
 """Administrator-only management of named operators."""
 from datetime import datetime
+import re
 from typing import Literal
 from uuid import UUID
 
@@ -8,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
 from services import api_tokens
 from services.account_audit import deliver_after_write
-from services.accounts import AccountStore, CAPABILITIES, ROLE_CAPABILITIES
+from services.accounts import AccountAction, AccountStore, CAPABILITIES, ROLE_CAPABILITIES, StaleAccountEdit
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
 
@@ -46,16 +47,27 @@ class Disabled(Input):
     disabled: StrictBool
 
 
+def account_action(principal: Principal = Depends(admin), idempotency_key: UUID | None = Header(default=None),
+                   if_match: str | None = Header(default=None)):
+    if if_match is not None and not re.fullmatch(r'"[0-9a-f]{32}"', if_match):
+        raise HTTPException(400, "Invalid account edit version")
+    return AccountAction(principal.id, str(idempotency_key) if idempotency_key else None,
+                         if_match[1:-1] if if_match else None)
+
+
 def public(account):
     return {"id":account.id, "username":account.username, "role":account.role,
             "extra_capabilities":sorted(account.extra_capabilities), "capabilities":sorted(account.capabilities),
-            "is_recovery":account.is_recovery, "disabled":account.disabled}
+            "is_recovery":account.is_recovery, "disabled":account.disabled, "edit_version":account.edit_version}
 
 
 def mutate(operation):
     store = AccountStore()
     try:
         account = operation(store)
+    except StaleAccountEdit as exc:
+        raise HTTPException(412, {"message":"This user has changed. Review current access and retry.",
+                                  "current":public(exc.current)}) from None
     except KeyError:
         raise HTTPException(404, "User not found") from None
     except ValueError as exc:
@@ -119,18 +131,21 @@ def revoke_token(token_id: str, principal: Principal = Depends(admin)):
 
 
 @router.patch("/{account_id}")
-def change_access(account_id: str, body: Grants, principal: Principal = Depends(admin)):
+def change_access(account_id: str, body: Grants, principal: Principal = Depends(admin),
+                  action: AccountAction = Depends(account_action)):
     return mutate(lambda store: store.update(account_id, role=body.role, extra_capabilities=body.extra_capabilities,
-                                             actor=principal.name))
+                                             actor=principal.name, action=action))
 
 
 @router.post("/{account_id}/password")
 def reset_password(account_id: str, body: Password, principal: Principal = Depends(admin),
-                   idempotency_key: UUID | None = Header(default=None)):
+                   action: AccountAction = Depends(account_action)):
     return mutate(lambda store: store.set_password(account_id, body.password.get_secret_value(),
-                                                    actor=principal.name, request_id=idempotency_key))
+                                                    actor=principal.name, request_id=action.request_id if not action.expected_version else None,
+                                                    action=action if action.expected_version else None))
 
 
 @router.post("/{account_id}/disabled")
-def change_disabled(account_id: str, body: Disabled, principal: Principal = Depends(admin)):
-    return mutate(lambda store: store.set_disabled(account_id, body.disabled, actor=principal.name))
+def change_disabled(account_id: str, body: Disabled, principal: Principal = Depends(admin),
+                    action: AccountAction = Depends(account_action)):
+    return mutate(lambda store: store.set_disabled(account_id, body.disabled, actor=principal.name, action=action))

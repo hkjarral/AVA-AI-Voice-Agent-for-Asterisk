@@ -112,3 +112,66 @@ def test_retry_after_history_append_does_not_duplicate_audit(site, monkeypatch):
     assert len(RevisionStore().list(target=target)) == 1
     flush_pending()
     assert len(RevisionStore().list(target=target)) == 1
+
+
+@pytest.mark.parametrize("action", ["access", "disabled"])
+def test_delayed_retry_preserves_intervening_operator_decision(site, action):
+    client, _ = site
+    user = client.post("/api/users", json={"username":"staff", "role":"viewer", "password":"fixture"}).json()
+    base = "/api/users/"+user["id"]
+    submit = (lambda value, headers: client.patch(base, json={"extra_capabilities":value},headers=headers)
+              ) if action == "access" else (
+              lambda value, headers: client.post(base+"/disabled",json={"disabled":value},headers=headers))
+    first, second = (["calls.content"], []) if action == "access" else (False, True)
+    if action == "disabled":
+        user = submit(True,{}).json()
+    first_headers={"Idempotency-Key":str(uuid.uuid4()),"If-Match":'"'+user["edit_version"]+'"'}
+    once = submit(first,first_headers)
+    assert once.status_code == 200
+    assert submit(second,{}).status_code == 200
+    current = next(r for r in client.get("/api/users").json()["users"] if r["id"]==user["id"])
+    before = len(RevisionStore().list(target="user:"+user["id"]))
+    replay = submit(first,first_headers)
+    assert replay.status_code == 200 and replay.json() == current
+    assert submit(first,{**first_headers,"Idempotency-Key":str(uuid.uuid4())}).status_code == 412
+    assert len(RevisionStore().list(target="user:"+user["id"])) == before
+
+
+def test_compacted_receipt_cannot_reapply_grant_and_restore_rejects_old_intent(site):
+    client, _ = site
+    user = client.post("/api/users",json={"username":"staff","role":"viewer","password":"fixture"}).json()
+    path = "/api/users/"+user["id"]
+    first={"Idempotency-Key":str(uuid.uuid4()),"If-Match":'"'+user["edit_version"]+'"'}
+    body = {"extra_capabilities":["calls.content"]}
+    assert client.patch(path,json=body,headers=first).status_code == 200
+    from services.accounts import AccountAction
+    store = AccountStore()
+    current = client.patch(path,json={"extra_capabilities":[]}).json()
+    # Only the newest 64 versioned receipts per actor/target/operation are kept.
+    for _ in range(65):
+        store.update(user["id"], extra_capabilities=[], actor="admin",
+                     action=AccountAction("recovery", str(uuid.uuid4()), current["edit_version"]))
+    with store.transaction() as db:
+        assert db.execute("SELECT count(*) FROM account_mutation_receipts WHERE account_id=?",
+                          (user["id"],)).fetchone()[0] == 64
+    assert client.patch(path,json=body,headers=first).status_code == 412
+    from services import account_backup
+    saved = account_backup.parse(account_backup.export_snapshot())
+    account_backup.restore(saved, uuid.uuid4().hex, "admin")
+    stale={"Idempotency-Key":str(uuid.uuid4()),"If-Match":'"'+current["edit_version"]+'"'}
+    assert client.patch(path,json=body,headers=stale).status_code == 412
+    assert not AccountStore().get(user["id"]).extra_capabilities
+
+def test_key_only_request_replays_after_restore_and_returns_current_account(site):
+    from services import account_backup
+    client, _ = site
+    user = client.post("/api/users",json={"username":"staff","role":"viewer","password":"fixture"}).json()
+    path = "/api/users/"+user["id"]+"/disabled"
+    headers={"Idempotency-Key":str(uuid.uuid4())}
+    assert client.post(path,json={"disabled":True},headers=headers).status_code == 200
+    assert client.post(path,json={"disabled":False}).status_code == 200
+    snapshot=account_backup.parse(account_backup.export_snapshot())
+    account_backup.restore(snapshot, uuid.uuid4().hex, "admin")
+    replay=client.post(path,json={"disabled":True},headers=headers)
+    assert replay.status_code == 200 and not replay.json()["disabled"]
+    assert replay.json()["edit_version"] == AccountStore().get(user["id"]).edit_version

@@ -31,10 +31,46 @@ class Account:
     token_version: int
     is_recovery: bool = False
     session_generation: str = ""
+    edit_version: str = ""
 
     @property
     def capabilities(self) -> frozenset[str]:
         return ROLE_CAPABILITIES[self.role] | self.extra_capabilities
+
+
+@dataclass(frozen=True)
+class AccountAction:
+    actor_id: str
+    request_id: str | None
+    expected_version: str | None
+
+
+class StaleAccountEdit(ValueError):
+    def __init__(self, current: Account):
+        self.current = current
+
+
+def _claim_action(db, row, operation, action):
+    """Atomically consume the intent or identify a replay before checking its stale version."""
+    if action is None:
+        return True
+    identity = (row["id"], action.actor_id, operation)
+    key = (*identity, action.request_id)
+    if action.request_id and db.execute("""SELECT 1 FROM account_mutation_receipts
+            WHERE account_id=? AND actor_id=? AND operation=? AND request_id=?""", key).fetchone():
+        return False
+    if action.expected_version is not None and action.expected_version != row["edit_version"]:
+        raise StaleAccountEdit(_account(row))
+    if action.request_id:
+        db.execute("""INSERT INTO account_mutation_receipts(account_id,actor_id,operation,request_id,versioned)
+                      VALUES(?,?,?,?,?)""", (*key, action.expected_version is not None))
+        if action.expected_version:
+            # A compacted versioned receipt still cannot authorize a later save
+            # from the original form. Unversioned receipts have no such fence.
+            db.execute("""DELETE FROM account_mutation_receipts WHERE rowid IN (
+                SELECT rowid FROM account_mutation_receipts WHERE account_id=? AND actor_id=?
+                AND operation=? AND versioned=1 ORDER BY rowid DESC LIMIT -1 OFFSET 64)""", identity)
+    return True
 
 
 def _legacy():
@@ -63,7 +99,8 @@ def _account(row):
     if row is None:
         return None
     return Account(row["id"], row["username"], row["role"], frozenset(json.loads(row["extra_capabilities"])),
-                   bool(row["disabled"]), row["token_version"], session_generation=row["session_generation"])
+                   bool(row["disabled"]), row["token_version"], session_generation=row["session_generation"],
+                   edit_version=row["edit_version"])
 
 
 def account_db_path() -> Path:
@@ -82,7 +119,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 6:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -115,7 +152,19 @@ class AccountStore:
             db.execute("""CREATE TABLE IF NOT EXISTS account_import_issuance(
                 created_by TEXT NOT NULL, issuance_id TEXT NOT NULL, PRIMARY KEY(created_by,issuance_id))""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(5,?)", (self._now(),))
-            db.execute("PRAGMA user_version=5")
+            if "edit_version" not in {row[1] for row in db.execute("PRAGMA table_info(accounts)")}:
+                db.execute("ALTER TABLE accounts ADD COLUMN edit_version TEXT NOT NULL DEFAULT ''")
+                db.execute("UPDATE accounts SET edit_version=lower(hex(randomblob(16)))")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS account_insert_version AFTER INSERT ON accounts BEGIN
+                UPDATE accounts SET edit_version=lower(hex(randomblob(16))) WHERE id=NEW.id; END""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS account_update_version AFTER UPDATE OF
+                role,extra_capabilities,disabled,password_hash,session_generation ON accounts BEGIN
+                UPDATE accounts SET edit_version=lower(hex(randomblob(16))) WHERE id=NEW.id; END""")
+            db.execute("""CREATE TABLE IF NOT EXISTS account_mutation_receipts(
+                account_id TEXT NOT NULL,actor_id TEXT NOT NULL,operation TEXT NOT NULL,request_id TEXT NOT NULL,
+                versioned INTEGER NOT NULL,PRIMARY KEY(account_id,actor_id,operation,request_id))""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(6,?)", (self._now(),))
+            db.execute("PRAGMA user_version=6")
 
     @staticmethod
     def _now():
@@ -216,9 +265,11 @@ class AccountStore:
         if not any(candidate["username_key"] not in reserved for candidate in remaining):
             raise ValueError("Keep at least one enabled administrator")
 
-    def update(self, account_id, *, role=None, extra_capabilities=None, actor=None):
+    def update(self, account_id, *, role=None, extra_capabilities=None, actor=None, action=None):
         with self.transaction() as db:
             row = self._editable(db, account_id)
+            if not _claim_action(db, row, "access", action):
+                return _account(row)
             desired_role = row["role"] if role is None else role
             grants = _grants(desired_role, json.loads(row["extra_capabilities"]) if extra_capabilities is None else extra_capabilities)
             changes = []
@@ -235,13 +286,15 @@ class AccountStore:
             enqueue(db, actor=actor, target="user:"+account_id, summary="User access changed", changes=changes)
             return _account(self._named(db, account_id))
 
-    def set_password(self, account_id, password, *, expected_hash=None, actor=None, request_id=None):
+    def set_password(self, account_id, password, *, expected_hash=None, actor=None, request_id=None, action=None):
         import auth
         if not isinstance(password, str) or not password:
             raise ValueError("A password is required")
         digest = auth.get_password_hash(password)
         with self.transaction() as db:
             row = self._editable(db, account_id)
+            if not _claim_action(db, row, "password", action):
+                return _account(row)
             if expected_hash is not None and row["password_hash"] != expected_hash:
                 raise ValueError("Password changed during this request")
             if request_id is not None:
@@ -257,11 +310,13 @@ class AccountStore:
                        (digest, self._now(), account_id))
             return _account(self._named(db, account_id))
 
-    def set_disabled(self, account_id, disabled, *, actor=None):
+    def set_disabled(self, account_id, disabled, *, actor=None, action=None):
         if type(disabled) is not bool:
             raise ValueError("Expected a disabled flag")
         with self.transaction() as db:
             row = self._editable(db, account_id)
+            if not _claim_action(db, row, "disabled", action):
+                return _account(row)
             if bool(row["disabled"]) != disabled:
                 if disabled:
                     self._guard_last_admin(db, row)

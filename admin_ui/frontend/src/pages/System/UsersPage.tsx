@@ -6,7 +6,7 @@ import {Plus, Users} from 'lucide-react';
 
 type Role = 'admin' | 'viewer';
 type Account = {
-    id: string; username: string; role: Role; disabled: boolean; is_recovery: boolean;
+    id: string; edit_version?: string; username: string; role: Role; disabled: boolean; is_recovery: boolean;
     capabilities: string[]; extra_capabilities: string[];
 };
 type Directory = { users: Account[]; capabilities: string[]; roles: Record<Role,string[]> };
@@ -20,6 +20,10 @@ const button = 'inline-flex items-center justify-center gap-2 rounded-md border 
 const primary = 'inline-flex items-center gap-2 rounded-md bg-primary px-4 py-2 text-sm font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50';
 const field = 'mt-1 block w-full rounded-md border border-input bg-background px-3 py-2';
 const cell = 'px-4 py-3 align-top';
+
+function mutationHeaders(user:Account, requestId:string) {
+    return {headers:{'Idempotency-Key':requestId,...(user.edit_version?{'If-Match':'"'+user.edit_version+'"'}:{})}};
+}
 
 function problem(e: unknown) {
     if (axios.isAxiosError?.(e) && e.response?.status === 409) {
@@ -38,7 +42,7 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
     const [role,setRole]=useState<Role>(user?.role ?? 'viewer');
     const [name,setName]=useState('');
     const [password,setPassword]=useState('');
-    const resetRequestId=useRef<string|null>(null);
+    const editRequestId=useRef<string|null>(null);
     const [extras,setExtras]=useState<string[]>(user?.extra_capabilities ?? []);
     const title=editor.mode==='create'?'Add user':editor.mode==='password'?'Reset password':'Edit access';
     function submit(event: FormEvent) {
@@ -49,22 +53,22 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
             onSave(()=>axios.post('/api/users',{username:name,password,...grants}));
         } else {
             const url='/api/users/'+encodeURIComponent(editor.user.id);
+            const config=mutationHeaders(editor.user,editRequestId.current ??= newRequestId());
             if (editor.mode==='password') {
-                const requestId=resetRequestId.current ??= newRequestId();
-                onSave(()=>axios.post(url+'/password',{password},{headers:{'Idempotency-Key':requestId}}));
+                onSave(()=>axios.post(url+'/password',{password},config));
             } else {
-                onSave(()=>axios.patch(url,grants));
+                onSave(()=>axios.patch(url,grants,config));
             }
         }
     }
-    return <form aria-label={title} onSubmit={submit} className="space-y-4 rounded-lg border bg-card p-5">
+    return <form aria-label={title} onChange={()=>{editRequestId.current=null;}} onSubmit={submit} className="space-y-4 rounded-lg border bg-card p-5">
         <h2 className="font-semibold">{title}{user && <span className="ml-2 font-normal text-muted-foreground">{user.username}</span>}</h2>
         <fieldset disabled={busy} className="grid max-w-2xl gap-4 sm:grid-cols-2">
             {editor.mode==='create' && <label>Username<input required maxLength={128} autoComplete="off" className={field}
                 value={name} onChange={event=>setName(event.target.value)}/></label>}
             {editor.mode!=='access' && <label>{editor.mode==='create'?'Password':'New password'}
                 <input required type="password" maxLength={1024} autoComplete="new-password" className={field}
-                    value={password} onChange={event=>{resetRequestId.current=null;setPassword(event.target.value);}}/></label>}
+                    value={password} onChange={event=>setPassword(event.target.value)}/></label>}
             {editor.mode!=='password' && <>
                 <label>Role<select className={field} value={role} onChange={event=>setRole(event.target.value as Role)}>
                     <option value="viewer">Viewer</option><option value="admin">Administrator</option>
@@ -93,6 +97,7 @@ export default function UsersPage() {
     const [error,setError]=useState('');
     const [busy,setBusy]=useState(false);
     const [reload,setReload]=useState(0);
+    const pendingDisabled=useRef(new Map<string,{value:boolean;version?:string;id:string}>());
     useEffect(()=>{
         const controller=new AbortController();
         setError('');
@@ -109,7 +114,29 @@ export default function UsersPage() {
             setDirectory(current=>!current?current:{...current,users:current.users.some(row=>row.id===user.id)?
                 current.users.map(row=>row.id===user.id?user:row):[...current.users,user]});
             setEditor(null);
-        } catch(e) {setError(problem(e));} finally {setBusy(false);}
+        } catch(e) {
+            const current=axios.isAxiosError?.(e) && e.response?.status===412 && e.response.data?.detail?.current;
+            if (current?.id) {
+                setDirectory(previous=>previous && {...previous,users:previous.users.map(u=>u.id===current.id?current:u)});
+                pendingDisabled.current.delete(current.id);
+                setEditor(null);
+                setError('This user has changed. Review current access and retry.');
+            } else setError(problem(e));
+        } finally {setBusy(false);}
+    }
+    function toggleDisabled(user:Account) {
+        const value=!user.disabled;
+        let intent=pendingDisabled.current.get(user.id);
+        if (!intent || intent.version!==user.edit_version || intent.value!==value) {
+            intent={value,version:user.edit_version,id:newRequestId()};
+            pendingDisabled.current.set(user.id,intent);
+        }
+        const config=mutationHeaders(user,intent.id);
+        void save(async()=>{
+            const response=await axios.post('/api/users/'+encodeURIComponent(user.id)+'/disabled',{disabled:value},config);
+            pendingDisabled.current.delete(user.id);
+            return response;
+        });
     }
     function edit(next:Editor){setError('');setEditor(next);}
     return <main className="space-y-5">
@@ -134,8 +161,7 @@ export default function UsersPage() {
                 <td className={cell}>{!user.is_recovery && <div className="flex flex-wrap gap-2">
                     <button className={button} disabled={busy} onClick={()=>edit({mode:'access',user})}>Edit access</button>
                     <button className={button} disabled={busy} onClick={()=>edit({mode:'password',user})}>Reset password</button>
-                    <button className={button} disabled={busy} onClick={()=>save(()=>axios.post('/api/users/'+encodeURIComponent(user.id)+'/disabled',
-                        {disabled:!user.disabled}))}>{user.disabled?'Enable':'Disable'}</button>
+                    <button className={button} disabled={busy} onClick={()=>toggleDisabled(user)}>{user.disabled?'Enable':'Disable'}</button>
                 </div>}</td>
             </tr>)}</tbody>
         </table></div>}
