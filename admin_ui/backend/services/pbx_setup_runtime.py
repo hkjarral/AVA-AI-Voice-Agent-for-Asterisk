@@ -14,9 +14,10 @@ from services.dialplan import stasis_app
 
 
 class HelperFailed(RuntimeError):
-    def __init__(self, written_sha256=None):
+    def __init__(self, written_sha256=None, *, before_write=False):
         super().__init__("Asterisk helper could not verify the operation.")
         self.written_sha256 = written_sha256
+        self.before_write = before_write
 
 
 def _agents():
@@ -98,6 +99,10 @@ class Runtime:
             digest = reply.get("written_sha256")
             if write and isinstance(digest, str) and re.fullmatch("[a-f0-9]{64}", digest):
                 raise HelperFailed(digest)
+            if (write and request.get("op") in ("write_dialplan", "write_ari_user")
+                    and reply.get("ok") is False and "written_sha256" not in reply
+                    and reply.get("error") in ("stale", "calls_in_progress", "existing_resource")):
+                raise HelperFailed(before_write=True)
         raise HelperFailed()
 
     async def probe(self, username, password):

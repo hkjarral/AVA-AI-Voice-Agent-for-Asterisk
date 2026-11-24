@@ -143,3 +143,18 @@ async def test_agent_roster_projects_only_routing_fields(tmp_path, monkeypatch):
     assert await rt.agents() == [{"slug":"desk", "is_active":1}]
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {"asterisk":{"app_name":"fixture-app"}})
     assert await rt.app() == "fixture-app"
+
+
+@pytest.mark.parametrize(("code","proof","refused_before_write"), [
+    ("stale",None,True), ("calls_in_progress",None,True), ("existing_resource",None,True),
+    ("helper_timeout",None,False), ("stale","b"*64,False), ("stale","invalid",False),
+])
+async def test_only_proven_prepublication_rejections_release_intent(monkeypatch, code, proof, refused_before_write):
+    reply = {"ok":False, "error":code}
+    if proof is not None:
+        reply["written_sha256"] = proof
+    monkeypatch.setattr(pbx_launcher, "run_helper", AsyncMock(return_value=reply))
+    detection = SimpleNamespace(config_dir="/fixture/config",socket="/fixture/ctl",socket_uid=42,socket_gid=43)
+    with pytest.raises(HelperFailed) as failure:
+        await Runtime().helper(detection, {"op":"write_ari_user"}, write=True)
+    assert failure.value.before_write is refused_before_write
