@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/CalendlyToolForm.json';
 import { useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -105,6 +106,7 @@ describe('Calendly guided setup', () => {
         expect(demo).toBeEnabled();
         expect(screen.getByLabelText(/Group event · Alex/)).toBeDisabled();
         await userEvent.click(demo);
+        expect(changed.mock.calls[0][0]).toEqual(savedPayload);
         expect(changed.mock.calls[0][0].appointments.demo.connection_id).toBe(connection.id);
     });
 

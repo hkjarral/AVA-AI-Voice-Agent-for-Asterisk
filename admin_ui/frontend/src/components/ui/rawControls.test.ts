@@ -11,7 +11,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/agents/TransferAccessEditor.tsx': 3,
     'components/calls/CallRecordingPlayer.tsx': 1,
     'components/config/A2AToolFields.tsx': 1,
-    'components/config/CalendlyToolForm.tsx': 16,
     'components/config/EmailTemplateModal.lifecycle.test.tsx': 1,
     'components/config/EmailTemplateModal.tsx': 1,
     'components/config/EndpointDiscoveryModal.tsx': 1,
