@@ -16,7 +16,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/HTTPTemplateGuidance.tsx': 1,
     'components/config/MicrosoftBookingSettings.tsx': 2,
     'components/config/PipelineForm.tsx': 5,
-    'components/config/TransferHandoffFields.tsx': 4,
     'components/logs/CallTroubleshootView.tsx': 2,
     'components/models/CustomModelsPanel.tsx': 8,
     'components/outbound/VicidialRemoteAgentsTab.tsx': 11,
