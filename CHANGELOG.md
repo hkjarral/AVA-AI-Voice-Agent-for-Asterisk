@@ -35,6 +35,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Show the origin of a stored tool URL and provide a Replace control for supplying a new complete destination. Agent and setup forms identify where to store credentials.
+
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases.
 
 - Restored same-host proxy support for Admin UI HTTPS redirects and access logs. Login uses the socket peer unless the operator explicitly trusts its proxy chain.
