@@ -264,7 +264,19 @@ A verified caller can ask for overall health, the number of active calls, call o
 
 A pipeline that uses ElevenLabs only for speech synthesis can still enforce its own tools and instructions.
 
-Call AVA also refuses Grok routes with configured xAI-native `extra_tools`, including search and remote MCP. This applies to explicit routes and the current default Agent. Choose a Grok instance with no native tools, another supported provider, or a pipeline for phone access.
+### Provider actions on Call AVA
+
+The selected voice engine must let AVA enforce the four read-only phone tools. The same checks apply when Call AVA inherits the default Agent’s engine.
+
+| Voice engine | How the adapter handles actions | Call AVA availability |
+|---|---|---|
+| OpenAI Realtime | The session advertises AVA’s per-call function list. | Available with the four phone functions. |
+| Google Live | The session uses AVA’s function declarations. The adapter does not add Google Search or code execution. | Available with the four phone functions. |
+| Deepgram Voice Agent | The adapter supplies the allowed functions in the voice agent’s `think.functions` settings and handles their requests in AVA. | Available with the four phone functions. |
+| Grok | In addition to AVA functions, configured xAI `extra_tools` can run web search, X search, file search or remote MCP at the provider. | Available when `extra_tools` is empty. A nonempty list prevents the phone session from starting. |
+| ElevenLabs hosted Agent | Actions configured in the hosted dashboard can run outside AVA. | Unavailable for Call AVA. Choose a different voice engine. |
+| Local | The adapter sends the per-call function list to the local voice service and handles requests in AVA. | Available with the four phone functions. |
+| Modular pipeline | The LLM adapter receives AVA’s function declarations. Separate speech recognition and synthesis adapters carry audio or text. | Available. A pipeline can use ElevenLabs for speech synthesis. |
 
 ## Per-Instance Provider Credentials (v6.5.2)
 
