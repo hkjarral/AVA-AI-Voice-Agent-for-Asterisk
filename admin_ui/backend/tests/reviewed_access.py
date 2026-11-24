@@ -4,6 +4,10 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("POST", "/api/pbx/plan"): "Preview managed changes using read-only detection.",
+    ("POST", "/api/pbx/apply"): "Apply the reviewed plan in the administrator's own session.",
+    ("POST", "/api/pbx/resolve"): "Recover the specified interrupted operation in the administrator's own session.",
+    ("POST", "/api/pbx/undo"): "Undo AVA-owned PBX changes in the administrator's own session.",
     ("PATCH", "/api/assistant/proposals/{id}"): "Revise the exact pending draft in an administrator session.",
     ("POST", "/api/assistant/proposals/{id}/approve"): "Apply the reviewed version once in an administrator session.",
     ("POST", "/api/assistant/proposals/{id}/reject"): "Dismiss the reviewed version in an administrator session.",

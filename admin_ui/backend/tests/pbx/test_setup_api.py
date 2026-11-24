@@ -1,0 +1,133 @@
+from unittest.mock import AsyncMock
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from api import pbx
+from services import pbx_detect, pbx_journal, pbx_setup
+from services.principal import Principal, get_principal
+from services.route_policy import enforce
+
+
+@pytest.fixture
+def access():
+    admin = Principal("user","admin-fixture","operator",frozenset({"config.read","config.approve"}),True)
+    viewer = Principal("user","reader","reader",frozenset({"config.read"}),False)
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(pbx.router, prefix="/api/pbx")
+    with TestClient(app) as client:
+        def signin(principal):
+            app.dependency_overrides[get_principal] = lambda: principal
+            return client
+        yield signin, admin, viewer
+
+
+def test_interruption_is_disclosed_without_contacting_the_pbx(access, monkeypatch):
+    signin, _, viewer = access
+    current = {"run_id":"c"*32,"state":"interrupted","step":"dialplan","started_at":"fixture",
+               "private_material":"private fixture"}
+    monkeypatch.setattr(pbx_journal,"open_run",lambda: current)
+    probe = AsyncMock(side_effect=AssertionError())
+    monkeypatch.setattr(pbx_detect, "detect", probe)
+    result = signin(viewer).get("/api/pbx/detect")
+    assert result.status_code == 200 and result.json()["open_run"]["state"] == "interrupted"
+    assert result.json()["detection"] is None and "private fixture" not in result.text
+    probe.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("route","body"), [
+    ("apply",{"plan_id":"c"*32,"consent":True}),
+    ("undo",{"consent":True,"expected_ownership":"e"*64}), ("resolve",{"run_id":"f"*32}),
+])
+def test_mutation_rejects_delegated_actors_before_service(access, monkeypatch, route, body):
+    signin, admin, viewer = access
+    handler = AsyncMock(side_effect=AssertionError())
+    monkeypatch.setattr(pbx_setup, route, handler)
+    actors = [viewer, Principal("user","proxy","operator",admin.capabilities,True,on_behalf_of=admin),
+              Principal("token","token","token",admin.capabilities,True),
+              Principal("service","assistant","assistant",admin.capabilities,True), None]
+    for actor in actors:
+        assert signin(actor).post("/api/pbx/"+route,json=body).status_code in (401,403)
+    handler.assert_not_awaited()
+
+
+def test_confirmation_and_exact_payload_for_apply_undo_and_resolve(access, monkeypatch):
+    signin, admin, viewer = access
+    client = signin(admin)
+    expected = pbx_setup.RunResult(outcome="refused", steps=[], message="Synthetic refusal.")
+    for route in ("apply","undo","resolve"):
+        monkeypatch.setattr(pbx_setup,route,AsyncMock(return_value=expected))
+    ident = "c"*32
+    for payload in ({"plan_id":ident},{"plan_id":ident,"consent":False},{"plan_id":ident,"consent":"true"},
+                    {"plan_id":ident,"consent":True,"host":"fixture"}):
+        assert client.post("/api/pbx/apply",json=payload).status_code == 422
+    assert client.post("/api/pbx/undo",json={}).status_code == 422
+    assert client.post("/api/pbx/apply",json={"plan_id":ident,"consent":True}).json()["outcome"] == "refused"
+    pbx_setup.apply.assert_awaited_once_with(ident, admin, consent=True, replace_edit=False)
+    assert client.post("/api/pbx/undo",json={"consent":True}).status_code == 422
+    assert client.post("/api/pbx/undo",json={"consent":True,"expected_ownership":"e"*64}).status_code == 200
+    pbx_setup.undo.assert_awaited_once_with(admin, expected_ownership="e"*64)
+    assert client.post("/api/pbx/resolve",json={"run_id":ident}).status_code == 200
+    pbx_setup.resolve.assert_awaited_once_with(ident, admin)
+
+
+def test_viewer_preview_uses_typed_masked_response(access, monkeypatch, setup_runtime):
+    signin, _, viewer = access
+    monkeypatch.setattr(pbx_setup, "_runtime", lambda given: setup_runtime)
+    client = signin(viewer)
+    result = client.post("/api/pbx/plan",json={})
+    assert result.status_code == 200
+    body = result.json()
+    raw = pbx_setup._candidates.items[body["plan_id"]].password.get_secret_value()
+    assert raw not in result.text and "********" in result.text
+    assert client.post("/api/pbx/plan",json={"preimages":{}}).status_code == 422
+
+
+def test_guided_remote_emits_validated_dialplan_and_conditional_includes(access, monkeypatch, setup_runtime):
+    from services.pbx_setup_runtime import Runtime
+    signin, _, viewer = access
+    monkeypatch.setattr(Runtime,"agents",setup_runtime.agents)
+    monkeypatch.setattr(Runtime,"app",setup_runtime.app)
+    detection = pbx_detect.Detection(mode="guided_remote",reason="remote_host",socket=pbx_detect.DEFAULT_SOCKET,
+                                     connection_status="connected")
+    monkeypatch.setattr(pbx_detect, "detect", AsyncMock(return_value=detection))
+    data = signin(viewer).get("/api/pbx/detect").json()
+    rows = {r["path"]:r for r in data["guided_files"]}
+    assert "[from-ai-agent-desk]" in rows["extensions_custom.conf"]["text"]
+    assert "Stasis(ava-fixture)" in rows["extensions_custom.conf"]["text"]
+    assert "#include" in rows["extensions.conf"]["text"] and "plain Asterisk" in rows["extensions.conf"]["instruction"]
+    assert all("ari" not in path for path in rows)
+    assert data["undo_targets"] == []
+
+
+def test_verified_freepbx_never_has_instructions_to_edit_generated_files(access, monkeypatch, setup_runtime):
+    from services.pbx_setup_runtime import Runtime
+    signin, _, viewer = access
+    monkeypatch.setattr(Runtime,"agents",setup_runtime.agents)
+    monkeypatch.setattr(Runtime,"app",setup_runtime.app)
+    detection = pbx_detect.Detection(mode="guided_same_host",flavour="freepbx",reason="target_not_writable",
+                                     socket=pbx_detect.DEFAULT_SOCKET,config_dir="/fixture/pbx")
+    monkeypatch.setattr(pbx_detect, "detect", AsyncMock(return_value=detection))
+    data = signin(viewer).get("/api/pbx/detect").json()
+    assert {r["path"] for r in data["guided_files"]} == {
+        "/fixture/pbx/extensions_custom.conf", "/fixture/pbx/ari_additional_custom.conf"}
+    assert "password=" not in str(data["guided_files"]).lower()
+
+
+def test_viewer_guided_credentials_contain_no_password_or_placeholder(access, monkeypatch, setup_runtime):
+    from api import config
+    from services.pbx_setup_runtime import Runtime
+    signin, _, viewer = access
+    monkeypatch.setattr(Runtime,"agents",setup_runtime.agents)
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "asterisk":{"app_name":"fixture-stasis","password":"synthetic-hidden"},
+        "providers":{"fixture":{"api_key":"synthetic-key"}}})
+    monkeypatch.setattr(pbx_detect,"detect",AsyncMock(return_value=pbx_detect.Detection(
+        mode="guided_remote",reason="remote_host",socket=pbx_detect.DEFAULT_SOCKET,connection_status="absent")))
+    result = signin(viewer).get("/api/pbx/detect")
+    rows = {r["path"]:r for r in result.json()["guided_files"]}
+    shape = rows["ari_additional_custom.conf"]["text"]
+    assert "; [ava]" in shape and "; read_only=no" in shape
+    assert "password=" not in shape and all(line.startswith(";") for line in shape.splitlines())
+    assert "fixture-stasis" in result.json()["guided_credentials"]
+    assert "synthetic-hidden" not in result.text and "synthetic-key" not in result.text

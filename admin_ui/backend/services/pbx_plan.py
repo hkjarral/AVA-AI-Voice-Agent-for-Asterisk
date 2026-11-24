@@ -89,8 +89,8 @@ def _hash(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def _dialplan(agents, options):
-    if not isinstance(options.app, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", options.app):
+def generated_dialplan(agents, app, *, test_extension=None, extension_check=None):
+    if not isinstance(app, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", app):
         raise PlanError("invalid_application")
     active = set()
     for row in agents:
@@ -109,12 +109,12 @@ def _dialplan(agents, options):
     if len({name.casefold() for name in routes}) != len(active):
         raise PlanError("context_collision")
     sections = [
-        dialplan.agent_dialplan(slug, options.app, context=name) for name, slug in routes.items()
+        dialplan.agent_dialplan(slug, app, context=name) for name, slug in routes.items()
     ]
     contexts = [*routes, "ava-selftest"]
     sections.append(_SELFTEST)
-    if options.test_extension is not None:
-        number, check = options.test_extension, options.extension_check
+    if test_extension is not None:
+        number, check = test_extension, extension_check
         if not isinstance(number, str) or not re.fullmatch(r"[0-9]{1,16}", number):
             raise PlanError("invalid_test_extension")
         if not check or check.number != number or check.agent not in active or check.result != "free":
@@ -268,7 +268,8 @@ def build_plan(detection: Detection, agents, options: PlanOptions) -> Plan:
         or any(part in ("", ".", "..") for part in detection.config_dir[1:].split("/"))
     ):
         raise PlanError("targets_unverified")
-    body, contexts = _dialplan(agents, options)
+    body, contexts = generated_dialplan(agents, options.app, test_extension=options.test_extension,
+                                       extension_check=options.extension_check)
     for kind in ("dialplan", "ari"):
         if kind == "ari" and detection.already_connected:
             continue

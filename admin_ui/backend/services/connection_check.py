@@ -48,10 +48,28 @@ class SetupFacts:
     asterisk_group: bool | None = None
 
 
+def _journal_status():
+    from services.admin_state import configured_state_dir
+    from services.pbx_journal import open_run
+    try:
+        if configured_state_dir() is None:
+            return None
+        row = open_run()
+        if row is None:
+            return "clear"
+        if row["state"] in ("interrupted", "rollback_failed"):
+            return "interrupted"
+        return "open"
+    except Exception:
+        return None
+
+
 async def _setup() -> SetupFacts:
     from services.pbx_detect import recent_dialplan_presence
 
-    return SetupFacts(dialplan_present=await asyncio.to_thread(recent_dialplan_presence))
+    presence, journal = await asyncio.gather(asyncio.to_thread(recent_dialplan_presence),
+                                            asyncio.to_thread(_journal_status))
+    return SetupFacts(dialplan_present=presence, journal=journal)
 
 
 _PORTS = {
@@ -323,7 +341,9 @@ async def report() -> Report:
     level = "warn" if journal in ("open", "interrupted") else "pass" if journal == "clear" else "unknown"
     detail = {"open": "A setup operation is open.", "interrupted": "A setup operation was interrupted.",
               "clear": "No open or interrupted setup operation was found."}.get(journal, _UNKNOWN)
-    checks.append(_check("setup_journal", "Setup journal", level, detail, _SETUP if level == "warn" else "", "PBX setup journal"))
+    checks.append(_check("setup_journal", "Setup journal", level, detail,
+                         "Open System → Asterisk and choose Finish cleaning up." if journal == "interrupted"
+                         else _SETUP if level == "warn" else "", "PBX setup journal"))
     running_ports = engine.get("ports")
     if isinstance(running_ports, dict):
         port_values = {**port_values, **{k: v for k, v in running_ports.items() if k in ("health", "rtp", "websocket", "audiosocket")}}
