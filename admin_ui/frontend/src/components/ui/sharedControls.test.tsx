@@ -60,6 +60,15 @@ it('operates a controlled switch by keyboard and forwards its native ref', async
     expect(screen.getByRole('switch', { name: 'Enabled' })).toBeChecked();
 });
 
+it('retains native checkbox appearance and space-key selection for compact checklist items', async () => {
+    render(<label><Toggle role="checkbox" className="h-4 w-4" />Include missed calls</label>);
+    const check = screen.getByRole('checkbox', { name: 'Include missed calls' });
+    expect(check).not.toHaveClass('appearance-none');
+    await userEvent.tab();
+    await userEvent.keyboard(' ');
+    expect(check).toBeChecked();
+});
+
 it('moves the active tab and focus with arrows, Home and End', async () => {
     function Example() {
         const [value, setValue] = useState('a');
