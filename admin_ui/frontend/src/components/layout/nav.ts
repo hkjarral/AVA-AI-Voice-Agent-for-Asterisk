@@ -1,5 +1,6 @@
 import {
     Activity,
+    BookOpen,
     AlertTriangle,
     ArrowUpCircle,
     Brain,
@@ -84,6 +85,7 @@ export const NAV: NavGroup[] = [
         collapsible: false,
         items: [
             { label: 'Agents', path: '/agents', icon: Users, required: 'config.read' },
+            { label: 'Knowledge', path: '/knowledge', icon: BookOpen, required: 'config.read' },
             {
                 label: 'Providers',
                 path: '/providers',

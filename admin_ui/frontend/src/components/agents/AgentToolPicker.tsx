@@ -1,3 +1,4 @@
+import { AgentKnowledgeGrant } from './AgentKnowledgeGrant';
 import { Toggle } from '@/components/ui';
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight } from 'lucide-react';
@@ -58,6 +59,7 @@ const AgentToolPicker: React.FC<Props> = ({
     if (catalogError) {
         return (
             <div className="space-y-2">
+                <AgentKnowledgeGrant state={state} onChange={onChange}/>
                 <FormLabel tooltip="Choose which tools this agent can use in each call phase.">Tools</FormLabel>
                 <div className="text-sm text-muted-foreground border border-border rounded-lg p-3 bg-muted/20">
                     Couldn&apos;t load the tool catalog (is the AI engine running?). Existing tool selections are preserved on save.
@@ -68,13 +70,14 @@ const AgentToolPicker: React.FC<Props> = ({
 
     return (
         <div className="space-y-3">
+            <AgentKnowledgeGrant state={state} onChange={onChange}/>
             <FormLabel tooltip="Choose which tools this agent can use in each call phase. Global tools are on for every agent unless you turn them off here.">Tools</FormLabel>
             {state.storedJson?.tool_configs_json && (
                 <p className="text-sm text-muted-foreground">This Agent has stored tool policies that the form cannot display. Saving preserves those policies.</p>
             )}
             {PHASES.map(({ key, label, hint }) => {
                 const tools = catalog
-                    .filter((t) => phaseOf(t) === key)
+                    .filter((t) => t.name !== 'search_knowledge' && phaseOf(t) === key)
                     .sort((a, b) => a.name.localeCompare(b.name));
                 const selected = tools.filter((t) => isToolChecked(state, t)).length;
                 return (

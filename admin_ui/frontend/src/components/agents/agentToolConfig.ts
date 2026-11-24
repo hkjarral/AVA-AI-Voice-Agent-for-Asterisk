@@ -24,6 +24,9 @@ export interface AgentToolState {
     noInput: Record<string, unknown>; // extra.no_input per-agent policy overrides
     hangupMarkerStrategy: 'inherit' | 'extend' | 'replace';
     hangupEndCallMarkers: string[];
+    knowledgeFolders?: string[];
+    knowledgeEdited?: boolean;
+    uneditedToolConfigs?: Record<string,unknown>;
     extraPassthrough: Record<string, unknown>; // extra keys we do not own (+ object-form in_call_http_tools)
     mcpJsonRaw: string;               // mcp_json preserved verbatim — NOTE: no runtime effect, MCP is configured globally not per-agent (audit LOW-T2)
     storedJson?: Partial<Record<'tools_json' | 'tool_configs_json' | 'hangup_policy_json', string>>;
@@ -180,6 +183,9 @@ export function parseAgentConfig(agent: AgentLike | null | undefined): AgentTool
         extraPassthrough: passthrough,
         mcpJsonRaw: agent?.mcp_json || '',
         storedJson,
+        knowledgeFolders: asStrArray(asObject(toolConfigs.search_knowledge).folders),
+        uneditedToolConfigs: Object.fromEntries(Object.entries(toolConfigs).filter(([key]) =>
+            !['transfer','google_calendar','microsoft_calendar','calendly_calendar','voicemail'].includes(key))),
         transferDestinationPolicy,
         transferDestinationKeys: transferDestinationPolicy === 'selected' || !isKnownPolicy(transferDestinationPolicy)
             ? asStrArray(transferConfig['destination_keys']) : [],
@@ -225,7 +231,10 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
     if (Object.keys(noInput).length) extra['no_input'] = noInput;
     else delete extra['no_input'];
 
-    const toolConfigs: Record<string, unknown> = {};
+    const toolConfigs: Record<string, unknown> = {...state.uneditedToolConfigs};
+    if (state.knowledgeEdited) {
+        toolConfigs.search_knowledge = {...asObject(toolConfigs.search_knowledge), folders:state.knowledgeFolders??[]};
+    }
     if (state.calendlyPolicy && state.calendlyPolicy !== 'inherit') {
         toolConfigs.calendly_calendar = {
             appointment_policy: state.calendlyPolicy,

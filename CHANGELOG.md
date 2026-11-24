@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add a Knowledge workspace for note editing, document review and scoped question testing. Agent editors can select the folders available during calls.
+
 - Keep document previews private until accepted, preserve source originals, expire abandoned drafts, and make repeated acceptance safe after a crash or later note deletion.
 
 - Confidential configuration backups include accepted knowledge notes and folder order. Support packages omit knowledge files, retrieval payloads and knowledge request paths.
