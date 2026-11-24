@@ -835,7 +835,7 @@ check_docker() {
             local ROOTLESS_START_CMD
             ROOTLESS_START_CMD="$(platform_yaml_get docker.rootless_start_cmd || echo "systemctl --user start docker")"
             local ROOTLESS_DOCS
-            ROOTLESS_DOCS="$(github_docs_url "$(platform_yaml_get docker.rootless_docs || echo "docs/CROSS_PLATFORM_PLAN.md")" 2>/dev/null || echo "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/CROSS_PLATFORM_PLAN.md")"
+            ROOTLESS_DOCS="$(github_docs_url "$(platform_yaml_get docker.rootless_docs || echo "docs/contributing/references/CROSS_PLATFORM_PLAN.md")" 2>/dev/null || echo "https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/contributing/references/CROSS_PLATFORM_PLAN.md")"
             MANUAL_CMDS+=("$ROOTLESS_START_CMD")
             print_fix_and_docs "$ROOTLESS_START_CMD" "$ROOTLESS_DOCS"
         else
@@ -889,7 +889,7 @@ check_docker() {
         log_ok "Docker mode: rootless"
         local ROOTLESS_SOCKET="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/docker.sock"
         local ROOTLESS_DOCS
-        ROOTLESS_DOCS="$(github_docs_url "$(platform_yaml_get docker.rootless_docs || echo "docs/CROSS_PLATFORM_PLAN.md")" 2>/dev/null || true)"
+        ROOTLESS_DOCS="$(github_docs_url "$(platform_yaml_get docker.rootless_docs || echo "docs/contributing/references/CROSS_PLATFORM_PLAN.md")" 2>/dev/null || true)"
         log_info "  Admin UI (rootless) tip:"
         log_info "    export DOCKER_SOCK=$ROOTLESS_SOCKET"
         log_info "    $(admin_ui_recreate_command)"

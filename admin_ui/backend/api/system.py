@@ -3086,7 +3086,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
                     "type": "command",
                     "label": "Set DOCKER_SOCK and restart admin_ui",
                     "value": "export DOCKER_SOCK=/run/user/$(id -u)/docker.sock && docker compose -p asterisk-ai-voice-agent up -d --force-recreate admin_ui",
-                    "docs_url": _github_docs_url(docker_cfg.get("rootless_docs")) or _github_docs_url("docs/CROSS_PLATFORM_PLAN.md"),
+                    "docs_url": _github_docs_url(docker_cfg.get("rootless_docs")) or _github_docs_url("docs/contributing/references/CROSS_PLATFORM_PLAN.md"),
                     "docs_label": "Rootless Docker docs",
                 }
             })

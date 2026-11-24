@@ -2,7 +2,33 @@
 
 This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
-## Upcoming Admin UI changes
+## Upgrading from 7.x to 8.0
+
+### Agent greeting and prompt
+
+Open **Agents** and select the Agent to change its greeting or conversation instructions. The upgrade evaluates the greeting and prompt independently. It copies an inherited value onto the Agent only when it would produce the same text for every eligible provider, pipeline and caller, including under a 7.7.4 rollback. A provider can send braces literally while an Agent text template substitutes caller details. A dialplan `AI_PROVIDER` override can also select different text. Those fields continue to inherit at call time. Hosted persona text can remain managed in the provider’s own dashboard.
+
+If you maintain YAML by hand, open the affected Agent before editing its former default. Once that field is owned by the Agent, edit it there. Shared provider and LLM defaults still affect Agents shown as inheriting them. The editor shows the available route values and lets you choose one as that Agent’s text. Migration leaves operator YAML intact and records materialized fields in Change History. The engine still imports pre-Agent YAML Contexts when it starts with an empty store. With an existing Agents database, editing an old Context entry by hand does not update its Agent row.
+
+On a fresh wizard installation, the greeting and role are saved with the receptionist starter Agent. The standalone shell installer runs before that database exists and keeps its initial YAML settings. Those values continue to follow the routing and inheritance rules above. A configuration ZIP export can include `operator/agents.db`, which can contain private Agent prompts and other Agent data. Protect and store the archive accordingly. During ZIP import, AVA keeps the Agents database already installed on the target and checks that database for pending migration. Maintain a separate recovery procedure for the Agents database and private Admin state.
+
+When rolling back to 7.7.4, retain the same data and configuration volumes. In 8.0, a blank field saved explicitly stays owned by that Agent. On return to 8.0, a 7.x edit that cleared a previously populated owned field returns it to inheritance. A changed, nonempty 7.x value stays with the Agent. Change History records the observed change.
+
+### Retired configuration keys
+
+| Existing YAML | 8.0 behavior |
+| --- | --- |
+| Root or provider `farewell_hangup_delay_sec` | Accepted and ignored. Playback completion determines hangup timing. The obsolete delay has no editor. |
+| `vad.use_provider_vad` | Accepted. A true value with automatic VAD selects provider mode. An explicit local or provider mode takes precedence. Use `vad.vad_mode` for new edits. |
+| `telenyx_llm` | Compatibility spelling for the existing Telnyx LLM adapter. Use `telnyx_llm` in new configurations. |
+
+The engine reports configured deprecated keys at startup. The ignored delay and legacy VAD field remain loadable throughout 8.x, with schema removal planned for 9.0. The Telnyx spelling remains a working compatibility alias in 8.0. Direct upgrades from versions predating Agents retain their Context importer throughout 8.x.
+
+### Saving, recovery and MCP
+
+The Agent recovery YAML exporter redacts credential-bearing fields by default. `--redact` still works. Use `--include-secrets` only when you need the original unredacted configuration for a protected recovery copy. For MCP stdio servers, declare required credentials explicitly in the server’s `env` map. The subprocess inherits the limited runtime environment needed to launch. [MCP environment configuration](MCP_INTEGRATION.md)
+
+### Admin UI changes
 
 On **Pipelines**, selecting an active pipeline stages the change. Choose **Save Changes** or press Ctrl+S (Cmd+S on macOS) to apply the selection. **Reset** discards it.
 
@@ -194,7 +220,7 @@ configuration overlays and intentionally stopped services.
   speech detection. Media WebSocket pacing remains `legacy` unless an operator
   opts into `asterisk` on a qualified setup. Restore the saved pacing choice
   during rollback. OpenAI audio-tail admission respects interruption and
-  completion ownership. See [media qualification](ISSUE_808_TESTING.md).
+  completion ownership. See [media qualification](contributing/references/ISSUE_808_TESTING.md).
 - **Calendar and YAML.** An identical in-process retry of an uncertain Microsoft
   create reuses the transaction ID and reads back the event before confirming it.
   After a restart,
