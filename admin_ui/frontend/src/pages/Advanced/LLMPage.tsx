@@ -16,6 +16,8 @@ import { useRestartRequired } from '../../hooks/useRestartRequired';
 import {PageHeader} from '../../components/ui/PageHeader';
 import {SaveBar} from '../../components/ui/SaveBar';
 import {Field} from '../../components/ui/Field';
+import {SecretInput} from '../../components/ui/SecretInput';
+import {providerKeyFields} from '../../components/config/connectionFields';
 import {Select} from '../../components/ui/Select';
 import {TextArea} from '../../components/ui/TextArea';
 import {TextInput} from '../../components/ui/TextInput';
@@ -23,7 +25,7 @@ import {useSettingsForm, type SaveResult} from '../../hooks/useSettingsForm';
 import {settingsSaveResult, type SettingsResponse} from '../../hooks/settingsSaveResult';
 import {useQueryStore} from '../../lib/query';
 
-type Draft = {config: Record<string, any>; env: Record<string, EnvValue>; partial: boolean};
+type Draft = {config: Record<string, any>; env: Record<string, EnvValue>; replacements: Record<string,string>; partial: boolean};
 type Part = 'yaml' | 'env';
 type WrittenPart = {body: string; result: SaveResult};
 const affectedQueries = ['providers','pipelines','tools','agents','changes','home'];
@@ -52,7 +54,10 @@ const LLMPage = () => {
     const form = useSettingsForm<Draft>({
         load: readSettings,
         save: saveSettings,
-        acceptedValue: submitted => ({...submitted, partial:false}),
+        acceptedValue: submitted => ({
+            ...submitted, partial:false, replacements:{}, env:{...submitted.env,
+                ...Object.fromEntries(Object.entries(submitted.replacements).map(([key,value])=>[key,{set:Boolean(value)}]))},
+        }),
         invalidate: affectedQueries,
     });
     const config = form.value?.config ?? {};
@@ -60,6 +65,15 @@ const LLMPage = () => {
     const setConfig = (config: Draft['config']) => form.setValue(previous=>({...previous, config}));
     const updateEnv = (key:string, value:string) =>
         form.setValue(previous=>({...previous,env:{...previous.env,[key]:value}}));
+
+    function promptingCredential(key:string, label:string) {
+        if (!isSecretMarker(env[key])) return null;
+        if (Object.prototype.hasOwnProperty.call(providerKeyFields(config.providers),key)) {
+            return <p className="text-sm">This setting supplies a provider credential. <a href="/providers" className="underline">Manage provider API keys</a></p>;
+        }
+        return <SecretInput name={key} label={label+' credential'} value={form.value?.replacements[key] ?? env[key]}
+            onChange={value=>form.setValue(previous=>({...previous,replacements:{...previous.replacements,[key]:value}}))}/>;
+    }
 
     async function readSettings(): Promise<Draft> {
         const [yamlRes, liveStatusRes, healthRes, envRes] = await Promise.allSettled([
@@ -85,7 +99,7 @@ const LLMPage = () => {
             throw new Error('Could not load LLM configuration. Check the YAML file and try again.');
         }
         written.current = {};
-        return {config, env, partial:false};
+        return {config, env, replacements:{}, partial:false};
     }
 
     async function writePart(part:Part, body:Record<string,string|boolean>): Promise<SaveResult> {
@@ -103,7 +117,7 @@ const LLMPage = () => {
         const payload = omitUnusedText(sanitized,report);
         const [yamlSave, envSave] = await Promise.allSettled([
             writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})}),
-            writePart('env', envStrings(draft.env)),
+            writePart('env', {...envStrings(draft.env),...draft.replacements}),
         ]);
         if (yamlSave.status==='fulfilled' || envSave.status==='fulfilled') await refetch();
         if (yamlSave.status==='rejected' || envSave.status==='rejected') {
@@ -279,9 +293,6 @@ const LLMPage = () => {
             </ConfigSection>
 
             <ConfigSection title="Local LLM Prompting" description="Chat template and voice preamble for the local LLM (llama-cpp). Requires local_ai_server restart.">
-                {Object.values(env).some(isSecretMarker) && (
-                    <p className="text-sm text-muted-foreground">A prompting setting is used as a credential. Replace it under <a href="/env#system" className="underline">Environment → Other Variables</a>.</p>
-                )}
                 <ConfigCard>
                     <div className="space-y-6">
                         <div className="space-y-2">
@@ -295,17 +306,13 @@ const LLMPage = () => {
                                             </ul>
                                         </>
                                     }>
-                            <Select
-                                className="w-full p-2 rounded border border-input bg-background text-sm"
-                                disabled={isSecretMarker(env.LOCAL_LLM_CHAT_FORMAT)}
-                                value={envString(env.LOCAL_LLM_CHAT_FORMAT)}
-                                onChange={(e) => updateEnv('LOCAL_LLM_CHAT_FORMAT', e.target.value)}
-                            >
-                                {CHAT_FORMAT_OPTIONS.map(opt => (
-                                    <option key={opt.value} value={opt.value}>{opt.label}</option>
-                                ))}
-                            </Select>
+                            <TextInput list="local-chat-formats" disabled={isSecretMarker(env.LOCAL_LLM_CHAT_FORMAT)}
+                                placeholder="Choose or enter a chat format" value={envString(env.LOCAL_LLM_CHAT_FORMAT)}
+                                onChange={e=>updateEnv('LOCAL_LLM_CHAT_FORMAT',e.target.value)}/>
                             </Field>
+                            <datalist id="local-chat-formats">{CHAT_FORMAT_OPTIONS.filter(option=>option.value).map(option=>
+                                <option key={option.value} value={option.value}>{option.label}</option>)}</datalist>
+                            {promptingCredential('LOCAL_LLM_CHAT_FORMAT','Chat Format')}
                             <p className="text-xs text-muted-foreground">
                                 Determines the prompt template used by <code>create_chat_completion()</code>.
                                 Auto-set when selecting a model on the Models page. Leave empty for legacy Phi-style raw prompting.
@@ -330,6 +337,7 @@ const LLMPage = () => {
                                 placeholder="You are a voice assistant on a phone call. Keep responses short and conversational. Do not use markdown, bullet points, numbered lists, or any visual formatting. Speak naturally as if talking to someone on the phone."
                             />
                             </Field>
+                            {promptingCredential('LOCAL_LLM_VOICE_PREAMBLE','Voice Preamble')}
                             <p className="text-xs text-muted-foreground">
                                 Meta-instructions prepended to the system prompt so local LLMs produce voice-friendly output
                                 (no markdown, concise, natural speech). Applied to every call.

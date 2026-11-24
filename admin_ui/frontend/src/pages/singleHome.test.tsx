@@ -90,3 +90,35 @@ it('routes each former Environment setting to its single editor and preserves un
     for(const key of Object.keys(sharedKeys)) expect(screen.queryByLabelText(key)).toBeNull();
     window.history.replaceState(null,'','/env');
 });
+
+it('keeps local model format and preamble read-only on Environment, where the base system prompt remains editable',async()=>{
+    window.history.replaceState(null,'','/env#local-ai');
+    const settings={LOCAL_LLM_CHAT_FORMAT:'custom-format',LOCAL_LLM_VOICE_PREAMBLE:'Keep it concise.',LOCAL_LLM_SYSTEM_PROMPT:'Model base instruction'};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/config/env' ? settings : {}}));
+    vi.mocked(axios.post).mockResolvedValue({data:{}});
+    render(<MemoryRouter><EnvPage/></MemoryRouter>);
+    const base=await screen.findByRole('textbox',{name:'System Prompt'});
+    expect(base).toHaveValue('Model base instruction');
+    for (const [label,value] of [['Chat Format','custom-format'],['Voice Preamble','Keep it concise.']]) {
+        expect(screen.getByRole('link',{name:label+' — Managed on LLM Defaults'})).toHaveAttribute('href','/llm');
+        expect(screen.getByText(value)).toBeVisible();
+        expect(screen.queryByLabelText(label)).toBeNull();
+    }
+    fireEvent.change(base,{target:{value:'Updated model base'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/env',
+        {LOCAL_LLM_SYSTEM_PROMPT:'Updated model base',AAVA_OUTBOUND_PBX_TYPE:'freepbx'},expect.anything()));
+    window.history.replaceState(null,'','/env');
+});
+
+it('excludes prompting credentials from Environment’s generic variable editors',async()=>{
+    window.history.replaceState(null,'','/env#system');
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/config/env' ? {
+        LOCAL_LLM_CHAT_FORMAT:{set:true},LOCAL_LLM_VOICE_PREAMBLE:{set:true},
+    } : {}}));
+    render(<MemoryRouter><EnvPage/></MemoryRouter>);
+    await screen.findByLabelText('TZ');
+    expect(screen.queryByRole('button',{name:'Replace LOCAL_LLM_CHAT_FORMAT'})).toBeNull();
+    expect(screen.queryByRole('button',{name:'Replace LOCAL_LLM_VOICE_PREAMBLE'})).toBeNull();
+    window.history.replaceState(null,'','/env');
+});

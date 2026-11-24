@@ -55,6 +55,8 @@ interface PerInstanceCredentialRow {
 
 type ApplyStep = { service: string; method: string; endpoint: string };
 
+const localPrompting = {LOCAL_LLM_CHAT_FORMAT:'Chat Format', LOCAL_LLM_VOICE_PREAMBLE:'Voice Preamble'};
+
 type EnvTab = 'ai-engine' | 'local-ai' | 'system';
 
 type Draft = {values: Record<string,string>; secrets: Record<string,string>};
@@ -728,7 +730,7 @@ const EnvironmentEditor = () => {
         'SILERO_SAMPLE_RATE', 'SILERO_MODEL_PATH'
     ];
     const otherSettings = Object.keys(savedEnv).filter(key =>
-        !Object.prototype.hasOwnProperty.call(providerFields,key) && !Object.prototype.hasOwnProperty.call(ariFields,key) && !Object.values(ariAliases).includes(key) && !managedSecretKeys.has(key) && (!knownKeys.includes(key) || isSecretMarker(savedEnv[key]))
+        !Object.prototype.hasOwnProperty.call(localPrompting,key) && !Object.prototype.hasOwnProperty.call(providerFields,key) && !Object.prototype.hasOwnProperty.call(ariFields,key) && !Object.values(ariAliases).includes(key) && !managedSecretKeys.has(key) && (!knownKeys.includes(key) || isSecretMarker(savedEnv[key]))
     );
     // Helper to check boolean values (handles 'true', '1', 'on', etc.)
     const isTrue = (val: string | undefined) => {
@@ -2061,33 +2063,13 @@ const EnvironmentEditor = () => {
                                         tooltip="Comma-separated stop sequences passed to llama.cpp generation."
                                     />
                                 </div>
-                                <div className="col-span-full">
-                                    <FormInput
-                                        label="Chat Format"
-                                        value={env['LOCAL_LLM_CHAT_FORMAT'] || ''}
-                                        onChange={(e) => updateEnv('LOCAL_LLM_CHAT_FORMAT', e.target.value)}
-                                        placeholder="e.g. chatml, llama-3, mistral-instruct, gemma"
-                                        tooltip="Chat template for create_chat_completion(). Auto-set when selecting a model. Leave empty for legacy Phi-style prompting."
-                                    />
-                                </div>
-                                <div className="col-span-full">
-                                    <FormLabel
-                                        htmlFor="local-llm-voice-preamble"
-                                        tooltip="Voice-mode instructions appended after system prompt to shape spoken style."
-                                    >
-                                        Voice Preamble
-                                    </FormLabel>
-                                    <TextArea
-                                        id="local-llm-voice-preamble"
-                                        className="mt-1.5 min-h-20"
-                                        value={env['LOCAL_LLM_VOICE_PREAMBLE'] || ''}
-                                        onChange={(e) => updateEnv('LOCAL_LLM_VOICE_PREAMBLE', e.target.value)}
-                                        placeholder="You are a voice assistant on a phone call. Keep responses short and conversational..."
-                                    />
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        Meta-instructions prepended to the system prompt for voice-optimized responses (no markdown, concise, natural speech).
-                                    </p>
-                                </div>
+                                {Object.entries(localPrompting).map(([key,label])=>{
+                                    const value=savedEnv[key];
+                                    return <div key={key} className="col-span-full">
+                                        <Link className="text-primary underline" to="/llm">{label} — Managed on LLM Defaults</Link>
+                                        <p className="whitespace-pre-wrap break-words text-sm">{isSecretMarker(value) ? (value.set ? 'Set (credential)' : 'Not set') : envString(value) || 'Not set'}</p>
+                                    </div>;
+                                })}
                             </div>
                         </ConfigCard>
                     </ConfigSection>

@@ -52,14 +52,15 @@ describe('Kokoro environment settings', () => {
   });
 });
 
-it('saves the labeled local prompt and voice preamble fields without changing their text', async () => {
+it('saves the local server system prompt and keeps voice preamble editing on LLM Defaults', async () => {
   render(<MemoryRouter><EnvPage /></MemoryRouter>);
   const prompt = await screen.findByRole('textbox', { name: /System Prompt/i });
   fireEvent.change(prompt, {target:{value:'System instruction.\nSecond line.'}});
-  fireEvent.change(screen.getByRole('textbox', {name:/Voice Preamble/i}), {target:{value:'Speak clearly.'}});
+  expect(screen.queryByRole('textbox',{name:/Voice Preamble/i})).toBeNull();
+  expect(screen.getByRole('link',{name:'Voice Preamble — Managed on LLM Defaults'})).toHaveAttribute('href','/llm');
   fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
   await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/env', {
-    AAVA_OUTBOUND_PBX_TYPE:'freepbx', LOCAL_LLM_SYSTEM_PROMPT:'System instruction.\nSecond line.', LOCAL_LLM_VOICE_PREAMBLE:'Speak clearly.',
+    AAVA_OUTBOUND_PBX_TYPE:'freepbx', LOCAL_LLM_SYSTEM_PROMPT:'System instruction.\nSecond line.',
   }, expect.anything()));
 });
 

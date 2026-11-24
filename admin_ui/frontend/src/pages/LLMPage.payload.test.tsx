@@ -75,3 +75,27 @@ it('omits an unused global prompt while preserving a greeting with live inherito
     fireEvent.click(save);
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/yaml',{content:'llm:\n  initial_greeting: Hello from the front desk\n',preserve_agent_text:true}));
 });
+
+it('saves custom local chat formats and voice preambles to their original environment keys',async()=>{
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url.endsWith('/env')?{
+        LOCAL_LLM_CHAT_FORMAT:'installed-template',LOCAL_LLM_VOICE_PREAMBLE:'Original voice guidance',LOCAL_LLM_SYSTEM_PROMPT:'Server-specific instructions',
+    }:url.endsWith('/yaml')?{content:'llm: {}'}:{}}));
+    render(<MemoryRouter><LLMPage/></MemoryRouter>);
+    const format=await screen.findByLabelText('Chat Format');
+    expect((format as HTMLInputElement).value).toBe('installed-template');
+    expect(screen.queryByDisplayValue('Server-specific instructions')).toBeNull();
+    fireEvent.change(format,{target:{value:'custom-template-v2'}});
+    fireEvent.change(screen.getByLabelText('Voice Preamble'),{target:{value:'Line one\nLine two'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/env',{LOCAL_LLM_CHAT_FORMAT:'custom-template-v2',LOCAL_LLM_VOICE_PREAMBLE:'Line one\nLine two'}));
+});
+
+it('offers explicit masked replacement for a credential-classified prompting value at its home',async()=>{
+    render(<MemoryRouter><LLMPage/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Replace Voice Preamble credential'}));
+    fireEvent.change(screen.getByLabelText('Voice Preamble credential'),{target:{value:'fixture-only'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/env',{LOCAL_LLM_CHAT_FORMAT:'chatml',LOCAL_LLM_VOICE_PREAMBLE:'fixture-only'}));
+    await screen.findByRole('button',{name:'Replace Voice Preamble credential'});
+    expect(screen.queryByDisplayValue('fixture-only')).toBeNull();
+});
