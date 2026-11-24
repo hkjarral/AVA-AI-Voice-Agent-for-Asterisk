@@ -2143,6 +2143,7 @@ class SmtpTestRequest(BaseModel):
 @router.post("/providers/test")
 async def test_provider_connection(request: ProviderTestRequest):
     """Test connection to a provider based on its configuration"""
+    from services.checklist import note_http_verification
     try:
         import httpx
         import os
@@ -2452,6 +2453,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"xi-api-key": api_key, "Accept": "application/json"},
                     timeout=10.0
                 )
+                await note_http_verification("elevenlabs",api_key,response.status_code)
                 if response.status_code == 200:
                     data = response.json()
                     voice_count = len(data.get('voices', []))
@@ -2472,6 +2474,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"Authorization": f"Bearer {api_key}"},
                     timeout=10.0
                 )
+                await note_http_verification("openai",api_key,response.status_code)
                 if response.status_code == 200:
                     return {"success": True, "message": f"Connected to OpenAI (HTTP {response.status_code})"}
                 return {"success": False, "message": f"OpenAI API error: HTTP {response.status_code}"}
@@ -2487,6 +2490,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"x-goog-api-key": api_key},
                     timeout=10.0
                 )
+                await note_http_verification("google",api_key,response.status_code)
                 if response.status_code == 200:
                     return {"success": True, "message": f"Connected to Google API (HTTP {response.status_code})"}
                 return {"success": False, "message": f"Google API error: HTTP {response.status_code}"}
@@ -2547,6 +2551,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                         headers={"Authorization": f"Token {api_key}"},
                         timeout=10.0
                     )
+                    await note_http_verification("deepgram",api_key,response.status_code)
                     if response.status_code == 200:
                         return {"success": True, "message": f"Connected to Deepgram (HTTP {response.status_code})"}
                     return {"success": False, "message": f"Deepgram API error: HTTP {response.status_code}"}
@@ -2562,6 +2567,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                                 headers={"Authorization": f"Bearer {api_key}"},
                                 timeout=5.0
                             )
+                            await note_http_verification("openai",api_key,response.status_code)
                             if response.status_code == 200:
                                 return {"success": True, "message": f"Connected to OpenAI (HTTP {response.status_code})"}
                         except:

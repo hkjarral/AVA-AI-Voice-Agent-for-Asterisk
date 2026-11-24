@@ -1,0 +1,189 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { MemoryRouter } from 'react-router-dom';
+import axios from 'axios';
+import { beforeEach, expect, it, vi } from 'vitest';
+import Home from './Home';
+import { QueryContext, QueryStore } from '../../lib/query';
+
+vi.mock('axios');
+const access = vi.hoisted(() => ({ isAdmin: false, capabilities: ['calls.read', 'config.read'] }));
+vi.mock('../../auth/AuthContext', () => ({ useAuth: () => access }));
+const ask = vi.hoisted(() => vi.fn());
+vi.mock('../../components/assistant/AskAvaDrawer', () => ({ openAskAva: ask }));
+const paths = [
+    '/api/alerts?limit=6',
+    '/api/home/checklist',
+    '/api/home/agents?limit=12',
+    '/api/v1/calls/stats?window_hours=24',
+    '/api/calls/latency?hours=24',
+    '/api/v1/calls?limit=5',
+    '/api/v1/health',
+    '/api/home/activity',
+];
+const episode = {
+    id: 'fixture',
+    kind: 'agent_failing',
+    state: 'open',
+    subject: 'desk',
+    summary: 'Agent calls failing',
+    detail: 'Two calls failed.',
+    href: '/history',
+    last_seen: '2026-01-01T10:00:00Z',
+    severity: 'danger',
+};
+const item = {
+    id: 'pbx',
+    label: 'Connect Asterisk',
+    detail: 'ARI connection',
+    state: 'done',
+    href: '/wizard',
+};
+let data: Record<string, unknown>;
+function page() {
+    return render(
+        <QueryContext.Provider value={new QueryStore()}>
+            <MemoryRouter>
+                <Home />
+            </MemoryRouter>
+        </QueryContext.Provider>
+    );
+}
+beforeEach(() => {
+    vi.resetAllMocks();
+    access.isAdmin = false;
+    access.capabilities = ['calls.read', 'config.read'];
+    data = Object.fromEntries(
+        paths.map((url, i) => [
+            url,
+            [
+                { attention: episode, alerts: [episode] },
+                {
+                    items: [
+                        item,
+                        { ...item, id: 'test_call', label: 'Make a test call', state: 'unknown' },
+                    ],
+                    dismissed: false,
+                },
+                {
+                    agents: [{ slug: 'desk', outcomes: [], calls: 0, failed: 0, unknown: 0 }],
+                    next_after: null,
+                },
+                { total: 0, completed: 0, transferred: 0, window_hours: 24 },
+                { stacks: [], window_hours: 24 },
+                {
+                    calls: [
+                        {
+                            call_id: 'fixture-call',
+                            start_time: '2026-01-01T12:00:00Z',
+                            outcome: 'completed',
+                            caller_number: '••••0149',
+                        },
+                    ],
+                },
+                { components: [{ name: 'asterisk', state: 'ready' }], state: 'ready' },
+                { active_calls: null, buckets: [] },
+            ][i],
+        ])
+    );
+    vi.mocked(axios.get).mockImplementation(async url => {
+        if (!(String(url) in data)) throw Error('Unexpected path');
+        return { data: data[String(url)] };
+    });
+});
+it('loads only granted Home reads, with real empty states and masked calls; submits to Ask', async () => {
+    page();
+    expect(await screen.findByText('••••0149')).toBeInTheDocument();
+    expect(screen.getAllByText('No samples yet').length).toBeGreaterThan(1);
+    expect(screen.getByText('No calls yet')).toBeInTheDocument();
+    expect(screen.getByText('Available after setup')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: /live system topology/i })).toHaveAttribute(
+        'href',
+        '/?view=topology'
+    );
+    expect(screen.getByText('Needs attention')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /acknowledge|dismiss/i })).not.toBeInTheDocument();
+    expect(
+        vi
+            .mocked(axios.get)
+            .mock.calls.map(([url]) => url)
+            .sort()
+    ).toEqual([...paths].sort());
+    fireEvent.change(screen.getByRole('textbox', { name: /ask ava/i }), {
+        target: { value: 'How are calls doing?' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Ask' }));
+    expect(ask).toHaveBeenCalledWith({ question: 'How are calls doing?', submit: true });
+});
+it('dismisses the checklist and acknowledges alerts as administrator, then refreshes', async () => {
+    access.isAdmin = true;
+    vi.mocked(axios.post).mockImplementation(async url => {
+        if (url === '/api/home/checklist/dismiss') data[paths[1]] = { items: [], dismissed: true };
+        if (url === '/api/alerts/fixture/acknowledge')
+            data[paths[0]] = { attention: null, alerts: [{ ...episode, state: 'acknowledged' }] };
+        return { data: {} };
+    });
+    page();
+    fireEvent.click(await screen.findByRole('button', { name: 'Acknowledge' }));
+    await waitFor(() => expect(screen.queryByText('Needs attention')).not.toBeInTheDocument());
+    fireEvent.click(screen.getByRole('button', { name: 'Dismiss checklist' }));
+    await waitFor(() => expect(screen.queryByText('Getting started')).not.toBeInTheDocument());
+});
+it('restricts each HTTP request to its capability and hides a complete checklist', async () => {
+    access.capabilities = ['config.read'];
+    data[paths[1]] = { items: [item], dismissed: false };
+    page();
+    await screen.findAllByText('Agent calls failing');
+    expect(screen.queryByText('Getting started')).not.toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: /ask ava/i })).not.toBeInTheDocument();
+    expect(
+        vi
+            .mocked(axios.get)
+            .mock.calls.map(([url]) => url)
+            .sort()
+    ).toEqual([paths[0], paths[1], paths[6]].sort());
+});
+
+it('shows the dominant stack’s sampled median with its own sample count and the recorded success rate', async () => {
+    data[paths[3]] = { window_hours: 24, total: 5, completed: 3, transferred: 1 };
+    data[paths[4]] = {
+        window_hours: 24,
+        stacks: [
+            { stack: 'rare', samples: 1, median_ms: 1500 },
+            { stack: 'local', samples: 8, median_ms: 220 },
+        ],
+    };
+    data[paths[7]] = {
+        active_calls: 0,
+        buckets: [
+            { calls: 2, successful: 1 },
+            { calls: 3, successful: 3 },
+        ],
+    };
+    page();
+    expect(await screen.findByText('0.22 s')).toBeInTheDocument();
+    expect(screen.getByText('local · 8 turns · last 24 hours')).toBeInTheDocument();
+    expect(screen.getByText('80%')).toBeInTheDocument();
+    expect(screen.getByText('Current · 1 session sample')).toBeInTheDocument();
+});
+it('reuses a warm Home cache across navigation and cleans up its interval on unmount', async () => {
+    const store = new QueryStore();
+    const mount = () =>
+        render(
+            <QueryContext.Provider value={store}>
+                <MemoryRouter>
+                    <Home />
+                </MemoryRouter>
+            </QueryContext.Provider>
+        );
+    const clearTimer = vi.spyOn(window, 'clearInterval');
+    const first = mount();
+    await screen.findByText('••••0149');
+    first.unmount();
+    expect(clearTimer).toHaveBeenCalled();
+    clearTimer.mockRestore();
+    mount();
+    expect(screen.getByText('••••0149')).toBeInTheDocument();
+    expect(vi.mocked(axios.get).mock.calls).toHaveLength(paths.length);
+});

@@ -185,6 +185,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
             details={
                 "models": models,
                 "runtime_mode": local_config.get("runtime_mode"),
+                "mock_models": local_config.get("mock_models") is True,
                 "degraded": local_config.get("degraded"),
                 "gpu": local_details.get("gpu") or {},
                 "probe": local.get("probe") or {},

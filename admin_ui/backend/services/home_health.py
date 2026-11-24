@@ -1,5 +1,6 @@
 """Read the last five stage outcomes for each active, publicly identifiable agent."""
 from contextlib import closing
+from datetime import timedelta
 import os
 from pathlib import Path
 import sqlite3
@@ -23,10 +24,14 @@ def _outcome(row):
     return "unknown"
 
 
-def agent_health():
+def agent_health(*, after="", limit=None):
     with _agent_reader() as db:
-        slugs = [] if db is None else [r[0] for r in db.execute("SELECT slug FROM agents WHERE is_active=1 ORDER BY slug")
-                                       if display_id(r[0], None) is not None]
+        if db is None:
+            return {}
+        db.create_function("public_slug", 1, lambda value: display_id(value,None), deterministic=True)
+        query = "SELECT slug FROM agents WHERE is_active=1 AND slug>? AND public_slug(slug) IS NOT NULL ORDER BY slug"
+        rows = db.execute(query,(after,)) if limit is None else db.execute(query+" LIMIT ?",(after,limit))
+        slugs = [r[0] for r in rows]
     result = {slug: {"calls": 0, "failed": 0, "unknown": 0, "outcomes": []} for slug in slugs}
     if not result:
         return result
@@ -58,3 +63,23 @@ def agent_health():
                 if outcome in ("failed", "unknown"):
                     group[outcome] += 1
     return result
+
+def trends(end):
+    """Six four-hour buckets over a half-open UTC day, with bounded indexed candidates for offset timestamps."""
+    start = end - timedelta(hours=24)
+    buckets = [{"calls":0,"successful":0} for _ in range(6)]
+    path = Path(os.getenv("CALL_HISTORY_DB_PATH") or "/app/data/call_history.db")
+    try:
+        path.stat()
+    except FileNotFoundError:
+        return buckets
+    with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
+        rows = db.execute("""SELECT (unixepoch(start_time)-?)/14400 AS slot, count(*),
+                 sum(CASE WHEN outcome IN ('completed','transferred') THEN 1 ELSE 0 END)
+                 FROM call_records WHERE start_time>=? AND start_time<?
+                 AND julianday(start_time)>=julianday(?) AND julianday(start_time)<julianday(?)
+                 GROUP BY slot""", (int(start.timestamp()),(start-timedelta(days=1)).date().isoformat(),
+                                    (end+timedelta(days=2)).date().isoformat(),start.isoformat(),end.isoformat()))
+        for slot,total,successful in rows:
+            buckets[min(5,max(0,slot))]={"calls":total,"successful":successful}
+    return buckets

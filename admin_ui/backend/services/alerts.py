@@ -15,7 +15,7 @@ from services.viewer_projection import display_id
 _RULES = {
     "provider_down": ("danger", "Provider unavailable", "Two consecutive readiness checks failed.", "/providers"),
     "agent_failing": ("danger", "Agent calls failing", "At least two of this agent’s last five calls failed.", "/history"),
-    "service_restarted": ("info", "Service restarted", "The container reported a newer start time.", "/"),
+    "service_restarted": ("info", "Service restarted", "The container reported a newer start time.", "/?view=topology"),
     "export_stalled": ("warning", "Call export needs attention", "The queue is overdue or contains quarantined records.", "/changes"),
     "history_gap": ("warning", "Change history is incomplete", "Change History reported a gap.", "/changes"),
     "import_recovery": ("danger", "Backup import needs recovery", "An interrupted restore needs administrator attention.", "/changes"),

@@ -2654,20 +2654,32 @@ class AsteriskConnection(BaseModel):
 
 @router.post("/validate-key")
 async def validate_api_key(validation: ApiKeyValidation):
-    """Validate an API key by testing it against the provider's API"""
+    from services.checklist import note_verification
+
+    provider = validation.provider.lower()
+    if provider not in {"openai", "groq", "deepgram", "google", "elevenlabs", "grok"}:
+        return {"valid": False, "error": "Unknown provider"}
+    credential = validation.api_key
+    if credential is None:
+        field = "xai_key" if provider == "grok" else f"{provider}_key"
+        try:
+            credential = dotenv_values(ENV_PATH).get(_WIZARD_CREDENTIALS[field])
+        except (OSError, UnicodeError):
+            return {"valid": False, "error": "Could not read provider configuration"}
+    credential = (credential or "").strip()
+    result = await _validate_api_key(validation.model_copy(update={"api_key":credential}))
+    valid = True if result.get("valid") is True else None
+    if result.get("error") in {"Invalid API key", "Invalid xAI API key"}:
+        valid = False
+    await note_verification(provider, credential, valid)
+    return result
+
+
+async def _validate_api_key(validation: ApiKeyValidation):
     try:
         import httpx
-        
         provider = validation.provider.lower()
         api_key = validation.api_key
-        if api_key is None:
-            field = "xai_key" if provider == "grok" else f"{provider}_key"
-            # Only the fixed provider endpoints below may consume saved credentials.
-            if provider not in {"openai", "groq", "deepgram", "google", "elevenlabs", "grok"}:
-                return {"valid": False, "error": "Unknown provider"}
-            api_key = dotenv_values(ENV_PATH).get(_WIZARD_CREDENTIALS[field])
-        api_key = (api_key or "").strip()
-        
         if not api_key:
             return {"valid": False, "error": "API key is empty"}
         

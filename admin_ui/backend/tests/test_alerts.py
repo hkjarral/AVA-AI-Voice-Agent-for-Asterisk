@@ -231,3 +231,49 @@ async def test_home_lifespan_tears_down_shared_probe_and_alert_timers(monkeypatc
     finally:
         probe.cancel()
         await asyncio.gather(probe, return_exceptions=True)
+
+
+def test_home_roster_page_has_a_bounded_cursor_and_requires_both_grants(observe,monkeypatch,tmp_path):
+    from api import alerts as routes
+    import sqlite3
+    from contextlib import closing
+    monkeypatch.setenv("AGENTS_DB_PATH",str(tmp_path/"agents.db"))
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH",str(tmp_path/"empty.db"))
+    with closing(sqlite3.connect(tmp_path/"agents.db")) as db, db:
+        db.execute("CREATE TABLE agents(slug TEXT,is_active INTEGER)")
+        db.executemany("INSERT INTO agents VALUES(?,1)",[(s,) for s in ["alpha","beta","gamma"]])
+    actor=[Principal("user","reader","viewer",frozenset({"calls.read","config.read"}),False)]
+    app=FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(routes.router,prefix="/api")
+    app.dependency_overrides[get_principal]=lambda:actor[0]
+    client=TestClient(app)
+    first=client.get("/api/home/agents",params={"limit":2}).json()
+    assert [r["slug"] for r in first["agents"]]==["alpha","beta"] and first["next_after"]=="beta"
+    assert client.get("/api/home/agents",params={"after":"beta"}).json()["agents"][0]["slug"]=="gamma"
+    actor[0]=Principal("user","reader","viewer",frozenset({"config.read"}),False)
+    assert client.get("/api/home/agents").status_code==403
+
+
+def test_trends_use_six_four_hour_buckets_and_exclude_out_of_window_rows(tmp_path,monkeypatch):
+    from services import home_health
+    import sqlite3
+    from contextlib import closing
+    path=tmp_path/"calls.db"
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH",str(path))
+    end=datetime(2026,1,2,tzinfo=timezone.utc)
+    with closing(sqlite3.connect(path)) as db,db:
+        db.execute("CREATE TABLE call_records(start_time TEXT,outcome TEXT)")
+        db.executemany("INSERT INTO call_records VALUES(?,?)",[
+            ("2026-01-01T01:00:00+02:00","completed"),("2026-01-01T00:00:00Z","completed"),
+            ("2026-01-01T04:00:00Z","error"),("2026-01-01T04:01:00Z","transferred"),
+            ("2026-01-02T00:00:00Z","completed")])
+    counts=home_health.trends(end)
+    assert [(p["calls"],p["successful"]) for p in counts] == [(1,1),(2,1),(0,0),(0,0),(0,0),(0,0)]
+
+
+def test_overlapping_independent_processes_share_one_evaluation_lease(observe):
+    import subprocess
+    import sys
+    program = "from services.alerts import _claim; print(int(_claim(1700000000) is not None))"
+    workers = [subprocess.Popen([sys.executable,"-c",program],stdout=subprocess.PIPE) for _ in range(2)]
+    assert sorted(worker.communicate(timeout=8)[0].strip() for worker in workers) == [b"0",b"1"]
