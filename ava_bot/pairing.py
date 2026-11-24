@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 STATE = Path("/var/lib/ava-bot")
 PUBLIC = Path("/run/ava-chat-public")
-PATHS = frozenset({"/internal/chat/link", "/internal/chat/message"})
+PATHS = frozenset({"/internal/chat/redeem", "/internal/chat/message"})
 MAX_BODY = 128 * 1024
 
 

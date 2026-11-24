@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Admin backend verifies signed chat requests against the paired bot and its configured network peer. Legacy gateway bearers can no longer select an acting user or access assistant tools.
+
+- Named operators can issue single-use chat linking codes and remove their links. Administrators can manage group audiences and revoke links.
+
 - AVA Bot signs requests to Core with its own Ed25519 identity, with shared wire examples for independent verification.
 
 - AVA Bot has a separately licensed channel interface, an offline development adapter and shared delivery and reconnect tests.

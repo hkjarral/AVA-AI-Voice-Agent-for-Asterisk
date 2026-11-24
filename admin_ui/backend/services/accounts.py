@@ -136,7 +136,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 12:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 13:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -216,7 +216,20 @@ class AccountStore:
                 id INTEGER PRIMARY KEY, call_id TEXT NOT NULL, caller TEXT NOT NULL, tool TEXT NOT NULL,
                 at REAL NOT NULL, outcome TEXT NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(12,?)", (self._now(),))
-            db.execute("PRAGMA user_version=12")
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_links(id TEXT PRIMARY KEY,account_id TEXT NOT NULL,
+                channel TEXT NOT NULL,external_id TEXT NOT NULL,linked_at REAL NOT NULL,last_used_at REAL,
+                UNIQUE(channel,external_id))""")
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_link_codes(digest BLOB PRIMARY KEY,account_id TEXT NOT NULL,
+                auth_version INTEGER NOT NULL,channel TEXT NOT NULL,expires REAL NOT NULL,consumed INTEGER NOT NULL DEFAULT 0)""")
+            db.execute("CREATE INDEX IF NOT EXISTS chat_codes_by_owner ON chat_link_codes(account_id)")
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_groups(channel TEXT NOT NULL,group_id TEXT NOT NULL,
+                audience TEXT NOT NULL,added_by TEXT NOT NULL,PRIMARY KEY(channel,group_id))""")
+            db.execute("""CREATE TRIGGER IF NOT EXISTS chat_delete_account AFTER DELETE ON accounts BEGIN
+                DELETE FROM chat_links WHERE account_id=OLD.id;
+                DELETE FROM chat_link_codes WHERE account_id=OLD.id;
+                END""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(13,?)", (self._now(),))
+            db.execute("PRAGMA user_version=13")
 
     def accept_legacy_version(self, username, fingerprint):
         # Bind claim-free 7.x sessions to the password in use at the first 8.0

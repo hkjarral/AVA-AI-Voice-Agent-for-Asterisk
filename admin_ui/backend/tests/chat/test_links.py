@@ -1,0 +1,83 @@
+from concurrent.futures import ThreadPoolExecutor
+import json
+import sqlite3
+
+import pytest
+
+from services import chat_links as links
+from services.accounts import AccountStore
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    import auth
+    root = tmp_path / "admin"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
+    monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
+    store = AccountStore()
+    a = store.create("desk-one","synthetic-password","viewer",())
+    b = store.create("desk-two","synthetic-password","viewer",())
+    now = [1000000.]
+    monkeypatch.setattr(links, "_now", lambda: now[0])
+    return store, a.id, b.id, now
+
+
+def test_code_is_shown_once_usable_only_in_channel_and_expires(site):
+    store, owner, _, now = site
+    issued = links.issue(owner,"telegram")
+    code = issued["code"]
+    assert code.encode() not in store.path.read_bytes()
+    assert not links.redeem("slack","first",code)
+    assert links.redeem("telegram","first",code)
+    assert not links.redeem("telegram","second",code)
+    assert code not in json.dumps(links.list_links(owner))
+    other = links.issue(owner,"slack")["code"]
+    now[0] += 600
+    assert not links.redeem("slack","first",other)
+
+
+def test_racing_redemption_has_one_owner_and_does_not_replace_existing_link(site):
+    _, owner, other, _ = site
+    code = links.issue(owner,"telegram")["code"]
+    with ThreadPoolExecutor(2) as pool:
+        outcomes = list(pool.map(lambda _: links.redeem("telegram","person",code),range(2)))
+    assert sorted(outcomes)==[False,True]
+    assert not links.redeem("telegram","person",links.issue(other,"telegram")["code"])
+    own=links.list_links(owner)
+    assert len(own)==1 and own[0]["external_id"]=="person"
+    assert not links.unlink(own[0]["id"],owner=other)
+    assert links.unlink(own[0]["id"],owner=owner)
+    assert links.list_links(owner)==[]
+
+
+def test_disable_and_delete_revoke_pending_code_and_stop_identity_resolution(site):
+    store, owner, _, _ = site
+    assert links.redeem("slack","user",links.issue(owner,"slack")["code"])
+    code=links.issue(owner,"whatsapp")["code"]
+    assert links.resolve_account("slack","user")==owner
+    store.set_disabled(owner,True)
+    assert links.resolve_account("slack","user") is None and not links.redeem("whatsapp","user",code)
+    store.set_disabled(owner,False)
+    assert not links.redeem("whatsapp","user",code)
+    store.delete(owner)
+    assert links.resolve_account("slack","user") is None
+    with sqlite3.connect(store.path) as db:
+        assert db.execute("SELECT count(*) FROM chat_links WHERE account_id=?",(owner,)).fetchone()[0]==0
+
+
+def test_codes_are_limited_per_account_and_groups_default_to_counts(site):
+    _, owner, other, now = site
+    for _ in range(5):
+        links.issue(owner,"telegram")
+    with pytest.raises(links.RateLimited):
+        links.issue(owner,"slack")
+    assert links.issue(other,"telegram")["code"]
+    now[0]+=600
+    assert links.issue(owner,"slack")["code"]
+    links.allow_group("telegram","group",owner=owner)
+    assert links.groups()[0]["audience"]=="counts"
+    assert links.remove_group("telegram","group")
+    assert not links.groups()
+    with pytest.raises(links.Refused):
+        links.issue("recovery","telegram")

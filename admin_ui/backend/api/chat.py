@@ -1,0 +1,106 @@
+"""Manage chat links from an operator's own session."""
+from contextlib import contextmanager
+import sqlite3
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from services import chat_links
+from services.admin_state import AdminStateError
+from services.principal import Principal, get_principal
+from services.private_inputs import PrivateInputRoute
+from services.route_policy import AUTHENTICATED, SESSION_APPROVAL, policy
+
+router = APIRouter(route_class=PrivateInputRoute)
+Channel = Literal["telegram", "slack", "whatsapp"]
+
+
+class CodeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    channel: Channel
+
+
+class GroupInput(CodeInput):
+    group_id: str = Field(pattern=r"^[!-~]{1,200}$")
+    audience: Literal["counts", "call_content"] = "counts"
+
+
+@contextmanager
+def storage():
+    try:
+        yield
+    except chat_links.Refused:
+        raise HTTPException(403, "A named operator account is required.") from None
+    except chat_links.RateLimited:
+        raise HTTPException(429, "Too many linking codes. Try again later.") from None
+    except (AdminStateError, sqlite3.Error, OSError):
+        raise HTTPException(503, "Chat link storage is unavailable.") from None
+
+
+def own(principal: Principal = Depends(get_principal)):
+    if principal.kind != "user" or principal.on_behalf_of is not None:
+        raise HTTPException(403, "Use your own session.")
+    return principal.id
+
+
+@router.post("/me/codes")
+@policy(AUTHENTICATED)
+def issue_code(body: CodeInput, response: Response, owner: str = Depends(own)):
+    response.headers["Cache-Control"] = "no-store"
+    with storage():
+        return chat_links.issue(owner, body.channel)
+
+
+@router.get("/me/links")
+@policy(AUTHENTICATED)
+def own_links(owner: str = Depends(own)):
+    with storage():
+        return chat_links.list_links(owner)
+
+
+def remove(link_id, owner=None):
+    with storage():
+        if not chat_links.unlink(link_id, owner=owner):
+            raise HTTPException(404, "Chat link unavailable.")
+
+
+@router.delete("/me/links/{link_id}", status_code=204)
+@policy(AUTHENTICATED)
+def remove_own(link_id: str, owner: str = Depends(own)):
+    remove(link_id, owner)
+
+
+@router.get("/links")
+@policy(SESSION_APPROVAL)
+def all_links():
+    with storage():
+        return chat_links.list_links()
+
+
+@router.delete("/links/{link_id}", status_code=204)
+@policy(SESSION_APPROVAL)
+def remove_any(link_id: str):
+    remove(link_id)
+
+
+@router.get("/groups")
+@policy(SESSION_APPROVAL)
+def list_groups():
+    with storage():
+        return chat_links.groups()
+
+
+@router.put("/groups", status_code=204)
+@policy(SESSION_APPROVAL)
+def allow_group(body: GroupInput, admin: str = Depends(own)):
+    with storage():
+        chat_links.allow_group(body.channel, body.group_id, owner=admin, audience=body.audience)
+
+
+@router.delete("/groups/{channel}/{group_id}", status_code=204)
+@policy(SESSION_APPROVAL)
+def remove_group(channel: Channel, group_id: str):
+    with storage():
+        if not chat_links.remove_group(channel, group_id):
+            raise HTTPException(404, "Chat group unavailable.")

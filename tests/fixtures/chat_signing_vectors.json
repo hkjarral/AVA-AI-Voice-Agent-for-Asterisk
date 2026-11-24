@@ -5,12 +5,12 @@
   "vectors": [
     {
       "method": "POST",
-      "path": "/internal/chat/link",
+      "path": "/internal/chat/redeem",
       "body_hex": "7b226368616e6e656c223a2266697874757265222c22636f6465223a2273796e746865746963227d",
       "timestamp": "1700000000.123456789",
       "nonce": "0123456789abcdef0123456789abcdef",
       "sha256": "eac11732d50097d5cc4a7903348faf13866bb9a501865def03d316525d85fe1f",
-      "signature_hex": "3cd7bf4df4bcc68118df543af522e2007a485d9df17dfde841c582ae46463c06298d0be42504a2f18c4ca012d71c60dca62175a4b3390eabff922e476c424401"
+      "signature_hex": "e15e8e185c76816bee75f7baa6d5f1f58a032c10101a1751a7a4a0bd5e34d84cc8d3033d4ed09c3489f0a489aa958c1126721c9a74358341bc2599d70232fe0b"
     },
     {
       "method": "POST",

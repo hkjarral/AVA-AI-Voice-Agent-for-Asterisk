@@ -107,9 +107,9 @@ def test_storage_and_routes_fail_closed(store, tmp_path):
     for method, path in [
         ("GET", "/internal/chat/message"),
         ("POST", "/api/assistant/tools"),
-        ("POST", "/internal/chat/link?x=1"),
+        ("POST", "/internal/chat/redeem?x=1"),
         ("POST", "/internal/chat/%6cink"),
-        ("POST", "http://example.invalid/internal/chat/link"),
+        ("POST", "http://example.invalid/internal/chat/redeem"),
     ]:
         with pytest.raises(ValueError):
             store.signed_json(method, path, {})
@@ -118,7 +118,7 @@ def test_storage_and_routes_fail_closed(store, tmp_path):
     private = store.state / "bot.key"
     private.chmod(0o644)
     with pytest.raises(PairingError):
-        store.signed_json("POST", "/internal/chat/link", {})
+        store.signed_json("POST", "/internal/chat/redeem", {})
     private.chmod(0o600)
     private.rename(tmp_path / "retained")
     private.symlink_to(tmp_path / "retained")
@@ -148,14 +148,14 @@ def test_refreshing_a_different_pair_invalidates_previous_signatures(store):
     from cryptography.exceptions import InvalidSignature
 
     store.ensure()
-    raw, first = store.signed_json("POST", "/internal/chat/link", {"code": "fixed"})
+    raw, first = store.signed_json("POST", "/internal/chat/redeem", {"code": "fixed"})
     old = (store.public / "bot.pub").read_bytes()
     store.rotate()
     new = (store.public / "bot.pub").read_bytes()
     message = "\n".join(
         (
             "POST",
-            "/internal/chat/link",
+            "/internal/chat/redeem",
             hashlib.sha256(raw).hexdigest(),
             first["X-AVA-Timestamp"],
             first["X-AVA-Nonce"],
