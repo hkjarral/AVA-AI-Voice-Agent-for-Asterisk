@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- PBX discovery refuses to bind the Docker control socket or a configuration directory containing the Admin socket source, including installations with custom socket paths.
+
 - Connection checks now distinguish listener, login and reachability observations, and identify checks that still need PBX evidence. The dashboard checklist preserves successful calls separately from the PBX self-test.
 
 - PBX helper requests use the running Admin image, a fixed isolated entrypoint and an attached private stream. Detection mounts configuration read-only and helper logging is disabled.

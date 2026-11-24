@@ -261,3 +261,17 @@ def test_deadline_interrupts_a_stalled_start_before_reading_output(daemon, monke
         assert time.monotonic() - started < 0.8
     finally:
         daemon.server.close()
+
+
+@pytest.mark.parametrize("cfg,sock", [
+    (None, "/var/run/docker.sock"), (None, "/run/docker.sock"),
+    (None, "/srv/private/runtime-control.sock"),
+    ("/srv/private", "/run/asterisk/asterisk.ctl"),
+])
+def test_running_admin_docker_socket_cannot_be_mounted_even_under_another_name(daemon, cfg, sock):
+    daemon.self_attrs["Mounts"] = [{"Type": "bind", "Source": "/srv/private/runtime-control.sock",
+                                   "Destination": "/var/run/docker.sock"}]
+    result = asyncio.run(launcher.run_helper({"op": "detect" if cfg else "probe_socket"},
+        paths=launcher.HostPaths(cfg, sock), ids=launcher.HostIds(991, 990), read_only=True))
+    assert result == {"ok": False, "error": "unsafe_host_path"}
+    assert daemon.spec is None

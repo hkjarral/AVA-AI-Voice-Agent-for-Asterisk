@@ -46,7 +46,7 @@ def _safe_source(path):
             and all(ord(c) >= 32 and ord(c) != 127 for c in path))
 
 
-def _image_id(client):
+def _image_id(client, paths):
     explicit = os.getenv("AAVA_ADMIN_UI_CONTAINER_NAME", "").strip()
     candidates = [explicit] if explicit else ["admin_ui", os.getenv("HOSTNAME", "")]
     for name in filter(None, candidates):
@@ -56,6 +56,18 @@ def _image_id(client):
             continue
         image = attrs.get("Image", "")
         if attrs.get("State", {}).get("Running") and re.fullmatch(r"sha256:[0-9a-f]{64}", image):
+            # The Admin socket may be mounted from a non-standard host path.
+            docker_sockets = {"/var/run/docker.sock", "/run/docker.sock"}
+            for mount in attrs.get("Mounts", []):
+                if mount.get("Destination") in docker_sockets and mount.get("Type") == "bind":
+                    source = mount.get("Source")
+                    if isinstance(source, str):
+                        docker_sockets.add(source)
+            for source in map(PurePosixPath, docker_sockets):
+                if source == PurePosixPath(paths.socket) or (
+                    paths.config and source.is_relative_to(paths.config)
+                ):
+                    raise Unavailable("unsafe_host_path")
             return image
         break
     raise Unavailable("admin_image_unavailable")
@@ -117,7 +129,7 @@ def _run(request, paths, ids, read_only):
     try:
         client = docker.from_env(timeout=TIME_LIMIT)
         container = client.containers.create(
-            image=_image_id(client), entrypoint=["python", "-I", "-m", "pbx_helper"], command=[],
+            image=_image_id(client, paths), entrypoint=["python", "-I", "-m", "pbx_helper"], command=[],
             stdin_open=True, tty=False, network_mode="none", read_only=True, cap_drop=["ALL"],
             user=f"{ids.uid}:{ids.gid}", security_opt=["no-new-privileges"], mounts=mounts,
             tmpfs={"/var/lib/ava-pbx-run": f"rw,nosuid,nodev,noexec,size=8m,mode=0700,uid={ids.uid},gid={ids.gid}"},
