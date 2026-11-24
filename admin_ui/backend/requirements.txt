@@ -48,3 +48,7 @@ imageio-ffmpeg==0.8.1
 SQLAlchemy>=2.0.45,<2.2
 psycopg[binary]>=3.2,<4
 PyMySQL[rsa]>=1.1,<2
+
+# Confined document preview (Admin only).
+markitdown[pdf,docx,xlsx]==0.1.9
+defusedxml==0.7.1

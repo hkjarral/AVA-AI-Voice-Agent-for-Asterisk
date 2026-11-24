@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preview knowledge uploads in an isolated, resource-limited Admin worker with page and row attribution, saved spreadsheet values, and clear refusals for unreadable formats.
+
 - Knowledge startup and writes verify the vault identity and filesystem capabilities. A missing or replaced vault preserves the index and history. Conflicting external edits have reviewable recovery copies, and periodic hashing detects changes with unchanged timestamps.
 
 - Knowledge search keeps the confidence threshold for answering, then includes relevant companion passages and explicitly linked notes from authorized folders.
