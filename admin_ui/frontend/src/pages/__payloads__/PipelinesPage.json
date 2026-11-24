@@ -1,0 +1,6 @@
+{
+  "endpoint": "/api/config/yaml",
+  "body": {
+    "content": "providers:\n  local_stt:\n    capabilities:\n      - stt\n  local_llm:\n    capabilities:\n      - llm\n  local_tts:\n    capabilities:\n      - tts\npipelines:\n  fixture:\n    stt: local_stt\n    llm: local_llm\n    tts: local_tts\n    description: Front desk\n    options:\n      stt:\n        streaming: true\n        chunk_ms: 160\n        stream_format: pcm16_16k\n        sample_rate: 16000\n        encoding: linear16\n        channels: 1\n        mode: stt\n"
+  }
+}
