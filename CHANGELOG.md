@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Knowledge folders and Markdown notes now have a bounded reader that preserves front matter, identifies malformed metadata and refuses hidden or linked paths.
+
 - Knowledge notes split by heading and paragraph. Individual table rows retain their column labels, including prices, sizes and empty cells.
 
 - Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
