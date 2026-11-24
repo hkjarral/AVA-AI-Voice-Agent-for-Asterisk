@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Typed tests now refuse a modular component used as a standalone agent engine before selecting a provider or generating a greeting.
+
 - Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
 
 - The proposal card displays objects containing a missing field as ordinary JSON unless they exactly match the server’s unset marker.

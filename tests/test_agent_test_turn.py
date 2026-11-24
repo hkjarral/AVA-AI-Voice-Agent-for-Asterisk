@@ -494,3 +494,17 @@ async def test_new_draft_with_empty_text_matches_new_agent_inheritance(engine):
         ),
     )
     assert preview["greeting"] == "Provider {caller_name}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("messages", [[], [{"role":"user", "content":"Synthetic request"}]])
+async def test_draft_component_cannot_fall_back_to_the_default_agent(engine, monkeypatch, messages):
+    eng, _ = engine
+    service = AgentTestTurns()
+    completion = AsyncMock()
+    monkeypatch.setattr(service, "complete", completion)
+    with pytest.raises(TurnError) as failure:
+        await service.run(eng, request(agent={"draft":{"display_name":"Draft", "engine":"openai_llm"}},
+                                       messages=messages))
+    assert failure.value.code == "invalid_request"
+    completion.assert_not_awaited()

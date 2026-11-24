@@ -146,6 +146,14 @@ def _model_path(config, provider, pipeline):
 
 def _resolve(engine, req):
     config = engine.config
+    registered = {
+        key
+        for key, block in config.providers.items()
+        if isinstance(block, dict)
+        and block.get("enabled", True)
+        and not is_modular_provider_key(key)
+        and is_full_agent_provider(key, block)
+    }
     if isinstance(req.agent, Saved):
         name = req.agent.slug
         context = engine.transport_orchestrator.get_context_config(name, "ai_agent")
@@ -154,7 +162,7 @@ def _resolve(engine, req):
     else:
         draft = req.agent.draft
         name = draft.display_name
-        if draft.engine not in config.pipelines and draft.engine not in config.providers:
+        if draft.engine not in config.pipelines and draft.engine not in registered:
             raise TurnError("invalid_request")
         context = ContextConfig(
             agent_slug=name,
@@ -172,14 +180,6 @@ def _resolve(engine, req):
     from src.core.transport_orchestrator import selected_provider, use_default_pipeline
     from src.pipelines.orchestrator import selected_pipeline_name
 
-    registered = {
-        key
-        for key, block in config.providers.items()
-        if isinstance(block, dict)
-        and block.get("enabled", True)
-        and not is_modular_provider_key(key)
-        and is_full_agent_provider(key, block)
-    }
     override = req.route.value if req.route else None
     if override and req.route.selector == "provider" and override not in registered:
         raise TurnError("invalid_request")
