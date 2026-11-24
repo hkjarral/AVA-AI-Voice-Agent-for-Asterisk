@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call AVA requires a local PIN grant before connecting a voice model. The built-in phone assistant can read system health and call counts, and records its calls separately from managed Agents.
+
 - System → Asterisk now shows Call AVA reachability, voice route, PIN, allowed extensions, pairing and lockout controls, including the restriction on hosted Agents that run their own tools.
 
 - Call AVA verifies engine-signed requests on the same host. The updater installs dedicated phone pairing volumes, and administrators can inspect and repair the pairing.

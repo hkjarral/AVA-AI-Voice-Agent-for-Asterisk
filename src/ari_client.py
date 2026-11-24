@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import contextvars
 import json
+import logging
 import os
 import re
 import time
@@ -472,6 +473,9 @@ class ARIClient:
 
             self.websocket = await websockets.connect(
                 self.ws_url,
+                # websockets debug frame dumps include raw DTMF digits. Keep ARI
+                # transport diagnostics above frame level even during root DEBUG.
+                logger=logging.Logger("ava.ari.transport", level=logging.INFO),
                 ssl=ssl_context,
                 ping_interval=self.ws_ping_interval_sec,
                 ping_timeout=self.ws_ping_timeout_sec,
@@ -1055,12 +1059,12 @@ class ARIClient:
             return False
 
 
-    async def create_bridge(self, bridge_type: str = "mixing") -> Optional[str]:
+    async def create_bridge(self, bridge_type: str = "mixing", *, bridge_id: Optional[str] = None) -> Optional[str]:
         """Create a new bridge for channel mixing."""
         try:
             response = await self.send_command(
                 "POST",
-                "bridges",
+                f"bridges/{bridge_id}" if bridge_id else "bridges",
                 data={
                     "type": bridge_type,
                     "name": f"bridge_{uuid.uuid4().hex[:8]}"
@@ -1301,6 +1305,9 @@ class ARIClient:
     async def _on_audio_frame(self, channel, event):
         """Handles incoming raw audio frames from the snoop channel."""
         try:
+            gate = getattr(getattr(self, "engine", None), "phone_gate", None)
+            if channel.get("id") and gate is not None and await gate.store.phone(channel["id"]) is not None:
+                return  # Reserved audio uses only the granted call's selected media transport.
             logger.debug("Processing audio frame", channel_id=channel.get('id'), event_keys=list(event.keys()))
             # Get the audio frame data
             frame_data = event.get("frame", {})

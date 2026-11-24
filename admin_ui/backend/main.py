@@ -32,6 +32,8 @@ def _ensure_outbound_prompt_assets() -> None:
             pass
 
         mapping = {
+            "aava-phone-enter.ulaw": "aava-phone-enter.ulaw",
+            "aava-phone-refused.ulaw": "aava-phone-refused.ulaw",
             "aava-consent-default.ulaw": "aava-consent-default.ulaw",
             "aava-voicemail-default.ulaw": "aava-voicemail-default.ulaw",
         }

@@ -489,6 +489,8 @@ class Engine:
         
         # Initialize core components
         self.session_store = SessionStore()
+        from src.core.call_ava import EnginePhone, PhoneGate
+        self.phone_gate = PhoneGate(self.session_store, EnginePhone(self))
         self.conversation_coordinator = ConversationCoordinator(self.session_store)
         self.playback_manager = PlaybackManager(
             self.session_store,
@@ -4355,6 +4357,10 @@ class Engine:
             graceful_timeout: Maximum seconds to wait for active calls to complete.
                              Set to 0 for immediate shutdown.
         """
+        phone = await self.session_store.phone() if getattr(self, "phone_gate", None) else None
+        if phone is not None:
+            await self.phone_gate.end(phone.call_id, hangup=True)
+            await asyncio.gather(phone.task, return_exceptions=True)
         sessions = await self.session_store.get_all_sessions()
         active_count = len(sessions)
 
@@ -4962,12 +4968,23 @@ class Engine:
 
     async def _handle_stasis_start(self, event: dict):
         """Handle StasisStart events - Hybrid ARI approach with single handler."""
-        logger.info("🎯 HYBRID ARI - StasisStart event received", event_data=event)
         channel = event.get('channel', {})
         channel_id = channel.get('id')
         channel_name = channel.get('name', '')
         args = event.get('args', [])
         
+        from src.core.call_ava import RESERVED
+        if args and args[0] == RESERVED:
+            if args != [RESERVED]:
+                return
+            self._pre_stasis_channels.discard(channel_id)
+            if channel_id and not event.get("replace_channel") and (
+                self._is_caller_channel(channel) or self._is_local_channel(channel)
+            ):
+                await self.phone_gate.enter(channel_id, (channel.get("caller") or {}).get("number") or "")
+            return
+        logger.info("🎯 HYBRID ARI - StasisStart event received", event_data=event)
+
         # Remove from pre-stasis tracking (channel is now in Stasis)
         self._pre_stasis_channels.discard(channel_id)
         
@@ -10397,6 +10414,9 @@ class Engine:
         try:
             channel = event.get("channel", {}) or {}
             channel_id = channel.get("id")
+            phone_gate = getattr(self, "phone_gate", None)
+            if channel_id and phone_gate is not None and await phone_gate.end(channel_id):
+                return
             if not channel_id:
                 return
             logger.info("Stasis ended", channel_id=channel_id)
@@ -10437,6 +10457,9 @@ class Engine:
         try:
             channel = event.get("channel") or {}
             channel_id = channel.get("id")
+            phone_gate = getattr(self, "phone_gate", None)
+            if channel_id and phone_gate is not None and await phone_gate.end(channel_id, hangup=not destroyed):
+                return
             if not channel_id or not getattr(self, "session_store", None):
                 return
             owner = await self.session_store.get_by_channel_id(channel_id)
@@ -10476,6 +10499,9 @@ class Engine:
         try:
             channel = event.get("channel", {}) or {}
             channel_id = channel.get("id")
+            phone_gate = getattr(self, "phone_gate", None)
+            if channel_id and phone_gate is not None and await phone_gate.end(channel_id):
+                return
             if not channel_id:
                 return
             # Remove from pre-stasis tracking if present
@@ -10552,6 +10578,9 @@ class Engine:
             channel = event.get("channel", {}) or {}
             digit = event.get("digit")
             channel_id = channel.get("id")
+            phone_gate = getattr(self, "phone_gate", None)
+            if channel_id and phone_gate is not None and await phone_gate.digit(channel_id, digit):
+                return
             logger.info(
                 "Channel DTMF received",
                 channel_id=channel_id,
@@ -11480,7 +11509,7 @@ class Engine:
                 from src.tools.business.email_summary import should_send_email_summary
                 call_tool_config = self._tool_config_for_session(session)
                 email_tool_config = (call_tool_config.get("tools") or {}).get('send_email_summary', {})
-                if should_send_email_summary(session, email_tool_config):
+                if getattr(session, "routing_method", None) != "system_phone" and should_send_email_summary(session, email_tool_config):
                     tool_registry = self._tool_registry_for_session(session)
                     email_tool = tool_registry.get('send_email_summary')
                     if email_tool:
@@ -11755,6 +11784,8 @@ class Engine:
 
     async def _persist_call_history(self, session: CallSession, call_id: str) -> None:
         """Persist call record to history database (Milestone 21)."""
+        if getattr(session, "routing_method", None) == "system_phone":
+            return  # The gate records one minimal system-call row, including refused attempts.
         try:
             from src.core.call_history import MAX_CALL_TURNS, CallRecord, get_call_history_store_async
             
@@ -14131,6 +14162,9 @@ class Engine:
 
     async def _websocket_handle_dtmf(self, call_id: str, digit: str) -> None:
         """Log media-driver DTMF without changing ARI action ownership."""
+        gate = getattr(self, "phone_gate", None)
+        if call_id and gate is not None and await gate.store.phone(call_id) is not None:
+            return
         logger.info(
             "Asterisk Media WebSocket DTMF received (informational)",
             call_id=call_id,
@@ -14170,6 +14204,9 @@ class Engine:
         """Handle DTMF received over AudioSocket (informational)."""
         try:
             caller_channel_id = self.conn_to_channel.get(conn_id)
+            gate = getattr(self, "phone_gate", None)
+            if caller_channel_id and gate is not None and await gate.store.phone(caller_channel_id) is not None:
+                return
             logger.info("AudioSocket DTMF received", conn_id=conn_id, caller_channel_id=caller_channel_id)
         except Exception as exc:
             logger.error("Error handling AudioSocket DTMF", conn_id=conn_id, error_type=type(exc).__name__)
@@ -20684,6 +20721,8 @@ class Engine:
         context_config: Optional[Any] = None,
     ) -> None:
         """Bind one generation + one agent policy to a call exactly once."""
+        if getattr(session, "routing_method", None) == "system_phone":
+            return
         generation = getattr(session, "tool_runtime_generation", None)
         if generation is None:
             generation = getattr(self, "_tool_generation", None)
@@ -20790,6 +20829,8 @@ class Engine:
 
     async def _configure_call_metadata_tool_runtime(self, session: CallSession) -> CallSession:
         """Install a per-call schema containing only its correctable fields."""
+        if getattr(session, "routing_method", None) == "system_phone":
+            return session
         from src.tools.business.update_call_metadata import UpdateCallMetadataTool
 
         latest = await self.session_store.get_by_call_id(session.call_id)
@@ -22150,6 +22191,8 @@ class Engine:
             provider_name = session.provider_name or self.config.default_provider
             factory = self.provider_factories.get(provider_name)
 
+            if not factory and getattr(session, "routing_method", None) == "system_phone":
+                raise RuntimeError("phone_route_unavailable")
             if not factory:
                 # A deliberately selected invalid configuration must not send
                 # caller audio or Agent instructions to the default provider.
@@ -22409,6 +22452,18 @@ class Engine:
                 except Exception as e:
                     logger.warning(f"Failed to inject tool context: {e}", call_id=call_id)
 
+            if getattr(session, "routing_method", None) == "system_phone":
+                from src.core.call_ava_agent import GREETING, PROMPT
+                from src.core.phone_tools import PHONE_TOOLS
+                registry = session.tool_runtime_registry
+                adapter = getattr(provider, "tool_adapter", None) or getattr(provider, "_tool_adapter", None)
+                if (registry is None or getattr(provider, "_call_tool_registry", None) is not registry
+                        or (self._get_provider_kind(provider_name) != "local" and getattr(adapter, "registry", None) is not registry)):
+                    raise RuntimeError("phone_registry_unavailable")
+                provider_context = {"prompt": PROMPT, "instructions": PROMPT, "greeting": GREETING,
+                                    "tools": list(PHONE_TOOLS)}
+                session.allowed_tools = list(PHONE_TOOLS)
+
             # Hangup markers are resolved into the call's immutable tool config
             # before provider startup. Call-owned providers may consume the
             # effective policy directly; Full Local also forwards it to the
@@ -22529,6 +22584,11 @@ class Engine:
 
     async def _handle_provider_start_failure(self, session: CallSession) -> None:
         """Apply the configured, idempotent recovery action for provider startup failure."""
+        if getattr(session, "routing_method", None) == "system_phone":
+            from src.core.call_ava import REFUSE
+            await self._play_outbound_voicemail(session.call_id, REFUSE, timeout_sec=4)
+            await self.ari_client.hangup_channel(session.call_id)
+            return
         if getattr(session, "provider_failure_action_started", False):
             logger.debug("Provider-failure action already started", call_id=session.call_id)
             return
@@ -24582,6 +24642,8 @@ class Engine:
         Returns:
             Dictionary of output_variable_name -> value (strings only)
         """
+        if getattr(session, "routing_method", None) == "system_phone":
+            return {}
         from src.tools.base import ToolPhase
         from src.tools.context import PreCallContext
         tool_registry = self._tool_registry_for_session(session)
@@ -24842,6 +24904,8 @@ class Engine:
             call_duration_seconds: Pre-calculated call duration in seconds
             call_outcome: How the call ended (caller_hangup, agent_hangup, transferred)
         """
+        if getattr(session, "routing_method", None) == "system_phone":
+            return
         from src.tools.base import ToolPhase
         from src.tools.context import PostCallContext
         tool_registry = self._tool_registry_for_session(session)

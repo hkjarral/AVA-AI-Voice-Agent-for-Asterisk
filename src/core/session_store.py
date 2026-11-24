@@ -34,11 +34,31 @@ class SessionStore:
         self._playbacks: Dict[str, PlaybackRef] = {}
         self._provider_sessions: Dict[str, ProviderSession] = {}
         
+        self._phone_call = None
+
         # Thread safety
         self._lock = asyncio.Lock()
         
         logger.info("SessionStore initialized")
     
+    async def claim_phone(self, state):
+        """Reserve the single authenticated operator-call slot before the first ARI await."""
+        async with self._lock:
+            if self._phone_call is None:
+                self._phone_call = state
+                return "claimed"
+            return "duplicate" if self._phone_call.call_id == state.call_id else "busy"
+
+    async def phone(self, call_id=None):
+        async with self._lock:
+            state = self._phone_call
+            return state if state and (call_id is None or state.call_id == call_id) else None
+
+    async def release_phone(self, state):
+        async with self._lock:
+            if self._phone_call is state:
+                self._phone_call = None
+
     async def upsert_call(self, session: CallSession, *, require_current: bool = False) -> bool:
         """Add or update a call session atomically."""
         async with self._lock:
