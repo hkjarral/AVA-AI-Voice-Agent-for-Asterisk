@@ -1,3 +1,4 @@
+import { TextArea } from '@/components/ui';
 import { useState } from 'react';
 import axios from 'axios';
 import { HTTPTemplateEditor, type TemplateReview } from './HTTPTemplateGuidance';
@@ -105,9 +106,9 @@ export function PushoverToolFields({
                     >
                         Tool description / when to use
                     </FormLabel>
-                    <textarea
+                    <TextArea
                         id="pushover-description"
-                        className="w-full rounded border border-input bg-background p-3"
+                        className="p-3"
                         value={value.description || ''}
                         onChange={e => change('description', e.target.value)}
                         placeholder="Notify Sales before transferring a caller to Sales."
