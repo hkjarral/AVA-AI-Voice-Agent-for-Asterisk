@@ -83,6 +83,9 @@ def undo_revision(rev, actor):
         members = store.group(rev)
         if not members or any(row.state != "committed" for row in members):
             return UndoResult(False, reason="Only committed revisions can be undone.")
+        from services.journal_rekey import historical_undo_blocked, REKEY_UNDO_REASON
+        if historical_undo_blocked(store, members):
+            return UndoResult(False, reason=REKEY_UNDO_REASON)
         if any(row.actor_type == "migration" for row in members):
             return UndoResult(False, reason="Migration revisions cannot be undone.")
         if any(row.summary == "Backup imported" for row in members):

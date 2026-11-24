@@ -131,6 +131,12 @@ import asyncio
 
 @asynccontextmanager
 async def _lifespan(_app):
+    from services.admin_state import validate_admin_state
+    directory = await asyncio.to_thread(validate_admin_state)
+    if directory is not None:
+        from services.admin_state_migration import migrate_admin_state
+        await asyncio.to_thread(migrate_admin_state, directory)
+    await asyncio.to_thread(_upgrade_existing_agent_store)
     from services.config_writers import refresh_history
     await asyncio.to_thread(refresh_history, startup=True)
     from services.service_identities import ensure_service_token
@@ -227,23 +233,24 @@ if getattr(auth, "USING_PLACEHOLDER_SECRET", False):
 # visit. Ordinary API store construction never scans or mutates Agent rows, and
 # Agent CRUD returns 409 while legacy Contexts exist but the store is still empty.
 app.state.agents_migration_result = None
-_existing_agents_db = os.path.abspath(
-    os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db")
-)
-if os.path.exists(_existing_agents_db):
+
+
+def _upgrade_existing_agent_store():
+    existing_db = os.path.abspath(os.getenv("AGENTS_DB_PATH", "/app/data/operator/agents.db"))
+    if not os.path.exists(existing_db):
+        return
     try:
-        _schema_store = AgentsStore(db_path=_existing_agents_db)
-        _resource_rows_upgraded = _schema_store.upgrade_legacy_resource_policies()
-        _schema_store.close()
+        store = AgentsStore(db_path=existing_db)
+        try:
+            upgraded = store.upgrade_legacy_resource_policies()
+        finally:
+            store.close()
         logging.getLogger(__name__).info(
-            "Existing Agent store schema is current: %s (resource policies upgraded: %s)",
-            _existing_agents_db,
-            _resource_rows_upgraded,
+            "Existing Agent store schema is current: %s (resource policies upgraded: %s)", existing_db, upgraded,
         )
-    except Exception as _schema_error:
-        logging.getLogger(__name__).error(
-            "Existing Agent store schema upgrade failed: %s", _schema_error
-        )
+    except Exception as exc:
+        logging.getLogger(__name__).error("Existing Agent store schema upgrade failed: %s", exc)
+
 
 # Configure CORS
 def _parse_cors_origins() -> list[str]:

@@ -1,4 +1,4 @@
-"""Install-local fingerprints shared by the Admin journal and engine migration receipts."""
+"""Private Admin journal fingerprints, including verification of old signed engine receipts."""
 import hashlib
 import hmac
 import json
@@ -9,11 +9,15 @@ import tempfile
 
 
 def installation_key(database):
+    return _installation_key_and_identity(database)[0]
+
+
+def _installation_key_and_identity(database):
     path = Path(database).with_name('revision-state.key')
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
-        # Publish all 32 bytes atomically even if the engine and Admin start together.
+        # Publish all 32 bytes atomically when multiple Admin workers start together.
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
             try:
                 temp.write(os.urandom(32))
@@ -21,19 +25,25 @@ def installation_key(database):
                 os.fsync(temp.fileno())
                 try:
                     os.link(temp.name, path)
+                    directory = os.open(path.parent, os.O_RDONLY | os.O_DIRECTORY)
+                    try:
+                        os.fsync(directory)
+                    finally:
+                        os.close(directory)
                 except FileExistsError:
                     pass
             finally:
                 os.unlink(temp.name)
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     with os.fdopen(fd, 'rb') as file:
-        if not stat.S_ISREG(os.fstat(fd).st_mode):
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
             raise ValueError('Invalid revision key file')
         os.fchmod(fd, 0o600)
         key = file.read(33)
     if len(key) != 32:
         raise ValueError('Invalid revision key')
-    return key
+    return key, (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
 
 
 def private_digest(key, domain, *parts):

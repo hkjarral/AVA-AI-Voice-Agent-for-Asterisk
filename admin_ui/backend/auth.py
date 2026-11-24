@@ -282,7 +282,8 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
     address = client_address(raw_http_peer(request), ", ".join(request.headers.getlist("x-forwarded-for")),
                              os.getenv("AAVA_TRUSTED_PROXIES", ""))
     pair = f"{username}\0{address}"
-    origins = Path(USERS_PATH).with_name("login_origins.db")
+    from services.admin_state import state_path
+    origins = state_path("login_origins.db", legacy=Path(USERS_PATH).with_name("login_origins.db"))
 
     try:
         known = await asyncio.to_thread(known_login_origin, origins, username, address)

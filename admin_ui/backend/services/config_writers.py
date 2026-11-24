@@ -25,8 +25,8 @@ _gap_markers = history_gaps.marker_paths
 
 
 def _history_path():
-    import agents_store
-    return Path(os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
+    from services.admin_state_migration import journal_path
+    return journal_path()
 
 
 def _remember_gap(path, targets=()):

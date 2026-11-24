@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sqlite3
 import time
 from contextlib import closing, contextmanager
@@ -12,9 +13,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
 
-from functools import cached_property
 
-import agents_store
 
 IMPORT_FILE_STATES = frozenset({"restored", "unchanged", "external change", "restore failed", "recovery evidence unavailable"})
 
@@ -85,11 +84,13 @@ def _require_public_schema(db):
 
 class RevisionStore:
     def __init__(self, db_path: str | Path | None = None, *, read_only: bool = False):
-        self.path = Path(db_path) if db_path else Path(
-            os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
+        from services.admin_state_migration import journal_path
+        self.path = Path(db_path) if db_path else journal_path()
         self.read_only = read_only
         if read_only:
             return
+        from services.journal_rekey import recover_journal_key
+        recover_journal_key(self.path)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         # SQLite inherits the main file mode when it creates WAL/SHM files.
         # Protect both new databases and sidecars left by an older release.
@@ -152,10 +153,27 @@ class RevisionStore:
                 if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
                     db.executemany("DELETE FROM revision_privacy_cleanup WHERE version=?", [(row[0],) for row in pending])
 
-    @cached_property
+    @property
     def privacy_key(self):
-        from src.core.revision_privacy import installation_key
-        return installation_key(self.path)
+        from src.core.revision_privacy import _installation_key_and_identity
+        from services.journal_rekey import contains_private_state
+        cached = getattr(self, "_key_cache", None)
+        key_path = self.path.with_name("revision-state.key")
+        try:
+            info = key_path.lstat()
+            stamp = (info.st_dev, info.st_ino, info.st_mtime_ns, info.st_size)
+        except FileNotFoundError:
+            stamp = None
+        if cached is not None:
+            if stamp != cached[1]:
+                raise RuntimeError("The private key changed; reopen the revision journal.")
+            return cached[0]
+        if stamp is None and contains_private_state(self.path):
+            # An older open store may first request its key after the file was
+            # lost. Do not mint a key outside the durable recovery transaction.
+            raise RuntimeError("The private key is missing; reopen the revision journal.")
+        self._key_cache = _installation_key_and_identity(self.path)
+        return self._key_cache[0]
 
     def document_digest(self, fingerprint):
         from src.core.revision_privacy import document_digest

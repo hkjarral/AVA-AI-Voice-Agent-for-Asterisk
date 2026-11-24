@@ -42,12 +42,11 @@ def test_installed_document_hashes_and_secret_path_digests_are_keyed(local):
         assert plain(old).encode() not in file.read_bytes() and plain(new).encode() not in file.read_bytes()
 
 
-def test_engine_receipt_is_not_a_plain_hash_of_document_fingerprints(local):
-    pairs=[marker.change_pair(None,{'slug':'a','extra_json':'{"password":"1234"}'})]
-    plain=hashlib.sha256(marker.canonical(sorted(pairs)).encode()).hexdigest()
-    marker.append_receipt(local/'agents.db',marker.IMPORT,pairs)
-    receipt=json.loads((local/'agents.db.engine-migrations.jsonl').read_text())
-    assert receipt['checksum'] != plain
+def test_engine_marker_carries_no_hash_or_key(local):
+    marker.append_receipt(local/'agents.db', marker.IMPORT, 1)
+    receipt = json.loads((local/'agents.db.engine-migrations.jsonl').read_text())
+    assert set(receipt) == {'time', 'version', 'operation', 'count'}
+    assert not (local/'revision-state.key').exists()
 
 
 @pytest.mark.parametrize('nested',[True,False])
@@ -288,3 +287,18 @@ def test_v6_retires_old_agent_json_with_lost_encoding_provenance(local):
     assert all(token.encode() not in file.read_bytes() for file in local.glob("config_revisions.db*"))
     _, fresh = write_agent("update","legacy",{"extra_json":'{"language":"English"}'}, actor=BOB,summary="New edit")
     assert "English" in json.dumps(upgraded.get(fresh).changes)
+
+
+def test_pre_hmac_receipt_cleanup_uses_installed_private_key_only(local,monkeypatch):
+    private = local/'private'
+    private.mkdir()
+    monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(private))
+    marker_file = local/'agents.db.engine-migrations.jsonl'
+    old = 'c'*64
+    marker_file.write_text(json.dumps({'checksum':old})+'\n')
+    alternate = local/'unrelated'/'journal.db'
+    RevisionStore(alternate)
+    assert old in marker_file.read_text() and not (local/'revision-state.key').exists()
+    installed = RevisionStore()
+    assert installed.path.parent == private and old not in marker_file.read_text()
+    assert (private/'revision-state.key').is_file() and not (local/'revision-state.key').exists()

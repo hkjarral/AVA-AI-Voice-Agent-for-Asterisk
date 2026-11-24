@@ -57,6 +57,13 @@ def test_admin_writes_use_audited_boundaries():
 # Reviewed file writers and the destination expressions each may mutate.
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
+    'services/revision_privacy.py': {
+        'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},
+    },
+    'services/admin_state_migration.py': {
+        '_publish': {'destination'},
+        '_retire': {'source'},
+    },
     'agents_migration.py': {
         '_migrate_at_path.clean_tmp': {'tmp + suffix'},
         '_migrate_at_path.publish': {'final', 'tmp'},

@@ -4,6 +4,9 @@ import json
 import os
 import sqlite3
 import time
+from datetime import datetime
+from itertools import combinations
+from uuid import UUID
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
@@ -42,9 +45,68 @@ def agent_snapshot(slug, *, agent_store=None):
         return _document(dict(row)) if row else {}
 
 
-def _explained_changes(history, records, pending, previous):
-    """A receipt must match the exact before/after hashes of its candidate set."""
-    from services.config_state import snapshot
+def _matches_policy_upgrade(history, document, before):
+    """Reconstruct the predecessor and prove the migration's exact forward change."""
+    from src.tools.runtime_config import GOOGLE_CALENDAR_SCOPE, MICROSOFT_CALENDAR_SCOPE, merge_legacy_tool_overrides
+
+    current = document.get("tool_configs_json")
+    extra = document.get("extra_json")
+    if not isinstance(current, dict) or not isinstance(extra, dict):
+        return False
+    scopes = [scope for scope in (GOOGLE_CALENDAR_SCOPE, MICROSOFT_CALENDAR_SCOPE) if scope in current]
+    for count in range(1, len(scopes) + 1):
+        for added in combinations(scopes, count):
+            previous = {key: value for key, value in current.items() if key not in added}
+            try:
+                if merge_legacy_tool_overrides(previous, extra.get("tool_overrides")) != current:
+                    continue
+            except ValueError:
+                continue
+            for old in ([previous] if previous else [{}, None]):
+                restored = {**document, "tool_configs_json": old}
+                if history.document_digest(snapshot_hash(restored)) == before:
+                    return True
+    return False
+
+
+def _matches_import(batch, pending, since, receipt, imported):
+    """Compare the entire imported batch to independent legacy configuration."""
+    import settings
+    import yaml
+    from src.core.legacy_agent_migration import (IMPORT_COLUMNS, LegacyAgentMigrationError, contexts_hash,
+        _is_bundled_demo_context, legacy_import_rows, merged_raw_legacy_contexts)
+
+    documents = {target[6:]: pending[target][0] for target, _, _ in batch}
+    try:
+        contexts = merged_raw_legacy_contexts(settings.CONFIG_PATH, str(Path(settings.CONFIG_PATH).parent / "contexts"))
+        contexts = {k: v for k, v in contexts.items() if not _is_bundled_demo_context(k, v)}
+        if not imported or contexts_hash(contexts) != imported["contexts_hash"] or len(contexts) != len(documents):
+            return False
+        created = next(iter(documents.values()))["created_at"]
+        if imported["applied_at"] != created or not since < datetime.fromisoformat(created).timestamp() <= receipt["time"]:
+            return False
+        source = {name: {key: value for key, value in context.items() if key != "_source_file"}
+                  for name, context in contexts.items()}
+        rows, slugs = legacy_import_rows(source, created, lambda slug: documents[slug]["id"])
+        default = "default" if "default" in slugs else rows[0][1]
+        for values in rows:
+            expected = _document(dict(zip(IMPORT_COLUMNS, values)))
+            slug = expected["slug"]
+            expected["is_default"] = int(slug == default)
+            actual = dict(documents[slug])
+            if UUID(actual["id"]).version != 4:
+                return False
+            for key in agents_store.NULLABLE_MIGRATION_COLUMNS - expected.keys():
+                if actual.get(key) is None:
+                    actual.pop(key, None)
+            if _canonical(actual) != _canonical(expected):
+                return False
+        return True
+    except (AttributeError, KeyError, OSError, TypeError, ValueError, yaml.YAMLError, LegacyAgentMigrationError):
+        return False
+
+
+def _explained_changes(history, records, pending, previous, since, imported):
     if not records:
         return {}
     candidates = {marker.IMPORT: [], marker.POLICIES: []}
@@ -54,22 +116,38 @@ def _explained_changes(history, records, pending, previous):
         if before == empty and document.get("source_file") == "legacy YAML Context":
             candidates[marker.IMPORT].append((target, before, after))
         elif before and document:
-            baseline = history.baseline(target)
-            if baseline is None:
-                continue
-            old = baseline[1]
-            new = snapshot(history, target, document, ())
-            changes = [key for key in old.keys() | new.keys() if key not in old or key not in new
-                       or _canonical(old[key]) != _canonical(new[key])]
-            if changes and all(key == "tool_configs_json" or key.startswith("tool_configs_json.")
-                               for key in changes):
-                candidates[marker.POLICIES].append((target, before, after))
+            # Legacy receipts sign the complete old and new rows, including any
+            # old policy encoding. Plain receipts require independent shape proof.
+            candidates[marker.POLICIES].append((target, before, after))
     matched = {}
-    for receipt in records:
-        op = receipt["operation"]
+    for record in records:
+        op = record["operation"]
         batch = candidates[op]
-        if len(batch) == receipt["count"] and receipt_digest(history.privacy_key, [(a, b) for _, a, b in batch]) == receipt["checksum"]:
-            matched.update((target, op) for target, _, _ in batch)
+        if op == marker.POLICIES:
+            if "checksum" in record:
+                from services.config_state import snapshot
+                def policy_only(candidate):
+                    target = candidate[0]
+                    baseline = history.baseline(target)
+                    if baseline is None:
+                        return False
+                    old = baseline[1]
+                    new = snapshot(history, target, pending[target][0], ())
+                    keys = {k for k in old.keys() | new.keys() if old.get(k) != new.get(k) or (k in old) != (k in new)}
+                    return bool(keys) and all(k == "tool_configs_json" or k.startswith("tool_configs_json.") for k in keys)
+                batch = [entry for entry in batch if policy_only(entry)]
+            else:
+                batch = [entry for entry in batch if _matches_policy_upgrade(history, pending[entry[0]][0], entry[1])]
+        if len(batch) != record["count"]:
+            continue
+        if "checksum" in record:
+            if receipt_digest(history.privacy_key, [(a,b) for _,a,b in batch]) != record["checksum"]:
+                continue
+        elif sum(r["operation"] == op for r in records) != 1:
+            continue
+        elif op == marker.IMPORT and not _matches_import(batch, pending, since, record, imported):
+            continue
+        matched.update((target, op) for target, _, _ in batch)
     return matched
 
 
@@ -101,8 +179,15 @@ def observe_agents(history, *, db_path=None):
             if previous.get(target) != digest:
                 pending[target] = (document, digest)
 
+        imported = None
         with _agent_reader(path) as db:
             if db:
+                db.execute("BEGIN")
+                if any(r["operation"] == marker.IMPORT and "checksum" not in r for r in records):
+                    if {"version","applied_at","contexts_hash"} <= {col[1] for col in db.execute("PRAGMA table_info(schema_migrations)")}:
+                        from src.core.legacy_agent_migration import MIGRATION_VERSION
+                        imported = db.execute("SELECT applied_at,contexts_hash FROM schema_migrations WHERE version=?",
+                                              (MIGRATION_VERSION,)).fetchone()
                 for row in db.execute("SELECT * FROM agents ORDER BY slug"):
                     document = _document(row)
                     target = f"agent:{row['slug']}"
@@ -110,7 +195,7 @@ def observe_agents(history, *, db_path=None):
                     inspect(target, document, snapshot_hash(document))
         for target in sorted(previous.keys() - seen):
             inspect(target, {}, empty_digest)
-        explained = _explained_changes(history, records, pending, previous)
+        explained = _explained_changes(history, records, pending, previous, since, imported)
         revisions = []
         for target, (document, digest) in pending.items():
             if scanned and target not in previous:
@@ -153,7 +238,8 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
 
     if store._writing_agents:
         return mutate(), {}
-    path = Path(store.db_path).with_name("config_revisions.db")
+    from services.admin_state_migration import journal_path
+    path = journal_path(store.db_path)
     with writer_lock(path):
         history = None
         try:

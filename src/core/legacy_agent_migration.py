@@ -395,7 +395,7 @@ def _upgrade_existing_resource_policies(db_path: str) -> int:
         if not {"tool_configs_json", "extra_json"} <= columns:
             connection.close()
             return 0
-        updates = []
+        updates = 0
         with connection:
             rows = connection.execute(
                 "SELECT id, tool_configs_json, extra_json FROM agents"
@@ -416,20 +416,72 @@ def _upgrade_existing_resource_policies(db_path: str) -> int:
                     ) from exc
                 if merged != normalized_current:
                     serialized = json.dumps(merged, sort_keys=True) if merged else None
-                    prior = connection.execute("SELECT * FROM agents WHERE id=?", (row["id"],)).fetchone()
                     connection.execute(
                         "UPDATE agents SET tool_configs_json=? WHERE id=?",
                         (serialized, row["id"]),
                     )
-                    if prior is not None:
-                        updates.append(marker.change_pair(prior, dict(prior, tool_configs_json=serialized)))
+                    updates += 1
         connection.close()
         marker.append_receipt(db_path, marker.POLICIES, updates)
-        return len(updates)
+        return updates
     except sqlite3.Error as exc:
         raise LegacyAgentMigrationError(
             f"existing agents.db resource policy upgrade failed: {exc}"
         ) from exc
+
+
+IMPORT_COLUMNS = "id slug display_name extension role_label provider voice greeting prompt tools_json tool_configs_json hangup_policy_json mcp_json audio_profile extra_json is_operator_managed is_active is_default source_file created_at updated_at notes email_recipient email_from email_enabled".split()
+
+
+def legacy_import_rows(context_map, now, make_id):
+    rows = []
+    errors = []
+    seen = set()
+    for original_name, raw_context in context_map.items():
+        try:
+            context = _mapping(raw_context)
+        except TypeError as exc:
+            errors.append(f"{original_name}: {exc}")
+            continue
+        prompt = context.get("prompt") or context.get("system_prompt") or ""
+        if not isinstance(prompt, str):
+            errors.append(f"{original_name}: prompt must be a string")
+            continue
+        try:
+            tool_configs = merge_legacy_tool_overrides(
+                context.get("tool_configs"), context.get("tool_overrides")
+            )
+            hangup_policy_json = dump_agent_hangup_policy(
+                context.get("hangup_policy")
+            )
+        except (ValueError, HangupPolicyConfigError) as exc:
+            errors.append(f"{original_name}: {exc}")
+            continue
+        base = _slugify(str(original_name)) or "agent"
+        slug = base
+        suffix = 2
+        while slug in seen:
+            slug = f"{base}_{suffix}"
+            suffix += 1
+        seen.add(slug)
+        extra = {key: value for key, value in context.items() if key not in _FIRST_CLASS}
+        rows.append((
+            make_id(slug), slug, str(original_name), context.get("extension"),
+            context.get("role_label"), context.get("provider") or "", context.get("voice"),
+            context.get("greeting"), prompt, json.dumps(context.get("tools")) if context.get("tools") is not None else None,
+            json.dumps(tool_configs, sort_keys=True) if tool_configs else None,
+            hangup_policy_json, None, context.get("audio_profile") or context.get("profile"),
+            json.dumps(extra) if extra else None, 0, 1, 0, "legacy YAML Context",
+            now, now, "Imported automatically during the v7.4 Agent migration",
+            context.get("email_recipient"), context.get("email_from"),
+            _email_enabled(context.get("email_enabled")),
+        ))
+
+    if errors:
+        raise LegacyAgentMigrationError(
+            "legacy Context import validation failed: " + "; ".join(errors)
+        )
+    return rows, seen
 
 
 def ensure_legacy_contexts_imported(
@@ -502,54 +554,8 @@ def ensure_legacy_contexts_imported(
             }
         if not context_map:
             return {"imported": 0, "already_configured": False}
-        rows = []
-        errors = []
-        seen = set()
         now = datetime.now(timezone.utc).isoformat()
-        for original_name, raw_context in context_map.items():
-            try:
-                context = _mapping(raw_context)
-            except TypeError as exc:
-                errors.append(f"{original_name}: {exc}")
-                continue
-            prompt = context.get("prompt") or context.get("system_prompt") or ""
-            if not isinstance(prompt, str):
-                errors.append(f"{original_name}: prompt must be a string")
-                continue
-            try:
-                tool_configs = merge_legacy_tool_overrides(
-                    context.get("tool_configs"), context.get("tool_overrides")
-                )
-                hangup_policy_json = dump_agent_hangup_policy(
-                    context.get("hangup_policy")
-                )
-            except (ValueError, HangupPolicyConfigError) as exc:
-                errors.append(f"{original_name}: {exc}")
-                continue
-            base = _slugify(str(original_name)) or "agent"
-            slug = base
-            suffix = 2
-            while slug in seen:
-                slug = f"{base}_{suffix}"
-                suffix += 1
-            seen.add(slug)
-            extra = {key: value for key, value in context.items() if key not in _FIRST_CLASS}
-            rows.append((
-                uuid.uuid4().hex, slug, str(original_name), context.get("extension"),
-                context.get("role_label"), context.get("provider") or "", context.get("voice"),
-                context.get("greeting"), prompt, json.dumps(context.get("tools")) if context.get("tools") is not None else None,
-                json.dumps(tool_configs, sort_keys=True) if tool_configs else None,
-                hangup_policy_json, None, context.get("audio_profile") or context.get("profile"),
-                json.dumps(extra) if extra else None, 0, 1, 0, "legacy YAML Context",
-                now, now, "Imported automatically during the v7.4 Agent migration",
-                context.get("email_recipient"), context.get("email_from"),
-                _email_enabled(context.get("email_enabled")),
-            ))
-
-        if errors:
-            raise LegacyAgentMigrationError(
-                "legacy Context import validation failed: " + "; ".join(errors)
-            )
+        rows, seen = legacy_import_rows(context_map, now, lambda slug: uuid.uuid4().hex)
         digest = contexts_hash(hash_context_map)
 
         fd, temp_path = tempfile.mkstemp(prefix=".agents-v740-", suffix=".db", dir=parent)
@@ -559,12 +565,8 @@ def ensure_legacy_contexts_imported(
             try:
                 connection.executescript(_SCHEMA)
                 connection.executemany(
-                    """INSERT INTO agents (
-                       id,slug,display_name,extension,role_label,provider,voice,greeting,prompt,
-                       tools_json,tool_configs_json,hangup_policy_json,mcp_json,audio_profile,extra_json,
-                       is_operator_managed,is_active,is_default,source_file,created_at,updated_at,
-                       notes,email_recipient,email_from,email_enabled
-                       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+                    "INSERT INTO agents (" + ",".join(IMPORT_COLUMNS) + ") VALUES ("
+                    + ",".join("?" for _ in IMPORT_COLUMNS) + ")",
                     rows,
                 )
                 connection.execute(
@@ -576,9 +578,6 @@ def ensure_legacy_contexts_imported(
                     (MIGRATION_VERSION, now, digest),
                 )
                 connection.commit()
-                connection.row_factory = sqlite3.Row
-                imported = [marker.change_pair(None, row)
-                            for row in connection.execute("SELECT * FROM agents")]
                 integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
                 if integrity != "ok":
                     raise LegacyAgentMigrationError(f"generated agents.db failed integrity check: {integrity}")
@@ -587,7 +586,7 @@ def ensure_legacy_contexts_imported(
             os.chmod(temp_path, 0o600)
             _prepare_existing_database_for_replace(target)
             os.replace(temp_path, target)
-            marker.append_receipt(target, marker.IMPORT, imported)
+            marker.append_receipt(target, marker.IMPORT, len(rows))
             return {"imported": len(rows), "default_slug": "default" if "default" in seen else rows[0][1]}
         except Exception as exc:
             if isinstance(exc, LegacyAgentMigrationError):

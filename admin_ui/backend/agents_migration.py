@@ -384,7 +384,8 @@ def migrate_if_needed(op_dir: str, yaml_path: str, contexts_dir: str,
     from pathlib import Path
 
     os.makedirs(op_dir, exist_ok=True)
-    with writer_lock(RevisionStore(Path(op_dir) / "config_revisions.db")):
+    from services.admin_state_migration import journal_path
+    with writer_lock(RevisionStore(journal_path(Path(op_dir) / db_filename))):
         return _migrate_at_path(os.path.join(op_dir, db_filename), yaml_path, contexts_dir)
 
 

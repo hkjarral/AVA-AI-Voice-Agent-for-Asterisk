@@ -2,6 +2,7 @@
 import json
 import os
 import re
+import stat
 from pathlib import Path
 
 from services.config_diff import _Index, _path, get_path, parse_path
@@ -9,6 +10,29 @@ from src.core.revision_privacy import private_digest
 
 # Readers may expose journal data only after this privacy upgrade finishes.
 PUBLIC_SCHEMA_VERSION = 6
+
+
+def scrub_legacy_receipts(db_path, get_key):
+    """Retire pre-HMAC checksums in place without replacing an active append file."""
+    try:
+        fd = os.open(str(db_path) + ".engine-migrations.jsonl", os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    with os.fdopen(fd, "rb", buffering=0) as stream:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return
+        regex = re.compile(rb'"checksum"\s*:\s*"([a-f0-9]{64})"')
+        offset = 0
+        key = None
+        for line in stream:
+            match = regex.search(line)
+            if match:
+                key = key or get_key()
+                fixed = "v0:" + private_digest(key, "retired-engine-receipt", match[1].decode())[:61]
+                os.pwrite(fd, fixed.encode(), offset + match.start(1))
+            offset += len(line)
+        if key is not None:
+            os.fsync(fd)
 
 
 def _bind_existing_fields(store, target, encoded):
@@ -26,10 +50,13 @@ def _bind_existing_fields(store, target, encoded):
 
 def upgrade(store, db):
     if not db.execute('SELECT 1 FROM schema_migrations WHERE version=4').fetchone():
-        from src.core.agent_revision_marker import scrub_legacy_receipts
-        agents = Path(os.getenv('AGENTS_DB_PATH') or store.path.with_name('agents.db'))
-        if agents.parent.resolve() == store.path.parent.resolve():
-            scrub_legacy_receipts(agents)
+        from services.admin_state_migration import journal_path
+        import agents_store
+        # Use the configured shared marker only for the installed journal.
+        # Explicit fixture/alternate stores must never touch live Agent state.
+        if store.path.absolute() == journal_path().absolute():
+            agents = Path(os.getenv('AGENTS_DB_PATH') or agents_store.DB_DEFAULT)
+            scrub_legacy_receipts(agents, lambda: store.privacy_key)
         db.execute('PRAGMA secure_delete=ON')
         touched = False
         for row in db.execute('SELECT rev,base_hash,new_hash FROM config_revisions'):

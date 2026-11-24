@@ -1,3 +1,4 @@
+from pathlib import Path
 import json
 import os
 from secrets import token_hex
@@ -452,3 +453,82 @@ def test_history_failure_does_not_discard_or_replay_agent_change(stores, monkeyp
     row = agents.create(display_name="Continuity", provider="local", prompt="Hello")
     assert agents.get_by_slug("continuity")["id"] == row["id"]
     assert len(agents.list_all()) == 1 and config_writers.history_incomplete(history.path)
+
+
+def test_new_engine_markers_contain_only_content_free_fields_and_never_create_a_key(tmp_path):
+    from src.core.legacy_agent_migration import ensure_legacy_contexts_imported
+    path=tmp_path/'engine.db'
+    ensure_legacy_contexts_imported({'Desk':{'prompt':'fixture','provider':'local'}},db_path=str(path))
+    line=json.loads(Path(str(path)+'.engine-migrations.jsonl').read_text())
+    assert set(line)=={'time','version','operation','count'}
+    assert not (tmp_path/'revision-state.key').exists()
+
+
+@pytest.mark.parametrize('legacy_signed', [False,True])
+def test_same_count_concurrent_policy_edit_does_not_win_migration_attribution(stores,legacy_signed):
+    from src.core import agent_revision_marker as marker
+    from src.core.legacy_agent_migration import ensure_legacy_contexts_imported
+    from src.core.revision_privacy import receipt_digest
+    from services.agent_writes import observe_agents
+    agents,history=stores
+    extra={'tool_overrides':{'google_calendar':{'selected_calendars':['bound']}}}
+    agents.create(display_name='Desk',provider='local',prompt='fixture',extra_json=json.dumps(extra))
+    observe_agents(history)
+    before=marker.digest(marker.row_document(agents.get_by_slug('desk')))
+    ensure_legacy_contexts_imported({},db_path=agents.db_path)
+    after=marker.digest(marker.row_document(agents.get_by_slug('desk')))
+    path=Path(agents.db_path+'.engine-migrations.jsonl')
+    line=json.loads(path.read_text())
+    if legacy_signed:
+        line['checksum']=receipt_digest(history.privacy_key,[(before,after)])
+        path.write_text(json.dumps(line)+'\n')
+    with agents.conn:
+        agents.conn.execute("UPDATE agents SET tool_configs_json=? WHERE slug='desk'", (json.dumps({
+            'google_calendar':{'calendar_policy':'selected','calendar_keys':['operator-selected']}}),))
+    observe_agents(history)
+    assert history.last_committed('agent:desk').actor_type=='external'
+
+
+def test_old_signed_marker_matches_private_journal_key_after_directory_move(stores,tmp_path):
+    from src.core import agent_revision_marker as marker
+    from src.core.revision_privacy import receipt_digest
+    from src.core.legacy_agent_migration import ensure_legacy_contexts_imported
+    from services.agent_writes import observe_agents
+    agents, _ = stores
+    private=tmp_path/'private'/'journal.db'
+    history=RevisionStore(private)
+    extra={'tool_overrides':{'google_calendar':{'selected_calendars':['fixture']}}}
+    agents._create(display_name='A',provider='local',prompt='fixture',extra_json=json.dumps(extra))
+    agents.conn.commit()
+    observe_agents(history)
+    before=marker.digest(marker.row_document(agents.get_by_slug('a')))
+    ensure_legacy_contexts_imported({},db_path=agents.db_path)
+    after=marker.digest(marker.row_document(agents.get_by_slug('a')))
+    marker_path=Path(agents.db_path+'.engine-migrations.jsonl')
+    line=json.loads(marker_path.read_text())
+    line['checksum']=receipt_digest(history.privacy_key,[(before,after)])
+    marker_path.write_text(json.dumps(line)+'\n')
+    observe_agents(history)
+    assert history.last_committed('agent:a').actor_type=='migration'
+
+
+@pytest.mark.parametrize('operator_edit', [False,True])
+def test_plain_import_after_empty_baseline_matches_retained_yaml_and_full_row(tmp_path,monkeypatch,operator_edit):
+    import settings
+    from src.core.legacy_agent_migration import ensure_legacy_contexts_imported
+    from services.agent_writes import observe_agents
+    path=tmp_path/'agents.db'
+    monkeypatch.setenv('AGENTS_DB_PATH',str(path))
+    base=tmp_path/'ai-agent.yaml'
+    monkeypatch.setattr(settings,'CONFIG_PATH',str(base))
+    docs={'Desk':{'prompt':'Original','provider':'local'}}
+    base.write_text(json.dumps({'contexts':docs}))
+    journal=RevisionStore(tmp_path/'private'/'history.db')
+    observe_agents(journal)
+    ensure_legacy_contexts_imported(docs,db_path=str(path))
+    if operator_edit:
+        import sqlite3
+        with sqlite3.connect(path) as db:
+            db.execute("UPDATE agents SET prompt='Edited'")
+    observe_agents(journal)
+    assert journal.last_committed('agent:desk').actor_type == ('external' if operator_edit else 'migration')

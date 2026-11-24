@@ -368,3 +368,9 @@ displays its ID and a storage warning. If that page has already closed, automati
 recovery is not guaranteed. After returning or reloading, check Recent Runs and
 **Follow job** before retrying an update or rollback. Backend locking and active-call safeguards remain
 in effect; rollback retains its separate active-call safety choice.
+
+### Change History after loss of the journal key
+
+If the private revision key is missing, Admin records **Digests re-keyed** in Change History. The first observation of each configuration file and the Agent directory establishes a new baseline. Pending writes from before recovery have an unknown outcome. Older revisions stay readable, and their Undo action is unavailable because Admin can no longer verify their original state.
+
+The engine records the time, version, operation and affected row count when it upgrades legacy Agents. Admin attributes a change to the migration when the retained configuration or the exact policy transition explains it. Ambiguous changes appear as external edits. Admin can verify older signed migration receipts with the original private journal key.

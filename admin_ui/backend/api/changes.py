@@ -68,7 +68,11 @@ def _group_member(row):
     return summary
 
 
-def _blocked(rows, aliases):
+def _blocked(rows, aliases, store=None):
+    if store is not None:
+        from services.journal_rekey import historical_undo_blocked, REKEY_UNDO_REASON
+        if historical_undo_blocked(store, rows):
+            return REKEY_UNDO_REASON
     for row in rows:
         if row.target.startswith(("user:", "api_token:")):
             return "Manage access in Users & Roles."
@@ -197,7 +201,7 @@ def change_detail(rev: int):
     return {**_summary(row), 'changes': redact(row.changes, target=row.target, secret_names=aliases),
             'group': [_group_member(member) for member in members],
             'apply_steps': public_steps(row.apply_plan),
-            'undo_blocked_reason': _blocked(members, aliases)}
+            'undo_blocked_reason': _blocked(members, aliases, store)}
 
 
 def _public_conflict(conflict, default_target, aliases):
@@ -214,7 +218,7 @@ def undo_change(rev: int = Path(ge=1, le=_MAX_REV)):
     row = _require(store, rev)
     members = store.group(rev) or [row]
     aliases = _env_aliases(member.target for member in members)
-    reason = _blocked(members, aliases)
+    reason = _blocked(members, aliases, store)
     conflicts = []
     if reason is None:
         result = _undo(rev, actor=current_actor())
