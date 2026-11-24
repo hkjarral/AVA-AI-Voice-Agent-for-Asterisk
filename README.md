@@ -8,7 +8,7 @@
 
 [![Version](https://img.shields.io/badge/version-7.7.4-blue.svg)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases)
 [![CI](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/actions/workflows/ci.yml)
-[![License](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+[![Core license](https://img.shields.io/badge/Core-MIT-green.svg)](LICENSE)
 [![Discord](https://dcbadge.limes.pink/api/server/ysg8fphxUe?style=plastic)](https://discord.gg/ysg8fphxUe)
 
 </div>
@@ -280,6 +280,6 @@ maintenance, and release infrastructure.
 
 <a id="-license"></a>
 
-## License
+## Licensing
 
-AVA Core is MIT-licensed. See [LICENSE](LICENSE).
+AVA Core and its telephony features use the [MIT License](LICENSE). AVA Bot is a separate, optional container under the [Elastic License 2.0](ava_bot/LICENSE). An installation with AVA Bot enabled by default runs this non-MIT component. Administrators can run Core independently of the bot.

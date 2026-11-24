@@ -19,6 +19,10 @@ and review establish readiness.
 
 **New to open source?** Start with [Developer Onboarding](docs/DEVELOPER_ONBOARDING.md) and the [Quick Start Guide](docs/contributing/quickstart.md), and ask in [Discord](https://discord.gg/ysg8fphxUe) #contributing — we're happy to walk you through your first PR.
 
+## AVA Bot
+
+We currently accept outside contributions to AVA Core and its documentation. Maintainers develop the separately licensed `ava_bot/` directory. Outside contributions to that directory are currently closed. Please open a discussion if you would like to contribute a channel.
+
 ## What We're Looking For
 
 | Contribution Type | Examples | Good Starting Point? |
