@@ -25,6 +25,7 @@ from pathlib import Path
 from pydantic import BaseModel, StrictBool
 from typing import Dict, Any, Optional, Union
 import settings
+from services.secret_keys import is_secret_key, redact_mapping
 
 PROJECT_SOURCE_ROOT = Path(settings.PROJECT_ROOT)
 if str(PROJECT_SOURCE_ROOT) not in sys.path:
@@ -1942,50 +1943,78 @@ async def get_yaml_config():
         logger.error("Unexpected error while reading config YAML", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to read config YAML") from e
 
+def _credential_env_references() -> set[str]:
+    """Include operator-named credential sources as well as conventional env names."""
+    references = set()
+    pending = [_read_merged_config_dict()]
+    seen = set()
+    while pending:
+        item = pending.pop()
+        if not isinstance(item, (dict, list)) or id(item) in seen:
+            continue
+        seen.add(id(item))
+        if isinstance(item, list):
+            pending.extend(item)
+            continue
+        for field, value in item.items():
+            if isinstance(field, str) and isinstance(value, str) and is_secret_key(field):
+                if field.endswith("_env"):
+                    references.add(value)
+                elif ref := _parse_api_key_reference(value):
+                    references.add(ref[0])
+            elif isinstance(value, (dict, list)):
+                pending.append(value)
+
+    # The optional VICIdial store owns operator-chosen password variable names.
+    # A read must never create or initialize a database on a fresh install.
+    db = Path(os.getenv("VICIDIAL_DB_PATH", "/app/data/operator/vicidial.db"))
+    if db.is_file():
+        from contextlib import closing
+        with closing(sqlite3.connect(f"{db.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+            for (ref,) in conn.execute("SELECT password_env FROM vicidial_connections"):
+                references.add(ref.removeprefix("${").removesuffix("}").split(":", 1)[0])
+    return references
+
+
 @router.get("/env")
 async def get_env_config():
-    """
-    Read .env file and return parsed key-value pairs.
-    Uses dotenv_values for correct parsing of quoted/escaped values.
-    """
-    env_vars = {}
-    if os.path.exists(settings.ENV_PATH):
-        try:
-            # Use dotenv_values for proper parsing of quoted values
-            from dotenv import dotenv_values
-            env_vars = dotenv_values(settings.ENV_PATH)
-            # Convert to regular dict (dotenv_values returns OrderedDict)
-            # and filter out None values (unset keys)
-            env_vars = {k: v for k, v in env_vars.items() if v is not None}
-        except ImportError:
-            # Fallback to manual parsing if python-dotenv not available
-            with open(settings.ENV_PATH, 'r') as f:
-                for line in f:
-                    line = line.strip()
-                    if line and not line.startswith('#'):
-                        if '=' in line:
-                            key, value = line.split('=', 1)
-                            # Strip surrounding quotes if present
-                            value = value.strip()
-                            if (value.startswith('"') and value.endswith('"')) or \
-                               (value.startswith("'") and value.endswith("'")):
-                                value = value[1:-1]
-                            env_vars[key.strip()] = value
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
-    return env_vars
+    from dotenv import dotenv_values
+
+    try:
+        # An alias in an ordinary setting may refer to a credential in .env or
+        # the process environment. Operators edit its literal source text.
+        values = dotenv_values(settings.ENV_PATH, interpolate=False)
+        return redact_mapping({k: v for k, v in values.items() if v is not None}, _credential_env_references())
+    except Exception:
+        raise HTTPException(500, "Unable to read environment settings")
+
 
 @router.post("/env")
-async def update_env(env_data: Dict[str, Optional[str]]):
-    """
-    Update .env file with provided key-value pairs.
-    
-    - Pass a string value to set/update a key
-    - Pass None or "__DELETE__" to remove a key entirely (line is removed, not commented)
-    - Values with spaces, #, quotes, $, etc. are automatically quoted
-    - Already-quoted values from UI are stored as-is (no double-quoting)
-    """
+async def update_env(env_data: Dict[str, Any]):
+    """Patch supplied settings. An echoed presence marker always preserves its credential."""
+    def save():
+        with _CONFIG_UPDATE_LOCK:
+            return _update_env_locked(env_data)
+    return await asyncio.to_thread(save)
+
+
+def _update_env_locked(env_data):
     try:
+        references = _credential_env_references()
+        changes = {}
+        for key, value in env_data.items():
+            if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
+                raise HTTPException(400, "Invalid environment variable name")
+            if isinstance(value, dict) and (is_secret_key(key) or key in references):
+                if set(value) == {"set"} and type(value["set"]) is bool:
+                    continue
+            if value is not None and not isinstance(value, str):
+                raise HTTPException(400, "Expected a string, null, or a secret presence marker")
+            if value is not None and any(c in value for c in ("\n", "\r", "\0")):
+                raise HTTPException(400, f"Control characters not allowed in value: {key}")
+            changes[key] = value
+        env_data = changes
+
         redaction_mode = env_data.get("CALL_HISTORY_TOOL_REDACTION_MODE")
         if redaction_mode not in (None, "__DELETE__"):
             normalized_mode = str(redaction_mode).strip().lower()
@@ -2009,51 +2038,21 @@ async def update_env(env_data: Dict[str, Optional[str]]):
         except Exception:
             pass
 
-        # A12: Validate env data before writing
-        for key, value in env_data.items():
-            if not key or not key.strip():
-                raise HTTPException(status_code=400, detail="Empty key not allowed")
-            if value is not None and '\n' in str(value):
-                raise HTTPException(status_code=400, detail=f"Newlines not allowed in value: {key}")
-            if '\n' in key:
-                raise HTTPException(status_code=400, detail=f"Newlines not allowed in key: {key}")
-            if '=' in key:
-                raise HTTPException(status_code=400, detail=f"Key cannot contain '=': {key}")
-        
-        # Create backup before saving
-        if os.path.exists(settings.ENV_PATH):
-            import datetime
-            timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-            backup_path = f"{settings.ENV_PATH}.bak.{timestamp}"
-            with open(settings.ENV_PATH, 'r') as src:
-                with open(backup_path, 'w') as dst:
-                    dst.write(src.read())
-            # A11: Rotate backups
-            _rotate_backups(settings.ENV_PATH)
-
-        # Read existing lines
-        lines = []
-        if os.path.exists(settings.ENV_PATH):
-            with open(settings.ENV_PATH, 'r') as f:
-                lines = f.readlines()
-
-        # Create a map of keys to ALL their line indices (handles duplicates)
-        # SECURITY: Track all occurrences so we can remove duplicates that might contain old secrets
+        # Index complete dotenv bindings, including exported and multiline
+        # assignments. Removing a credential must remove each complete binding.
         from collections import defaultdict
-        key_occurrences = defaultdict(list)  # key -> [line_idx, line_idx, ...]
-        existing_values = {}  # key -> current value (for change detection)
-        for i, line in enumerate(lines):
-            stripped = line.strip()
-            if stripped and not stripped.startswith('#'):
-                if '=' in stripped:
-                    key, raw_val = stripped.split('=', 1)
-                    key = key.strip()
-                    key_occurrences[key].append(i)
-                    # Parse existing value for change detection (strip quotes)
-                    val = raw_val.strip()
-                    if (val.startswith('"') and val.endswith('"')) or (val.startswith("'") and val.endswith("'")):
-                        val = val[1:-1]
-                    existing_values[key] = val
+        from dotenv.parser import parse_stream
+
+        path = Path(settings.ENV_PATH)
+        original = path.read_text() if path.exists() else ""
+        lines = []
+        key_occurrences = defaultdict(list)
+        existing_values = {}
+        for binding in parse_stream(io.StringIO(original)):
+            if binding.key is not None:
+                key_occurrences[binding.key].append(len(lines))
+                existing_values[binding.key] = binding.value
+            lines.append(binding.original.string)
 
         # Update existing keys or append new ones
         new_lines = lines.copy()
@@ -2074,8 +2073,9 @@ async def update_env(env_data: Dict[str, Optional[str]]):
             
             # Support deletion: None or special "__DELETE__" marker removes the key
             # SECURITY: Actually remove the line to avoid leaking old secrets
-            if value is None or value == "__DELETE__":
-                keys_to_delete.add(key)
+            if value is None or (value == "__DELETE__" and not (is_secret_key(key) or key in references)):
+                if key in key_occurrences:
+                    keys_to_delete.add(key)
                 continue
             
             str_value = str(value)
@@ -2086,8 +2086,9 @@ async def update_env(env_data: Dict[str, Optional[str]]):
             cmp_value = str_value
             if (cmp_value.startswith('"') and cmp_value.endswith('"')) or (cmp_value.startswith("'") and cmp_value.endswith("'")):
                 cmp_value = cmp_value[1:-1]
-            if existing_val != cmp_value:
-                keys_to_update.add(key)
+            if existing_val == cmp_value and len(key_occurrences[key]) == 1:
+                continue
+            keys_to_update.add(key)
             
             # Check if value is already properly quoted (from UI round-trip)
             # Don't double-quote values that are already quoted
@@ -2139,43 +2140,30 @@ async def update_env(env_data: Dict[str, Optional[str]]):
         # Filter out removed lines
         new_lines = [line for line in new_lines if line is not None]
 
-        # A8: Atomic write via temp file + rename (preserve permissions)
-        dir_path = os.path.dirname(settings.ENV_PATH)
-        # Get original file permissions if file exists
-        original_mode = None
-        if os.path.exists(settings.ENV_PATH):
-            original_mode = os.stat(settings.ENV_PATH).st_mode
-        
-        with tempfile.NamedTemporaryFile('w', dir=dir_path, delete=False, suffix='.tmp') as f:
-            f.writelines(new_lines)
-            temp_path = f.name
-        
-        # Restore original permissions before replace
-        if original_mode is not None:
-            os.chmod(temp_path, original_mode)
-        
-        os.replace(temp_path, settings.ENV_PATH)  # Atomic on POSIX
-        
-        changed_keys = sorted(set(keys_to_update) | set(keys_to_delete))
+        changed_keys = sorted(keys_to_update | keys_to_delete)
+        if changed_keys:
+            from datetime import datetime
+            from services.fs import atomic_write_text
 
-        impacts_ai_engine = any(_ai_engine_env_key(k) for k in changed_keys)
-        # A WebSocket credential may use an operator-selected env name rather
-        # than the default ASTERISK_* prefix. Its value still enters ai_engine
-        # through env_file and requires recreation, including on deletion.
-        try:
-            effective = _read_merged_config_dict()
-            ws_auth = ((effective.get("websocket_media") or {}).get("auth") or {})
-            ws_password_env = str(ws_auth.get("password_env") or "ASTERISK_MEDIA_WS_PASSWORD")
-            impacts_ai_engine = impacts_ai_engine or ws_password_env in changed_keys
-        except Exception:
-            logger.warning("Unable to resolve custom media credential reference for environment apply plan")
+            if path.exists():
+                # Backups contain credentials. Create them privately even when
+                # the operator's project directory or process umask is public.
+                with tempfile.NamedTemporaryFile(
+                    "w", dir=path.parent, prefix=f"{path.name}.bak.{datetime.now():%Y%m%d_%H%M%S}.",
+                    delete=False,
+                ) as backup:
+                    backup.write(original)
+                _rotate_backups(settings.ENV_PATH)
+            atomic_write_text(settings.ENV_PATH, "".join(new_lines))
+
+        impacts_ai_engine = any(_ai_engine_env_key(k) or k in references for k in changed_keys)
         impacts_local_ai = any(_local_ai_env_key(k) for k in changed_keys)
         impacts_admin_ui = any(_admin_ui_env_key(k) for k in changed_keys)
 
         # Only suggest restart for containers that are actually running.
         # This avoids confusing "Apply Changes" prompts for e.g. local_ai_server
         # when it is not deployed.
-        running = _running_container_names()
+        running = _running_container_names() if changed_keys else set()
 
         apply_plan = []
         # NOTE: For ai_engine/local_ai_server, env_file (.env) changes require a force-recreate.
@@ -2202,8 +2190,8 @@ async def update_env(env_data: Dict[str, Optional[str]]):
         }
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except Exception:
+        raise HTTPException(status_code=500, detail="Unable to save environment settings")
 
 
 @router.get("/env/status")
@@ -2226,7 +2214,7 @@ async def get_env_status():
         import docker  # type: ignore
         client = docker.from_env()
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Docker unavailable for env status: {str(e)}")
+        raise HTTPException(status_code=500, detail="Docker unavailable for env status")
 
     def _container_env(name: str) -> Dict[str, str]:
         try:
@@ -2263,7 +2251,8 @@ async def get_env_status():
     local_env = _container_env("local_ai_server") if "local_ai_server" in running else {}
     admin_env = _container_env("admin_ui") if "admin_ui" in running else {}
 
-    drift_ai = _diff_keys(desired=env_map, actual=ai_env, key_pred=_ai_engine_env_key) if "ai_engine" in running else []
+    references = _credential_env_references()
+    drift_ai = _diff_keys(desired=env_map, actual=ai_env, key_pred=lambda key: key in references or _ai_engine_env_key(key)) if "ai_engine" in running else []
     drift_local = _diff_keys(desired=env_map, actual=local_env, key_pred=_local_ai_env_key) if "local_ai_server" in running else []
     drift_admin = _diff_keys(desired=env_map, actual=admin_env, key_pred=_admin_ui_env_key) if "admin_ui" in running else []
 
@@ -2515,8 +2504,8 @@ async def test_provider_connection(request: ProviderTestRequest):
                     }
                 return {"success": False, "message": "Local AI Server responded but status invalid"}
             except Exception as e:
-                logger.debug("Local AI Server validation failed", error=str(e), exc_info=True)
-                return {"success": False, "message": f"Cannot connect to Local AI Server at {ws_url} (see server logs)"}
+                logger.debug("Local AI Server validation failed")
+                return {"success": False, "message": "Cannot connect to Local AI Server. Check its URL and authentication settings."}
         
         # ============================================================
         # FISH AUDIO TTS - perform a minimal real synthesis. A key-only model
@@ -2629,7 +2618,8 @@ async def test_provider_connection(request: ProviderTestRequest):
                 return {"success": False, "message": "No Google API key configured (checked api_key_file/api_key_env and GOOGLE_API_KEY in .env)"}
             async with httpx.AsyncClient() as client:
                 response = await client.get(
-                    f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}",
+                    "https://generativelanguage.googleapis.com/v1beta/models",
+                    headers={"x-goog-api-key": api_key},
                     timeout=10.0
                 )
                 if response.status_code == 200:
@@ -2652,7 +2642,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                  return {"success": False, "message": "websockets library not installed"}
             except Exception as e:
                 # If local-ai-server is on host network, ensure we use host.docker.internal or host networking properties
-                return {"success": False, "message": f"Cannot reach local AI server at {ws_url}. Error: {str(e)}"}
+                return {"success": False, "message": "Cannot reach local AI server. Check its URL."}
         
         # ============================================================
         # OLLAMA - Self-hosted LLM
@@ -2672,11 +2662,11 @@ async def test_provider_connection(request: ProviderTestRequest):
                         else:
                             return {"success": False, "message": f"Ollama returned status {response.status}"}
             except aiohttp.ClientConnectorError:
-                return {"success": False, "message": f"Cannot connect to Ollama at {base_url}. Ensure Ollama is running and accessible."}
+                return {"success": False, "message": "Cannot connect to Ollama. Ensure Ollama is running and accessible."}
             except asyncio.TimeoutError:
                 return {"success": False, "message": "Connection timeout - is Ollama running?"}
             except Exception as e:
-                return {"success": False, "message": f"Ollama connection failed: {str(e)}"}
+                return {"success": False, "message": "Ollama connection failed. Check the configured URL."}
                 
         elif 'model' in provider_config or 'stt_model' in provider_config or 'chat_model' in provider_config or 'tts_model' in provider_config:
             # Check if it's Deepgram or OpenAI standard
@@ -2730,7 +2720,7 @@ async def test_provider_connection(request: ProviderTestRequest):
             _azure_region_re = re.compile(r"^[a-z][a-z0-9-]{0,48}[a-z0-9]$")
             region = str(region).strip().lower()
             if not region or not _azure_region_re.match(region):
-                return {"success": False, "message": f"Invalid Azure region '{region}'. Expected lowercase alphanumeric (e.g. 'eastus')."}
+                return {"success": False, "message": "Invalid Azure region. Use a lowercase alphanumeric region such as eastus."}
             # Hit the token endpoint — a 200 or 400 response proves the key is recognized
             token_url = f"https://{region}.api.cognitive.microsoft.com/sts/v1.0/issueToken"
             try:
@@ -2756,7 +2746,7 @@ async def test_provider_connection(request: ProviderTestRequest):
     except httpx.TimeoutException:
         return {"success": False, "message": "Connection timeout"}
     except Exception as e:
-        return {"success": False, "message": f"Test failed: {str(e)}"}
+        return {"success": False, "message": "Provider test failed. Check the saved connection settings."}
 
 @router.get("/export")
 async def export_configuration(include_secrets: bool = False):
@@ -2896,6 +2886,16 @@ async def test_smtp_settings(req: SmtpTestRequest):
         tls_verify = tls_verify_raw
     else:
         tls_verify = str(tls_verify_raw or "true").strip().lower() in {"1", "true", "yes", "on"}
+    if req.smtp_password is None and password:
+        saved_mode = (env_map.get("SMTP_TLS_MODE") or "starttls").strip().lower()
+        saved_port = (env_map.get("SMTP_PORT") or ("465" if saved_mode == "smtps" else "587")).strip()
+        saved_verify = (env_map.get("SMTP_TLS_VERIFY") or "true").strip().lower() in {"1", "true", "yes", "on"}
+        if (
+            host != (env_map.get("SMTP_HOST") or "").strip()
+            or str(port) != saved_port or tls_mode != saved_mode or tls_verify != saved_verify
+            or username != ((env_map.get("SMTP_USERNAME") or "").strip() or None)
+        ):
+            raise HTTPException(400, "Enter the SMTP password for the changed connection settings.")
     context = ssl.create_default_context()
     if not tls_verify:
         context.check_hostname = False
@@ -2946,9 +2946,8 @@ async def test_smtp_settings(req: SmtpTestRequest):
             "tls_mode": tls_mode,
             "tls_verify": tls_verify,
         }
-    except Exception as e:
-        # Do not echo secrets; only return the error string.
-        raise HTTPException(status_code=500, detail=f"SMTP test failed: {str(e)}")
+    except Exception:
+        raise HTTPException(status_code=500, detail="SMTP test failed. Check connectivity and authentication settings.")
 
 @router.get("/export-logs")
 async def export_logs():
@@ -4219,7 +4218,7 @@ async def verify_provider_credentials(provider_key: str):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
-                    params={"key": api_key},
+                    headers={"x-goog-api-key": api_key},
                 )
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
@@ -4251,9 +4250,13 @@ async def verify_provider_credentials(provider_key: str):
         if kind == "fishaudio":
             if not api_key:
                 raise HTTPException(status_code=400, detail="Fish Audio API key is not configured")
-            model_url = fish_audio_verification_url(
-                str(provider_cfg.get("base_url") or "https://api.fish.audio/v1")
-            )
+            try:
+                model_url = fish_audio_verification_url(
+                    str(provider_cfg.get("base_url") or "https://api.fish.audio/v1")
+                )
+            except RuntimeError as exc:
+                # This validator returns fixed messages with the supported endpoints.
+                raise HTTPException(400, detail=str(exc)) from exc
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(
                     model_url,
@@ -4269,7 +4272,7 @@ async def verify_provider_credentials(provider_key: str):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get(
                     "https://generativelanguage.googleapis.com/v1beta/models",
-                    params={"key": api_key},
+                    headers={"x-goog-api-key": api_key},
                 )
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
@@ -4277,8 +4280,8 @@ async def verify_provider_credentials(provider_key: str):
     except HTTPException:
         raise
     except Exception as exc:
-        logger.error(f"Error verifying provider credentials: {exc}")
-        raise HTTPException(status_code=400, detail=f"Verification failed: {exc}")
+        logger.warning("Provider credential verification failed")
+        raise HTTPException(status_code=400, detail="Provider credential verification failed.") from exc
     raise HTTPException(status_code=400, detail=f"Unsupported provider type '{kind}'")
 VERTEX_REGIONS = [
     {"value": "us", "label": "US (multi-region)"},

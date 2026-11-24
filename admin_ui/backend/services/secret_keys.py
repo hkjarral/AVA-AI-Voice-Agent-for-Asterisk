@@ -14,5 +14,5 @@ def is_secret_key(name: str) -> bool:
     )
 
 
-def redact_mapping(values: dict[str, str]) -> dict[str, str | dict[str, bool]]:
-    return {key: {"set": bool(value)} if is_secret_key(key) else value for key, value in values.items()}
+def redact_mapping(values: dict[str, str], secret_names: set[str] | frozenset[str] = frozenset()) -> dict[str, str | dict[str, bool]]:
+    return {key: {"set": bool(value)} if key in secret_names or is_secret_key(key) else value for key, value in values.items()}

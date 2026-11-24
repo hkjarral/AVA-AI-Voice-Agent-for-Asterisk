@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The environment and setup APIs report whether a credential is set. Saving preserves untouched values, and connection checks can use stored credentials for their configured destination.
+
 - Refresh new-provider model defaults and remove retired suggestions while
   preserving explicit operator pins. Synchronize provider forms and the
   options API with the runtime catalog. See [provider migration and call
