@@ -28,7 +28,7 @@ export function ChecklistCard({
             }
         >
             <ul className="divide-y">
-                {value.items.filter(item => item.state !== 'unknown').map(item => {
+                {value.items.filter(item => item.state !== 'unknown' && (item.id !== 'chat' || canEdit)).map(item => {
                     const Icon = item.state === 'done' ? CheckCircle2 : Circle;
                     return (
                         <li key={item.id} className="flex items-center gap-3 py-2">

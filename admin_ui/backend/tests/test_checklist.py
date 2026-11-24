@@ -40,7 +40,7 @@ def states(result):
 @pytest.mark.asyncio
 async def test_current_facts_regress_and_dismissal_persists_without_freezing_progress(setup):
     svc,snapshot,tmp=setup
-    assert states(await svc.read())=={"pbx":"done","provider":"done","agent":"todo","test_call":"unknown","chat":"unknown"}
+    assert states(await svc.read())=={"pbx":"done","provider":"done","agent":"todo","test_call":"unknown","chat":"todo"}
     svc.dismiss()
     with closing(sqlite3.connect(tmp/"agents.db")) as db, db:
         db.execute("INSERT INTO agents VALUES('desk',1)")
@@ -96,7 +96,11 @@ def test_checklist_routes_have_separate_grants(setup):
     client=TestClient(app)
     assert client.get("/api/home/checklist").status_code==200
     assert client.post("/api/home/checklist/dismiss").status_code==403
+    assert client.post("/api/home/checklist/dismiss?item=chat").status_code==403
     actor[0]=Principal("user","admin-id","admin",frozenset({"config.read"}),True)
+    assert client.post("/api/home/checklist/dismiss?item=unknown").status_code==422
+    assert client.post("/api/home/checklist/dismiss?item=chat").status_code==200
+    assert not client.get("/api/home/checklist").json()["dismissed"]
     assert client.post("/api/home/checklist/dismiss").status_code==200
     assert client.get("/api/home/checklist").json()["dismissed"]
 
@@ -352,3 +356,25 @@ async def test_only_active_agent_override_can_establish_an_alternative_working_r
     with closing(sqlite3.connect(tmp / "agents.db")) as roster, roster:
         roster.execute("UPDATE agents SET is_active=1")
     assert states(await svc.read())["provider"] == "done"
+
+
+@pytest.mark.asyncio
+async def test_chat_promotion_and_optional_checklist_track_different_observations(setup, monkeypatch):
+    svc, _, _ = setup
+    progress = [(False, False)]
+    monkeypatch.setattr(svc, "_chat_progress", lambda:progress[0], raising=False)
+    result = await svc.read()
+    chat = next(row for row in result["items"] if row["id"] == "chat")
+    assert (chat["state"], chat["href"], result["show_chat_card"]) == ("todo", "/ava-bot", True)
+    svc.dismiss()
+    assert (await svc.read())["show_chat_card"]
+    progress[0] = (True, True)
+    assert states(await svc.read())["chat"] == "done"
+    progress[0] = (True, None)
+    assert not (await svc.read())["show_chat_card"]
+    assert states(await svc.read())["chat"] == "unknown"
+    progress[0] = (False, False)
+    svc.dismiss("chat")
+    svc.dismiss("chat")
+    assert not (await svc.read())["show_chat_card"]
+    assert states(await svc.read())["chat"] == "todo"

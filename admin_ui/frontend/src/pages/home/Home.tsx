@@ -70,7 +70,7 @@ export default function Home() {
         }, 60_000);
         return () => window.clearInterval(timer);
     }, [store]);
-    async function update(kind: 'alerts' | 'checklist', url: string) {
+    async function update(kind: 'alerts' | 'checklist' | 'chat', url: string) {
         if (!isAdmin || job) return;
         setJob(kind);
         setError('');
@@ -83,7 +83,7 @@ export default function Home() {
             setError(
                 kind === 'alerts'
                     ? 'Could not acknowledge this alert.'
-                    : 'Could not dismiss the checklist.'
+                    : kind === 'chat' ? 'Could not dismiss the chat card.' : 'Could not dismiss the checklist.'
             );
         } finally {
             setJob('');
@@ -151,6 +151,13 @@ export default function Home() {
                 </p>
             )}
             {config && <AttentionBanner alert={alerts.data?.attention} />}
+            {isAdmin && checklist.data?.show_chat_card && (
+                <Card title="Put AVA in your chat app" actions={<Button variant="ghost" size="sm" disabled={Boolean(job)}
+                    onClick={() => void update('chat', '/api/home/checklist/dismiss?item=chat')}>Dismiss chat card</Button>}>
+                    <p className="mb-2 text-sm">Link your account to ask about calls in your chat app.</p>
+                    <Link to="/ava-bot" className="text-sm text-brand-text underline">Set up AVA Bot</Link>
+                </Card>
+            )}
             {(checklist.data || alerts.data) && config && (
                 <div className="grid gap-4 lg:grid-cols-2 lg:[&>:only-child]:col-span-2">
                     {checklist.data && (

@@ -23,7 +23,7 @@ _ITEMS = (
     ("provider","Connect a provider","Validated provider credential or a ready local stack","/providers"),
     ("agent","Activate an agent","At least one active agent","/agents"),
     ("test_call","Complete a call","A call completed successfully","/history"),
-    ("chat","Connect chat (optional)","Chat notifications","/"),
+    ("chat","Connect chat (optional)","Ask AVA about your calls in a linked chat app","/ava-bot"),
 )
 
 
@@ -245,13 +245,26 @@ def _agents():
 def _dismissed():
     with _db() as db:
         db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
-        return bool(db.execute("SELECT 1 FROM checklist_dismissal WHERE id=1").fetchone())
+        db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
+        return (bool(db.execute("SELECT 1 FROM checklist_dismissal WHERE id=1").fetchone()),
+                bool(db.execute("SELECT 1 FROM home_card_dismissals WHERE card='chat'").fetchone()))
 
 
-def dismiss():
+def dismiss(item="checklist"):
     with _db() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
-        db.execute("INSERT OR IGNORE INTO checklist_dismissal VALUES(1)")
+        if item == "chat":
+            db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
+            db.execute("INSERT OR IGNORE INTO home_card_dismissals VALUES('chat')")
+        elif item == "checklist":
+            db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
+            db.execute("INSERT OR IGNORE INTO checklist_dismissal VALUES(1)")
+        else:
+            raise ValueError("Unknown Home item")
+
+
+def _chat_progress():
+    from services.bot_control import home_progress
+    return home_progress()
 
 
 def _local(component):
@@ -273,8 +286,8 @@ def _local(component):
 
 async def read():
     from api.live_status import get_live_status
-    snapshot,agent,dismissed = await asyncio.gather(get_live_status(), asyncio.to_thread(_agents),
-                                asyncio.to_thread(_dismissed), return_exceptions=True)
+    snapshot,agent,dismissed,chat = await asyncio.gather(get_live_status(), asyncio.to_thread(_agents),
+                                asyncio.to_thread(_dismissed), asyncio.to_thread(_chat_progress), return_exceptions=True)
     components = snapshot.get("components",{}) if isinstance(snapshot,dict) else {}
     engine=components.get("ai_engine") or {}
     ari=(engine.get("details") or {}).get("ari_connected") if engine.get("freshness")=="fresh" and engine.get("state") in {"ready","degraded"} else None
@@ -282,7 +295,9 @@ async def read():
         raise RuntimeError("Checklist preferences are unavailable.")
     local = _local(components.get("local_ai_server") or {})
     provider, completed = await asyncio.to_thread(_setup_progress, local)
-    facts = {"pbx":ari, "provider":provider, "agent":agent, "test_call":completed, "chat":None}
-    return {"dismissed":dismissed, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
+    ever_connected, connected = (None, None) if isinstance(chat, Exception) else chat
+    checklist_hidden, chat_hidden = dismissed
+    facts = {"pbx":ari, "provider":provider, "agent":agent, "test_call":completed, "chat":connected}
+    return {"dismissed":checklist_hidden, "show_chat_card":ever_connected is False and not chat_hidden, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
             "state":"done" if facts[ident] is True else ("todo" if facts[ident] is False else "unknown")}
             for ident,label,detail,href in _ITEMS]}

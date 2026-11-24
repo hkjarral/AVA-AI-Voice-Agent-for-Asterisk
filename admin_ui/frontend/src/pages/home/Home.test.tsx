@@ -289,3 +289,22 @@ it('times out only the stalled health read after ten seconds and restores the st
         expect(axios.post).not.toHaveBeenCalled();
     } finally {vi.useRealTimers();}
 });
+
+it('lets only an administrator dismiss the optional chat card independently of onboarding', async () => {
+    data[paths[1]] = {items:[], dismissed:true, show_chat_card:true};
+    const viewer = page();
+    expect(await screen.findByText('Home')).toBeInTheDocument();
+    expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull();
+    viewer.unmount();
+    access.isAdmin = true;
+    vi.mocked(axios.post).mockImplementation(async url => {
+        if (url === '/api/home/checklist/dismiss?item=chat')
+            data[paths[1]] = {items:[], dismissed:true, show_chat_card:false};
+        return {data:{}};
+    });
+    page();
+    expect(await screen.findByRole('link',{name:'Set up AVA Bot'})).toHaveAttribute('href','/ava-bot');
+    fireEvent.click(screen.getByRole('button',{name:'Dismiss chat card'}));
+    await waitFor(()=>expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull());
+    expect(axios.post).toHaveBeenCalledWith('/api/home/checklist/dismiss?item=chat');
+});

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- After a verified first call, administrators can link Telegram in the wizard and confirm a delivered test reply. Home includes a separately dismissible chat setup card and an optional checklist item.
+
 - Stopping AVA Bot cancels an in-flight Core control request and disconnects Telegram promptly.
 
 - The AVA Bot page provides Telegram setup, linked people, activity and license status. Operators can open the verified Telegram bot directly from their linking code.

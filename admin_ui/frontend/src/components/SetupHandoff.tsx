@@ -1,8 +1,10 @@
-import { Select, TextArea, Toggle } from '@/components/ui';
-import { useEffect, useRef, useState } from 'react';
+import { Button, Select, TextArea, Toggle } from '@/components/ui';
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
 import { copyTextToClipboard } from '../utils/clipboard';
+
+const BotSetup = lazy(() => import('./avabot/BotSetup'));
 
 export interface SetupReadiness {
     stage: string;
@@ -25,6 +27,8 @@ export default function SetupHandoff() {
     const [pbx, setPbx] = useState('freepbx');
     const [confirmed, setConfirmed] = useState<Record<string, boolean>>({});
     const [saving, setSaving] = useState(false);
+    const [chatStep, setChatStep] = useState<'offered' | 'open' | 'skipped'>('offered');
+    const [exchanged, setExchanged] = useState(false);
     const [refresh, setRefresh] = useState(0);
     const identityRef = useRef<string | null>(null);
     useEffect(() => {
@@ -117,6 +121,16 @@ export default function SetupHandoff() {
             {result?.stage === 'verified' && <p role="status">First call verified by you. Onboarding complete.</p>}
             <p className="text-sm">No greeting: check the route, Stasis name and active Agent. One-way audio: check media bind/advertised addresses and firewall rules. Failed provider: inspect the call error and validate the selected provider credentials.</p>
         </div>
+        {result?.stage === 'verified' && chatStep !== 'skipped' && (
+            <section aria-label="Optional chat setup" className="space-y-3 rounded-lg border p-4">
+                <h3 className="font-semibold">Put AVA in your chat app</h3>
+                {chatStep === 'offered' && <Button onClick={() => setChatStep('open')}>Set up Telegram</Button>}
+                {chatStep === 'open' && <Suspense fallback={<p role="status">Loading chat setup…</p>}>
+                    <BotSetup compact onExchange={setExchanged} />
+                </Suspense>}
+                {!exchanged && <Button variant="ghost" onClick={() => setChatStep('skipped')}>Skip chat setup</Button>}
+            </section>
+        )}
         <p className="text-sm">After your first call, customize <Link to="/agents" className="underline">Agents</Link> and optionally configure <Link to="/tools" className="underline">Tools</Link> for transfers, calendars and notifications.</p>
         <Link to="/" className="inline-block px-4 py-2 border rounded">{result?.stage === 'verified' ? 'Go to Dashboard' : 'Go to Dashboard — resume setup later'}</Link>
     </section>;

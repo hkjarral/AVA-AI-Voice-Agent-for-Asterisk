@@ -11,6 +11,7 @@ export type Alert = {
 };
 export type Checklist = {
     dismissed: boolean;
+    show_chat_card?: boolean;
     items: {
         id: string;
         label: string;

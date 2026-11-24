@@ -38,8 +38,8 @@ async def read_checklist():
 
 @router.post("/home/checklist/dismiss")
 @policy(ADMIN)
-async def dismiss_checklist():
-    await asyncio.to_thread(checklist.dismiss)
+async def dismiss_checklist(item: Literal["checklist", "chat"] = "checklist"):
+    await asyncio.to_thread(checklist.dismiss, item)
     return {"dismissed": True}
 
 @router.get("/home/agents")
