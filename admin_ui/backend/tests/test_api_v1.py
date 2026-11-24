@@ -14,7 +14,7 @@ from services.route_policy import enforce
 ROUTES = {
     "/calls": ("list_calls", {"calls": []}),
     "/calls/stats": ("call_stats", {"window_hours": 24, "total": 0, "completed": 0, "transferred": 0,
-                                    "failed": 0, "avg_duration_seconds": 0.0}),
+                                    "failed": 0, "answered": 0, "answer_unknown": 0, "avg_duration_seconds": 0.0}),
     "/calls/fixture": ("get_call", {"found": False, "call": None}),
     "/calls/fixture/stages": ("get_call_stages", {"found": False, "stages": [], "explain": None}),
     "/agents": ("list_agents", {"agents": [], "next_after": None}),
@@ -54,6 +54,18 @@ def test_all_routes_delegate_to_the_corresponding_tool_as_the_requesting_princip
         assert dispatch.await_args.args[:2] == (principal, name)
         if path == "/calls/fixture":
             assert dispatch.await_args.args[2] == {"call_id": "fixture"}
+
+def test_v1_call_statistics_always_describe_a_sliding_window(monkeypatch):
+    from api import v1
+    client = client_for(actor({"calls.read"}))
+    result = {**ROUTES["/calls/stats"][1], "window_hours": 8}
+    dispatch = AsyncMock(return_value=result)
+    monkeypatch.setattr(v1, "call_tool", dispatch)
+    response = client.get("/api/v1/calls/stats?window_hours=8")
+    assert response.status_code == 200 and response.json() == result
+    assert client.get("/api/v1/calls/stats?period=today").status_code == 422
+    assert dispatch.await_count == 1
+
 
 
 def test_pagination_filter_and_capability_failures_do_not_dispatch_or_echo_invalid_values(monkeypatch):

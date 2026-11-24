@@ -78,7 +78,11 @@ class ContactResult(BaseModel):
     truncated: bool
 
 
-class StatsArgs(WindowArgs):
+class SlidingStatsArgs(WindowArgs):
+    agent: Identifier | None = None
+
+
+class StatsArgs(SlidingStatsArgs):
     period: Literal["today"] | None = None
 
     @model_validator(mode="after")
@@ -86,8 +90,6 @@ class StatsArgs(WindowArgs):
         if self.period and "window_hours" in self.model_fields_set:
             raise ValueError("Choose a calendar period or a sliding window")
         return self
-
-    agent: Identifier | None = None
 
 
 class CallArgs(Arguments):
@@ -169,16 +171,19 @@ class CallResult(BoundedResult):
     call: CallWithContent | CallSummary | None = None
 
 
-class StatsResult(BaseModel):
+class CallTotals(BaseModel):
     answered: int = Field(description="Calls with an observed answer on the caller channel, including subsequently failed calls.")
     answer_unknown: int = Field(description="Calls without a recorded caller-answer observation.")
-    window_hours: int | None = Field(default=None, exclude_if=lambda v: v is None)
-    period: Literal["today"] | None = Field(default=None, exclude_if=lambda v: v is None)
     total: int
     completed: int
     failed: int
     transferred: int
     avg_duration_seconds: float
+
+
+class StatsResult(CallTotals):
+    window_hours: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    period: Literal["today"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Session(BaseModel):

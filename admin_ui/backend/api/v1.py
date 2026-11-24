@@ -31,9 +31,14 @@ async def list_calls(principal: Caller, filters: Annotated[calls.ListCallsArgs, 
     return await _read(principal, "list_calls", filters.model_dump())
 
 
-@router.get("/calls/stats", response_model=calls.StatsResult, summary="Get call totals and average duration")
+class StatsResult(calls.CallTotals):
+    """Published v1 statistics always represent a rolling number of hours."""
+    window_hours: int
+
+
+@router.get("/calls/stats", response_model=StatsResult, summary="Get call totals and average duration")
 @policy(cap("calls.read"))
-async def call_stats(principal: Caller, filters: Annotated[calls.StatsArgs, Query()]):
+async def call_stats(principal: Caller, filters: Annotated[calls.SlidingStatsArgs, Query()]):
     return await _read(principal, "call_stats", filters.model_dump())
 
 

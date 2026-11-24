@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The v1 call statistics API retains its required rolling window and adds confirmed-answer and unknown-answer counts. Chat can report the current calendar day.
+
 - Screen-reader navigation on AVA Bot uses the single main landmark provided by the application shell.
 
 - Chat contact searches exclude records from the reserved Call AVA route.
