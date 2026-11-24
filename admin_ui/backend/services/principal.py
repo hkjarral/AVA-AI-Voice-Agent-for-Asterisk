@@ -76,7 +76,15 @@ async def session(request: Request, token: str):
     return cached
 
 
-async def get_principal(request: Request) -> Principal:
+async def get_principal(request: Request) -> Principal | None:
     from auth import oauth2_scheme
+    from services.route_policy import PUBLIC, request_policy
+
+    rule = request_policy(request)
+    if rule == PUBLIC or rule.kind == "credential":
+        header = request.headers.get("authorization", "").partition(" ")
+        if header[0].casefold() == "bearer" and header[2].startswith(("avs_", "ava_")):
+            raise HTTPException(403, "Credential not allowed here")
+        return None
     principal, _ = await session(request, await oauth2_scheme(request))
     return principal
