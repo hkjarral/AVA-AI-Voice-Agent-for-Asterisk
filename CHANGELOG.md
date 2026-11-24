@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.
+
 - Show the field-level diff and apply advice in Ask, with revision-bound decisions and links to Undo after approval.
 
 - Review and edit a described agent before creation, or start from a manual template and test the draft.

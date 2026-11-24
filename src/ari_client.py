@@ -605,6 +605,13 @@ class ARIClient:
                             logger.debug("ChannelAudioFrame received", channel_id=channel_id)
                             asyncio.create_task(self._on_audio_frame(channel, event_data))
                         
+                        # Capture ordering on receipt. A ready media cleanup may run before
+                        # an event handler scheduled below. The lookup is in-memory only.
+                        if event_type in ("ChannelHangupRequest", "ChannelDestroyed"):
+                            channel = event_data.get("channel")
+                            if isinstance(channel, dict) and channel.get("id"):
+                                await self._note_hangup_signal(channel["id"], "ari_release")
+
                         # Handle other events
                         if event_type and event_type in self.event_handlers:
                             for handler in self.event_handlers[event_type]:
@@ -901,21 +908,28 @@ class ARIClient:
         logger.info("Answering channel", channel_id=channel_id)
         await self.send_command("POST", f"channels/{channel_id}/answer")
 
+    async def _note_hangup_signal(self, channel_id, signal):
+        """Return the owning session when AVA issued the first release signal."""
+        engine = getattr(self, "engine", None)
+        if engine is not None:
+            try:
+                owner = await engine.session_store.get_by_channel_id(channel_id)
+                if owner and owner.caller_channel_id == channel_id and owner.stage_events.note_hangup_signal(signal):
+                    return owner
+            except Exception:
+                logger.debug("Call ownership unavailable for hangup observation")
+        return None
+
     async def hangup_channel(self, channel_id: str) -> bool:
         """Hang up a channel and report whether ARI accepted the request."""
         logger.info("Hanging up channel", channel_id=channel_id)
         # A 404 here is the normal post-StasisEnd race: caller disconnected first,
         # Asterisk destroyed the channel, and our cleanup hangup arrives a beat later.
         # Not a failure — log neutrally so it doesn't read as an error in RCAs.
-        engine = getattr(self, "engine", None)
         owner = None
-        if engine is not None and _reacting_to_exit.get() != channel_id:
-            try:
-                candidate = await engine.session_store.get_by_channel_id(channel_id)
-                if candidate and candidate.caller_channel_id == channel_id:
-                    owner = candidate
-            except Exception:
-                logger.debug("Call ownership unavailable for hangup observation")
+        if _reacting_to_exit.get() != channel_id:
+            # Its ARI echo can be received before the HTTP acknowledgement.
+            owner = await self._note_hangup_signal(channel_id, "ava_delete")
         response = await self.send_command("DELETE", f"channels/{channel_id}", tolerate_statuses=[404])
         if response and response.get("status") == 404:
             logger.debug(
@@ -930,7 +944,7 @@ class ARIClient:
             if owner is not None:
                 try:
                     owner.stage_events.hangup(side="ava", cause=None, source="engine")
-                    engine._flush_late_stage_hangup(owner)
+                    self.engine._flush_late_stage_hangup(owner)
                 except Exception:
                     logger.debug("Accepted hangup observation unavailable")
         return status is None or int(status) < 400

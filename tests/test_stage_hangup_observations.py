@@ -188,6 +188,11 @@ async def test_direct_engine_teardown_accepted_for_owner_only():
     client = ARIClient.__new__(ARIClient)
     client.engine = engine
     client.send_command = AsyncMock(return_value={"status": 204})
+    session.external_media_id = "media-helper"
+    await engine._save_session(session)
+    await engine._record_channel_hangup(
+        {"type": "ChannelHangupRequest", "channel": {"id": "media-helper"}}
+    )
     await client.hangup_channel("media-helper")
     assert session.stage_events.hangup_observation is None
     await client.hangup_channel("call")
@@ -232,6 +237,10 @@ async def test_confirmed_transfer_after_persistence_updates_the_same_history_row
         AsyncMock(return_value=history),
     )
 
+    await engine._record_channel_hangup(
+        {"type": "ChannelHangupRequest", "channel": {"id": "call"}}
+    )
+
     async def handoff(*_, **__):
         await engine._persist_call_history(session, "call")
         return True
@@ -254,3 +263,111 @@ async def test_confirmed_transfer_after_persistence_updates_the_same_history_row
     await asyncio.gather(*getattr(engine, "_stage_hangup_writes", ()))
     row = await history.get_by_call_id("call")
     assert row.diagnostics_snapshot["stage_events"]["hangup"]["side"] == "ava"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "trace", TRACES, ids=("two-soft", "three-soft", "no-soft-then-soft")
+)
+@pytest.mark.parametrize(
+    "request_first", (True, False), ids=("request-first", "issued-first")
+)
+async def test_first_signal_controls_late_delete_ack(
+    trace, request_first, tmp_path, monkeypatch
+):
+    """Supply a known local ordering independently of the captured ARI event order."""
+    from src.ari_client import ARIClient
+
+    engine, session = await call()
+    engine.ari_client = ARIClient.__new__(ARIClient)
+    engine.ari_client.engine = engine
+    history = CallHistoryStore(str(tmp_path / "history.db"))
+    monkeypatch.setattr(
+        "src.core.call_history.get_call_history_store_async",
+        AsyncMock(return_value=history),
+    )
+    remaining = [{**row, "channel": {"id": "call"}} for row in trace]
+    if request_first:
+        await engine._record_channel_hangup(remaining.pop(0))
+
+    async def acknowledge_after_recording(method, resource, **_):
+        assert (method, resource) == ("DELETE", "channels/call")
+        for event in remaining:
+            await engine._record_channel_hangup(
+                event, destroyed=event["type"] == "ChannelDestroyed"
+            )
+        await engine._persist_call_history(session, "call")
+        await engine.session_store.remove_call("call")
+        return {"status": 204}
+
+    engine.ari_client.send_command = AsyncMock(side_effect=acknowledge_after_recording)
+    assert await engine._terminate_call_after_audio(
+        "call", reason="farewell", audio_already_drained=True
+    )
+    await asyncio.gather(*getattr(engine, "_stage_hangup_writes", ()))
+    row = await history.get_by_call_id("call")
+    observed = row.diagnostics_snapshot["stage_events"]["hangup"]
+    assert (observed["side"], observed["cause"]) == (
+        "remote" if request_first else "ava",
+        "16",
+    )
+
+
+@pytest.mark.asyncio
+async def test_causeless_owning_request_precedes_media_disconnect_cleanup():
+    from src.ari_client import ARIClient
+
+    engine, session = await call()
+    client = ARIClient.__new__(ARIClient)
+    client.engine = engine
+    client.send_command = AsyncMock(return_value={"status": 204})
+
+    async def cleanup(call_id, *, force_caller_hangup):
+        assert force_caller_hangup
+        assert await client.hangup_channel(call_id)
+
+    engine._cleanup_call = cleanup
+    await engine._record_channel_hangup(
+        {"type": "ChannelHangupRequest", "channel": {"id": "call"}}
+    )
+    await engine._websocket_handle_disconnect("call", "fixture media closed")
+    await engine._record_channel_hangup(
+        {"type": "ChannelDestroyed", "channel": {"id": "call"}, "cause": 16},
+        destroyed=True,
+    )
+    assert session.stage_events.hangup_observation["side"] == "remote"
+    client.send_command.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_request_receipt_wins_before_scheduled_history_handler_runs():
+    from src.ari_client import ARIClient
+
+    engine, session = await call()
+    client = ARIClient("test", "test", "http://mock.invalid/ari", "fixture")
+    client.engine = engine
+    client.running = True
+    client.send_command = AsyncMock(return_value={"status": 204})
+    handled = asyncio.Event()
+
+    async def record(event):
+        await engine._record_channel_hangup(event)
+        handled.set()
+
+    client.on_event("ChannelHangupRequest", record)
+
+    async def messages():
+        yield json.dumps({"type": "ChannelHangupRequest", "channel": {"id": "call"}})
+        # The frame was read and its handler queued. A ready media/farewell task can
+        # run before the handler gets its first turn on the event loop.
+        assert not handled.is_set()
+        assert await client.hangup_channel("call")
+        await handled.wait()
+        client._should_reconnect = False
+
+    client.websocket = messages()
+    await client._listen_with_reconnect()
+    await engine._record_channel_hangup(
+        {"channel": {"id": "call"}, "cause": 16}, destroyed=True
+    )
+    assert session.stage_events.hangup_observation["side"] == "remote"

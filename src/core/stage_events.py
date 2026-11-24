@@ -67,6 +67,7 @@ class StageRecorder:
         self._transfer = None
         self._transfer_attempts = {}
         self._hangup = None
+        self._first_hangup_signal = None
         self.received_terminal_cause = False
         self._errors = {}
         self._tools_truncated = False
@@ -193,6 +194,12 @@ class StageRecorder:
     @property
     def hangup_observation(self):
         return self._hangup.copy() if self._hangup else None
+
+    def note_hangup_signal(self, signal: Literal["ari_release", "ava_delete"]) -> bool:
+        """Remember the first owning-leg release signal; only a DELETE issued first can claim AVA."""
+        if self._first_hangup_signal is None:
+            self._first_hangup_signal = signal
+        return self._first_hangup_signal == "ava_delete"
 
     def hangup(self, *, side: HangupSide, cause: str | None, source: Source, terminal_cause=False) -> None:
         observation = {"side": side, "cause": cause, "source": source, "at_ms": self.elapsed_ms()}

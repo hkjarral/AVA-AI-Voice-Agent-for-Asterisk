@@ -10438,6 +10438,9 @@ class Engine:
                 recent = None
             if owner is None and not recent:
                 return
+            if owner is not None:
+                # Even a cause-less request precedes a later media/farewell cleanup DELETE.
+                owner.stage_events.note_hangup_signal("ari_release")
             code = event.get("cause")
             cause = str(code) if type(code) is int and 0 < code < 128 else None
             # Requests and their cause/soft/source fields cannot identify the
