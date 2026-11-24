@@ -13,6 +13,9 @@ from src.config.provider_instances import provider_kind
 from src.core.agent_test_turn import _resolve, _tool_definitions
 from src.core.route_persona import render_persona
 
+PROVIDER_STOP_TIMEOUT = 0.9
+SOCKET_CLOSE_TIMEOUT = 0.3
+
 SIMULATED = "not run in a test"
 
 
@@ -98,6 +101,16 @@ def _private_provider(engine, name, kind, context, output):
         pass
 
     class BrowserDeepgram(DeepgramProvider):
+        settings_failed = False
+
+        def _schedule_settings_failure_stop(self):
+            # The native client has exhausted its settings exchange. Wake our
+            # readiness waiter before its asynchronous stop clears the socket.
+            self.settings_failed = True
+            if self._ack_event is not None:
+                self._ack_event.set()
+            super()._schedule_settings_failure_stop()
+
         async def _handle_function_call(self, event):
             async def send(payload):
                 await self.websocket.send(json.dumps(payload))
@@ -185,6 +198,8 @@ class RealtimeAudio:
                     await self.provider._session_ack_event.wait()
                 elif self.kind == "deepgram":
                     await self.provider._ack_event.wait()
+                    if getattr(self.provider, "settings_failed", False):
+                        raise AudioTestError(f"{label}: provider rejected the session settings.")
                 elif self.kind == "google_live":
                     while not self.provider._setup_complete and not self.failed:
                         await asyncio.sleep(0.025)
@@ -212,7 +227,27 @@ class RealtimeAudio:
             }
         )
 
+    def _fail(self, reason):
+        if self.failed:
+            return
+        self.failed = True
+        self.failure_reason = reason
+        self.output.fail(f"{self.name}: {reason}.")
+        for name in ("_ack_event", "_session_ack_event"):
+            ack = getattr(self.provider, name, None)
+            if ack is not None:
+                ack.set()
+
     async def event(self, event):
+        try:
+            await self._handle(event)
+        except AudioTestError as exc:
+            # A native receive loop may suppress exceptions from its callback.
+            self._fail(str(exc).rstrip("."))
+        except Exception:
+            self._fail("provider returned an invalid event")
+
+    async def _handle(self, event):
         kind = event.get("type")
         if kind == "AgentAudio":
             pcm = event.get("data") or b""
@@ -245,12 +280,13 @@ class RealtimeAudio:
                     call.get("id"), SIMULATED, call_id=self.key, tool_name=name
                 )
         elif kind in {"ProviderDisconnected", "ProviderError"}:
-            self.failed = True
-            self.failure_reason = event.get("diagnostic") or "provider disconnected"
-            self.output.fail(f"{self.name}: {self.failure_reason}.")
-            ack = getattr(self.provider, "_session_ack_event", None)
-            if ack is not None:
-                ack.set()
+            diagnostic = event.get("diagnostic")
+            if diagnostic not in {
+                "model not found", "invalid model", "permission denied", "insufficient quota",
+                "rate limit exceeded", "invalid API key",
+            }:
+                diagnostic = "provider disconnected" if kind == "ProviderDisconnected" else "provider reported an error"
+            self._fail(diagnostic)
 
     async def audio(self, data):
         if self.vad is not None:
@@ -272,10 +308,34 @@ class RealtimeAudio:
         await self.provider.send_audio(data, sample_rate=rate, encoding="linear16")
 
     async def close(self):
-        if self.kind == "local":
-            await self.provider.close()
-        else:
-            await self.provider.stop_session()
+        # Several providers clear their socket reference while stopping.
+        socket = getattr(self.provider, "websocket", None)
+        transport = getattr(socket, "transport", None)
+        try:
+            async with asyncio.timeout(PROVIDER_STOP_TIMEOUT):
+                pending = getattr(self.provider, "_settings_failure_stop_task", None)
+                if pending is not None and not pending.done():
+                    await pending
+                elif self.kind == "local":
+                    await self.provider.close()
+                else:
+                    await self.provider.stop_session()
+        except asyncio.CancelledError:
+            if transport is not None:
+                transport.abort()
+            raise
+        except Exception:
+            if socket is not None:
+                try:
+                    async with asyncio.timeout(SOCKET_CLOSE_TIMEOUT):
+                        await socket.close()
+                except asyncio.CancelledError:
+                    if transport is not None:
+                        transport.abort()
+                    raise
+                except Exception:
+                    if transport is not None:
+                        transport.abort()
 
 
 class BrowserAudioAdapter:

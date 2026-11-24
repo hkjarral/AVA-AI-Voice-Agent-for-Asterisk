@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Browser audio tests close the upstream socket when provider shutdown stalls and report provider setup and audio-format failures. Admin limits WebSocket messages to 96 KiB during receipt.
+
 - MCP initialization and tool discovery use the same limits as token reads. Failed credentials are audited by class, and repeated rate-limit responses retain a single audit entry per identity per minute.
 
 - Call AVA refuses Grok routes configured with server-side tools before connection. Unexpected phone-pairing failures leave the engine available for ordinary calls.
