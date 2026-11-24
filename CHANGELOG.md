@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
+
 - Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
 
 - Operators can explain a call when the assistant is off, its quota is exhausted or its ledger is unavailable. Stage observations retain their call-relative times in model requests.
