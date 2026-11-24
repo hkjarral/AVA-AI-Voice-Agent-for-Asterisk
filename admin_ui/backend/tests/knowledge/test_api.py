@@ -116,3 +116,108 @@ def test_question_inspector_matches_folder_grant_and_keeps_pending_invisible(edi
     assert absent.json()["status"] == "no_match" and absent.json()["passages"] == []
     assert client.post(route, json={"question":"hours", "agent":"missing-agent","folders":["Menus"]}).status_code == 422
     assert client.post(route, json={"question":"hours", "agent":"missing-agent"}).status_code == 404
+
+
+def test_pending_upload_accept_stores_original_and_one_revision(editor, monkeypatch):
+    from services import knowledge_uploads as uploads
+    from services.knowledge_convert import Conversion
+    from unittest.mock import AsyncMock
+    client, _, _, layout = editor
+    preview = AsyncMock(return_value=Conversion("ok", "text", "Before review"))
+    monkeypatch.setattr(uploads, "convert_open", preview)
+    result = client.post("uploads", params={"filename":"Menu.txt"}, content=b"unconverted original")
+    assert result.status_code == 201
+    ident = result.json()["id"]
+    assert client.get("uploads/"+ident).json()["markdown"] == "Before review"
+    assert not vault.list_notes(data_dir=layout.root.parent)
+    assert client.post("test-question", json={"question":"Before review","folders":["General"]}).json()["passages"] == []
+    request = {"title":"Menu", "folder":"General", "source":"Printed menu", "effective":"2026-01-03",
+               "text":"Approved citrus tea costs six dollars."}
+    accepted = client.post(f"uploads/{ident}/accept", json=request)
+    assert accepted.status_code == 200, accepted.text
+    assert not (layout.pending/ident).exists()
+    assert client.get(f"uploads/{ident}").status_code == 404
+    assert client.get("notes/Menu.md").json()["source"] == "Printed menu"
+    result = client.post("test-question", json={"question":"citrus tea","folders":["General"]}).json()
+    assert result["passages"][0]["effective"] == "2026-01-03"
+    assert any(p.read_bytes() == b"unconverted original" for p in (layout.vault/".originals").iterdir())
+    retry = client.post(f"uploads/{ident}/accept", json=request)
+    assert retry.status_code == 200 and retry.json()["revision"] == accepted.json()["revision"]
+    assert client.post(f"uploads/{ident}/accept", json={**request, "text":"different"}).status_code == 409
+
+
+def test_discard_refuse_and_expire_uploads(editor, monkeypatch):
+    import os
+    import time
+    from services import knowledge_uploads as uploads
+    from services.knowledge_convert import Conversion
+    from unittest.mock import AsyncMock
+    client, _, _, layout = editor
+    monkeypatch.setattr(uploads, "convert_open", AsyncMock(return_value=Conversion("refused", refusal="Unreadable.")))
+    assert client.post("uploads", params={"filename":"../../outside.md"}, content=b"text").status_code == 422
+    ident = client.post("uploads", params={"filename":"scan.pdf"}, content=b"sample").json()["id"]
+    assert client.post(f"uploads/{ident}/accept", json={"title":"Menu","folder":"General","text":"No"}).status_code == 422
+    expired = client.post("uploads", params={"filename":"old.pdf"}, content=b"sample").json()["id"]
+    then = time.time()-8*86400
+    os.utime(layout.pending/expired,(then,then))
+    uploads.expire()
+    assert not (layout.pending/expired).exists() and (layout.pending/ident).is_dir()
+    assert client.delete("uploads/"+ident).status_code == 204
+    assert not any(layout.pending.iterdir())
+
+
+def test_interrupted_accept_retry_preserves_later_deletion(editor, monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import knowledge_uploads as uploads
+    from services.knowledge_convert import Conversion
+    client, _, _, layout = editor
+    monkeypatch.setattr(uploads, "convert_open", AsyncMock(return_value=Conversion("ok","text","Tea")))
+    ident = client.post("uploads", params={"filename":"Menu.txt"}, content=b"source").json()["id"]
+    request = {"title":"Menu","text":"Tea"}
+    publish = writes._publish
+    def interrupt_receipt(directory, name, *args, **kwargs):
+        if name == ident+".json":
+            raise OSError("synthetic interrupted receipt")
+        return publish(directory, name, *args, **kwargs)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(writes, "_publish", interrupt_receipt)
+        assert client.post(f"uploads/{ident}/accept", json=request).status_code == 503
+    read = client.get("notes/Menu.md")
+    assert read.status_code == 200
+    original_rev = RevisionStore().last_committed("knowledge:Menu.md").rev
+    assert client.delete("notes/Menu.md", headers={"If-Match":read.headers["etag"]}).status_code == 200
+    retry = client.post(f"uploads/{ident}/accept", json=request)
+    assert retry.status_code == 200 and retry.json()["revision"] == original_rev
+    assert client.get("notes/Menu.md").status_code == 404
+
+
+def test_note_title_rename_checks_version_and_inspector_uses_calibration(editor):
+    from src.knowledge.search import MATCH_THRESHOLD, COMPANION_FLOOR
+    client, _, _, _ = editor
+    original = client.post("notes", json={"path":"Old.md","text":"| 2 | 3 |\n| 4 | 7 |"})
+    read = client.get("notes/Old.md")
+    assert read.json()["warnings"]
+    assert client.patch("notes/Old.md", json={"new_path":"New.md"}).status_code == 428
+    rename = client.patch("notes/Old.md", headers={"If-Match":original.headers["etag"]}, json={"new_path":"New.md"})
+    assert rename.status_code == 200 and client.get("notes/Old.md").status_code == 404
+    question = client.post("test-question", json={"question":"anything", "folders":["General"]}).json()
+    assert question["match_threshold"] == MATCH_THRESHOLD
+    assert question["companion_floor"] == COMPANION_FLOOR
+
+
+def test_edited_original_receipt_cannot_supply_a_committed_result(editor, monkeypatch):
+    import json
+    from unittest.mock import AsyncMock
+    from services import knowledge_uploads as uploads
+    from services.knowledge_convert import Conversion
+    client, _, _, layout = editor
+    monkeypatch.setattr(uploads, "convert_open", AsyncMock(return_value=Conversion("ok","text","Tea")))
+    ident = client.post("uploads", params={"filename":"Menu.txt"}, content=b"source").json()["id"]
+    request = {"title":"Menu","text":"Tea"}
+    client.post(f"uploads/{ident}/accept", json=request).raise_for_status()
+    file = layout.vault/".originals"/(ident+".json")
+    receipt = json.loads(file.read_bytes())
+    receipt["result"] = {"revision":4242,"unexpected":"altered original receipt"}
+    file.write_text(json.dumps(receipt))
+    result = client.post(f"uploads/{ident}/accept", json=request)
+    assert result.status_code == 409 and "altered original receipt" not in result.text

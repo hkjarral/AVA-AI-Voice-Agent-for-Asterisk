@@ -37,37 +37,45 @@ async def convert(upload_path: Path) -> Conversion:
         os.close(upload)
         return refused("Only regular uploaded files can be converted.")
     with os.fdopen(upload, "rb") as source:
-        if info.st_size > MAX_UPLOAD:
-            return refused("Upload a file of 20 MiB or less.")
-        if sys.platform != "linux":
-            return refused("Conversion requires the Linux Admin image for network isolation and a memory limit.")
-        if _CAPACITY.locked():
-            return refused("Two documents are being converted. Try again shortly.")
-        async with _CAPACITY:
-            process = await asyncio.create_subprocess_exec(
-                sys.executable, "-I", "-B", str(WORKER), stdin=source,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-                cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                              "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
-            )
-            try:
-                async with asyncio.timeout(TIMEOUT):
-                    chunks = bytearray()
-                    while part := await process.stdout.read(65536):
-                        chunks.extend(part)
-                        if len(chunks) > 8 * 1024**2:
-                            return refused("The preview is too large. Split the document and retry.")
-                    if await process.wait() == 0:
-                        return Conversion(**json.loads(chunks))
-                return refused("The conversion worker stopped. Try a smaller document.")
-            except TimeoutError:
-                return refused("Document conversion timed out. Split the document and retry.")
-            except (TypeError, ValueError):
-                return refused("The conversion worker could not produce a preview.")
-            finally:
-                if process.returncode is None:
-                    try:
-                        process.kill()
-                    except ProcessLookupError:
-                        pass
-                    await process.communicate()
+        return await convert_open(source)
+
+
+async def convert_open(source) -> Conversion:
+    """Convert an already pinned, read-only pending file; ownership stays with its caller."""
+    info = os.fstat(source.fileno())
+    if not stat.S_ISREG(info.st_mode):
+        return refused("Only regular uploaded files can be converted.")
+    if info.st_size > MAX_UPLOAD:
+        return refused("Upload a file of 20 MiB or less.")
+    if sys.platform != "linux":
+        return refused("Conversion requires the Linux Admin image for network isolation and a memory limit.")
+    if _CAPACITY.locked():
+        return refused("Two documents are being converted. Try again shortly.")
+    async with _CAPACITY:
+        process = await asyncio.create_subprocess_exec(
+            sys.executable, "-I", "-B", str(WORKER), stdin=source,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+            cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
+                          "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+        )
+        try:
+            async with asyncio.timeout(TIMEOUT):
+                chunks = bytearray()
+                while part := await process.stdout.read(65536):
+                    chunks.extend(part)
+                    if len(chunks) > 8 * 1024**2:
+                        return refused("The preview is too large. Split the document and retry.")
+                if await process.wait() == 0:
+                    return Conversion(**json.loads(chunks))
+            return refused("The conversion worker stopped. Try a smaller document.")
+        except TimeoutError:
+            return refused("Document conversion timed out. Split the document and retry.")
+        except (TypeError, ValueError):
+            return refused("The conversion worker could not produce a preview.")
+        finally:
+            if process.returncode is None:
+                try:
+                    process.kill()
+                except ProcessLookupError:
+                    pass
+                await process.communicate()

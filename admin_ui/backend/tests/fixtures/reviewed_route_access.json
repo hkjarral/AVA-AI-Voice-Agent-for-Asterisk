@@ -49,6 +49,7 @@
     "GET /api/home/checklist",
     "GET /api/knowledge/notes/{path:path}",
     "GET /api/knowledge/tree",
+    "GET /api/knowledge/uploads/{ident}",
     "GET /api/providers/health",
     "GET /api/system/connection-check",
     "GET /api/system/health",

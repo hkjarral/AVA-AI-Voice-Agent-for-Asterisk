@@ -552,6 +552,15 @@ class RevisionStore:
                 (f"agent:{agent}", utc(earlier), utc(later)))
             return [Revision.from_row(row) for row in rows]
 
+    def knowledge_upload_revision(self, target, upload_id, after):
+        """Find the original publication even if another operator later edited or deleted the note."""
+        with self._connect() as db:
+            row = db.execute("""SELECT * FROM config_revisions WHERE target=? AND rev>?
+                                AND state IN ('committed','pending')
+                                AND group_id GLOB ?
+                                ORDER BY rev DESC LIMIT 1""", (target, after, f"knowledge-upload:{upload_id}:*")).fetchone()
+        return Revision.from_row(row) if row is not None else None
+
     def last_committed(self, target: str) -> Revision | None:
         with self._connect() as db:
             row = db.execute("""SELECT * FROM config_revisions WHERE target=? AND state='committed'

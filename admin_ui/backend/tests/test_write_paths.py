@@ -417,6 +417,11 @@ class WriteVisitor(ast.NodeVisitor):
             elif self.file == 'services/knowledge_writes.py' and (destinations or method in {'mkdir', 'rmdir', '_rename_at'}):
                 if ast.unparse(node) not in _KNOWLEDGE_OPS.get(scope, ()):
                     problem = 'unreviewed knowledge operation or directory descriptor'
+            elif self.file == 'services/knowledge_uploads.py' and (destinations or method in {'mkdir', 'rmdir'}):
+                approved_ops = {"_remove": {"os.unlink(name, dir_fd=directory)", "os.rmdir(ident, dir_fd=pending)"},
+                                "_stage": {"os.mkdir(ident, 448, dir_fd=pending)"}}
+                if ast.unparse(node) not in approved_ops.get(scope, ()):
+                    problem = 'unreviewed pending upload operation or directory descriptor'
             elif self.file == 'services/knowledge_recovery.py' and (destinations or method in {'mkdir', 'rmdir', '_rename_at', '_move_checked'}):
                 allowed = {"writes._move_checked(directory, name, directory, held, expected_sha256, verify)",
                            "os.unlink(held, dir_fd=directory)"}

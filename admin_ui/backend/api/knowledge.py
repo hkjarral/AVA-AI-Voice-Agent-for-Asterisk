@@ -1,14 +1,17 @@
 """Read and edit the installation's Markdown knowledge vault."""
+import asyncio
 from contextlib import contextmanager
+from datetime import date
 from dataclasses import asdict
 import os
 import re
 import stat
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import knowledge_adoption as adoption
+from services import knowledge_adoption as adoption, knowledge_uploads as uploads
+from services.knowledge_convert import MAX_UPLOAD
 from services import knowledge_identity as identity
 from services import knowledge_recovery as recovery
 from services import knowledge_scan, knowledge_writes as writes
@@ -17,7 +20,8 @@ from services.config_actor import actor_from_principal
 from services.route_policy import ADMIN, cap, get_principal, policy
 from src.knowledge import vault
 from src.knowledge.fts import FTSBackend
-from src.knowledge.search import search
+from src.knowledge.passages import split
+from src.knowledge.search import COMPANION_FLOOR, MATCH_THRESHOLD, search
 
 router = APIRouter()
 
@@ -66,6 +70,8 @@ def errors(path=None):
                 detail["recovered_copies"] = []
             detail["recovered_copies"] = [asdict(copy) for copy in detail["recovered_copies"]]
         raise HTTPException(409, detail) from None
+    except uploads.UploadConflict as exc:
+        raise HTTPException(409, str(exc)) from None
     except adoption.StaleVaultPreview:
         raise HTTPException(409, "The folder changed. Review it again before adopting it.") from None
     except (identity.VaultIdentityError, writes.KnowledgeWriteUnavailable):
@@ -108,8 +114,9 @@ def read_note(path: str, response: Response, principal=Depends(get_principal)):
         note = vault.read_note(path, root_fd=directory)
         response.headers["ETag"] = f'"{note.sha256}"'
         response.headers["Cache-Control"] = "no-store"
+        warnings = list(dict.fromkeys([*note.warnings, *(w for passage in split(note) for w in passage.warnings)]))
         return {"path": note.path, "title": note.title, "source": note.source_label, "effective": note.effective,
-                "sha256": note.sha256, "warnings": note.warnings, "text": note.front_matter + note.body,
+                "sha256": note.sha256, "warnings": warnings, "text": note.front_matter + note.body,
                 "recovered_copies": recovery.list_copies(note.path) if principal.is_admin else []}
 
 
@@ -129,6 +136,23 @@ def edit_note(path: str, document: Document, response: Response, if_match: str |
     with errors(path):
         result = writes.save_note(path, document.text, expected_sha256=fingerprint(if_match),
                                   actor=actor_from_principal(principal))
+        response.headers["ETag"] = f'"{result.sha256}"'
+        return result
+
+
+class Rename(BaseModel):
+    new_path: str = Field(min_length=1, max_length=161)
+
+
+@router.patch("/notes/{path:path}")
+@policy(ADMIN)
+def rename_note(path: str, document: Rename, response: Response, if_match: str | None = Header(None),
+                principal=Depends(get_principal)):
+    with errors(path):
+        if vault._parts(path)[:-1] != vault._parts(document.new_path)[:-1]:
+            raise ValueError("Choose a new note title in the same folder.")
+        result = writes.rename_note(path, document.new_path, expected_sha256=fingerprint(if_match),
+                                    actor=actor_from_principal(principal))
         response.headers["ETag"] = f'"{result.sha256}"'
         return result
 
@@ -237,6 +261,60 @@ def test_question(request: Question):
         result = search(request.question, grant, backend=FTSBackend(location.index),
                         folder_order_path=location.folder_order)
         return {"status": result.status, "reason": result.reason,
+                "match_threshold": MATCH_THRESHOLD, "companion_floor": COMPANION_FLOOR,
                 "passages": [_inspector_hit(hit) for hit in result.passages],
                 "considered": [{"hit": _inspector_hit(row.hit), "passed": row.passed, "reason": row.reason}
                                for row in result.considered]}
+
+
+class AcceptUpload(Document):
+    title: str = Field(min_length=1, max_length=vault.MAX_NAME-3)
+    folder: str = Field(vault.GENERAL, min_length=1, max_length=vault.MAX_NAME)
+    source: str | None = Field(None, max_length=256)
+    effective: date | None = None
+
+
+_upload_slots = asyncio.Semaphore(2)
+
+
+@router.post("/uploads", status_code=201)
+@policy(ADMIN)
+async def upload(request: Request, filename: str = Query(min_length=1, max_length=vault.MAX_NAME)):
+    with errors():
+        vault.validate_name(filename)
+        if _upload_slots.locked():
+            raise HTTPException(429, "Two uploads are in progress. Try again shortly.")
+        async with _upload_slots:
+            raw = bytearray()
+            try:
+                async with asyncio.timeout(60):
+                    async for chunk in request.stream():
+                        if len(raw) + len(chunk) > MAX_UPLOAD:
+                            raise HTTPException(413, "Upload a file of 20 MiB or less.")
+                        raw.extend(chunk)
+            except TimeoutError:
+                raise HTTPException(408, "Upload timed out.") from None
+            return await uploads.stage(filename, raw)
+
+
+@router.get("/uploads/{ident}")
+@policy(cap("config.read"))
+def upload_preview(ident: str, response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    with errors(), verified_directory():
+        return uploads.preview(ident)
+
+
+@router.post("/uploads/{ident}/accept")
+@policy(ADMIN)
+def accept_upload(ident: str, document: AcceptUpload, principal=Depends(get_principal)):
+    with errors():
+        return uploads.accept(ident, **document.model_dump(), actor=actor_from_principal(principal))
+
+
+@router.delete("/uploads/{ident}", status_code=204)
+@policy(ADMIN)
+def discard_upload(ident: str):
+    with errors():
+        uploads.discard(ident)
+        return Response(status_code=204)

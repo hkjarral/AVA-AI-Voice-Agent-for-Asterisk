@@ -1,9 +1,11 @@
 """Start the optional knowledge scanner only after the Admin's data mount is usable."""
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 from services import knowledge_writes as writes
 from services.knowledge_scan import scanner
+from services import knowledge_uploads
 from src.knowledge import mount
 
 
@@ -40,7 +42,15 @@ async def background(*, interval=5):
         while not stop.is_set():
             if (await asyncio.to_thread(prepare))["state"] == "ready":
                 async with scanner():
-                    await stop.wait()
+                    while not stop.is_set():
+                        try:
+                            await asyncio.to_thread(knowledge_uploads.expire)
+                        except (OSError, ValueError, RuntimeError):
+                            logging.getLogger(__name__).warning("Pending upload cleanup is unavailable; it will retry.")
+                        try:
+                            await asyncio.wait_for(stop.wait(), 3600)
+                        except TimeoutError:
+                            pass
                 return
             try:
                 await asyncio.wait_for(stop.wait(), interval)

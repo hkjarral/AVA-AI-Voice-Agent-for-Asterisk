@@ -337,14 +337,16 @@ def _restore_bytes(store, path, fingerprint):
     raise ValueError("The earlier note version is unavailable.")
 
 
-def _record(store, key, before, after, action, actor, summary, undo_of, *, before_at_target=None):
+def _record(store, key, before, after, action, actor, summary, undo_of, *, before_at_target=None, upload_id=None):
     target = "knowledge:" + key
     old = before if before_at_target is None else before_at_target
     observe(store, target, old, document_hash(old))
     entries = [dict(target=target, before=before, after=after, base_hash=document_hash(old),
                     new_hash=document_hash(after), apply_plan={"steps":[]})]
+    # Separate revision groups per attempt keep ordinary single-note undo semantics.
+    group = f"knowledge-upload:{upload_id}:{uuid4().hex}" if upload_id else None
     return record_writes(store=store, entries=entries, persist=action, actor=actor, summary=summary,
-                         undo_of=undo_of, require_history=True)[target]
+                         undo_of=undo_of, group_id=group, require_history=True)[target]
 
 
 def _assert_current(path, expected):
@@ -353,7 +355,7 @@ def _assert_current(path, expected):
         raise ChangedOnDisk(current)
 
 
-def _note_write(src, dst, text, *, actor, expected, summary, undo_of=None):
+def _note_write(src, dst, text, *, actor, expected, summary, undo_of=None, upload_id=None):
     if text is not None:
         if not isinstance(text, str):
             raise ValueError("A Markdown note requires text.")
@@ -400,7 +402,7 @@ def _note_write(src, dst, text, *, actor, expected, summary, undo_of=None):
                         _delete_checked(parent, name, expected, check)
 
         rev = _record(store, key, before, after, persist, actor, summary, undo_of,
-                      before_at_target={} if moving else None)
+                      before_at_target={} if moving else None, upload_id=upload_id)
         if moving:
             store.advance_schema_baseline("knowledge:" + src, store.document_digest(document_hash(before)),
                                           store.document_digest(document_hash({})), {})
@@ -415,10 +417,10 @@ def _note_write(src, dst, text, *, actor, expected, summary, undo_of=None):
         return WriteResult(rev, key, digest, indexed)
 
 
-def create_note(path, text, *, actor):
+def create_note(path, text, *, actor, upload_id=None):
     if not isinstance(text, str):
         raise ValueError("A Markdown note requires text.")
-    return _note_write(None, path, text, actor=actor, expected=None, summary="Knowledge note created")
+    return _note_write(None, path, text, actor=actor, expected=None, summary="Knowledge note created", upload_id=upload_id)
 
 
 def save_note(path, text, *, expected_sha256, actor):
