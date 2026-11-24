@@ -428,6 +428,16 @@ func runUpdate() (retErr error) {
 		return err
 	}
 
+	// The optional image can be unavailable while every mandatory service is healthy.
+	if !strings.EqualFold(strings.TrimSpace(updateRebuild), string(rebuildNone)) {
+		helper := filepath.Join(ctx.repoRoot, "scripts", "optional-bot.sh")
+		if _, err := os.Stat(helper); err == nil {
+			if _, err := runCmd("bash", helper); err != nil {
+				printUpdateInfo("AVA Bot unavailable. Retry with ./scripts/optional-bot.sh.")
+			}
+		}
+	}
+
 	if updateSkipCheck {
 		printUpdateSummary(ctx, "", 0, 0)
 		return nil
@@ -2240,6 +2250,8 @@ func applyDockerActions(ctx *updateContext) error {
 		if !ctx.includesAdmin() {
 			delete(targets, "admin_ui")
 		}
+
+		delete(targets, "ava_bot") // Reconciled separately after mandatory Docker work.
 
 		// Only run compose-up if we have explicit targets; otherwise, don't implicitly start services.
 		if len(targets) > 0 {

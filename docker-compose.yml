@@ -152,6 +152,28 @@ services:
       retries: 30
       start_period: 120s
 
+  ava_bot:
+    profiles: ["ava-bot"]
+    image: ghcr.io/hkjarral/asterisk-ai-voice-agent-ava-bot:${AVA_BOT_IMAGE_TAG:-source}
+    build:
+      context: ./ava_bot
+      dockerfile: Dockerfile
+    read_only: true
+    user: "1000:1000"
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    volumes:
+      - bot_private:/var/lib/ava-bot:rw
+      - bot_public:/run/ava-chat-public:rw
+    environment:
+      AVA_BOT_ENABLED: "${AVA_BOT_ENABLED:-true}"
+      AVA_CHAT_CORE_HOST: "${AVA_CHAT_BOT_GATEWAY:-172.31.248.1}"
+      AVA_CHAT_CORE_PORT: "${UVICORN_PORT:-3003}"
+    networks:
+      bot_bridge:
+        ipv4_address: "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
+    restart: unless-stopped
+
   admin_ui:
     image: asterisk-ai-voice-agent-admin-ui:latest
     pull_policy: build
@@ -169,6 +191,7 @@ services:
       - ${DOCKER_GID:-999}
     volumes:
       - ./:/app/project
+      - bot_public:/run/ava-chat-public:ro
       - admin_state:/var/lib/ava-admin
       - engine_trust:/var/lib/ava-engine-trust:rw
       - phone_trust:/var/lib/ava-phone-trust:ro
@@ -186,6 +209,7 @@ services:
     environment:
       - PROJECT_ROOT=/app/project
       - AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin
+      - AVA_CHAT_BOT_PEER_IP=${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}
       # HOST_PROJECT_ROOT is the actual host filesystem path for docker compose operations.
       # This is critical because Docker (via socket) resolves volume mounts on the HOST, not inside this container.
       - HOST_PROJECT_ROOT=${HOST_PROJECT_ROOT:-/root/Asterisk-AI-Voice-Agent}
@@ -193,7 +217,17 @@ services:
       # Do NOT add them here with ${VAR:-default} - it prevents UI env changes from taking effect
     restart: unless-stopped
 
+networks:
+  bot_bridge:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: "${AVA_CHAT_BOT_SUBNET:-172.31.248.0/29}"
+          gateway: "${AVA_CHAT_BOT_GATEWAY:-172.31.248.1}"
+
 volumes:
+  bot_private:
+  bot_public:
   admin_state:
   engine_trust:
   engine_phone_private:

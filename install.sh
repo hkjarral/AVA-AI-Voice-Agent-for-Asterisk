@@ -26,6 +26,12 @@ build_and_start_service() (
     $COMPOSE up -d --no-build --pull never "$service"
 )
 
+start_optional_bot() {
+    if ! AAVA_COMPOSE_BIN="${COMPOSE_BIN:-}" bash ./scripts/optional-bot.sh; then
+        print_warning "AVA Bot unavailable. Retry with ./scripts/optional-bot.sh."
+    fi
+}
+
 # Determine sudo usable globally
 if [ "$(id -u)" -ne 0 ]; then SUDO="sudo"; else SUDO=""; fi
 
@@ -1558,6 +1564,7 @@ start_services() {
         if [[ "$start_admin_ui" =~ ^[Yy]$|^$ ]]; then
             print_info "Starting Admin UI..."
             build_and_start_service admin_ui || return 1
+            start_optional_bot
         else
             print_info "Skipped starting Admin UI. You can start it later with:"
             print_info "  AAVA_COMPOSE_BIN=${COMPOSE_BIN:-} COMPOSE_PROJECT_NAME=asterisk-ai-voice-agent ./scripts/compose-build.sh admin_ui &&"
@@ -1901,6 +1908,7 @@ bootstrap_ui() {
     fi
     local ui_port
     ui_port="$($COMPOSE exec -T admin_ui python -c 'import os; print(os.environ.get("UVICORN_PORT", "3003"))')" || return 1
+    start_optional_bot
     print_success "Admin UI is healthy. Open http://<server-ip>:${ui_port:-3003}"
     print_info "Retrieve the one-time password: $COMPOSE logs admin_ui | grep -i password"
     print_info "Complete the Setup Wizard, then start the AI Engine and selected Local AI components. Restrict port 3003 to trusted access."

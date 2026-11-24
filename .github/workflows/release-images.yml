@@ -89,6 +89,15 @@ jobs:
           } >> "$GITHUB_OUTPUT"
 
           {
+            echo "ava_bot_tags<<EOF"
+            echo "ghcr.io/${OWNER}/asterisk-ai-voice-agent-ava-bot:${TAG}"
+            if [ "$PUBLISH_LATEST" = "true" ]; then
+              echo "ghcr.io/${OWNER}/asterisk-ai-voice-agent-ava-bot:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+          {
             echo "updater_tags<<EOF"
             echo "ghcr.io/${OWNER}/asterisk-ai-voice-agent-updater:${TAG}"
             if [ "$PUBLISH_LATEST" = "true" ]; then
@@ -139,3 +148,11 @@ jobs:
           build-args: |
             AAVA_CLI_VERSION=${{ steps.meta.outputs.version }}
           tags: ${{ steps.meta.outputs.updater_tags }}
+
+      - name: Build and push AVA Bot
+        uses: docker/build-push-action@v7
+        with:
+          context: ./ava_bot
+          file: ./ava_bot/Dockerfile
+          push: true
+          tags: ${{ steps.meta.outputs.ava_bot_tags }}

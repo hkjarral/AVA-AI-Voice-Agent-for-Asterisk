@@ -562,3 +562,15 @@ func TestLegacyPartialUpdateRecoversPairingAtSameCheckout(t *testing.T) {
 		t.Fatal("7.7.4 pending record must recover both installed services")
 	}
 }
+
+func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
+	commands := withDockerActionState(t, "ai_engine\nava_bot\n", map[string]bool{"ai_engine": true, "ava_bot": true})
+	ctx := updateTestContext()
+	ctx.composeChanged = true
+	if err := applyDockerActions(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if commandContainingSeen(*commands, "compose up", "ava_bot") || !commandContainingSeen(*commands, "compose up", "ai_engine") {
+		t.Fatalf("unexpected mandatory targets: %v", *commands)
+	}
+}

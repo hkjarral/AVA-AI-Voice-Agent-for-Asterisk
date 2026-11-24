@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Install and update the optional AVA Bot separately from Core. Its idle process has its own signing state and bridge address, and the installer can retry an unavailable image.
+
 - Chat records a bounded activity outcome for each handled message and answers the daily call count directly from authorized history. Revoked links and group access withhold the reply.
 
 - Call statistics support the local calendar day and distinguish confirmed caller answers from calls with unknown answer status.
