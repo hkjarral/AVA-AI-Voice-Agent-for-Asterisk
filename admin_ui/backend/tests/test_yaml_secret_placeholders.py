@@ -15,10 +15,11 @@ def test_mask_and_restore_yaml_preserves_comments_and_reference_fields():
     source = f"# operator note\nproviders:\n  example:\n    api_key: {key} # credential\n    api_key_env: MODEL_AUTH\n"
     masked = mask_yaml_secrets(source)
     assert key not in masked and "# operator note" in masked
-    assert "api_key: «secret:providers.example.api_key»" in masked
+    marker = yaml.safe_load(masked)["providers"]["example"]["api_key"]
+    assert marker.startswith("«secret:providers.example.api_key~")
     assert "api_key_env: MODEL_AUTH" in masked
     assert restore_yaml_secrets(masked, source) == source
-    edited = masked.replace("«secret:providers.example.api_key»", "replacement")
+    edited = masked.replace(marker, "replacement")
     assert yaml.safe_load(restore_yaml_secrets(edited, source))["providers"]["example"]["api_key"] == "replacement"
 
 
@@ -77,7 +78,7 @@ def test_raw_yaml_noop_is_byte_identical_and_concurrent_secret_change_is_preserv
     client, base, local, key = api
     response = client.get("/config/yaml")
     content = response.json()["content"]
-    assert key not in content and "«secret:providers.example.api_key»" in content
+    assert key not in content and "«secret:providers.example.api_key~" in content
     original = local.read_bytes()
     assert client.post("/config/yaml", json={"content": content}).status_code == 200
     assert local.read_bytes() == original
@@ -205,3 +206,87 @@ def test_blank_raw_save_leaves_existing_document_untouched(api):
     response = client.post("/config/yaml", json={"content": "   \n"})
     assert response.status_code == 400 and key not in response.text
     assert local.read_text() == body
+
+
+def test_location_and_embedded_credentials_mask_without_hiding_destinations(api):
+    from services.yaml_secrets import mask_config, restore_config
+
+    key = token_hex()
+    url = f"https://user:{key}@example.invalid/hooks/{key}?sig={key}&mode={key}"
+    doc = {"url": url, "body_template": f'{{"authorization": "Bearer {key}"}}',
+           "servers": {"fixture": {"env": {"LABEL": key}, "args": ["sk-" + key]}},
+           "ws_extra_headers": {"Version": key, "Accept": "application/json"},
+           "headers": {"apikey": key, "X-Auth": key}, "query_params": {"sig": key},
+           "service_account_json": '{"opaque":"' + key + '"}'}
+    for raw in (True, False):
+        masked = mask_config(doc, raw=raw)
+        assert key not in repr(masked)
+        assert "example.invalid/hooks/" in masked["url"] and "?sig=" in masked["url"]
+        assert masked["ws_extra_headers"]["Accept"] == "application/json"
+        assert restore_config(masked, doc) == doc
+
+
+def test_fingerprinted_markers_can_move_only_to_private_unchanged_values():
+    from services.yaml_secrets import mask_config, restore_config
+
+    key = token_hex()
+    current = {"tools": {"old": {"url": "https://example.invalid", "headers": {"X-Auth": key}}},
+               "items": [{"title": "first"}, {"api_key": key}]}
+    masked = mask_config(current, raw=True)
+    clone = masked["tools"]["old"].copy()
+    edited = {"tools": {"new": clone}, "items": masked["items"][1:]}
+    assert restore_config(edited, current) == {"tools": {"new": current["tools"]["old"]}, "items": current["items"][1:]}
+    marker = clone["headers"]["X-Auth"]
+    with pytest.raises(ValueError):
+        restore_config({"title": marker}, current)
+    with pytest.raises(ValueError):
+        restore_config({"tools": {"new": {**clone, "url": "https://other.invalid"}}}, current)
+    current["tools"]["old"]["headers"]["X-Auth"] = token_hex()
+    with pytest.raises(ValueError):
+        restore_config(edited, current)
+
+
+def test_reject_public_presence_markers_and_preserve_plain_selectors(api):
+    from services.yaml_secrets import mask_config, restore_config
+
+    doc = {"tools": {"leave_voicemail": {"default_mailbox_key": "operations"},
+                     "microsoft_calendar": {"accounts": {"one": {"token_cache_path": "/stored/cache.json"}}}}}
+    assert mask_config(doc) == doc
+    with pytest.raises(ValueError):
+        restore_config({"headers": {"Accept": {"set": True}}}, {"headers": {"Accept": "text/plain"}})
+    with pytest.raises(ValueError):
+        restore_config({"ordinary": {"set": False}}, {})
+
+
+def test_masked_probe_handles_stored_url_query_body_and_structured_headers(api, monkeypatch):
+    import httpx
+
+    client, base, _, secret = api
+    tool = {"url": f"https://example.invalid/hooks/{secret}?item={secret}", "method": "POST",
+            "phase": "pre_call", "kind": "generic_http_lookup", "headers": {"X-Auth": secret},
+            "query_params": {"note": secret}, "body_template": '{"msg":"Bearer ' + secret + '"}'}
+    base.write_text(yaml.safe_dump({"tools": {"fixture": tool}}))
+    visible = client.get("/tools/managed/fixture").json()["config"]
+    stub = AsyncMock()
+    stub.__aenter__.return_value = stub
+    stub.request.return_value = httpx.Response(200, text=secret)
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **_: stub)
+    monkeypatch.setattr(tools, "_validate_http_tool_test_target", lambda _: None)
+    response = client.post("/tools/test-http", json={**visible, "tool_name": "fixture"})
+    assert response.status_code == 200 and response.json()["success"] and secret not in response.text
+    assert stub.request.await_args.kwargs["url"] == tool["url"]
+    modified = {**visible, "url": visible["url"].replace("example.invalid", "unapproved.invalid"), "tool_name": "fixture"}
+    assert client.post("/tools/test-http", json=modified).status_code == 400 and stub.request.await_count == 1
+
+
+def test_markers_still_resolve_if_another_edit_already_moved_the_same_value():
+    from services.yaml_secrets import mask_config, restore_config
+
+    key = token_hex()
+    original = {"items": [{"api_key": key}, {"title": "item"}]}
+    edited = {"items": [{"title": "item"}, mask_config(original, raw=True)["items"][0]]}
+    current = {"items": [{"title": "item"}, {"api_key": key}]}
+    assert restore_config(edited, current) == current
+    current["items"][1]["api_key"] = token_hex()
+    with pytest.raises(ValueError):
+        restore_config(edited, current)

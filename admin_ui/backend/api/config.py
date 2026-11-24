@@ -27,6 +27,7 @@ from pydantic import BaseModel, StrictBool, SecretStr
 from typing import Dict, Any, Optional, Union
 import settings
 import auth
+from services.credential_spans import credential_spans
 from services.secret_keys import is_secret_key, redact_mapping
 from services.yaml_secrets import has_markers, mask_config, restore_config
 
@@ -2005,6 +2006,23 @@ async def update_env(env_data: Dict[str, Any]):
 def _update_env_locked(env_data):
     try:
         references = _credential_env_references()
+        # Index complete dotenv bindings, including exported and multiline
+        # assignments. Removing a credential must remove each complete binding.
+        from collections import defaultdict
+        from dotenv.parser import parse_stream
+
+        path = Path(settings.ENV_PATH)
+        original = path.read_text() if path.exists() else ""
+        lines = []
+        key_occurrences = defaultdict(list)
+        existing_values = {}
+        for binding in parse_stream(io.StringIO(original)):
+            if binding.key is not None:
+                key_occurrences[binding.key].append(len(lines))
+                existing_values[binding.key] = binding.value
+            lines.append(binding.original.string)
+
+        references.update(key for key, value in existing_values.items() if credential_spans(value))
         changes = {}
         for key, value in env_data.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):
@@ -2012,6 +2030,8 @@ def _update_env_locked(env_data):
             if isinstance(value, dict) and (is_secret_key(key) or key in references):
                 if set(value) == {"set"} and type(value["set"]) is bool:
                     continue
+            if value == "__DELETE__" and (is_secret_key(key) or key in references):
+                raise HTTPException(400, "Use JSON null to delete a credential")
             if value is not None and not isinstance(value, str):
                 raise HTTPException(400, "Expected a string, null, or a secret presence marker")
             if value is not None and any(c in value for c in ("\n", "\r", "\0")):
@@ -2041,22 +2061,6 @@ def _update_env_locked(env_data):
                 env_data["LOG_FILE_PATH"] = "/mnt/asterisk_media/ai-engine.log"
         except Exception:
             pass
-
-        # Index complete dotenv bindings, including exported and multiline
-        # assignments. Removing a credential must remove each complete binding.
-        from collections import defaultdict
-        from dotenv.parser import parse_stream
-
-        path = Path(settings.ENV_PATH)
-        original = path.read_text() if path.exists() else ""
-        lines = []
-        key_occurrences = defaultdict(list)
-        existing_values = {}
-        for binding in parse_stream(io.StringIO(original)):
-            if binding.key is not None:
-                key_occurrences[binding.key].append(len(lines))
-                existing_values[binding.key] = binding.value
-            lines.append(binding.original.string)
 
         # Update existing keys or append new ones
         new_lines = lines.copy()
