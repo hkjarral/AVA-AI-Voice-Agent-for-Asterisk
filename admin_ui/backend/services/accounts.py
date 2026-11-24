@@ -1,0 +1,206 @@
+"""Named operator accounts. The recovery login stays in the legacy credentials file."""
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+import uuid
+from contextlib import closing, contextmanager
+from dataclasses import dataclass
+from datetime import datetime, timezone
+from pathlib import Path
+
+
+CAPABILITIES = ("calls.read", "calls.content", "config.read", "config.approve", "outbound.call")
+ROLE_CAPABILITIES = {
+    "admin": frozenset(CAPABILITIES) - {"outbound.call"},
+    "viewer": frozenset({"calls.read", "config.read"}),
+}
+
+
+@dataclass(frozen=True)
+class Account:
+    id: str
+    username: str
+    role: str
+    extra_capabilities: frozenset[str]
+    disabled: bool
+    token_version: int
+    is_recovery: bool = False
+
+    @property
+    def capabilities(self) -> frozenset[str]:
+        return ROLE_CAPABILITIES[self.role] | self.extra_capabilities
+
+
+def _legacy():
+    import auth
+    return auth.load_users()
+
+
+def recovery_account(username: str | None = None) -> Account:
+    users = _legacy()
+    name = username if username is not None else ("admin" if "admin" in users else next(iter(users), "admin"))
+    return Account("recovery", name, "admin", frozenset(), False, 0, True)
+
+
+def _grants(role, extras):
+    grants = frozenset(extras)
+    if role not in ROLE_CAPABILITIES or not grants.issubset(CAPABILITIES):
+        raise ValueError("Unknown role or capability")
+    return grants
+
+
+def _account(row):
+    if row is None:
+        return None
+    return Account(row["id"], row["username"], row["role"], frozenset(json.loads(row["extra_capabilities"])),
+                   bool(row["disabled"]), row["token_version"])
+
+
+class AccountStore:
+    def __init__(self, db_path: str | Path | None = None):
+        import auth
+        self.path = Path(db_path) if db_path else Path(auth.USERS_PATH).with_name("accounts.db")
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+        finally:
+            os.close(fd)
+        with closing(self._connect()) as db:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+                return
+        with self.transaction() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS accounts(
+                id TEXT PRIMARY KEY, username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+                username_key TEXT NOT NULL UNIQUE, password_hash TEXT NOT NULL,
+                role TEXT NOT NULL CHECK(role IN ('viewer','admin')), extra_capabilities TEXT NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0, token_version INTEGER NOT NULL DEFAULT 1,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(1,?)", (self._now(),))
+            db.execute("PRAGMA user_version=1")
+
+    @staticmethod
+    def _now():
+        return datetime.now(timezone.utc).isoformat()
+
+    def _connect(self):
+        db = sqlite3.connect(self.path, timeout=5)
+        db.row_factory = sqlite3.Row
+        return db
+
+    @contextmanager
+    def transaction(self):
+        with closing(self._connect()) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            yield db
+
+    def create(self, username, password, role, extra_capabilities=()):
+        import auth
+        if not isinstance(username, str) or not username.strip() or username.strip() != username:
+            raise ValueError("Invalid username")
+        if not isinstance(password, str) or not password:
+            raise ValueError("A password is required")
+        grants = _grants(role, extra_capabilities)
+        user_key = username.casefold()
+        digest = auth.get_password_hash(password)
+        account_id = uuid.uuid4().hex
+        stamp = self._now()
+        with self.transaction() as db:
+            if any(name.casefold() == user_key for name in _legacy()):
+                raise ValueError("reserved")
+            try:
+                db.execute("""INSERT INTO accounts
+                    (id,username,username_key,password_hash,role,extra_capabilities,created_at,updated_at)
+                    VALUES (?,?,?,?,?,?,?,?)""",
+                    (account_id, username, user_key, digest, role, json.dumps(sorted(grants)), stamp, stamp))
+            except sqlite3.IntegrityError:
+                raise ValueError("Username is already in use") from None
+            return _account(self._named(db, account_id))
+
+    @staticmethod
+    def _named(db, account_id):
+        return db.execute("SELECT * FROM accounts WHERE id=?", (account_id,)).fetchone()
+
+    def get(self, account_id):
+        if account_id == "recovery":
+            return recovery_account()
+        with closing(self._connect()) as db:
+            return _account(self._named(db, account_id))
+
+    def get_by_username(self, username):
+        with closing(self._connect()) as db:
+            return _account(db.execute("SELECT * FROM accounts WHERE username_key=?", (username.casefold(),)).fetchone())
+
+    def list(self):
+        with closing(self._connect()) as db:
+            return [recovery_account(), *(_account(row) for row in db.execute("SELECT * FROM accounts ORDER BY username_key"))]
+
+    def verify(self, username, password):
+        import auth
+        with closing(self._connect()) as db:
+            row = db.execute("SELECT * FROM accounts WHERE username_key=?", (username.casefold(),)).fetchone()
+        usable = row and not row["disabled"] and all(name.casefold() != username.casefold() for name in _legacy())
+        digest = row["password_hash"] if usable else auth._dummy_password_hash
+        if auth.verify_password(password, digest) and usable:
+            return _account(row)
+        return None
+
+    def _editable(self, db, account_id):
+        if account_id == "recovery":
+            raise ValueError("The recovery account is managed on the host")
+        row = self._named(db, account_id)
+        if row is None:
+            raise KeyError(account_id)
+        return row
+
+    @staticmethod
+    def _guard_last_admin(db, row):
+        if row["role"] != "admin" or row["disabled"]:
+            return
+        if any(entry.get("hashed_password") and not entry.get("disabled") for entry in _legacy().values()):
+            return
+        if not db.execute("SELECT 1 FROM accounts WHERE role='admin' AND disabled=0 AND id!=?",
+                          (row["id"],)).fetchone():
+            raise ValueError("Keep at least one enabled administrator")
+
+    def update(self, account_id, *, role=None, extra_capabilities=None):
+        with self.transaction() as db:
+            row = self._editable(db, account_id)
+            desired_role = row["role"] if role is None else role
+            grants = _grants(desired_role, json.loads(row["extra_capabilities"]) if extra_capabilities is None else extra_capabilities)
+            if desired_role != "admin":
+                self._guard_last_admin(db, row)
+            db.execute("UPDATE accounts SET role=?,extra_capabilities=?,updated_at=? WHERE id=?",
+                       (desired_role, json.dumps(sorted(grants)), self._now(), account_id))
+            return _account(self._named(db, account_id))
+
+    def set_password(self, account_id, password):
+        import auth
+        if not isinstance(password, str) or not password:
+            raise ValueError("A password is required")
+        digest = auth.get_password_hash(password)
+        with self.transaction() as db:
+            self._editable(db, account_id)
+            db.execute("UPDATE accounts SET password_hash=?,token_version=token_version+1,updated_at=? WHERE id=?",
+                       (digest, self._now(), account_id))
+            return _account(self._named(db, account_id))
+
+    def set_disabled(self, account_id, disabled):
+        if type(disabled) is not bool:
+            raise ValueError("Expected a disabled flag")
+        with self.transaction() as db:
+            row = self._editable(db, account_id)
+            if bool(row["disabled"]) != disabled:
+                if disabled:
+                    self._guard_last_admin(db, row)
+                db.execute("UPDATE accounts SET disabled=?,token_version=token_version+1,updated_at=? WHERE id=?",
+                           (disabled, self._now(), account_id))
+            return _account(self._named(db, account_id))
+
+    def delete(self, account_id):
+        with self.transaction() as db:
+            self._guard_last_admin(db, self._editable(db, account_id))
+            db.execute("DELETE FROM accounts WHERE id=?", (account_id,))

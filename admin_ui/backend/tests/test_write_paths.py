@@ -127,6 +127,7 @@ _DESTINATIONS = {
         'writer_lock': {'path'},
         '_persist_yaml': {'backup_path', 'path', 'temp_path'},
     },
+    'services/accounts.py': {'__init__': {'self.path'}},
     'services/env_writes.py': {
         '_persist_env': {'path'},
         'rollback_env_file': {'path'},

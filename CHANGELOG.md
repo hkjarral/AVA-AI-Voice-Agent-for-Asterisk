@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a private SQLite store for named operator accounts, explicit capability grants and revocable sessions. The existing recovery administrator stays in the host credentials file.
+
 - Add read tools for call stages, history, active sessions, comparisons, statistics, latency and scoped logs.
 
 - Add a bounded assistant text-completion endpoint and authenticated reads of selected running voice settings on the engine health server.
