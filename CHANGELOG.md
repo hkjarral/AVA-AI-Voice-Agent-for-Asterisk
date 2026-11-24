@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
+
 - Omit credential fields from agent recovery YAML by default. Use --include-secrets for full recovery, with a warning on standard error.
 
 - Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.

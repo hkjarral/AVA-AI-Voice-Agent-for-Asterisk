@@ -475,6 +475,8 @@ Tuning guidance:
 
 Controls the pacing and robustness of streamed agent audio.
 
+Diagnostic audio capture is off by default. Set `DIAG_ENABLE_TAPS=true` in the engine environment to enable playback taps and full-call capture for troubleshooting. Playback taps use `DIAG_TAP_OUTPUT_DIR`, which defaults to `/tmp/ai-engine-taps`. Full-call captures use `/tmp/ai-engine-captures/<call_id>/`. Disabling capture stops new writes and preserves existing recordings.
+
 - streaming.sample_rate: Output sample rate (typically 8000 for telephony).
 - streaming.jitter_buffer_ms: 80–150 ms. Higher = more robust to jitter, slightly higher latency.
 - streaming.keepalive_interval_ms: TCP keepalive interval for streaming connections.
