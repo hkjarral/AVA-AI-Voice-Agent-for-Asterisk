@@ -39,6 +39,9 @@ PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "prop
 def permits_tool(principal, spec):
     if getattr(principal, "kind", None) == "phone":
         return spec.name in PHONE_TOOLS
+    if getattr(principal, "audience", None) == "counts":
+        from services.chat_authority import COUNT_TOOLS
+        return spec.name in COUNT_TOOLS and principal.has(spec.capability)
     if spec.name in PROPOSE_TOOLS and not direct_admin(principal):
         return False
     return principal.has(spec.capability)

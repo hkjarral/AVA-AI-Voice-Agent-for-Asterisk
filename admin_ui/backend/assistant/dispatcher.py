@@ -112,6 +112,10 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
     if getattr(principal, "kind", None) == "phone":
         from services.call_ava_tools import execute
         return await execute(name, call_id=principal.call_id, grant=principal.grant, arguments=raw_args)
+    if getattr(principal, "audience", None):
+        from services.chat_authority import current
+        if not await asyncio.to_thread(current, principal):
+            raise ToolError("forbidden")
     registry.load_tools()
     spec = registry.REGISTRY.get(name) if isinstance(name, str) else None
     if spec is None:
@@ -132,6 +136,9 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
     # the exception context consumed by HTTP handlers or model adapters.
     code = 'failed'
     try:
+        if getattr(principal, "audience", None) == "counts" and name in {"list_active_calls","system_health"}:
+            from services.call_ava_tools import live_counts
+            return await live_counts(name)
         raw = await spec.handler(principal, args)
         if isinstance(raw, spec.returns):
             raw = raw.model_dump(mode='json', by_alias=True)

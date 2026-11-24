@@ -290,9 +290,11 @@ app.add_middleware(
 )
 
 from api import agent_audio_test, mcp_server, phone_boundary, phone_pairing
+from services.chat_boundary import ChatBoundary
 agent_audio_test.register(app)
 app.add_middleware(mcp_server.MCPBoundary)
 app.add_middleware(phone_boundary.PhoneBoundary)
+app.add_middleware(ChatBoundary)
 
 
 def include_admin_router(router, **kwargs):
@@ -326,10 +328,11 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, call_ava, chat, engine_pairing, proposals, users, v1
+from api import assistant, call_ava, chat, chat_gateway, engine_pairing, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
+include_admin_router(chat_gateway.router, tags=["chat"])
 include_admin_router(chat.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])

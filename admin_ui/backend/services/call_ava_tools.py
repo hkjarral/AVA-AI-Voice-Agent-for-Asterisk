@@ -87,6 +87,12 @@ async def _project(name, args):
         if type(hours) is not int or not 1 <= hours <= 168:
             raise ToolError("bad_args")
         return await asyncio.to_thread(_history, name, hours)
+    return await live_counts(name)
+
+
+async def live_counts(name):
+    if name not in {"list_active_calls", "system_health"}:
+        raise ToolError("forbidden")
     if name == "list_active_calls":
         from api.system import _fetch_ai_engine_sessions_stats
         stats = await _fetch_ai_engine_sessions_stats()

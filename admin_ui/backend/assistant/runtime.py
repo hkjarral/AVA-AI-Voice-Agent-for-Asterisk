@@ -179,7 +179,7 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
     if call_id and not stage_data.get("explain"):
         return _finding(stage_data, trace, "No model was used.")
     # Only a request eligible for model use needs a quota reservation.
-    account = getattr(principal, "id", "operator")
+    account = getattr(getattr(principal, "on_behalf_of", None) or principal, "id", "operator")
     try:
         limits = AskLimits()
         acquire = asyncio.create_task(asyncio.to_thread(limits.acquire, account))

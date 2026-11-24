@@ -229,7 +229,9 @@ class AccountStore:
                 DELETE FROM chat_link_codes WHERE account_id=OLD.id;
                 END""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(13,?)", (self._now(),))
-            db.execute("PRAGMA user_version=13")
+            db.execute("CREATE TABLE IF NOT EXISTS chat_request_usage(account_id TEXT NOT NULL,channel TEXT NOT NULL,at REAL NOT NULL)")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(14,?)", (self._now(),))
+            db.execute("PRAGMA user_version=14")
 
     def accept_legacy_version(self, username, fingerprint):
         # Bind claim-free 7.x sessions to the password in use at the first 8.0

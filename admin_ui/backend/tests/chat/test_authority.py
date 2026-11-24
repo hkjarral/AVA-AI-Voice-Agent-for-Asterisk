@@ -1,0 +1,109 @@
+from unittest.mock import AsyncMock
+
+import pytest
+from services import chat_links
+from services.accounts import AccountStore
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    import auth
+    root = tmp_path / "admin"
+    root.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
+    monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
+    store = AccountStore()
+    operator = store.create("frontdesk", "fixture-password", "admin", ())
+    assert chat_links.redeem("telegram","desk",chat_links.issue(operator.id,"telegram")["code"])
+    return store, operator
+
+
+@pytest.mark.asyncio
+async def test_unlinked_or_disallowed_group_never_dispatches(site, monkeypatch):
+    from api import chat_gateway as gateway
+    ask = AsyncMock()
+    monkeypatch.setattr(gateway,"ask",ask)
+    dm = {"channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":"health"}
+    assert (await gateway.handle_message(dm))["kind"] == "text"
+    group = {**dm,"external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team"}
+    assert (await gateway.handle_message(group))["text"] == (await gateway.handle_message(dm))["text"]
+    ask.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_group_audience_schema_and_runtime_are_both_count_only(site, monkeypatch):
+    from assistant import dispatcher, registry
+    from services import chat_authority as authority
+    store, account = site
+    chat_links.allow_group("telegram","team",owner=account.id)
+    principal = authority.resolve("telegram","desk","team")
+    assert principal.on_behalf_of.id == account.id
+    assert {x["function"]["name"] for x in registry.tool_schemas(principal)} == {"system_health","call_stats","list_active_calls"}
+    with pytest.raises(dispatcher.ToolError):
+        await dispatcher.call_tool(principal,"get_call",{"call_id":"fixture"})
+    from api import system
+    monkeypatch.setattr(system,"_fetch_ai_engine_sessions_stats",AsyncMock(return_value={"active_calls":2, "sessions":[{"call_id":"private-id"}]}))
+    assert await dispatcher.call_tool(principal,"list_active_calls",{}) == {"available": True,"active_calls":2}
+    store.create("second-admin", "fixture-password", "admin", ())
+    store.set_disabled(account.id,True)
+    with pytest.raises(dispatcher.ToolError):
+        await dispatcher.call_tool(principal,"list_active_calls",{})
+
+
+@pytest.mark.asyncio
+async def test_group_removal_during_completion_discards_reply(site, monkeypatch):
+    from api import chat_gateway as gateway
+    from assistant.runtime import Answer
+    _, account = site
+    chat_links.allow_group("telegram","team",owner=account.id,audience="call_content")
+    async def answer(principal, question):
+        chat_links.remove_group("telegram","team")
+        return Answer(text="sensitive fixture response")
+    monkeypatch.setattr(gateway,"ask",answer)
+    data={"channel":"telegram","external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team","text":"summary"}
+    assert "sensitive fixture" not in str(await gateway.handle_message(data))
+
+
+def test_channel_and_account_quotas_are_atomic_and_expire(site, monkeypatch):
+    from services import chat_authority as authority
+    _, account = site
+    now=[10000.]
+    monkeypatch.setattr(authority,"_now",lambda:now[0])
+    monkeypatch.setattr(authority,"PER_ACCOUNT",1)
+    monkeypatch.setattr(authority,"PER_CHANNEL",2)
+    # The account limit spans channels; the channel limit spans accounts.
+    assert authority.admit(account.id,"telegram")
+    assert not authority.admit(account.id,"slack")
+    assert authority.admit("second","telegram")
+    assert not authority.admit("third","telegram")
+    now[0]+=601
+    assert authority.admit(account.id,"telegram")
+
+
+@pytest.mark.asyncio
+async def test_grants_are_intersected_for_call_content_and_identity_is_never_a_direct_admin(site):
+    from assistant import registry
+    from services import chat_authority as authority
+    store, admin = site
+    viewer = store.create("observer", "fixture-password", "viewer", ())
+    assert chat_links.redeem("telegram","observer",chat_links.issue(viewer.id,"telegram")["code"])
+    chat_links.allow_group("telegram","team",owner=admin.id,audience="call_content")
+    admin_group = authority.resolve("telegram","desk","team")
+    viewer_group = authority.resolve("telegram","observer","team")
+    assert admin_group.has("calls.content") and not viewer_group.has("calls.content")
+    assert not registry.direct_admin(admin_group) and not registry.direct_admin(viewer_group)
+    assert "get_call_logs" not in {s["function"]["name"] for s in registry.tool_schemas(viewer_group)}
+
+
+@pytest.mark.parametrize("group_id,is_group", [("team",False),(None,True),("another",True)])
+@pytest.mark.asyncio
+async def test_invalid_destination_is_rejected_before_dispatch(site,monkeypatch,group_id,is_group):
+    from api import chat_gateway as gateway
+    from fastapi import HTTPException
+    fake = AsyncMock()
+    monkeypatch.setattr(gateway,"ask",fake)
+    with pytest.raises(HTTPException) as refused:
+        await gateway.handle_message({"channel":"telegram","external_id":"desk","conversation_id":"team",
+                                     "group_id":group_id,"is_group":is_group,"text":"summary"})
+    assert refused.value.status_code == 422
+    fake.assert_not_awaited()
