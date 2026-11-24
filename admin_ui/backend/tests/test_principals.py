@@ -14,6 +14,7 @@ from services.principal import Principal, get_principal
 
 @pytest.fixture
 def site(tmp_path, monkeypatch):
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
     monkeypatch.setattr(auth, "SECRET_KEY", "local-fixture-session-signing")
     auth.save_users({"admin":{"username":"admin", "hashed_password":auth.get_password_hash("legacy-fixture")}})
@@ -178,6 +179,59 @@ def test_unreadable_legacy_file_preserves_named_login_and_reports_recovery_unava
     assert client.get('/api/auth/me',headers=bearer(named)).status_code==200
     assert client.post('/api/auth/login',data={'username':'admin','password':'legacy-fixture'}).status_code==503
     assert Path(auth.USERS_PATH).read_text()=='{'
+
+
+@pytest.mark.parametrize("outage", ["invalid_json", "read_error"])
+def test_failed_logins_share_recovery_outage_response_and_budget(site, monkeypatch, outage):
+    from services.login_throttle import LoginThrottle
+
+    client, store = site
+    store.create("duty-admin", "named-fixture-password", "admin")
+    disabled = store.create("off-duty", "disabled-fixture-password", "viewer")
+    store.set_disabled(disabled.id, True)
+    if outage == "invalid_json":
+        Path(auth.USERS_PATH).write_text("{")
+    else:
+        def unavailable():
+            raise PermissionError("fixture read error")
+        monkeypatch.setattr(auth, "load_users", unavailable)
+
+    now = [0.0]
+    for name in ("_pair_throttle", "_known_pair_throttle", "_address_throttle",
+                 "_username_throttle", "_unregistered_throttle"):
+        monkeypatch.setattr(auth, name, LoginThrottle(max_failures=2 if name == "_pair_throttle" else 20, clock=lambda: now[0]))
+
+    verifications = []
+    verify = auth.verify_password
+
+    def observe_verifier(password, digest):
+        verifications.append(digest == auth._dummy_password_hash)
+        return verify(password, digest)
+
+    monkeypatch.setattr(auth, "verify_password", observe_verifier)
+
+    def post(username, password):
+        return client.post("/api/auth/login", data={"username": username, "password": password})
+
+    # A missing name and the inaccessible recovery identity use the dummy hash.
+    failures = [("duty-admin", "incorrect"), ("off-duty", "disabled-fixture-password"),
+                ("unknown-person", "incorrect"), ("admin", "legacy-fixture")]
+    for _ in range(2):
+        for username, password in failures:
+            response = post(username, password)
+            assert response.status_code == 503
+            assert response.json() == {"detail": "Host recovery credentials are unreadable. Repair users.json."}
+            assert "www-authenticate" not in response.headers
+    assert verifications == [False, False, True, True] * 2
+    for username, password in failures:
+        response = post(username, password)
+        assert response.status_code == 429
+        assert int(response.headers["retry-after"]) > 0
+    assert len(verifications) == 8
+
+    now[0] += 901
+    named = login(client, "duty-admin", "named-fixture-password")
+    assert client.get("/ordinary", headers=bearer(named)).status_code == 200
 
 
 def test_previous_names_and_passwords_continue_to_sign_in_without_new_account_validation(site):

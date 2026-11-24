@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Failed logins now share a response and throttle behavior when the host recovery store is unreadable. Valid named accounts retain access.
+
 - Admin tests isolate generated first-run passwords and local account state in a disposable directory.
 
 - Ask AVA requires an administrator-selected provider and enforces per-user and installation-wide limits. Explain Call keeps the observed finding and discloses what reached the provider. Read tools preserve call IDs and report transcript windows, omitted items and shortened fields.

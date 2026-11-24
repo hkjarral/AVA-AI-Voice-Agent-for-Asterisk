@@ -237,16 +237,23 @@ def save_users(users):
     with open(USERS_PATH, "w") as f:
         json.dump(users, f, indent=2)
 
-def get_user(username: str):
-    users, available = read_login_directory()
-    if not available:
-        raise HTTPException(503, 'Host recovery credentials are unreadable. Repair users.json.')
+_RECOVERY_DIRECTORY_ERROR = "Host recovery credentials are unreadable. Repair users.json."
+
+
+def _recovery_user(users: dict, username: str):
     if username in users:
         try:
             return UserInDB(**users[username])
         except (ValueError,TypeError):
-            raise HTTPException(503, 'Host recovery credentials are unreadable. Repair users.json.') from None
+            raise HTTPException(503, _RECOVERY_DIRECTORY_ERROR) from None
     return None
+
+
+def get_user(username: str):
+    users, available = read_login_directory()
+    if not available:
+        raise HTTPException(503, _RECOVERY_DIRECTORY_ERROR)
+    return _recovery_user(users, username)
 
 def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
     to_encode = data.copy()
@@ -284,10 +291,10 @@ def check_password_budget(retry_after: int) -> None:
         )
 
 
-def _verify_login(username: str, password: str):
+def _verify_login(username: str, password: str) -> tuple[Optional[UserInDB], bool, bool]:
     entries, available = read_login_directory()
     if username in entries:
-        user = get_user(username)
+        user = _recovery_user(entries, username)
     else:
         user = None
         snapshot = AccountStore().credential_snapshot(username=username)
@@ -295,11 +302,9 @@ def _verify_login(username: str, password: str):
             account, password_hash = snapshot
             user = named_user(account, password_hash)
             user.disabled = account.disabled
-        elif not available:
-            raise HTTPException(503, 'Host recovery credentials are unreadable. Repair users.json.')
     matched = _recovery_password_matches(password, user.hashed_password if user else _dummy_password_hash)
     matched = matched and bool(user) and not user.disabled
-    return user, matched
+    return user, matched, available
 
 
 async def verify_session_password(request: Request, user: UserInDB, password: str, *, changing=False) -> None:
@@ -352,12 +357,14 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
 
     async with _account_guards[hash(username) % len(_account_guards)], _login_guards[hash(address) % len(_login_guards)]:
         check_origin_budget()
-        user, matched = await asyncio.to_thread(_verify_login, form_data.username, form_data.password)
+        user, matched, recovery_available = await asyncio.to_thread(_verify_login, form_data.username, form_data.password)
         if not user or not matched:
             # Keep real account budgets outside the capped pool of arbitrary names.
             (_username_throttle if user else _unregistered_throttle).record_failure(username)
             (_known_pair_throttle if known else _pair_throttle).record_failure(pair)
             _address_throttle.record_failure(address)
+            if not recovery_available:
+                raise HTTPException(503, _RECOVERY_DIRECTORY_ERROR)
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect username or password",
