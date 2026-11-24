@@ -1,0 +1,70 @@
+{
+  "name": "later-event-with-gap",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "at_ms": 0,
+            "source": "engine",
+            "detail": null
+          },
+          "caller_frame_first_received": {
+            "at_ms": 300,
+            "source": "engine",
+            "detail": null
+          },
+          "user_transcript_first_final": {
+            "at_ms": 450,
+            "source": "provider",
+            "detail": null
+          }
+        },
+        "tools": [],
+        "transfer": null,
+        "hangup": null
+      }
+    }
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "unknown"
+    },
+    {
+      "name": "caller_audio",
+      "status": "ok"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "ok"
+    },
+    {
+      "name": "reply_generated",
+      "status": "unknown"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "unknown"
+    },
+    {
+      "name": "tools",
+      "status": "unknown"
+    },
+    {
+      "name": "transfer",
+      "status": "unknown"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": null
+}

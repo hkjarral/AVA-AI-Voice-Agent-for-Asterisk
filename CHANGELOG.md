@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Explain nine call stages from stored observations. Older calls show the evidence available, including the difference between a transfer request, a PBX handoff and a confirmed answer.
+
 - Run optional database deliveries away from call processing, retain outstanding keys across failures, and report delivery status through the protected engine API.
 
 - Export call records, per-turn timings and observed events to PostgreSQL or MySQL/MariaDB using versioned updates, per-installation identities and configurable transcript and phone-number handling.

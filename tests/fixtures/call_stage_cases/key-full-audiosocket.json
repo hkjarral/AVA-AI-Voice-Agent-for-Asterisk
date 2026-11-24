@@ -1,0 +1,69 @@
+{
+  "name": "key-full-audiosocket",
+  "record": {
+    "call_id": "synthetic",
+    "diagnostics_snapshot": {
+      "stage_events": {
+        "v": 1,
+        "events": {
+          "session_registered": {
+            "at_ms": 0,
+            "source": "engine",
+            "detail": null
+          }
+        },
+        "tools": [],
+        "transfer": null,
+        "hangup": null,
+        "errors": {
+          "provider_setup": {
+            "at_ms": 150,
+            "source": "provider",
+            "error_class": "authentication"
+          }
+        }
+      }
+    },
+    "provider_name": "full",
+    "audio_transport": "audiosocket"
+  },
+  "expected_stages": [
+    {
+      "name": "reached",
+      "status": "ok"
+    },
+    {
+      "name": "greeting",
+      "status": "failed"
+    },
+    {
+      "name": "caller_audio",
+      "status": "not_reached"
+    },
+    {
+      "name": "speech_recognised",
+      "status": "not_reached"
+    },
+    {
+      "name": "reply_generated",
+      "status": "not_reached"
+    },
+    {
+      "name": "reply_spoken",
+      "status": "not_reached"
+    },
+    {
+      "name": "tools",
+      "status": "not_reached"
+    },
+    {
+      "name": "transfer",
+      "status": "not_reached"
+    },
+    {
+      "name": "hangup",
+      "status": "unknown"
+    }
+  ],
+  "expected_failing_stage": "greeting"
+}
