@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a bounded, read-only call assistant with evidence links, a tool trace and a deterministic explanation when a model is unavailable.
+
 - Add administrator management of named operators and explicit grants, with durable audit records for account and password changes.
 
 - Add explicit route policies for administrators, capabilities, service identities and dedicated integration credentials.
