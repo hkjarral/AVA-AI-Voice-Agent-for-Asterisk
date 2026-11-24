@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Stopping AVA Bot cancels an in-flight Core control request and disconnects Telegram promptly.
+
 - The AVA Bot page provides Telegram setup, linked people, activity and license status. Operators can open the verified Telegram bot directly from their linking code.
 
 - The paired local bot can read enabled adapter settings and report health. Administrators see credential presence and can verify a chat reply was delivered to their own account.

@@ -317,3 +317,40 @@ async def test_restart_cannot_use_a_license_for_another_install(monkeypatch, iss
     assert all(signed not in str(command) for _, command in core.calls)
     await runtime.channel.handler(Message("77", "77", None, "Hello"))
     assert core.calls[-1][1]["kind"] == "delivered"
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_an_inflight_control_read_and_stops_telegram():
+    core = Core()
+    core.enabled = True
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    channel = runtime.channel
+    waiting, stop = asyncio.Event(), asyncio.Event()
+
+    async def stuck(*args):
+        waiting.set()
+        await asyncio.Event().wait()
+
+    core.post = stuck
+    task = asyncio.create_task(runtime.run(stop))
+    await waiting.wait()
+    stop.set()
+    done, _ = await asyncio.wait({task}, timeout=0.1)
+    try:
+        assert task in done and channel.stopped
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_connected_ack_omits_an_unusable_bot_username():
+    from unittest.mock import AsyncMock
+    from ava_bot.channels.telegram import TelegramPeer
+
+    api = AsyncMock()
+    api.call.side_effect = [{"is_bot": True, "username": "unusable"}, []]
+    connected = AsyncMock()
+    await TelegramPeer(api, clock=lambda: 100, on_connected=connected).connect()
+    connected.assert_awaited_once_with(None)

@@ -65,7 +65,7 @@ class TelegramPeer:
         await self._poll(0, self.offset)
         if self.on_connected is not None:
             username = identity.get("username")
-            if not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username):
+            if not isinstance(username, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]", username):
                 username = None
             await self.on_connected(username)
 

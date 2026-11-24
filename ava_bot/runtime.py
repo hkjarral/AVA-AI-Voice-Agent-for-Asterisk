@@ -231,12 +231,15 @@ class Runtime:
                 self.count = min(2**31 - 1, self.count + 1)
 
     async def run(self, stop):
-        try:
+        async def poll():
             while not stop.is_set():
                 await self.refresh()
-                try:
-                    await asyncio.wait_for(stop.wait(), POLL_SECONDS)
-                except TimeoutError:
-                    pass
+                await asyncio.sleep(POLL_SECONDS)
+
+        polling = asyncio.create_task(poll())
+        try:
+            await stop.wait()
         finally:
+            polling.cancel()
+            await asyncio.gather(polling, return_exceptions=True)
             await self.close()
