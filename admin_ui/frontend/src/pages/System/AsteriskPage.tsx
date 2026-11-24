@@ -1,3 +1,4 @@
+import {ConnectionSettings} from '../../components/config/ConnectionSettings';
 import { useState, useEffect, useCallback } from 'react';
 import {
     RefreshCw, CheckCircle2, XCircle, AlertCircle, Server, Wifi, WifiOff,
@@ -114,7 +115,7 @@ const formatUptime = (isoStr: string | null): string => {
     }
 };
 
-const AsteriskPage = () => {
+const AsteriskDiagnostics = () => {
     const [status, setStatus] = useState<AsteriskStatus | null>(null);
     const [loading, setLoading] = useState(true);
     const [error, setError] = useState<string | null>(null);
@@ -149,7 +150,8 @@ const AsteriskPage = () => {
 
     if (error && !status) {
         return (
-            <div className="p-6">
+            <div className="space-y-3">
+                <h1 className="text-2xl font-bold">Asterisk Setup</h1>
                 <div className="flex items-center gap-2 text-red-500 mb-4">
                     <AlertCircle className="w-5 h-5" />
                     <span>{error}</span>
@@ -227,7 +229,7 @@ const AsteriskPage = () => {
     };
 
     return (
-        <div className="p-6 max-w-5xl mx-auto space-y-6">
+        <div className="space-y-6">
             {/* Header */}
             <div className="flex items-center justify-between">
                 <div className="flex items-center gap-3">
@@ -459,4 +461,9 @@ const AsteriskPage = () => {
     );
 };
 
-export default AsteriskPage;
+export default function AsteriskPage() {
+    return <div className="mx-auto max-w-5xl space-y-6 p-6">
+        <ConnectionSettings kind="asterisk"/>
+        <AsteriskDiagnostics/>
+    </div>;
+}

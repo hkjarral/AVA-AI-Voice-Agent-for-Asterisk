@@ -146,7 +146,7 @@ const RawYamlPage = () => {
 
         const confirmed = await confirm({
             title: 'Import Configuration?',
-            description: 'This will overwrite the configuration files in the ZIP. If it includes operator accounts, it also replaces named accounts and scoped API tokens, ends named sessions and re-issues service credentials. The host recovery login stays available.',
+            description: 'This will overwrite the configuration files in the ZIP. If it includes operator accounts, it also replaces named accounts and scoped API tokens, ends named sessions and re-issues service credentials. The host recovery login stays available. The ZIP does not contain the agents database. Agent text migration uses the agents database installed on this host.',
             confirmText: 'Import',
             variant: 'destructive'
         });

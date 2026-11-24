@@ -13,7 +13,8 @@ vi.mock('@monaco-editor/react', () => ({
     default: ({value, onChange}: {value: string; onChange: (value: string) => void}) =>
         <TextArea aria-label="YAML editor" value={value} onChange={event => onChange(event.target.value)} />,
 }));
-vi.mock('../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: async () => true})}));
+const confirmImport = vi.hoisted(()=>vi.fn(async (_options:unknown)=>true));
+vi.mock('../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm:confirmImport})}));
 vi.mock('../../utils/configCache', () => ({
     getCachedConfig: () => ({content: 'stale: cached'}),
     loadConfigYaml: vi.fn(),
@@ -62,6 +63,7 @@ it('preserves a failed replacement draft without logging request or import data'
     expect(saveButton().disabled).toBe(false);
     const file = new File(['archive'], 'backup.zip', {type:'application/zip'});
     fireEvent.change(container.querySelector('input[type=file]')!, {target: {files:[file]}});
+    expect(confirmImport).toHaveBeenCalledWith(expect.objectContaining({description:expect.stringContaining('The ZIP does not contain the agents database.')}));
     await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(2));
     expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain(value);
     expect(log).not.toHaveBeenCalled();

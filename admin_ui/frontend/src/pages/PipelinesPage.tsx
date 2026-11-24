@@ -1,3 +1,5 @@
+import {SetPerAgentNotice, InheritedField, useTextOwnership, omitUnusedText} from '../components/config/SetPerAgentNotice';
+import {Field, TextArea} from '../components/ui';
 import {useResourceConfig} from '../hooks/useResourceConfig';
 import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
@@ -26,6 +28,8 @@ const PipelinesPage = () => {
     const { confirm } = useConfirmDialog();
     const { pendingAction, isPending, runAction } = usePendingAction();
     const directory = useResourceConfig('pipelines');
+    const ownership = useTextOwnership();
+    const report = ownership.error ? undefined : ownership.data;
     const config = directory.query.data?.config ?? {};
     const yamlError = directory.query.data?.yamlError;
     const error = directory.query.error ? 'Could not refresh configuration. Try again.' : null;
@@ -141,7 +145,8 @@ const PipelinesPage = () => {
     };
 
     async function writeSettings(next: any, base: any): Promise<SaveResult> {
-        const result = await directory.write(next, base);
+        const payload = omitUnusedText(next,report);
+        const result = await directory.write(payload, base, {preserveAgentText: payload !== next});
         await refetch();
         setLastSave(result);
         return result;
@@ -653,12 +658,21 @@ const PipelinesPage = () => {
                     </>
                 }
             >
+                <SetPerAgentNotice prefix={'pipelines.'+editingPipeline+'.options.llm'} existing={!isNewPipeline} report={report}>
                 <PipelineForm
                     config={pipelineForm}
                     providers={config.providers}
                     onChange={setPipelineForm}
                     isNew={isNewPipeline}
                 />
+                    {(pipelineForm?.options?.llm?.system_prompt !== undefined || report?.usage['pipelines.'+editingPipeline+'.options.llm.system_prompt']?.length) ? (
+                        <InheritedField name="system_prompt"><Field label="System Prompt"><TextArea
+                            value={pipelineForm.options?.llm?.system_prompt ?? ''}
+                            onChange={event=>setPipelineForm({...pipelineForm, options:{...pipelineForm.options,
+                                llm:{...pipelineForm.options?.llm,system_prompt:event.target.value}}})}
+                        /></Field></InheritedField>
+                    ) : null}
+                </SetPerAgentNotice>
             </Modal>
         </fieldset>
     );

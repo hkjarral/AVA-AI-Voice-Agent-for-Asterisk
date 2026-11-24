@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import {MemoryRouter} from 'react-router-dom';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import axios from 'axios';
 import { expect, it, vi } from 'vitest';
@@ -12,7 +13,7 @@ it('saves its own environment settings without resending credentials or unrelate
         LOCAL_LLM_CHAT_FORMAT: 'chatml', LOCAL_LLM_VOICE_PREAMBLE: { set: true }, CUSTOM_SECRET: { set: true }, ASTERISK_HOST: 'example.invalid',
     } : url.endsWith('/yaml') ? { content: '{}' } : {} }));
     vi.mocked(axios.post).mockResolvedValue({ data: {} });
-    render(<LLMPage />);
+    render(<MemoryRouter><LLMPage /></MemoryRouter>);
     const save = await screen.findByRole('button', { name: 'Save Changes' });
     expect((screen.getByPlaceholderText(/You are a voice assistant/) as HTMLTextAreaElement).disabled).toBe(true);
     fireEvent.change(screen.getByLabelText('Initial Greeting'),{target:{value:'Hello'}});

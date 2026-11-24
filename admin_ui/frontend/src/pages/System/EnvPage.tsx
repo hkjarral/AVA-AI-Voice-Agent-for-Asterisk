@@ -1,3 +1,4 @@
+import {ariFields, ariAliases, ariStorageKey, providerKeyFields} from '../../components/config/connectionFields';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useState, useEffect, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
@@ -94,6 +95,7 @@ const EnvironmentEditor = () => {
     const [smtpTestTo, setSmtpTestTo] = useState('');
     const [smtpTesting, setSmtpTesting] = useState(false);
     const [smtpTestResult, setSmtpTestResult] = useState<{success: boolean; message?: string; error?: string} | null>(null);
+    const [providerFields,setProviderFields] = useState(providerKeyFields);
     const [perInstanceRows, setPerInstanceRows] = useState<PerInstanceCredentialRow[]>([]);
     const [perInstanceLoading, setPerInstanceLoading] = useState(false);
     const [savedCallHistoryRedactionMode, setSavedCallHistoryRedactionMode] = useState('strict');
@@ -106,6 +108,7 @@ const EnvironmentEditor = () => {
         setSavedEnv({});
         form.reset();
         setPerInstanceRows([]);
+        setProviderFields(providerKeyFields());
         setApplyPlan([]);
         setPendingRestart(false);
         setStatusKnown(false);
@@ -225,6 +228,8 @@ const EnvironmentEditor = () => {
             } else {
                 providers = raw?.providers || {};
             }
+
+            setProviderFields(providerKeyFields(providers));
 
             // For each provider entry, probe the credentials endpoint. The backend
             // returns the authoritative provider kind (it knows about legacy
@@ -620,7 +625,9 @@ const EnvironmentEditor = () => {
         } finally { action.finish(); }
     };
 
-    const renderSecretInput = (label: string, name: string, placeholder?: string, tooltip?: string) => (
+    const renderSecretInput = (label: string, name: string, placeholder?: string, tooltip?: string) => Object.prototype.hasOwnProperty.call(providerFields,name) ? (
+        <Link className="text-primary underline" to="/providers">{label} — Managed on Providers</Link>
+    ) : (
         <SecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
             value={secretChanges[name] ?? { set: hasEnvValue(savedEnv[name]) }}
             onChange={value => {
@@ -721,7 +728,7 @@ const EnvironmentEditor = () => {
         'SILERO_SAMPLE_RATE', 'SILERO_MODEL_PATH'
     ];
     const otherSettings = Object.keys(savedEnv).filter(key =>
-        !managedSecretKeys.has(key) && (!knownKeys.includes(key) || isSecretMarker(savedEnv[key]))
+        !Object.prototype.hasOwnProperty.call(providerFields,key) && !Object.prototype.hasOwnProperty.call(ariFields,key) && !Object.values(ariAliases).includes(key) && !managedSecretKeys.has(key) && (!knownKeys.includes(key) || isSecretMarker(savedEnv[key]))
     );
     // Helper to check boolean values (handles 'true', '1', 'on', etc.)
     const isTrue = (val: string | undefined) => {
@@ -837,23 +844,8 @@ const EnvironmentEditor = () => {
                     <ConfigSection title="Asterisk Settings" description="Connection details for the Asterisk server.">
                 <ConfigCard>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        <FormInput
-                            label="Asterisk Host"
-                            value={env['ASTERISK_HOST'] || ''}
-                            onChange={(e) => updateEnv('ASTERISK_HOST', e.target.value)}
-                        />
-                        <FormInput
-                            label="ARI Username"
-                            value={env['ASTERISK_ARI_USERNAME'] || ''}
-                            onChange={(e) => updateEnv('ASTERISK_ARI_USERNAME', e.target.value)}
-                        />
-                        {renderSecretInput('ARI Password', 'ASTERISK_ARI_PASSWORD')}
-                        <FormInput
-                            label="ARI Port"
-                            type="number"
-                            value={env['ASTERISK_ARI_PORT'] || '8088'}
-                            onChange={(e) => updateEnv('ASTERISK_ARI_PORT', e.target.value)}
-                        />
+                        {Object.entries(ariFields).map(([key,label])=>{const value=savedEnv[ariStorageKey(key,savedEnv)];return <div key={key}><Link className="text-primary underline" to="/asterisk">{label} — Managed on Asterisk</Link>
+                            <p className="text-sm">{key==='ASTERISK_ARI_PASSWORD' || isSecretMarker(value) ? (hasEnvValue(value) ? 'Set' : 'Not set') : envString(value) || (key==='ASTERISK_ARI_PORT' ? '8088 (default)' : 'Not set')}</p></div>;})}
                         <FormSelect
                             label="WebSocket Scheme"
                             value={env['ASTERISK_ARI_WEBSOCKET_SCHEME'] || 'ws'}
@@ -946,12 +938,14 @@ const EnvironmentEditor = () => {
                     <ConfigSection title="Cloud Provider API Keys" description="API keys for cloud AI services used by AI Engine.">
                 <ConfigCard>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                        {renderSecretInput('OpenAI API Key', 'OPENAI_API_KEY', 'sk-...')}
-                        {renderSecretInput('Groq API Key', 'GROQ_API_KEY', 'gsk_...')}
-                        {renderSecretInput('Deepgram API Key', 'DEEPGRAM_API_KEY', 'Token...')}
-                        {renderSecretInput('Google API Key', 'GOOGLE_API_KEY', 'AIza...')}
-                        {renderSecretInput('Telnyx API Key', 'TELNYX_API_KEY', 'KEY...')}
-                        {renderSecretInput('ElevenLabs API Key', 'ELEVENLABS_API_KEY', 'xi-...')}
+
+
+
+
+
+
+                        {Object.entries(providerFields).map(([key,label])=><div key={key}><Link className="text-primary underline" to="/providers">{label} — Managed on Providers</Link>
+                            <p className="text-sm">{hasEnvValue(savedEnv[key]) ? 'Set' : 'Not set'}</p></div>)}
                         <FormInput
                             label="ElevenLabs Agent ID"
                             value={env['ELEVENLABS_AGENT_ID'] || ''}
@@ -959,7 +953,7 @@ const EnvironmentEditor = () => {
                             placeholder="agent_..."
                             tooltip="Required for ElevenLabs Conversational AI mode."
                         />
-                        {renderSecretInput('xAI API Key', 'XAI_API_KEY', 'xai-...')}
+
                         {renderSecretInput('Resend API Key', 'RESEND_API_KEY', 're_...')}
                         {renderSecretInput('Google Service Account', 'GOOGLE_APPLICATION_CREDENTIALS', '/path/to/service-account-key.json', 'Path to Google Cloud service account JSON key file. Required for Vertex AI mode.')}
                         <FormInput
@@ -1573,7 +1567,7 @@ const EnvironmentEditor = () => {
                                             onChange={(e) => updateEnv('KROKO_URL', e.target.value)}
                                             tooltip="Remote Kroko websocket endpoint used when Embedded Mode is disabled."
                                         />
-                                        {renderSecretInput('Kroko API Key', 'KROKO_API_KEY', 'Your Kroko API key')}
+
                                     </>
                                 )}
                                 <FormSelect
@@ -1867,11 +1861,7 @@ const EnvironmentEditor = () => {
 	                                            onChange={(e) => updateEnv('KOKORO_API_BASE_URL', e.target.value)}
                                                 tooltip="Base URL for OpenAI-compatible Kokoro API endpoint."
 	                                        />
-	                                        {renderSecretInput(
-	                                            'Kokoro Web API Token (optional)',
-	                                            'KOKORO_API_KEY',
-	                                            'Bearer token (optional); Dashboard only shows Cloud/API option when a token is set'
-	                                        )}
+
                                         <FormInput
                                             label="Kokoro API Model"
                                             value={env['KOKORO_API_MODEL'] || 'model'}

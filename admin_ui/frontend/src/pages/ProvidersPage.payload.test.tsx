@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
 import {fireEvent,render,screen,waitFor,within} from '@testing-library/react';
 import {MemoryRouter} from 'react-router-dom';
 import {beforeEach,expect,it,vi} from 'vitest';
@@ -60,4 +61,72 @@ it('renders cached records immediately and retains them if a background refresh 
     expect((await screen.findByRole('alert')).textContent).toMatch(/refresh/i);
     expect(screen.getByRole('button',{name:label})).toBeTruthy();
     expect(mock.read).toHaveBeenCalledTimes(2);
+});
+
+it('hides unused provider text, keeps inherited text editable and links the agents that use it',async()=>{
+    mock.config.providers.fixture={...mock.config.providers.fixture,greeting:'Inherited hello',instructions:'Old instructions'};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/config/state?section=deprecations'?{
+        deprecations:['providers.fixture.instructions'],usage:{'providers.fixture.greeting':[{slug:'desk',display_name:'Front desk agent'}]},agent_text:{},unmanaged_routes:false,
+    }:{}}));
+    const dialog=await edit();
+    expect(within(dialog).getByDisplayValue('Inherited hello')).toBeTruthy();
+    expect(within(dialog).queryByDisplayValue('Old instructions')).toBeNull();
+    expect(await within(dialog).findByRole('link',{name:'Front desk agent'})).toHaveAttribute('href','/agents/desk/edit?section=conversation');
+    expect(within(dialog).getByText(/providers\.fixture\.instructions/)).toBeTruthy();
+    fireEvent.click(within(dialog).getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalled());
+    const write=vi.mocked(axios.post).mock.calls[0][1] as {content:string;preserve_agent_text:boolean};
+    expect(write.preserve_agent_text).toBe(true);expect(write.content).toContain('Inherited hello');expect(write.content).not.toContain('Old instructions');
+});
+
+it.each(['openai_realtime','deepgram','grok','google_live','local'])('keeps obsolete persona text out of the %s editor',async name=>{
+    mock.config.providers={[name]:{type:name,enabled:true,capabilities:['stt','llm','tts'],greeting:'unused greeting',instructions:'unused prompt'}};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url.includes('section=deprecations') ? {deprecations:['providers.'+name+'.greeting','providers.'+name+'.instructions'],usage:{},agent_text:{},unmanaged_routes:false} : url==='/api/local-ai/models' ? {stt:{},tts:{},llm:[]} : {}}));
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Settings for '+name}));
+    const dialog=await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('providers.'+name+'.greeting')).toBeVisible();
+    expect(within(dialog).queryByDisplayValue('unused greeting')).toBeNull();
+    expect(within(dialog).queryByDisplayValue('unused prompt')).toBeNull();
+    expect(within(dialog).getByRole('link',{name:'Manage agents'})).toHaveAttribute('href','/agents');
+});
+
+it.each([
+    ['no default agent',{deprecations:[],usage:{},agent_text:{},unmanaged_routes:true}],
+    ['missing ownership data',{}],
+    ['malformed agent links',{deprecations:[],usage:{'providers.fixture.greeting':[null]},agent_text:{},unmanaged_routes:false}],
+])('keeps existing effective provider text editable for %s',async (_label,data)=>{
+    mock.config.providers.fixture.greeting='Existing fallback';
+    vi.mocked(axios.get).mockResolvedValue({data});
+    const dialog=await edit();
+    expect(within(dialog).getByDisplayValue('Existing fallback')).toBeVisible();
+    expect(within(dialog).queryByText(/no longer used/)).toBeNull();
+    expect(within(dialog).queryByRole('link',{name:'Front desk agent'})).toBeNull();
+});
+
+it('opens the shared key editor directly from the Providers page',async()=>{
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Manage provider API keys'}));
+    expect(await screen.findByRole('button',{name:'Replace OpenAI API Key'})).toBeVisible();
+});
+
+it('also removes obsolete text from the generic custom field editor without hiding other custom values',async()=>{
+    mock.config.providers={custom_llm:{type:'custom',capabilities:['llm'],enabled:true,greeting:'old modular greeting',vendor_option:'keep this option'}};
+    vi.mocked(axios.get).mockResolvedValue({data:{deprecations:['providers.custom_llm.greeting'],usage:{},agent_text:{},unmanaged_routes:false}});
+    render(<MemoryRouter><Page/></MemoryRouter>);
+    fireEvent.click(await screen.findByRole('button',{name:'Settings for custom_llm'}));
+    const dialog=await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('providers.custom_llm.greeting')).toBeVisible();
+    expect(within(dialog).queryByDisplayValue('old modular greeting')).toBeNull();
+    expect(within(dialog).getByDisplayValue('keep this option')).toBeVisible();
+});
+
+it('omits a previously configured empty text key when its control is hidden',async()=>{
+    mock.config.providers.fixture.instructions='';
+    vi.mocked(axios.get).mockResolvedValue({data:{deprecations:[],usage:{},agent_text:{},unmanaged_routes:false}});
+    const dialog=await edit();
+    fireEvent.click(within(dialog).getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalled());
+    const write=vi.mocked(axios.post).mock.calls[0][1] as {content:string;preserve_agent_text:boolean};
+    expect(write.content).not.toContain('instructions:');expect(write.preserve_agent_text).toBe(true);
 });

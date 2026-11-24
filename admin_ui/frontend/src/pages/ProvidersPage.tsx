@@ -1,3 +1,5 @@
+import {ConnectionSettings} from '../components/config/ConnectionSettings';
+import {SetPerAgentNotice, omitUnusedText, useTextOwnership} from '../components/config/SetPerAgentNotice';
 import {useResourceConfig} from '../hooks/useResourceConfig';
 import {useSettingsForm, type SaveResult} from '../hooks/useSettingsForm';
 import {SaveBar} from '../components/ui/SaveBar';
@@ -55,6 +57,8 @@ const testErrorMessage = (error: any): string => {
 const ProvidersPage: React.FC = () => {
     const { confirm } = useConfirmDialog();
     const directory = useResourceConfig('providers');
+    const ownership = useTextOwnership();
+    const report = ownership.error ? undefined : ownership.data;
     const config = directory.query.data?.config ?? {};
     const yamlError = directory.query.data?.yamlError;
     const error = directory.query.error ? 'Could not refresh configuration. Try again.' : null;
@@ -195,7 +199,9 @@ const ProvidersPage: React.FC = () => {
     };
 
     async function writeSettings(next: any, base: any): Promise<SaveResult> {
-        const result = await directory.write(normalizeProviderCapabilities(next), base);
+        const normalized = normalizeProviderCapabilities(next);
+        const payload = omitUnusedText(normalized, report);
+        const result = await directory.write(payload, base, {preserveAgentText: payload !== normalized});
         await refetch();
         setLastSave(result);
         return result;
@@ -300,8 +306,6 @@ const ProvidersPage: React.FC = () => {
                 target_encoding: 'mulaw',
                 target_sample_rate_hz: 8000,
                 output_resampler: 'inherit',
-                greeting: 'Hello, how can I help you today?',
-                instructions: 'You are a helpful AI assistant.',
                 turn_detection: { type: 'server_vad', threshold: 0.5, silence_duration_ms: 1000 }
             },
             deepgram: {
@@ -319,8 +323,6 @@ const ProvidersPage: React.FC = () => {
                 output_encoding: 'mulaw',
                 output_sample_rate_hz: 8000,
                 output_resampler: 'inherit',
-                greeting: 'Hello, how can I help you today?',
-                instructions: 'You are a helpful AI assistant.'
             },
             google_live: {
                 enabled: false,
@@ -333,8 +335,6 @@ const ProvidersPage: React.FC = () => {
                 target_encoding: 'ulaw',
                 target_sample_rate_hz: 8000,
                 output_resampler: 'inherit',
-                greeting: 'Hello, how can I help you today?',
-                instructions: 'You are a helpful AI assistant.'
             },
             grok: {
                 enabled: false,
@@ -355,8 +355,6 @@ const ProvidersPage: React.FC = () => {
                 target_encoding: 'ulaw',
                 target_sample_rate_hz: 8000,
                 output_resampler: 'inherit',
-                greeting: 'Hello, how can I help you today?',
-                instructions: 'You are a helpful AI assistant.',
                 session_warn_after_seconds: 1680,
             },
             elevenlabs_agent: {
@@ -771,6 +769,11 @@ const ProvidersPage: React.FC = () => {
             }
         }
 
+        if (isNewProvider) {
+            delete providerData.greeting;
+            delete providerData.instructions;
+            delete providerData.prompt;
+        }
         newConfig.providers[finalName] = providerData;
 
         try {
@@ -1023,6 +1026,9 @@ const ProvidersPage: React.FC = () => {
                 </div>}/>
             {!editingProvider && !assistantDocument && lastSave && <SaveBar receiptOnly dirty={false} saving={false} lastResult={lastSave} onSave={()=>{}} onReset={()=>{}}/>}
 
+            <ConfigCard title="Shared provider credentials" action={<ConnectionSettings kind="providers" providers={config.providers}/>}>
+                <p className="text-sm text-muted-foreground">These environment keys are available to providers that use shared credentials.</p>
+            </ConfigCard>
             <ConfigCard title="Ask AVA" action={<Button variant="secondary" onClick={()=>setAssistantDocument(config)}>Configure Ask AVA</Button>}>
                 <p className="text-sm text-muted-foreground">Choose a text provider for operator questions and call explanations.</p>
             </ConfigCard>
@@ -1562,7 +1568,9 @@ const ProvidersPage: React.FC = () => {
                         </div>
                     )}
 
-                    {renderProviderForm()}
+                    <SetPerAgentNotice prefix={'providers.'+editingProvider} existing={!isNewProvider} report={report}>
+                        {renderProviderForm()}
+                    </SetPerAgentNotice>
                 </div>
             </Modal>
 

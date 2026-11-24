@@ -1,3 +1,4 @@
+import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput } from '@/components/ui';
 import { modelOptions, providerDefault } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
@@ -504,9 +505,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
             </div>
 
             <div>
-                <h4 className="font-semibold mb-3">Prompt & Greeting</h4>
                 <div className="space-y-3">
-                    <div>
+                    <InheritedField name="instructions"><div>
                         <Field
                             label="System Instructions"
                             help={
@@ -529,8 +529,8 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                         <p className="text-xs text-muted-foreground">
                             Leave blank to fall back to the global LLM prompt.
                         </p>
-                    </div>
-                    <div>
+                    </div></InheritedField>
+                    <InheritedField name="greeting"><div>
                         <Field
                             label="Initial Greeting"
                             help={
@@ -549,7 +549,7 @@ const GrokProviderForm: React.FC<GrokProviderFormProps> = ({ config, onChange, p
                                 placeholder="e.g. Hello, how can I help you today?"
                             />
                         </Field>
-                    </div>
+                    </div></InheritedField>
                 </div>
             </div>
 

@@ -17,7 +17,7 @@ export function useResourceConfig(kind: 'providers' | 'pipelines') {
     const [writing,setWriting] = useState(false);
     useEffect(()=>{mounted.current=true;return ()=>{mounted.current=false;};},[]);
     const query = useQuery(kind + '/configuration', () => loadConfigYaml(true));
-    async function checkedWrite(next: unknown, expected: unknown, options?: ConfigSaveOptions) {
+    async function checkedWrite(next: unknown, expected: unknown, options?: ConfigSaveOptions & {preserveAgentText?: boolean}) {
         let current;
         try { current = await loadConfigYaml(true); }
         catch { throw new Error('Could not check the current configuration. Try again.'); }
@@ -27,6 +27,7 @@ export function useResourceConfig(kind: 'providers' | 'pipelines') {
             throw new Error('Configuration changed. Reopen the editor and review the current settings.');
         }
         const response = await axios.post<SettingsResponse>('/api/config/yaml', {
+            ...(options?.preserveAgentText && {preserve_agent_text:true}),
             content:yaml.dump(sanitizeConfigForSave(next, options)),
         });
         const receipt = settingsSaveResult(response.data ?? {});
@@ -34,7 +35,7 @@ export function useResourceConfig(kind: 'providers' | 'pipelines') {
         if (mounted.current) await query.refetch();
         return receipt;
     }
-    async function write(next:unknown, expected:unknown, options?: ConfigSaveOptions) {
+    async function write(next:unknown, expected:unknown, options?: ConfigSaveOptions & {preserveAgentText?: boolean}) {
         if (pending.current) throw new Error('A configuration change is already being saved.');
         pending.current=true;
         setWriting(true);

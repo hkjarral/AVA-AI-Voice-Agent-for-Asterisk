@@ -1,3 +1,4 @@
+import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
@@ -300,7 +301,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
             {/* Greeting (for full agents) */}
             {isFullAgent && (
                 <div>
-                    <h4 className="font-semibold mb-3">Greeting</h4>
+                    <InheritedField name="greeting"><h4 className="font-semibold mb-3">Greeting</h4>
                     <div className="space-y-2">
                         <TextInput
                             type="text"
@@ -312,7 +313,8 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                             Initial greeting message spoken when a call starts.
                         </p>
                     </div>
-                    <div className="space-y-2 mt-4">
+                    </InheritedField>
+                    <InheritedField name="instructions"><div className="space-y-2 mt-4">
                         <Field
                             label="Instructions (System Prompt)"
                             help={
@@ -336,7 +338,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                         <p className="text-xs text-muted-foreground">
                             System prompt that defines the AI's behavior and personality.
                         </p>
-                    </div>
+                    </div></InheritedField>
                 </div>
             )}
 

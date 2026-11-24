@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import {MemoryRouter} from 'react-router-dom';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import axios from 'axios';
@@ -59,7 +60,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             const request = deferred();
             vi.mocked(axios.post).mockReturnValueOnce(request.promise).mockResolvedValue({ data: {} });
             const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-            render(<Page />);
+            render(<MemoryRouter><Page /></MemoryRouter>);
             await act(async () => undefined);
             fireEvent.click(screen.getByRole('button', { name: `Edit ${kind} spare` }));
             const dialog = screen.getByRole('dialog');
@@ -92,7 +93,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
         it('closes only after a delayed successful save, and leaves a remounted editor alone', async () => {
             const request = deferred();
             vi.mocked(axios.post).mockReturnValue(request.promise);
-            const first = render(<Page />);
+            const first = render(<MemoryRouter><Page /></MemoryRouter>);
             await act(async () => undefined);
             fireEvent.click(screen.getByRole('button', { name: `Edit ${kind} spare` }));
             if (kind==='pipeline') fireEvent.change(screen.getByLabelText('Pipeline draft'),{target:{value:'Edited'}});
@@ -102,7 +103,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
             await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
             first.unmount();
-            render(<Page />);
+            render(<MemoryRouter><Page /></MemoryRouter>);
             await act(async () => undefined);
             fireEvent.click(screen.getByRole('button', { name: `Edit ${kind} spare` }));
             await act(async () => request.resolve({ data: {} }));
@@ -119,7 +120,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
             mocks.confirm.mockReturnValueOnce(confirmation.promise);
             const request = deferred();
             vi.mocked(axios.post).mockReturnValue(request.promise);
-            render(<Page />);
+            render(<MemoryRouter><Page /></MemoryRouter>);
             await act(async () => undefined);
             const remove = screen.getByRole('button', { name: `Delete ${kind} spare` });
             act(() => { fireEvent.click(remove); fireEvent.click(remove); });
@@ -148,7 +149,7 @@ for (const [kind, Page] of [['pipeline', PipelinesPage], ['profile', ProfilesPag
                 return {data:{}};
             });
             const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-            render(<Page />);
+            render(<MemoryRouter><Page /></MemoryRouter>);
             await act(async () => undefined);
             const remove = screen.getByRole('button', { name: `Delete ${kind} spare` });
             fireEvent.click(remove);
@@ -187,7 +188,7 @@ it('keeps the profile modal open after failed deletion, then closes it after a s
 });
 
 it('preserves the active pipeline deletion guard', async () => {
-    render(<PipelinesPage />);
+    render(<MemoryRouter><PipelinesPage /></MemoryRouter>);
     await act(async () => undefined);
     fireEvent.click(screen.getByRole('button', { name: 'Delete pipeline active' }));
     await waitFor(() => expect(mocks.error).toHaveBeenCalledWith('Cannot delete pipeline "active"', expect.any(Object)));

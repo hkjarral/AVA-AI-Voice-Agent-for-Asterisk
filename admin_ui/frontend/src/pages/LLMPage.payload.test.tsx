@@ -64,3 +64,14 @@ it('resets a partial write to the new server baseline',async()=>{
     expect((screen.getByRole('button',{name:'Save Changes'}) as HTMLButtonElement).disabled).toBe(true);
     expect(vi.mocked(axios.post).mock.calls).toHaveLength(2);
 });
+
+it('omits an unused global prompt while preserving a greeting with live inheritors',async()=>{
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url.includes('section=deprecations')?{
+        deprecations:['llm.prompt'],usage:{'llm.initial_greeting':[{slug:'desk',display_name:'Front desk'}]},agent_text:{},unmanaged_routes:false,
+    }:url.endsWith('/yaml')?{content:'llm:\n  initial_greeting: Hi\n  prompt: stale prompt\n'}:{}}));
+    const save=await edit();
+    expect(screen.queryByLabelText('System Prompt')).toBeNull();
+    expect(await screen.findByRole('link',{name:'Front desk'})).toHaveProperty('pathname','/agents/desk/edit');
+    fireEvent.click(save);
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/yaml',{content:'llm:\n  initial_greeting: Hello from the front desk\n',preserve_agent_text:true}));
+});

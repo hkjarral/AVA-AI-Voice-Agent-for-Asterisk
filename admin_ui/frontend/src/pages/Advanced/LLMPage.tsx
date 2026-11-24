@@ -1,3 +1,4 @@
+import { InheritedField, SetPerAgentNotice, omitUnusedText, useTextOwnership } from '@/components/config/SetPerAgentNotice';
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
 import { useRef, useState } from 'react';
 import axios from 'axios';
@@ -40,6 +41,8 @@ const LLMPage = () => {
     const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(null);
     const written = useRef<Partial<Record<Part, WrittenPart>>>({});
     const store = useQueryStore();
+    const ownership = useTextOwnership();
+    const report = ownership.error ? undefined : ownership.data;
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [localCapability, setLocalCapability] = useState<any>(null);
@@ -85,7 +88,7 @@ const LLMPage = () => {
         return {config, env, partial:false};
     }
 
-    async function writePart(part:Part, body:Record<string,string>): Promise<SaveResult> {
+    async function writePart(part:Part, body:Record<string,string|boolean>): Promise<SaveResult> {
         const serialized = JSON.stringify(body);
         const previous = written.current[part];
         if (previous?.body === serialized) return previous.result;
@@ -97,8 +100,9 @@ const LLMPage = () => {
 
     async function saveSettings(draft:Draft): Promise<SaveResult> {
         const sanitized = sanitizeConfigForSave(draft.config);
+        const payload = omitUnusedText(sanitized,report);
         const [yamlSave, envSave] = await Promise.allSettled([
-            writePart('yaml', {content:yaml.dump(sanitized)}),
+            writePart('yaml', {content:yaml.dump(payload), ...(payload !== sanitized && {preserve_agent_text:true})}),
             writePart('env', envStrings(draft.env)),
         ]);
         if (yamlSave.status==='fulfilled' || envSave.status==='fulfilled') await refetch();
@@ -240,14 +244,15 @@ const LLMPage = () => {
                 <ConfigCard>
                     <div className="space-y-6">
                         <p className="text-xs text-muted-foreground">Greetings and prompts are visible in configuration. AVA does not scan free text in prompts, lead variables or call metadata for credentials. Keep credentials in dedicated credential fields.</p>
-                        <FormInput
+                        <SetPerAgentNotice prefix="llm" existing report={report}>
+                        <InheritedField name="initial_greeting"><FormInput
                             label="Initial Greeting"
                             value={llmConfig.initial_greeting || ''}
                             onChange={(e) => updateLLMConfig('initial_greeting', e.target.value)}
                             placeholder="Hello, how can I help you today?"
                             tooltip="The first message spoken by the AI when the call starts."
-                        />
-                        <div className="space-y-2">
+                        /></InheritedField>
+                        <InheritedField name="prompt"><div className="space-y-2">
                             <Field label="System Prompt" help={
                                         <>
                                             <strong>System Prompt</strong> — core instructions defining the AI's persona, role, and behavior. Sent as the <code>system</code> message at the start of every conversation.
@@ -267,7 +272,8 @@ const LLMPage = () => {
                             <p className="text-xs text-muted-foreground">
                                 The core personality and instructions for the AI.
                             </p>
-                        </div>
+                        </div></InheritedField>
+                        </SetPerAgentNotice>
                     </div>
                 </ConfigCard>
             </ConfigSection>

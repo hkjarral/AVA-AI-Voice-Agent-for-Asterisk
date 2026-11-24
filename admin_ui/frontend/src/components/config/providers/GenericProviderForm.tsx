@@ -1,4 +1,5 @@
-import { TextInput, Toggle } from '@/components/ui';
+import {InheritedField} from '../SetPerAgentNotice';
+import { Field, TextArea, TextInput, Toggle } from '@/components/ui';
 import { modelIds, providerVoices } from '../../../config/providerCatalog';
 import React, { useState, useEffect, useRef } from 'react';
 import { toast } from 'sonner';
@@ -32,7 +33,9 @@ const CAPABILITIES: { value: Capability; label: string }[] = [
 
 const GOOGLE_LIVE_SUGGESTED_MODELS = GOOGLE_LIVE_MODEL_OPTIONS.map((modelOption) => modelOption.value);
 
+const PERSONA_KEYS = ['greeting','instructions','prompt'];
 const CORE_CONFIG_KEYS = [
+    ...PERSONA_KEYS,
     'name',
     'type',
     'base_url',
@@ -240,6 +243,10 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
 
     const handleFieldChange = (index: number, field: 'key' | 'value', value: string) => {
         const activeSubtype = selectedSubtype ?? inferSubtype(config);
+        if (field === 'key' && PERSONA_KEYS.includes(value)) {
+            toast.error('Manage greeting and prompt on the Agents page.');
+            return;
+        }
         if (field === 'key' && getManagedSubtypeKeys(activeSubtype).has(value)) {
             toast.error(`“${value}” is configured in Provider Configuration above.`);
             return;
@@ -584,6 +591,11 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                     </div>
                 )}
 
+                {PERSONA_KEYS.filter(key=>!isNew && typeof config[key] === 'string').map(key=>(
+                    <InheritedField key={key} name={key}><Field label={key === 'greeting' ? 'Greeting' : key === 'instructions' ? 'System Instructions' : 'Prompt'}>
+                        <TextArea value={config[key]} onChange={event=>updateConfig({[key]:event.target.value})}/>
+                    </Field></InheritedField>
+                ))}
                 <div className="space-y-3">
                     {customFields.length === 0 && (
                         <div className="text-sm text-muted-foreground italic p-2 border border-dashed rounded">

@@ -100,3 +100,16 @@ it('asks before discarding the staged active pipeline when opening a resource ed
     expect(screen.getAllByRole('button',{name:'Save Changes'})).toHaveLength(1);
     expect(axios.post).not.toHaveBeenCalled();
 });
+
+it('saves the live pipeline prompt alongside its existing options and identifies the inheriting agent',async()=>{
+    mock.config.pipelines.fixture.options={llm:{system_prompt:'Legacy pipeline instruction',temperature:0.4}};
+    vi.mocked(axios.get).mockResolvedValue({data:{deprecations:[],usage:{'pipelines.fixture.options.llm.system_prompt':[{slug:'desk',display_name:'Front desk'}]},agent_text:{},unmanaged_routes:false}});
+    const dialog=await edit();
+    const input=await within(dialog).findByLabelText('System Prompt');
+    expect(within(dialog).getByRole('link',{name:'Front desk'}).getAttribute('href')).toBe('/agents/desk/edit?section=conversation');
+    fireEvent.change(input,{target:{value:'Edited pipeline fallback'}});
+    fireEvent.click(within(dialog).getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.post).toHaveBeenCalled());
+    const body=vi.mocked(axios.post).mock.calls[0][1] as {content:string};
+    expect(body.content).toContain('system_prompt: Edited pipeline fallback');expect(body.content).toContain('temperature: 0.4');
+});

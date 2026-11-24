@@ -1,3 +1,4 @@
+import {AgentTextRoutes, useTextOwnership} from '../config/SetPerAgentNotice';
 import { Field } from '@/components/ui/Field';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
@@ -92,6 +93,7 @@ type AgentDraft = ReturnType<typeof initialDraft>;
 const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, initialSection = 'general', savedResult }) => {
     const isNew = !agent;
     const [section, setSection] = useState(initialSection);
+    const ownership = useTextOwnership(isOpen && !!agent && section === 'conversation');
     const [readingImage, setReadingImage] = useState(false);
     const [slugManuallyEdited, setSlugManuallyEdited] = useState(false);
     const original = useMemo(() => initialDraft(agent), [agent]);
@@ -682,6 +684,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         placeholder="Hi, how can I help you today?"
                         className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
+                    {agent && <AgentTextRoutes slug={agent.slug} field="greeting" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('greeting',value)}/>}
                 </div>
 
                 <div className="mb-4 border border-border rounded-lg bg-card/50 p-3">
@@ -739,6 +742,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         rows={6}
                         placeholder="You are a helpful voice assistant…"
                     />
+                    {agent && <AgentTextRoutes slug={agent.slug} field="prompt" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('prompt',value)}/>}
                 </div>
 
 

@@ -1,3 +1,4 @@
+import {Link} from 'react-router-dom';
 import { Field, Select } from '@/components/ui';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
@@ -109,16 +110,6 @@ const VADPage = () => {
                 ...config.vad,
                 [field]: value
             }
-        });
-    };
-
-    const updateNoInputConfig = (field: string, value: any) => {
-        setConfig({
-            ...config,
-            no_input: {
-                ...config.no_input,
-                [field]: value,
-            },
         });
     };
 
@@ -265,74 +256,21 @@ const VADPage = () => {
                 </ConfigCard>
             </ConfigSection>
 
-            <ConfigSection
-                title="Caller Inactivity"
-                description="Check that a silent inbound caller is still present, then end abandoned calls cleanly."
-            >
+            <ConfigSection title="Caller Inactivity" description="Agents inherit these defaults unless they have their own inactivity settings.">
                 <ConfigCard>
-                    <div className="space-y-6">
-                        <FormSwitch
-                            label="Enable No-Input Watchdog"
-                            description="Protect inbound calls by default after 30 seconds without caller activity."
-                            tooltip="The clock pauses while the agent is greeting, speaking, processing a turn, or transferring. Caller audio and provider speech events reset it. Outbound calls remain disabled unless the individual agent opts in."
-                            checked={noInputConfig.enabled ?? true}
-                            onChange={(e) => updateNoInputConfig('enabled', e.target.checked)}
-                        />
-
-                        <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                            <FormInput
-                                label="Initial Silence (seconds)"
-                                type="number"
-                                min="1"
-                                max="3600"
-                                value={noInputConfig.initial_timeout_sec ?? 30}
-                                onChange={(e) => updateNoInputConfig('initial_timeout_sec', parseFloat(e.target.value))}
-                                tooltip="How long to wait after the agent becomes idle before asking whether the caller is still there."
-                                disabled={!(noInputConfig.enabled ?? true)}
-                            />
-                            <FormInput
-                                label="Reply Grace Period (seconds)"
-                                type="number"
-                                min="1"
-                                max="3600"
-                                value={noInputConfig.grace_timeout_sec ?? 15}
-                                onChange={(e) => updateNoInputConfig('grace_timeout_sec', parseFloat(e.target.value))}
-                                tooltip="How long the caller has to respond after each check-in."
-                                disabled={!(noInputConfig.enabled ?? true)}
-                            />
-                            <FormInput
-                                label="Check-In Attempts"
-                                type="number"
-                                min="0"
-                                max="10"
-                                value={noInputConfig.max_check_ins ?? 1}
-                                onChange={(e) => updateNoInputConfig('max_check_ins', parseInt(e.target.value))}
-                                tooltip="Number of check-in prompts before the final message and hangup. Set to 0 to skip directly to the final message."
-                                disabled={!(noInputConfig.enabled ?? true)}
-                            />
-                        </div>
-
-                        <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-                            <FormInput
-                                label="Check-In Message"
-                                value={noInputConfig.check_in_message ?? 'Are you still there?'}
-                                onChange={(e) => updateNoInputConfig('check_in_message', e.target.value)}
-                                tooltip="Spoken by the active provider or pipeline using this agent's configured voice."
-                                disabled={!(noInputConfig.enabled ?? true)}
-                            />
-                            <FormInput
-                                label="Final Message"
-                                value={noInputConfig.final_message ?? "I still can't hear you, so I'll end the call now. Goodbye."}
-                                onChange={(e) => updateNoInputConfig('final_message', e.target.value)}
-                                tooltip="Spoken in the configured agent voice immediately before the engine hangs up. Leave empty for no final announcement."
-                                disabled={!(noInputConfig.enabled ?? true)}
-                            />
-                        </div>
-
-                        <p className="text-xs text-muted-foreground">
-                            Outbound calls do not inherit this behavior automatically. Enable it explicitly in the outbound agent's settings.
-                        </p>
-                    </div>
+                    <dl className="grid gap-3 text-sm sm:grid-cols-2">
+                        {Object.entries({
+                            'Inactivity watchdog': (noInputConfig.enabled ?? true) ? 'Enabled' : 'Disabled',
+                            'Inbound calls': (noInputConfig.inbound_enabled ?? true) ? 'Enabled' : 'Disabled',
+                            'Outbound calls': noInputConfig.outbound_enabled ? 'Enabled' : 'Disabled',
+                            'Initial silence': (noInputConfig.initial_timeout_sec ?? 30)+' seconds',
+                            'Reply grace period': (noInputConfig.grace_timeout_sec ?? 15)+' seconds',
+                            'Check-in attempts': noInputConfig.max_check_ins ?? 1,
+                            'Check-in message': noInputConfig.check_in_message ?? 'Are you still there?',
+                            'Final message': noInputConfig.final_message ?? "I still can't hear you, so I'll end the call now. Goodbye.",
+                        }).map(([name,value])=><div key={name}><dt className="text-muted-foreground">{name}</dt><dd>{value}</dd></div>)}
+                    </dl>
+                    <Link className="mt-3 inline-block text-brand-text underline" to="/agents">Manage caller inactivity on Agents</Link>
                 </ConfigCard>
             </ConfigSection>
 

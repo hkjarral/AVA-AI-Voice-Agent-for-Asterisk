@@ -1,3 +1,4 @@
+import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { modelOptions, modelIds, providerDefault, providerVoices, providerModels } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
@@ -672,7 +673,7 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                     </div>
                 </div>
 
-                <Field
+                <InheritedField name="instructions"><Field
                     label="System Instructions"
                     help={
                         <>
@@ -700,9 +701,9 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         onChange={e => handleChange('instructions', e.target.value)}
                         placeholder="You are a helpful assistant..."
                     />
-                </Field>
+                </Field></InheritedField>
 
-                <Field
+                <InheritedField name="greeting"><Field
                     label="Greeting"
                     help={
                         <>
@@ -728,7 +729,7 @@ const DeepgramProviderForm: React.FC<DeepgramProviderFormProps> = ({
                         onChange={e => handleChange('greeting', e.target.value)}
                         placeholder="Hello, how can I help you?"
                     />
-                </Field>
+                </Field></InheritedField>
 
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     <div className="flex items-center space-x-2">

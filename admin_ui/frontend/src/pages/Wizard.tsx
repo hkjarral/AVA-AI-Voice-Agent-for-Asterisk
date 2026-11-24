@@ -1,6 +1,6 @@
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { AlertCircle, ArrowRight, Loader2, Cloud, Server, Shield, Zap, SkipForward, CheckCircle, CheckCircle2, XCircle, HardDrive, Play, RefreshCw, Info, AlertTriangle } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -3002,7 +3002,7 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
-                            <p className="text-xs text-muted-foreground">The role and greeting are visible in configuration. Keep credentials in dedicated credential fields.</p>
+                            <p className="text-xs text-muted-foreground">On a fresh installation, the wizard saves the role and greeting on the default agent. For an existing installation, edit the saved agent on the <Link to="/agents" className="text-primary underline">Agents page</Link>. Keep credentials in dedicated credential fields.</p>
                             <TextArea
                                 className="min-h-[80px]"
                                 value={config.greeting}

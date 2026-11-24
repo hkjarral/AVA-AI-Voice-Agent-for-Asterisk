@@ -1,3 +1,4 @@
+import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { providerVoices } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
@@ -1014,7 +1015,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                 <div className="space-y-4">
                     <h4 className="font-semibold text-sm border-b pb-2">Transcription & Modalities</h4>
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                        <Field
+                        <InheritedField name="greeting"><Field
                             label="Greeting"
                             help={
                                 <>
@@ -1034,7 +1035,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                                 onChange={(e) => handleChange('greeting', e.target.value)}
                                 placeholder="Hi! I'm powered by Google Gemini Live API."
                             />
-                        </Field>
+                        </Field></InheritedField>
                         <div className="space-y-2">
                             <Field
                                 label="Response Modalities"

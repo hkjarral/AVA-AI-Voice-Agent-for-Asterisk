@@ -1,3 +1,4 @@
+import { InheritedField } from '@/components/config/SetPerAgentNotice';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import ProviderCatalogNotice from './ProviderCatalogNotice';
 import { modelOptions, modelIds, providerDefault, providerVoices } from '../../../config/providerCatalog';
@@ -360,7 +361,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                     </Field>
                 </div>
 
-                <div className="space-y-2 mt-4">
+                <InheritedField name="instructions"><div className="space-y-2 mt-4">
                     <Field
                         label="System Instructions"
                         help={
@@ -384,7 +385,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             placeholder="You are a helpful assistant..."
                         />
                     </Field>
-                </div>
+                </div></InheritedField>
 
                 <div className="space-y-4 mt-4">
                     <h4 className="font-semibold text-sm border-b pb-2">Turn Detection (VAD)</h4>
@@ -765,7 +766,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             <option value="text">Text</option>
                         </Select>
                     </Field>
-                    <Field
+                    <InheritedField name="greeting"><Field
                         label="Greeting"
                         help={
                             <>
@@ -785,7 +786,7 @@ const OpenAIRealtimeProviderForm: React.FC<OpenAIRealtimeProviderFormProps> = ({
                             onChange={(e) => handleChange('greeting', e.target.value)}
                             placeholder="Hello, how can I help you?"
                         />
-                    </Field>
+                    </Field></InheritedField>
                     <div className="flex items-center space-x-2">
                         <Toggle
                             role="checkbox"
