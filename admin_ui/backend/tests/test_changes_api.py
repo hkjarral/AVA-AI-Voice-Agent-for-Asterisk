@@ -56,7 +56,7 @@ def test_routes_require_auth_and_use_signed_in_actor(history, monkeypatch):
     monkeypatch.setattr(changes,'_undo',undo)
     result = client.post(f'/api/changes/{rev}/undo')
     assert result.json() == {'ok':True,'new_rev':rev+1,'conflicts':[],'reason':None}
-    assert observed == [(rev,Actor('alice','user'))]
+    assert observed == [(rev,Actor('alice','user','recovery'))]
     assert client.get('/api/changes/999').status_code == 404
     assert client.post('/api/changes/999/undo').status_code == 404
 

@@ -30,8 +30,8 @@ const ChangePasswordModal: React.FC<ChangePasswordModalProps> = ({ isOpen, onClo
             return;
         }
 
-        if (newPassword.length < 5) {
-            setError('Password must be at least 5 characters');
+        if (newPassword.length < 10) {
+            setError('Password must be at least 10 characters');
             return;
         }
 

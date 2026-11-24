@@ -13,7 +13,11 @@ _actor = ContextVar("config_actor", default=SYSTEM)
 
 
 def actor_from_user(user) -> Actor:
-    return Actor(user.username, "user")
+    return Actor(user.username, "user", getattr(user,"account_id",None))
+
+
+def actor_from_principal(principal):
+    return Actor(principal.name, "user", principal.id)
 
 
 def current_actor() -> Actor:

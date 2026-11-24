@@ -12,11 +12,13 @@ def installation_key(database):
     return _installation_key_and_identity(database)[0]
 
 
-def _installation_key_and_identity(database):
+def _installation_key_and_identity(database, *, create=True):
     path = Path(database).with_name('revision-state.key')
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     except FileNotFoundError:
+        if not create:
+            raise
         # Publish all 32 bytes atomically when multiple Admin workers start together.
         with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as temp:
             try:

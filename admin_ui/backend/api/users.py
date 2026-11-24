@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
 from services import api_tokens
+from services.config_actor import actor_from_principal
 from services.account_audit import deliver_after_write
 from services.accounts import AccountAction, AccountStore, CAPABILITIES, ROLE_CAPABILITIES, StaleAccountEdit
 from services.principal import Principal, get_principal
@@ -28,8 +29,8 @@ class Input(BaseModel):
 
 
 class NewUser(Input):
-    username: str = Field(min_length=1, max_length=128)
-    password: SecretStr = Field(min_length=1, max_length=1024)
+    username: str = Field(min_length=3, max_length=64)
+    password: SecretStr = Field(min_length=10, max_length=1024)
     role: Literal["admin", "viewer"]
     extra_capabilities: list[str] = Field(default_factory=list)
 
@@ -40,7 +41,7 @@ class Grants(Input):
 
 
 class Password(Input):
-    password: SecretStr = Field(min_length=1, max_length=1024)
+    password: SecretStr = Field(min_length=10, max_length=1024)
 
 
 class Disabled(Input):
@@ -89,7 +90,7 @@ def list_users():
 @router.post("", status_code=201)
 def create_user(body: NewUser, principal: Principal = Depends(admin)):
     return mutate(lambda store: store.create(body.username, body.password.get_secret_value(), body.role,
-                                             body.extra_capabilities, actor=principal.name))
+                                             body.extra_capabilities, actor=actor_from_principal(principal)))
 
 
 class NewToken(Input):
@@ -109,7 +110,7 @@ def create_token(body: NewToken, response: Response, principal: Principal = Depe
     store = AccountStore()
     try:
         item = api_tokens.issue(store, name=body.name, scopes=body.scopes, expires_at=body.expires_at,
-                                actor=principal.name, creator_id=principal.id, request_id=idempotency_key)
+                                actor=actor_from_principal(principal), creator_id=principal.id, request_id=idempotency_key)
     except api_tokens.AlreadyIssued as exc:
         raise HTTPException(409, str(exc)) from None
     except ValueError as exc:
@@ -123,7 +124,7 @@ def create_token(body: NewToken, response: Response, principal: Principal = Depe
 def revoke_token(token_id: str, principal: Principal = Depends(admin)):
     store = AccountStore()
     try:
-        api_tokens.revoke(store, token_id, principal.name)
+        api_tokens.revoke(store, token_id, actor_from_principal(principal))
     except KeyError:
         raise HTTPException(404, "API token not found") from None
     deliver_after_write(store)
@@ -134,18 +135,18 @@ def revoke_token(token_id: str, principal: Principal = Depends(admin)):
 def change_access(account_id: str, body: Grants, principal: Principal = Depends(admin),
                   action: AccountAction = Depends(account_action)):
     return mutate(lambda store: store.update(account_id, role=body.role, extra_capabilities=body.extra_capabilities,
-                                             actor=principal.name, action=action))
+                                             actor=actor_from_principal(principal), action=action))
 
 
 @router.post("/{account_id}/password")
 def reset_password(account_id: str, body: Password, principal: Principal = Depends(admin),
                    action: AccountAction = Depends(account_action)):
     return mutate(lambda store: store.set_password(account_id, body.password.get_secret_value(),
-                                                    actor=principal.name, request_id=action.request_id if not action.expected_version else None,
+                                                    actor=actor_from_principal(principal), request_id=action.request_id if not action.expected_version else None,
                                                     action=action if action.expected_version else None))
 
 
 @router.post("/{account_id}/disabled")
 def change_disabled(account_id: str, body: Disabled, principal: Principal = Depends(admin),
                     action: AccountAction = Depends(account_action)):
-    return mutate(lambda store: store.set_disabled(account_id, body.disabled, actor=principal.name, action=action))
+    return mutate(lambda store: store.set_disabled(account_id, body.disabled, actor=actor_from_principal(principal), action=action))

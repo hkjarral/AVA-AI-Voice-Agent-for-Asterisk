@@ -139,6 +139,7 @@ async def _lifespan(_app):
     await asyncio.to_thread(_upgrade_existing_agent_store)
     from services.config_writers import refresh_history
     await asyncio.to_thread(refresh_history, startup=True)
+    await asyncio.to_thread(auth.remember_recovery_versions)
     from services.service_identities import ensure_service_token
     for name in ("assistant", "gateway"):
         try:

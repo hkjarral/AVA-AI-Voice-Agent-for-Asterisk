@@ -167,3 +167,44 @@ def test_unexpected_stored_scope_shape_fails_closed(access):
     with AccountStore().transaction() as db:
         db.execute("UPDATE api_tokens SET scopes=? WHERE id=?",(json.dumps({"calls.read":False}),token["id"]))
     assert api_tokens.verify_token(token["token"]) is None
+
+
+def test_creator_state_controls_scopes_and_status_on_each_request(access):
+    _, _root = access
+    store = AccountStore()
+    creator = store.create('token-owner','long-fixture-password','admin')
+    issued = api_tokens.issue(store,name='Report',scopes=['calls.content'],expires_at=None,actor=creator.username,creator_id=creator.id)
+    token = issued['token']
+    for role, disabled, reason in [('admin',False,None),('viewer',False,'creator no longer has calls.content'),('admin',True,'creator disabled'),('admin',False,None)]:
+        store.update(creator.id,role=role)
+        store.set_disabled(creator.id,disabled)
+        assert bool(api_tokens.verify_token(token)) == (reason is None)
+        assert api_tokens.list_tokens(store)[0]['suspended_reason']==reason
+    store.delete(creator.id)
+    assert api_tokens.verify_token(token) is None
+
+
+def test_recovery_token_follows_host_recovery_state(access):
+    client, _ = access
+    item = client.post('/api/users/tokens',json={'name':'Recovery report','scopes':['calls.read']}).json()
+    users=auth.load_users(); users['admin']['disabled']=True;auth.save_users(users)
+    assert api_tokens.verify_token(item['token']) is None
+    assert api_tokens.list_tokens(AccountStore())[0]['suspended_reason']=='creator disabled'
+
+
+def test_access_audit_authenticates_immutable_actor_not_just_the_name(access):
+    client,_=access
+    record=client.post('/api/users/tokens',json={'name':'Audit check','scopes':['calls.read']}).json()
+    rev=RevisionStore().list(target='api_token:'+record['id'])[0]
+    assert rev.actor_id=='admin' and rev.actor_principal_id=='recovery'
+
+
+def test_each_host_recovery_token_follows_its_issuing_login(access):
+    client,_=access
+    entries=auth.load_users();entries['secondary']={'username':'secondary','hashed_password':auth.get_password_hash('long-fixture-password')};auth.save_users(entries)
+    store=AccountStore()
+    first=api_tokens.issue(store,name='Primary',scopes=['calls.read'],expires_at=None,actor='admin',creator_id='recovery')
+    second=api_tokens.issue(store,name='Secondary',scopes=['calls.read'],expires_at=None,actor='secondary',creator_id='recovery')
+    assert api_tokens.verify_token(second['token'])
+    entries['secondary']['disabled']=True;auth.save_users(entries)
+    assert api_tokens.verify_token(first['token']) and not api_tokens.verify_token(second['token'])

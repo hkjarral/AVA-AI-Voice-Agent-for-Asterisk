@@ -34,9 +34,9 @@ def test_recovery_stays_in_legacy_file_and_reserves_its_names(local):
     assert local.get("recovery") == owner and owner in local.list()
     assert owner.capabilities == set(CAPABILITIES) - {"outbound.call"}
     with pytest.raises(ValueError, match="reserved"):
-        local.create("Admin", "fixture", "admin")
+        local.create("Admin", "fixture-password", "admin")
     for operation in (lambda: local.update("recovery", role="viewer"),
-                      lambda: local.set_password("recovery", "fixture"),
+                      lambda: local.set_password("recovery", "fixture-password"),
                       lambda: local.set_disabled("recovery", True), lambda: local.delete("recovery")):
         with pytest.raises(ValueError):
             operation()
@@ -44,11 +44,11 @@ def test_recovery_stays_in_legacy_file_and_reserves_its_names(local):
 
 
 def test_unique_case_insensitive_usernames_and_invalid_create_leave_store_unchanged(local):
-    account = local.create("Résumé", "fixture", "viewer")
-    assert local.get_by_username("RÉSUMÉ") == account
-    for name,role,extras in [("résumé","viewer",()), ("other","operator",()), ("other","admin",("invented",))]:
+    account = local.create("Resume", "fixture-password", "viewer")
+    assert local.get_by_username("RESUME") == account
+    for name,role,extras in [("resume","viewer",()), ("other","operator",()), ("other","admin",("invented",))]:
         with pytest.raises(ValueError):
-            local.create(name,"fixture",role, extras)
+            local.create(name,"fixture-password",role, extras)
     assert [a.id for a in local.list() if not a.is_recovery] == [account.id]
 
 
@@ -77,7 +77,7 @@ def test_roles_grants_and_session_invalidation(local):
 def test_last_available_admin_is_preserved_during_concurrent_edits(local, operation):
     from pathlib import Path
     Path(auth.USERS_PATH).write_text(json.dumps({"admin":{"username":"admin","hashed_password":""}}))
-    accounts = [local.create(name, "fixture", "admin") for name in ("first","second")]
+    accounts = [local.create(name, "fixture-password", "admin") for name in ("first","second")]
     def change(account):
         try:
             if operation == "demote":
@@ -112,20 +112,20 @@ def test_legacy_shadow_added_after_named_account_refuses_login(local):
 
 @pytest.mark.parametrize("mutation", ["disable", "demote", "delete"])
 def test_shadowed_named_admin_cannot_keep_last_usable_admin_guard_open(local, mutation):
-    current = local.create("current", "fixture", "admin")
-    shadowed = local.create("backup", "fixture", "admin")
+    current = local.create("current", "fixture-password", "admin")
+    shadowed = local.create("backup", "fixture-password", "admin")
     # The host disabled its recovery login and reserved the other named login.
     users = auth.load_users()
     users["admin"]["disabled"] = True
     users["BACKUP"] = {"username":"BACKUP", "hashed_password":auth.get_password_hash("retired"), "disabled":True}
     auth.save_users(users)
-    assert local.verify(shadowed.username, "fixture") is None
+    assert local.verify(shadowed.username, "fixture-password") is None
     operation = {"disable":lambda: local.set_disabled(current.id, True),
                  "demote":lambda: local.update(current.id, role="viewer"),
                  "delete":lambda: local.delete(current.id)}[mutation]
     with pytest.raises(ValueError, match="Keep at least one enabled administrator"):
         operation()
-    assert local.verify(current.username, "fixture") == current
+    assert local.verify(current.username, "fixture-password") == current
 
 
 @pytest.mark.parametrize("entry", [None, {"username":"admin", "hashed_password":""},
@@ -134,3 +134,18 @@ def test_recovery_row_reports_unavailable_host_login(local, entry):
     auth.save_users({"admin":entry} if entry else {})
     assert local.get("recovery").disabled
     assert local.list()[0].disabled
+
+
+@pytest.mark.parametrize('name',['admin','rEcOvErY','system','assistant','gateway','external','migration','u:one','aa','1agent','A'*65,'Résumé','team member'])
+def test_new_account_names_have_a_bounded_unambiguous_format(local,name):
+    from pathlib import Path
+    Path(auth.USERS_PATH).unlink()
+    with pytest.raises(ValueError):local.create(name,'long-fixture-password','viewer')
+
+
+def test_password_policy_applies_to_create_and_reset_but_not_existing_login(local):
+    account=local.create('desk-1','long-fixture-password','viewer')
+    with pytest.raises(ValueError):local.set_password(account.id,'short')
+    with pytest.raises(ValueError):local.create('desk-2','short','viewer')
+    with local.transaction() as db:db.execute('UPDATE accounts SET password_hash=? WHERE id=?',(auth.get_password_hash('old'),account.id))
+    assert local.verify('desk-1','old').id==account.id

@@ -154,21 +154,35 @@ const RawYamlPage = () => {
             return;
         }
 
+        await restoreArchive(file);
+    };
+
+    const [pendingImport, setPendingImport] = useState<File | null>(null);
+    const [importPassword, setImportPassword] = useState('');
+    const [importError, setImportError] = useState('');
+    const closeImport = () => {setPendingImport(null);setImportPassword('');setImportError('');};
+    const restoreArchive = async (file: File, password?: string) => {
         const formData = new FormData();
         formData.append('file', file);
-
+        if (password) formData.append('password',password);
         setSaving(true);
         try {
-            await axios.post('/api/config/import', formData, {
-                headers: { 'Content-Type': 'multipart/form-data' }
-            });
+            await axios.post('/api/config/import', formData, {headers: {'Content-Type': 'multipart/form-data'}});
+            closeImport();
             toast.success('Configuration imported successfully. The page will reload.');
             window.location.reload();
-        } catch {
-            toast.error('Failed to import configuration. Check the backup ZIP and try again.');
+        } catch (error) {
+            const res = (error as {response?:{status:number;headers?:Record<string,string>}}).response;
+            if (res?.status===401 && res.headers?.['x-ava-reauthentication']==='required') {
+                setPendingImport(file);setImportPassword('');setImportError(password?'Incorrect current password. Try again.':'');
+            } else if (password && res?.status===429) {
+                setImportPassword('');setImportError('Too many failed attempts. Try again after the lockout expires.');
+            } else {
+                closeImport();toast.error('Failed to import configuration. Check the backup ZIP and try again.');
+            }
         } finally {
             setSaving(false);
-            if (fileInputRef.current) fileInputRef.current.value = '';
+            if (fileInputRef.current) fileInputRef.current.value='';
         }
     };
 
@@ -227,6 +241,15 @@ const RawYamlPage = () => {
                 </div>
             </div>
 
+            <Modal isOpen={!!pendingImport} onClose={closeImport} title="Restore operator accounts" size="sm" busy={saving}>
+                <form className="space-y-3" onSubmit={event=>{event.preventDefault();if (pendingImport && importPassword && !saving) void restoreArchive(pendingImport,importPassword);}}>
+                    <label className="block text-sm font-medium">Current password
+                        <input type="password" autoComplete="current-password" required value={importPassword} onChange={e=>setImportPassword(e.target.value)} className="mt-1 w-full rounded border bg-background p-2"/>
+                    </label>
+                    {importError && <p role="alert">{importError}</p>}
+                    <button type="submit" disabled={!importPassword || saving} className="rounded bg-primary px-4 py-2 text-primary-foreground">Restore accounts</button>
+                </form>
+            </Modal>
             <Modal isOpen={exportOpen} onClose={closeExport} title="Export configuration" size="sm" busy={exporting}>
                 <form onSubmit={downloadBackup} className="space-y-4">
                     <label className="block text-sm font-medium">Current password

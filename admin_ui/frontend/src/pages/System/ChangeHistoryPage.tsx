@@ -8,11 +8,14 @@ import LoadingSpinner from '../../components/ui/LoadingSpinner';
 
 type RevisionState = 'pending' | 'committed' | 'failed';
 type Revision = {
-    rev: number; ts: string; actor_id: string; actor_type: string; approved_by: string | null;
+    rev: number; ts: string; actor_id: string; actor_type: string; actor_principal_id?: string | null; approved_by: string | null;
     target: string; summary: string; state: RevisionState; has_secret_change: boolean; undo_of: number | null;
 };
 type Change = { path: string; before?: unknown; after?: unknown; values_hidden?: boolean };
 type Detail = Revision & { apply_steps?: {service: string; method: string}[]; changes: Change[]; group?: {rev: number; target: string; file_state?: string}[]; undo_blocked_reason?: string | null };
+function ActorLabel({row}: {row: { actor_id: string; actor_type: string; actor_principal_id?: string | null }}) {
+    return <span>{row.actor_id}{row.actor_type === 'user' && row.actor_principal_id === 'recovery' && <strong className="ml-2 rounded border px-1 text-xs">Recovery administrator</strong>}</span>;
+}
 type Conflict = { path: string; target: string; expected: unknown; current: unknown; actor_id?: string; ts?: string; rev?: number };
 type UndoFailure = {reason: string; conflicts: Conflict[]};
 type Page = { import_recovery?: ImportIncident[]; history_incomplete?: boolean; revisions: Revision[]; next_before: number | null };
@@ -152,7 +155,7 @@ function RevisionDetail({ rev, onUndone, readOnly }: { readOnly: boolean; rev: n
             <ReadError message="Could not load this revision." retry={retry} /> : <>
                 <p className="font-medium">{data.summary}</p>
                 <p className="text-sm text-muted-foreground">
-                    <span className="capitalize">{data.state}</span> · <span>{data.target}</span> · <span>{data.actor_id}</span> · <time dateTime={data.ts}>{new Date(data.ts).toLocaleString()}</time>
+                    <span className="capitalize">{data.state}</span> · <span>{data.target}</span> · <ActorLabel row={data}/> · <time dateTime={data.ts}>{new Date(data.ts).toLocaleString()}</time>
                     {data.approved_by && <> · Approved by {data.approved_by}</>}
                     {data.undo_of != null && <> · Undoes revision {data.undo_of}</>}
                 </p>
@@ -232,7 +235,7 @@ export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean
                                     className="font-mono text-primary underline underline-offset-4">#{row.rev}</Link>
                             </th>
                             <td className={column}><time dateTime={row.ts}>{new Date(row.ts).toLocaleString()}</time></td>
-                            <td className={column}>{row.actor_id}<span className="block text-xs text-muted-foreground">{row.actor_type}</span></td>
+                            <td className={column}><ActorLabel row={row}/><span className="block text-xs text-muted-foreground">{row.actor_type}</span></td>
                             <td className={column}><span className="font-medium">{row.summary}</span><code className="block text-xs text-muted-foreground">{row.target}</code></td>
                             <td className={column}><span className={`rounded px-2 py-1 text-xs font-medium capitalize ${statusStyle[row.state]}`}>{row.state}</span></td>
                         </tr>)}</tbody>

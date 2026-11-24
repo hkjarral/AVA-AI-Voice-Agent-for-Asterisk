@@ -104,8 +104,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         }, {
             headers: { Authorization: `Bearer ${token}` }
         });
-        // Clear the flag after successful password change
-        setMustChangePassword(false);
+        // The password change invalidates this session too. Establish a new one
+        // before returning to a mandatory first-run wizard or a settings page.
+        if (user) await login(user.username, newPassword);
     };
 
     // Add interceptor to attach token to all requests

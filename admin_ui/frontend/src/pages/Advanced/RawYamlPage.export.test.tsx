@@ -6,7 +6,7 @@ import RawYamlPage from './RawYamlPage';
 
 vi.mock('axios', () => ({ default: { post: vi.fn() } }));
 vi.mock('@monaco-editor/react', () => ({ default: () => null }));
-vi.mock('../../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
+vi.mock('../../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn(async()=>true) }) }));
 vi.mock('../../utils/configCache', () => ({
     getCachedConfig: () => ({content: 'providers: {}'}),
     loadConfigYaml: async () => ({content: 'providers: {}'}),
@@ -41,4 +41,19 @@ it('asks for the current password, shows a rejected entry inline and retries wit
         download.mockRestore();
         vi.unstubAllGlobals();
     }
+});
+
+it('asks for account restore reauthentication only after a protected ZIP challenge',async()=>{
+    const reauth={response:{status:401,headers:{'x-ava-reauthentication':'required'}}};
+    const post=vi.mocked(axios.post);post.mockReset();post.mockRejectedValueOnce(reauth).mockRejectedValueOnce(reauth).mockResolvedValueOnce({data:{success:true}});
+    const {container}=render(<RawYamlPage/>);const file=new File(['fixture'],'protected.zip',{type:'application/zip'});
+    fireEvent.change(container.querySelector('input[type=file]')!,{target:{files:[file]}});
+    const dialog=within(await screen.findByRole('dialog',{name:'Restore operator accounts'}));
+    expect((post.mock.calls[0][1] as FormData).has('password')).toBe(false);
+    for (const value of ['incorrect-fixture','correct-fixture']) {
+        fireEvent.change(dialog.getByLabelText('Current password'),{target:{value}});fireEvent.click(dialog.getByRole('button',{name:'Restore accounts'}));
+        if(value.startsWith('incorrect'))expect((await dialog.findByRole('alert')).textContent).toMatch(/incorrect/i);
+    }
+    await vi.waitFor(()=>expect(screen.queryByRole('dialog',{name:'Restore operator accounts'})).toBeNull());
+    expect((post.mock.calls[post.mock.calls.length - 1][1] as FormData).get('password')).toBe('correct-fixture');
 });

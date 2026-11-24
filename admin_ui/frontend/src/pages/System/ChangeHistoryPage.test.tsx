@@ -153,3 +153,8 @@ it('shows the save-time recommendation without querying current service state', 
     expect(get.mock.calls.map(([url]) => url).every(url => url.startsWith('/api/changes'))).toBe(true);
     expect(axios.post).not.toHaveBeenCalled();
 });
+
+it('badges verified recovery identity only, including historical identical display names',async()=>{
+    get.mockResolvedValue({data:{next_before:null,revisions:[{...row,actor_id:'admin',actor_principal_id:'recovery'}, {...row,rev:19,actor_id:'admin',actor_principal_id:'1234'}, {...row,rev:20,actor_id:'admin'}]}});
+    open();expect(await screen.findAllByText('admin')).toHaveLength(3);expect(screen.getAllByText('Recovery administrator')).toHaveLength(1);
+});

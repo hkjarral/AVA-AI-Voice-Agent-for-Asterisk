@@ -55,7 +55,7 @@ def test_assistant_identity_and_file_rotation(local):
 def test_gateway_requires_enabled_named_delegate(local):
     client,store=local
     key=issue_service_token("gateway")
-    user=store.create("staff","fixture","viewer")
+    user=store.create("staff","fixture-password","viewer")
     assert client.get("/probe",headers=headers(key)).status_code==400
     assert client.get("/probe",headers=headers(key,"recovery")).status_code==403
     assert client.get("/probe",headers=headers(key,user.id)).json()=={"id":"gateway","capabilities":["calls.read","config.read"],"on_behalf":user.id}

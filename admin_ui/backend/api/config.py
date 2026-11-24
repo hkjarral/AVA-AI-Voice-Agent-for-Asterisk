@@ -2860,7 +2860,7 @@ async def export_logs():
     )
 
 @router.post("/import")
-async def import_configuration(file: UploadFile = File(...)):
+async def import_configuration(request: Request, file: UploadFile = File(...)):
     """Import configuration from a ZIP file"""
     try:
         import zipfile
@@ -2879,6 +2879,12 @@ async def import_configuration(file: UploadFile = File(...)):
             accounts = None
             members = [entry for entry in archive.infolist() if entry.filename == account_backup.MEMBER]
             if members:
+                password = (await request.form()).get('password')
+                if not isinstance(password, str) or not password or len(password) > 1024:
+                    raise HTTPException(401, 'Enter your current password to restore operator accounts.',
+                                        headers={'X-AVA-Reauthentication': 'required'})
+                user = await auth.get_current_user(request, await auth.oauth2_scheme(request))
+                await auth.verify_session_password(request, user, password)
                 if len(members) != 1 or members[0].file_size > account_backup.MAX_BYTES:
                     raise HTTPException(400, "Invalid operator account backup.")
                 try:

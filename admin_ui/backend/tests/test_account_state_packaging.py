@@ -78,7 +78,7 @@ def test_state_location_is_shared_by_provision_verify_and_audit(tmp_path,monkeyp
     legacy=(config/"users.json").read_bytes()
     store=AccountStore()
     assert store.path == private/"accounts.db"
-    account=store.create("test-user","fixture","viewer")
+    account=store.create("test-user","fixture-password","viewer")
     token=api_tokens.issue(store,name="test",scopes=["calls.read"],expires_at=None,actor="test",creator_id=account.id)
     credential=service_identities.issue_service_token("assistant")
     assert service_identities.service_token_path("assistant") == private/"service-credentials/assistant/credential.token"
