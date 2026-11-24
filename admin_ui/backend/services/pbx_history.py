@@ -92,3 +92,15 @@ def record_pbx_setup(run_id, actor: Actor, entries, *, undo=False):
              base_hash,new_hash,has_secret_change,state,group_id)
             VALUES (?,?,?,?,'pbx_setup',?,?,'[]','',?,0,'committed',?)""",
             (store._now(), actor.id, actor.type, actor.principal_id, summary, payload, fingerprint, group)).lastrowid
+
+
+def revision_for(run_id: str) -> int | None:
+    """Find the committed receipt after an interruption between history and run sealing."""
+    if not isinstance(run_id, str) or not re.fullmatch("[a-f0-9]{32}", run_id):
+        raise _invalid()
+    with RevisionStore()._connect() as db:
+        row = db.execute(
+            "SELECT rev FROM config_revisions WHERE group_id=? AND target='pbx_setup' AND state='committed'",
+            ("pbx-setup:" + run_id,),
+        ).fetchone()
+    return row["rev"] if row else None

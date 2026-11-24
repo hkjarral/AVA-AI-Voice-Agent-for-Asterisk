@@ -61,3 +61,13 @@ def test_private_or_unrecognized_contents_never_reach_the_journal(history, kind,
     assert history.list(target="pbx_setup") == []
     with sqlite3.connect(history.path) as db:
         assert "synthetic-sensitive" not in "\n".join(db.iterdump())
+
+
+def test_recovery_finds_only_committed_pbx_run(history):
+    key = "f"*32
+    assert pbx_history.revision_for(key) is None
+    revision = pbx_history.record_pbx_setup(key, ADMIN, [row("env","")])
+    assert pbx_history.revision_for(key) == revision
+    assert pbx_history.revision_for("c"*32) is None
+    with pytest.raises(ValueError):
+        pbx_history.revision_for("invalid")
