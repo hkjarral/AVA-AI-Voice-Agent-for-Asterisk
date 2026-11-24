@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
+
 - If syncing the directory fails after an atomic replacement, the helper reports the published hash and uncertain durability. Reload and read-back failures preserve the same rollback evidence.
 
 - The wizard detection service discovers Asterisk’s reported config directory and returns automatic or guided eligibility with a specific reason. Saved credentials require independently verified engine login.

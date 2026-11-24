@@ -21,6 +21,7 @@ BACKEND = Path(__file__).resolve().parents[1]
     "from services import config_writers as history\nhistory._persist_yaml(destination, base, document)",
     "from agents_store import AgentsStore as DB\nwith DB() as data:\n data._update('x', greeting='y')",
     "from agents_store import AgentsStore\nmodify = AgentsStore()._delete\nmodify('x')",
+    "from pbx_helper.blocks import write_target as change\nchange(path, digest, body)",
     "statement = 'UPDATE agents SET greeting=?'\ndatabase.execute(statement, ['y'])",
     "connection.executescript('SELECT 1; DELETE FROM agents;')",
 ])
@@ -36,6 +37,14 @@ def test_allowlisted_function_cannot_write_live_configuration(tmp_path):
     path.parent.mkdir()
     path.write_text("from settings import ENV_PATH as target\nimport shutil as files\ndef _backup_env_file():\n files.copy2('backup', target)\n")
     assert inspect_writes(path, tmp_path)[0].startswith('api/rebuild_jobs.py:4:')
+
+
+def test_pbx_helper_cannot_publish_through_another_directory_descriptor(tmp_path):
+    path = tmp_path / "pbx_helper" / "blocks.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef write_target():\n os.replace(stage_name, target.name, "
+                    "src_dir_fd=parent_fd, dst_dir_fd=another_fd)\n")
+    assert inspect_writes(path, tmp_path)
 
 
 def test_public_writer_and_read_only_handle_are_allowed(tmp_path):
@@ -165,6 +174,7 @@ _OWNERS = {
 _RESOURCE_HELPERS = {scope.rsplit('.', 1)[-1] for file, table in _DESTINATIONS.items()
                      for scope in table if scope not in _OWNERS.get(file, ())}
 _PATH_HELPER_CALLS = {
+    "write_target": {("pbx_helper/ops.py", "_mutate", "path")},
     '_rotate_backups': {
         ('services/env_writes.py', '_persist_env', 'str(path)'),
         ('services/config_writers.py', '_persist_yaml', 'path'),
@@ -193,6 +203,12 @@ _IMPORT_RECOVERY_OPS = {
     "_discard_accepted_staging": {"scratch.unlink(missing_ok=True)"},
     "recover": {"path.unlink()", "_key_path(path, group).unlink(missing_ok=True)",
                 "_key_path(path, orphan).unlink(missing_ok=True)"},
+}
+_PBX_WRITE_OPS = {
+    "os.open(stage_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 384, dir_fd=parent_fd)",
+    "os.fdopen(stage_fd, 'wb')",
+    "os.replace(stage_name, target.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)",
+    "os.unlink(stage_name, dir_fd=parent_fd)",
 }
 _LIVE_FILES = {'.env', 'ai-agent.yaml', 'ai-agent.local.yaml'}
 _PATH_NAMES = {'ENV_PATH', 'CONFIG_PATH', 'LOCAL_CONFIG_PATH'}
@@ -341,6 +357,9 @@ class WriteVisitor(ast.NodeVisitor):
             if destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
+            elif destinations and self.file == 'pbx_helper/blocks.py':
+                if scope != 'write_target' or ast.unparse(node) not in _PBX_WRITE_OPS:
+                    problem = 'unreviewed PBX target write'
             elif destinations:
                 if not owner and any(self.live(destination) for destination in destinations):
                     problem = 'live configuration must go through its revision writer'
