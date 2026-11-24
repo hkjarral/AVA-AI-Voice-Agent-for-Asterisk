@@ -159,3 +159,26 @@ async def test_mounted_routes_require_signature_before_calling_service(pair, pat
         async with client.post(server.make_url(path), headers=headers, data=BODY) as result:
             assert result.status == 401
             service.handle.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mount", ["", "36 35 8:1 / /var/lib/ava-engine-trust rw - ext4 /dev/fixture rw"])
+async def test_packaged_verifier_requires_its_own_read_only_mount(pair, monkeypatch, mount, tmp_path):
+    import src.core.admin_request_auth as auth
+    key, path, check = pair
+    proc = tmp_path / "mountinfo"
+    proc.write_text(mount)
+    monkeypatch.setattr(auth, "_packaged", lambda path: True)
+    monkeypatch.setattr(auth, "_MOUNTINFO", proc)
+    with pytest.raises(Refused) as caught:
+        await check.read(signed(key))
+    assert (caught.value.status, caught.value.code) == (503, "not_paired")
+
+
+@pytest.mark.asyncio
+async def test_writable_by_other_identity_key_is_not_an_authority(pair):
+    key, path, check = pair
+    path.chmod(0o666)
+    with pytest.raises(Refused) as caught:
+        await check.read(signed(key))
+    assert (caught.value.status, caught.value.code) == (503, "not_paired")

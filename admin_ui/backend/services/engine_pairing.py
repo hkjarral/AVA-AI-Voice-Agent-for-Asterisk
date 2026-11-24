@@ -18,7 +18,7 @@ from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from services.admin_state import AdminStateError, configured_state_dir
-from src.core.admin_request_auth import PUBLIC_KEY, signature_input
+from src.core.admin_request_auth import PUBLIC_KEY, has_trust_mount, signature_input
 
 
 _PRIVATE = "admin-engine.key"
@@ -44,12 +44,7 @@ def _packaged():
 
 
 def _writable_trust_mount():
-    with _MOUNT_INFO.open(encoding="utf-8") as mounts:
-        for line in mounts:
-            fields = line.split()
-            if len(fields) >= 7 and fields[4] == str(PUBLIC_KEY.parent):
-                return "rw" in fields[5].split(",")
-    return False
+    return has_trust_mount(PUBLIC_KEY.parent, "rw", _MOUNT_INFO)
 
 
 @contextmanager

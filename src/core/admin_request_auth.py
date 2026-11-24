@@ -15,8 +15,22 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 PUBLIC_KEY = Path("/var/lib/ava-engine-trust/admin.pub")
+_MOUNTINFO = Path("/proc/self/mountinfo")
 WINDOW = 30
 MAX_BODY = 128 * 1024
+
+
+def _packaged(path):
+    return path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists())
+
+
+def has_trust_mount(directory, mode, mountinfo):
+    with mountinfo.open(encoding="utf-8") as mounts:
+        for line in reversed(mounts.readlines()):
+            fields = line.split()
+            if len(fields) >= 7 and fields[4] == str(directory):
+                return mode in fields[5].split(",")
+    return False
 
 
 def signature_input(method, path, raw_body, timestamp, nonce):
@@ -46,11 +60,13 @@ class AdminRequestVerifier:
     def _key(self):
         # Reopen even on cache hits: removal, replacement and permission changes take effect.
         try:
+            if _packaged(self.path) and not has_trust_mount(self.path.parent, "ro", _MOUNTINFO):
+                raise ValueError
             fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
             try:
                 info = os.fstat(fd)
                 identity = (info.st_dev, info.st_ino, info.st_ctime_ns, info.st_mtime_ns)
-                if not stat.S_ISREG(info.st_mode) or info.st_size != 32:
+                if not stat.S_ISREG(info.st_mode) or info.st_size != 32 or info.st_mode & 0o022:
                     raise ValueError
                 if identity != self._identity:
                     self._public = Ed25519PublicKey.from_public_bytes(os.read(fd, 33))

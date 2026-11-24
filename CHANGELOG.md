@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Packaged engine control requests fail closed when the verifier volume is absent, writable, or contains a key other identities can edit.
+
 - Assistant completions and typed tests use the installation’s private Admin signer with loopback-only delivery and recoverable key rotation.
 
 - The engine checks an installation signature, timestamp and single-use nonce before running an assistant completion or typed Agent test.
