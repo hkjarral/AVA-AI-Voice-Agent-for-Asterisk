@@ -45,6 +45,11 @@ export interface NavGroup {
     collapsible: boolean;
     items: NavItem[];
 }
+export const topologyPage: NavItem = {
+    label: 'Live System Topology', path: '/?view=topology', icon: Activity, required: 'config.read',
+    keywords: ['CPU', 'memory', 'disk', 'ARI', 'directories'],
+};
+
 export const NAV: NavGroup[] = [
     {
         title: 'Overview',

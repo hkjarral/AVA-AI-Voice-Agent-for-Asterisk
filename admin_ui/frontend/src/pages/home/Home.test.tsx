@@ -97,7 +97,7 @@ it('loads only granted Home reads, with real empty states and masked calls; subm
     expect(await screen.findByText('••••0149')).toBeInTheDocument();
     expect(screen.getAllByText('No samples yet').length).toBeGreaterThan(1);
     expect(screen.getByText('No calls yet')).toBeInTheDocument();
-    expect(screen.getByText('Available after setup')).toBeInTheDocument();
+    expect(screen.queryByText('Getting started')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: /live system topology/i })).toHaveAttribute(
         'href',
         '/?view=topology'
@@ -118,6 +118,7 @@ it('loads only granted Home reads, with real empty states and masked calls; subm
 });
 it('dismisses the checklist and acknowledges alerts as administrator, then refreshes', async () => {
     access.isAdmin = true;
+    data[paths[1]] = { items: [{ ...item, state: 'todo' }], dismissed: false };
     vi.mocked(axios.post).mockImplementation(async url => {
         if (url === '/api/home/checklist/dismiss') data[paths[1]] = { items: [], dismissed: true };
         if (url === '/api/alerts/fixture/acknowledge')
@@ -203,4 +204,28 @@ it('keeps the other Home cards usable if one endpoint returns a non-API response
     fireEvent.click(screen.getByRole('button',{name:'Retry'}));
     expect(await screen.findByText('Connect Asterisk')).toBeInTheDocument();
     expect(screen.queryByText('Gateway sign-in')).toBeNull();
+});
+
+it.each([true, false])('keeps topology available with a rejected health request (admin %s)', async isAdmin => {
+    access.isAdmin = isAdmin;
+    const probe = vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url, config) =>
+        url === '/api/v1/health' ? Promise.reject(new Error('health unavailable')) : probe(url, config));
+    page();
+    const heading = screen.getByRole('heading', {name:'Home'});
+    const link = screen.getByRole('link', {name:'Live System Topology'});
+    expect(heading.parentElement!.parentElement).toContainElement(link);
+    expect(link).toHaveAttribute('href','/?view=topology');
+    expect(await screen.findByText('System health could not be refreshed.')).toBeVisible();
+    expect(axios.post).not.toHaveBeenCalled();
+    if (isAdmin) {
+        vi.mocked(axios.post).mockResolvedValue({data:{success:true}});
+        fireEvent.click(screen.getByRole('button',{name:'Reconnect ARI'}));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/containers/ai_engine/restart?force=false&recreate=true'));
+        fireEvent.click(screen.getByRole('button',{name:'Fix directories'}));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/directories/fix'));
+    } else {
+        expect(screen.queryByRole('button',{name:'Reconnect ARI'})).toBeNull();
+        expect(screen.queryByRole('button',{name:'Fix directories'})).toBeNull();
+    }
 });

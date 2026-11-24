@@ -2,7 +2,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Activity, Cpu, HardDrive, RefreshCw, FolderCheck, Wrench, Globe, Tag, Box, CheckCircle2, XCircle, Phone, type LucideIcon } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
-import { toast } from 'sonner';
+import { useSystemRecovery } from '../hooks/useSystemRecovery';
 import { SystemTopology } from '../components/SystemTopology';
 import { ApiErrorInfo, buildDockerAccessHints, describeApiError } from '../utils/apiErrors';
 import DonationBanner from '../components/DonationBanner';
@@ -90,8 +90,6 @@ const Dashboard = () => {
     const [directoryHealth, setDirectoryHealth] = useState<DirectoryHealth | null>(null);
     const [loading, setLoading] = useState(true);
     const [refreshing, setRefreshing] = useState(false);
-    const [fixingDirectories, setFixingDirectories] = useState(false);
-    const [reconnectingAri, setReconnectingAri] = useState(false);
 
     const [metricsError, setMetricsError] = useState<ApiErrorInfo | null>(null);
     const [platformError, setPlatformError] = useState<ApiErrorInfo | null>(null);
@@ -183,46 +181,13 @@ const Dashboard = () => {
         setRefreshing(false);
     };
 
-    const handleReconnectAri = async () => {
-        setReconnectingAri(true);
-        try {
-            const res = await axios.post('/api/system/containers/ai_engine/restart?force=false&recreate=true');
-            if (res.data?.status === 'warning') {
-                toast.warning('Active calls detected', { description: 'Restart AI Engine manually when calls finish.' });
-            } else {
-                toast.success('AI Engine restarted', { description: 'ARI credentials reloaded. Connection will update shortly.' });
-            }
-            setTimeout(fetchData, 3000);
-        } catch (err: any) {
-            toast.error('Failed to restart AI Engine', { description: err?.response?.data?.detail || err?.message || 'Unknown error' });
-        } finally {
-            setReconnectingAri(false);
-        }
-    };
-
-    const handleFixDirectories = async () => {
-        setFixingDirectories(true);
-        try {
-            const res = await axios.post('/api/system/directories/fix');
-            if (res.data.success) {
-                // Refresh directory health
-                const dirHealthRes = await axios.get('/api/system/directories');
-                setDirectoryHealth(dirHealthRes.data);
-                if (res.data.restart_required) {
-                    toast.success('Fixes applied!', { description: 'Container restart may be required for changes to take effect.' });
-                } else {
-                    toast.success('Fixes applied!');
-                }
-            } else {
-                const errors = Array.isArray(res.data.errors) ? res.data.errors.join(', ') : 'Unknown error';
-                toast.error('Some fixes failed', { description: errors });
-            }
-        } catch (err: any) {
-            toast.error('Failed to fix directories', { description: err?.message || 'Unknown error' });
-        } finally {
-            setFixingDirectories(false);
-        }
-    };
+    const { handleReconnectAri, handleFixDirectories, fixingDirectories, reconnectingAri } = useSystemRecovery({
+        onReconnect: () => setTimeout(fetchData, 3000),
+        onDirectoriesFixed: async () => {
+            const result = await axios.get('/api/system/directories');
+            setDirectoryHealth(result.data);
+        },
+    });
 
     useEffect(() => {
         const snapshot = liveStatus.snapshot;

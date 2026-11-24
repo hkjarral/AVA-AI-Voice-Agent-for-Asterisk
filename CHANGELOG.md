@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Home and the command palette always link to Live System Topology. Administrators can reach the existing guarded recovery actions when the health request fails.
+
 - Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
 
 - Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.

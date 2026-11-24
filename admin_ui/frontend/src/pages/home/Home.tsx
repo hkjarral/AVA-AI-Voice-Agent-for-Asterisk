@@ -1,5 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
+import { Link } from 'react-router-dom';
+import { topologyPage } from '../../components/layout/nav';
 import { Search } from 'lucide-react';
 import { useAuth } from '../../auth/AuthContext';
 import { openAskAva } from '../../components/assistant/AskAvaDrawer';
@@ -93,7 +95,11 @@ export default function Home() {
     const loading = reads.some(q => q.loading && !q.data);
     return (
         <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
-            <PageHeader title="Home" />
+            <PageHeader title="Home" actions={config && (
+                <Link to={topologyPage.path} className="rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent">
+                    {topologyPage.label}
+                </Link>
+            )}/>
             {calls && (
                 <Card title="Ask AVA">
                     <form
@@ -187,7 +193,10 @@ export default function Home() {
                 )}
                 {calls && recent.data && <RecentCallsCard calls={recent.data.calls} />}
             </div>
-            {config && health.data && <SystemSummaryCard health={health.data} />}
+            {config && (health.data || !!health.error) && (
+                <SystemSummaryCard health={health.data} failed={!!health.error} isAdmin={isAdmin}
+                    onRecovered={() => store.invalidate(['home/system'])}/>
+            )}
         </div>
     );
 }

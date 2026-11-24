@@ -3,9 +3,13 @@ import { useNavigate } from 'react-router-dom';
 import { MessageCircle, Search } from 'lucide-react';
 import { useAuth } from '../auth/AuthContext';
 import { openAskAva } from './assistant/AskAvaDrawer';
-import { NAV, type NavItem, visibleItem } from './layout/nav';
+import { NAV, topologyPage, type NavItem, visibleItem } from './layout/nav';
 import { Modal } from './ui/Modal';
 import { TextInput } from './ui/TextInput';
+
+// Topology is a view of Home with its own palette destination.
+const paletteGroups = NAV.map(group => group.title === 'Overview'
+    ? { ...group, items: [...group.items, topologyPage] } : group);
 
 export const openCommandPalette = () => window.dispatchEvent(new Event('ava:search'));
 function matches(text: string, query: string) {
@@ -25,7 +29,7 @@ export default function CommandPalette() {
     const search = query.trim().toLowerCase();
     const items = useMemo(
         () =>
-            NAV.flatMap(group =>
+            paletteGroups.flatMap(group =>
                 group.items
                     .filter(
                         item =>
