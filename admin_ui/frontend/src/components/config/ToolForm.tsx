@@ -2160,7 +2160,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                     {config.hangup_call?.enabled !== false && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 space-y-4">
                             <p className="text-xs text-muted-foreground">
-                                Farewell audio drains before hangup. The legacy farewell_hangup_delay_sec setting is deprecated and ignored.
+                                Farewell audio drains before hangup.
                             </p>
                             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                                 <FormInput

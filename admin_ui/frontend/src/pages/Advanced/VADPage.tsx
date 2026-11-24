@@ -146,8 +146,12 @@ const VADPage = () => {
 
     const vadConfig = config.vad || {};
     const noInputConfig = config.no_input || {};
-    const effectiveVadMode =
-        vadConfig.vad_mode ?? (vadConfig.use_provider_vad ? 'provider' : 'auto');
+    const configuredMode = vadConfig.vad_mode ?? 'auto';
+    const effectiveVadMode = configuredMode === 'auto' && vadConfig.use_provider_vad ? 'provider' : configuredMode;
+    const selectVadMode = (mode: string) => {
+        const { use_provider_vad, ...vad } = vadConfig;
+        setConfig({ ...config, vad: { ...vad, vad_mode: mode } });
+    };
 
     const bannerMessage = applyMethod === 'hot_reload'
         ? 'Changes saved. Apply Changes to hot reload AI Engine without dropping active calls.'
@@ -199,7 +203,7 @@ const VADPage = () => {
                                     <Select
                                         className="flex h-9 bg-transparent py-1 shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                                         value={effectiveVadMode}
-                                        onChange={(e) => updateVADConfig('vad_mode', e.target.value)}
+                                        onChange={(e) => selectVadMode(e.target.value)}
                                     >
                                         <option value="auto">Auto (per-provider)</option>
                                         <option value="local">Always Local VAD</option>

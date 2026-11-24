@@ -3,7 +3,9 @@ Merge semantics mirror the engine's effective configuration: base
 ``ai-agent.yaml`` contexts, deep-merged operator overrides from
 ``ai-agent.local.yaml``, then external context files for names not already
 present. Parity is covered by fixture tests, not cross-imports (admin_ui does
-not import src/ — decision D4)."""
+not import src/ — decision D4).
+Keep this direct pre-Agent upgrade path through 8.x. Removal is planned for 9.0.
+"""
 import glob
 import hashlib
 import json

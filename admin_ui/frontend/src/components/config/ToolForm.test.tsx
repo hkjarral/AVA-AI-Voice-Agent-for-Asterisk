@@ -276,7 +276,8 @@ describe('ToolForm farewell delay deprecation (issue #677)', () => {
         await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
 
         expect(screen.queryByText('Farewell Hangup Delay (seconds)')).not.toBeInTheDocument();
-        expect(screen.getByText(/legacy farewell_hangup_delay_sec setting is deprecated and ignored/i)).toBeInTheDocument();
+        expect(screen.queryByText(/farewell_hangup_delay_sec/i)).not.toBeInTheDocument();
+        expect(screen.getByText(/Farewell audio drains before hangup/i)).toBeInTheDocument();
         fireEvent.change(screen.getByLabelText('Default Farewell Message'), { target: { value: 'Goodbye!' } });
         expect(onChange).toHaveBeenCalledWith(expect.objectContaining({ farewell_hangup_delay_sec: 4 }));
     });

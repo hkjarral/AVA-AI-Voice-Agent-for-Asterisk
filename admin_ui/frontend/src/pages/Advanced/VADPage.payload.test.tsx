@@ -19,3 +19,21 @@ it('sends the original YAML body after editing the threshold',async()=>{
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     await waitFor(()=>expect(mock.post).toHaveBeenCalledWith(snapshot.endpoint,snapshot.body));
 });
+
+it('displays the effective legacy provider mode and lets the operator choose automatic mode', async () => {
+    const previous = mock.config.vad;
+    mock.config.vad = { ...previous, vad_mode: 'auto', use_provider_vad: true } as typeof previous;
+    try {
+        render(<MemoryRouter><ConfirmDialogProvider><Page/></ConfirmDialogProvider></MemoryRouter>);
+        const mode = await screen.findByLabelText('VAD Mode');
+        expect((mode as HTMLSelectElement).value).toBe('provider');
+        fireEvent.change(mode, {target: {value:'auto'}});
+        fireEvent.click(screen.getByRole('button', {name:'Save Changes'}));
+        await waitFor(() => expect(mock.post).toHaveBeenCalledWith('/api/config/yaml', expect.anything()));
+        const last = mock.post.mock.calls[mock.post.mock.calls.length - 1] as unknown as [string, {content:string}];
+        expect(last[1].content).toContain('vad_mode: auto');
+        expect(last[1].content).not.toContain('use_provider_vad');
+    } finally {
+        mock.config.vad = previous;
+    }
+});

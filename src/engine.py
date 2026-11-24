@@ -1006,6 +1006,8 @@ class Engine:
 
     async def start(self):
         """Start the engine and ARI reconnect supervisor."""
+        for key, replacement in getattr(self.config, "_deprecated_settings", ()):
+            logger.warning("Deprecated configuration key", key=key, replacement=replacement)
         # v7.4 removes Contexts as a runtime persona source. Import them before
         # any call can be accepted. Keeping this at service start (rather than
         # object construction) also makes configuration inspection side-effect free.

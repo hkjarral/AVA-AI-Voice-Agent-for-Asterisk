@@ -192,7 +192,7 @@ not individual tools.
 | GET | `/api/tools/builtin/{name}` | Get a single built-in tool's config |
 | PATCH | `/api/tools/builtin/{name}` | Partially update a built-in tool (deep merge; `null` removes a key) |
 | PUT | `/api/tools/builtin/{name}` | Replace a built-in tool's config |
-| GET | `/api/tools/settings` | Read tools-block settings (`farewell_hangup_delay_sec`, extensions, …) |
+| GET | `/api/tools/settings` | Read tools-block settings, including extension mappings |
 | PATCH | `/api/tools/settings` | Update tools-block settings |
 
 > **`phase` → `kind` is enforced.** A managed tool's `kind` is derived from its
@@ -214,9 +214,7 @@ required PATCH fields; it removes supported optional fields.
 Built-ins include transfer, attended/cancel transfer, hangup, voicemail,
 `check_extension_status`, email/transcript, and Google/Microsoft calendar tools.
 The settings endpoint rejects built-in, managed, MCP, identity, and other
-registry-reserved tool names. `farewell_hangup_delay_sec` is deprecated and
-ignored by the engine. The API continues to read/write it for compatibility
-without changing hangup timing. It must be finite and between 0 and 300 seconds.
+registry-reserved tool names. The engine hangs up after the caller-facing farewell audio drains.
 
 Mutating endpoints persist the local configuration override but do not restart
 the AI Engine. Apply tool changes using the AI Engine restart endpoint after the

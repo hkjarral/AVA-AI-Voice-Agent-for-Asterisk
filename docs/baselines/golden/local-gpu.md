@@ -61,7 +61,7 @@ INCLUDE_KROKO_EMBEDDED=true
 
 ## VAD & Barge-In Notes
 
-- `use_provider_vad: false` — local Enhanced VAD + WebRTC VAD active
+- The baseline ran local Enhanced VAD with WebRTC VAD active
 - Local provider has **no server-side AEC**, so local VAD fallback is the primary barge-in mechanism
 - Barge-in energy threshold: 1000 (higher than cloud baselines due to local TTS echo potential)
 - `provider_fallback_providers` includes `local`

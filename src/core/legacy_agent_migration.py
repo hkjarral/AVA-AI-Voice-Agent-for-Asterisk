@@ -4,6 +4,7 @@ The Admin UI normally performs this migration.  The engine also runs this small,
 dependency-free bridge before it constructs routing so installations that start
 the engine without the Admin UI cannot silently lose their legacy personas.
 After the import, Agents are the only runtime source of persona configuration.
+Keep this direct pre-Agent upgrade path through 8.x. Removal is planned for 9.0.
 """
 
 from __future__ import annotations

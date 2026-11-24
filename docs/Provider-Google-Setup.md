@@ -472,7 +472,7 @@ Google Live has two interruption paths in AAVA:
 - **Gemini 3.8 with `full_duplex_barge_in_3_8: true`** receives real caller audio during playback and uses Google's native `serverContent.interrupted` signal. The engine flushes pending playback when that signal arrives.
 - **Other Google Live models, or 3.8 with full duplex disabled**, retain silence substitution during TTS to limit self-echo. Local fallback detection inspects the original normalized caller audio before silence substitution, matching the ExternalMedia/RTP path. This applies to Developer API and Vertex instances, including named provider aliases.
 
-The local fallback honors `barge_in.enabled`, `provider_fallback_enabled`, the provider allowlist, greeting/start protection, cooldown, and media isolation. With enhanced local VAD available, it uses the existing speech criteria. With local VAD disabled, it uses the existing energy threshold and sustained-frame requirement. `vad_mode: auto` combined with legacy `use_provider_vad: true` still selects provider mode; the fallback can inspect caller energy without enabling local VAD globally.
+The local fallback honors `barge_in.enabled`, `provider_fallback_enabled`, the provider allowlist, greeting/start protection, cooldown, and media isolation. With enhanced local VAD available, it uses the existing speech criteria. With local VAD disabled, it uses the existing energy threshold and sustained-frame requirement. The fallback can inspect caller energy while provider-managed VAD is active.
 
 An absent Google interruption event during silence-gated playback does not establish a model or API limitation: the server is receiving silence. Check the local fallback events as well. Test sustained noise and phone/microphone echo alongside intentional interruptions before rollout.
 
@@ -609,7 +609,7 @@ Pricing changes frequently; verify current rates and quotas in your Google Cloud
 ### Issue: Barge-In Not Working
 
 1. Confirm which path the selected model uses in the **Barge-In (Interruption)** section. Verify that `barge_in.enabled`, `provider_fallback_enabled`, and the provider allowlist permit local detection for a gated Google instance.
-2. Check engine startup for `Using provider-managed VAD; local VAD disabled`. The legacy `use_provider_vad: true` override selects that mode when `vad_mode` is `auto`; changing the global VAD mode affects other call paths and is not required for the normalized-PCM fallback.
+2. Check engine startup for `Using provider-managed VAD; local VAD disabled`. The normalized-PCM fallback works with provider-managed VAD.
 3. Look for `Google Live server-side interruption detected` on a native full-duplex call, or `BARGE-IN (provider fallback) triggered` and `BARGE-IN action applied` on a locally detected interruption. Silence sent upstream during gated playback prevents server-side speech detection.
 4. Compare original caller input energy with `barge_in.energy_threshold` (default 1,000) and the configured sustained-speech duration. Preserve greeting protection and cooldown; test speech, silence, background noise and microphone echo before adjusting thresholds.
 5. Confirm queued audio stops, capture re-enables, the next question is heard, and an old response/completion event cannot resume discarded speech or release a newer response's gate.
