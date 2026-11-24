@@ -12,7 +12,7 @@ bearer_token_env_var = "AVA_MCP_TOKEN"
 
 AVA supports MCP protocol **2025-11-25** using stateless JSON responses. Sessions, SSE streaming, resources, prompts and server-initiated requests are unsupported. Clients send the negotiated `MCP-Protocol-Version` header on subsequent POST requests. Browser-origin requests are refused.
 
-`initialize`, `notifications/initialized`, `tools/list` and `tools/call` complete the supported exchange. Each request is limited to 256 KiB. The shared v1 budget returns HTTP 429 with `Retry-After` in seconds when exhausted.
+`initialize`, `notifications/initialized`, `tools/list` and `tools/call` complete the supported exchange. Each request is limited to 256 KiB. Initialization, tool discovery and tool calls share the v1 read budget. Failed credentials have a bounded audit that stores only the failure class. Limits return HTTP 429 with `Retry-After` in seconds when exhausted.
 
 ## Read tools by required scope
 
