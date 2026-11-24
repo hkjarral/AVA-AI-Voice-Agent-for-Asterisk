@@ -6,11 +6,12 @@ from typing import Literal
 from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from assistant import dispatcher
 from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ask
-from services import chat_authority, chat_links
+from services import assistant_actions, chat_authority, chat_links
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -67,19 +68,41 @@ async def handle_message(payload):
         raise HTTPException(422, "Invalid chat message.") from None
     principal = await asyncio.to_thread(chat_authority.resolve, body.channel, body.external_id,
                                         body.group_id, record_use=True)
+    account_id = principal.on_behalf_of.id if principal else None
+
+    async def finish(result, text):
+        await asyncio.to_thread(
+            assistant_actions.record, account_id=account_id, channel=body.channel,
+            kind="message", result=result,
+            message_text=body.text if result == "completed" else None,
+        )
+        return reply(text)
+
     if principal is None:
-        return reply(UNLINKED)
-    if not await asyncio.to_thread(chat_authority.admit, principal.on_behalf_of.id, body.channel):
-        return reply(SLOW)
+        return await finish("unlinked", UNLINKED)
+    if not await asyncio.to_thread(chat_authority.admit, account_id, body.channel):
+        return await finish("rate_limited", SLOW)
     try:
-        answer = await ask(principal, body.text)
+        question = " ".join(body.text.casefold().split()).rstrip("?.!")
+        if question == "how many calls today":
+            stats = await dispatcher.call_tool(principal, "call_stats", {"period": "today"})
+            total = stats.get("total")
+            if type(total) is not int or total < 0:
+                raise ToolError("unavailable")
+            unit = "call" if total == 1 else "calls"
+            text = f"{total} {unit} today."
+            outcome = "completed"
+        else:
+            answer = await ask(principal, body.text)
+            text = redact_for(principal, answer.text)
+            outcome = "completed" if answer.model or answer.proposals else "unavailable"
     except Limited:
-        return reply(SLOW)
-    except ToolError:
-        return reply("This request is unavailable.")
+        return await finish("rate_limited", SLOW)
+    except (ToolError, TimeoutError, OSError, sqlite3.Error, AdminStateError):
+        return await finish("unavailable", "This request is unavailable.")
     if not await asyncio.to_thread(chat_authority.current, principal):
-        return reply(UNLINKED)
-    return reply(redact_for(principal, answer.text))
+        return await finish("withheld", UNLINKED)
+    return await finish(outcome, text)
 
 
 @router.post("/message")

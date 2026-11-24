@@ -118,3 +118,78 @@ def test_prior_link_store_gains_usage_limits_without_losing_links(site):
     from services import chat_authority
     assert chat_authority.admit(actor.id,"telegram")
     assert chat_links.resolve_account("telegram","desk") == actor.id
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["completed", "unlinked", "withheld", "rate_limited", "unavailable", "model_off"])
+async def test_each_chat_delivery_records_one_safe_outcome(site, monkeypatch, outcome):
+    from api import chat_gateway as gateway
+    from assistant.runtime import Answer
+    from services import assistant_actions, chat_authority
+
+    _, operator = site
+    assistant_actions.set_capture(True, expected=False, actor=operator.id)
+    question = "What does the dashboard show?"
+    payload = {"channel": "telegram", "external_id": "desk", "conversation_id": "desk",
+               "is_group": False, "text": question}
+
+    async def respond(principal, text):
+        if outcome == "withheld":
+            chat_links.unlink(principal.link_id, owner=operator.id)
+        if outcome == "unavailable":
+            raise gateway.ToolError("forbidden")
+        if outcome == "model_off":
+            return Answer(text="Ask AVA is off.")
+        return Answer(text="A private reply.", model={"provider":"fixture", "model":"local"})
+
+    if outcome == "unlinked":
+        payload["external_id"] = "unknown"
+    if outcome == "rate_limited":
+        monkeypatch.setattr(chat_authority, "admit", lambda *_: False)
+    monkeypatch.setattr(gateway, "ask", respond)
+    response = await gateway.handle_message(payload)
+    assert ("A private reply." in response["text"]) == (outcome == "completed")
+    with site[0].transaction() as db:
+        rows = db.execute("SELECT account_id,channel,kind,result,message_text FROM assistant_actions").fetchall()
+    assert [tuple(row) for row in rows] == [
+        (None if outcome == "unlinked" else operator.id, "telegram", "message", "unavailable" if outcome == "model_off" else outcome,
+         question if outcome == "completed" else None)
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value,text", [(0, "0 calls today."), (1, "1 call today."), (12, "12 calls today.")])
+async def test_today_uses_scoped_aggregate_without_model(site, monkeypatch, value, text):
+    from api import chat_gateway as gateway
+    from assistant import dispatcher
+
+    ask = AsyncMock()
+    aggregate = AsyncMock(return_value={"total": value, "fixture_private": "never display"})
+    monkeypatch.setattr(gateway, "ask", ask)
+    monkeypatch.setattr(dispatcher, "call_tool", aggregate)
+    payload = {"channel":"telegram", "external_id":"desk", "conversation_id":"desk",
+               "is_group":False, "text":"  How many calls today?  "}
+    assert (await gateway.handle_message(payload))["text"] == text
+    principal, tool, arguments = aggregate.await_args.args
+    assert principal.on_behalf_of.id == site[1].id
+    assert (tool, arguments) == ("call_stats", {"period":"today"})
+    ask.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_counts_from_revoked_group_are_withheld(site, monkeypatch):
+    from api import chat_gateway as gateway
+    from assistant import dispatcher
+
+    chat_links.allow_group("telegram", "team", owner=site[1].id)
+
+    async def aggregate(principal, tool, args):
+        assert principal.audience == "counts"
+        chat_links.remove_group("telegram", "team")
+        return {"total": 987}
+
+    monkeypatch.setattr(dispatcher, "call_tool", aggregate)
+    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
+    payload = {"channel":"telegram", "external_id":"desk", "conversation_id":"team", "group_id":"team",
+               "is_group":True, "text":"How many calls today?"}
+    assert (await gateway.handle_message(payload))["text"] == gateway.UNLINKED
