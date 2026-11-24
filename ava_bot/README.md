@@ -8,11 +8,11 @@ The bot owns `/var/lib/ava-bot/bot.key` (32 raw Ed25519 seed bytes, mode 0600) o
 
 Call `BotPairing.ensure()` before starting a channel. A completed first start reopens the same key on restart. An interrupted first start finishes the staged publish. A conflicting pair refuses to sign and requires the operator re-pair operation, which calls `BotPairing.rotate()`. Rotate the bot identity only after Core has invalidated its former authority.
 
-`BotPairing.signed_json(method, path, payload)` returns the exact JSON body bytes and headers. Use that body unchanged for one POST to the configured Core service. Generate a new nonce and signature for each new request. An ambiguous delivery is not permission to repeat an operator action. Allowed paths are `/internal/chat/redeem` and `/internal/chat/message`.
+`BotPairing.signed_json(method, path, payload)` returns the exact JSON body bytes and headers. Use that body unchanged for one POST to the configured Core service. Generate a new nonce and signature for each new request. An ambiguous delivery is not permission to repeat an operator action. Allowed paths are `/internal/chat/control`, `/internal/chat/redeem` and `/internal/chat/message`.
 
 The signed ASCII bytes are `METHOD + LF + PATH + LF + BODY_SHA256 + LF + TIMESTAMP + LF + NONCE`, with no trailing newline. The SHA-256 digest and Ed25519 signature are lowercase hex. Timestamps use UTC epoch seconds and nine fractional digits; nonces contain 16 cryptographically random bytes encoded in lowercase hex. The JSON content type and the four `X-AVA-` headers carry the digest (`Content-SHA256`), timestamp, nonce and signature. The receiving service verifies the original Compose peer, freshness and nonce and rejects attempted account-delegation headers.
 
-The language-neutral fixtures in `tests/fixtures/chat_signing_vectors.json` contain a **public RFC 8032 test seed** and exact expected signatures for two bodies, including UTF-8 text. Core and bot test this data independently. Run the bot tests from the repository root with `python -m pytest -q ava_bot/tests`.
+The language-neutral fixtures in `tests/fixtures/chat_signing_vectors.json` contain a **public RFC 8032 test seed** and exact expected signatures for the fixed service paths, including UTF-8 text. Core and bot test this data independently. Run the bot tests from the repository root with `python -m pytest -q ava_bot/tests`.
 
 This directory uses the [Elastic License 2.0](LICENSE). See the [channel development guide](../docs/contributing/channel-development.md).
 
@@ -20,7 +20,9 @@ This directory uses the [Elastic License 2.0](LICENSE). See the [channel develop
 
 The supported installer and updater attempt the optional bot after mandatory services succeed. A tagged release pulls the image with the same release tag. A source checkout builds its local bot directory. An image or bridge failure prints a warning and leaves Core running. Retry from the project directory with `./scripts/optional-bot.sh`. This command targets only AVA Bot and returns a nonzero exit status on failure. Set `AVA_BOT_ENABLED=false` in the project’s `.env` and rerun the command to stop the bot while retaining its state.
 
-Plain `docker compose up` starts the default services. The bot belongs to the `ava-bot` profile, which lets the installer handle its image separately. At startup the idle process prepares its local identity. An operator must connect a channel before any external channel traffic is allowed.
+Plain `docker compose up` starts the default services. The bot belongs to the `ava-bot` profile, which lets the installer handle its image separately. The idle process pairs locally and polls the configured numeric Compose gateway every 15 seconds. It contacts Telegram only after a compatible Core returns an enabled Telegram configuration. A failed control check or disabled channel closes the connection. Tokens stay in memory and are fetched again after restart.
+
+After Telegram verifies the bot and accepts its first update poll, Core records the install’s first connection time. The bot uses that time across restarts and token changes. Once the trial and grace period expire, messages receive renewal instructions. A successful Telegram send is acknowledged to Core using its one-time delivery receipt.
 
 The bot uses a dedicated IPv4 bridge on Linux. By default the host-side bridge address is `172.31.248.1`, and Core admits the bot's original socket peer at `172.31.248.2`. If `172.31.248.0/29` overlaps an existing network, set `AVA_CHAT_BOT_SUBNET`, `AVA_CHAT_BOT_GATEWAY` and `AVA_CHAT_BOT_PEER_IP` together to free addresses in one private subnet. Recreate Admin to apply a changed peer setting, then run the bot retry command. The host-network Admin listener must be reachable on the configured bridge gateway and `UVICORN_PORT`. An Admin listener restricted to host loopback cannot serve a bridge peer.
 

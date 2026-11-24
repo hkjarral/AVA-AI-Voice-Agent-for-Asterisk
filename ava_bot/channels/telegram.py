@@ -50,7 +50,8 @@ class BotAPI:
 
 
 class TelegramPeer:
-    def __init__(self, api, clock):
+    def __init__(self, api, clock, on_connected=None):
+        self.on_connected = on_connected
         self.api = api
         self.clock = clock
         self.offset = None
@@ -62,6 +63,11 @@ class TelegramPeer:
         if not isinstance(identity, dict) or identity.get("is_bot") is not True:
             raise ConnectionError("telegram_identity_unavailable")
         await self._poll(0, self.offset)
+        if self.on_connected is not None:
+            username = identity.get("username")
+            if not isinstance(username, str) or not re.fullmatch(r"[a-zA-Z0-9_]{5,32}", username):
+                username = None
+            await self.on_connected(username)
 
     async def close(self):
         await self.api.close()
@@ -189,8 +195,8 @@ class TelegramChannel(ManagedChannel):
     name = "telegram"
     capabilities = Capabilities(buttons=True, proactive=True, groups=True, edit_message=True)
 
-    def __init__(self, *, api=None, token=None, clock=time.time, **kwargs):
-        super().__init__(TelegramPeer(api if api is not None else BotAPI(token), clock), clock=clock, **kwargs)
+    def __init__(self, *, api=None, token=None, clock=time.time, on_connected=None, **kwargs):
+        super().__init__(TelegramPeer(api if api is not None else BotAPI(token), clock, on_connected), clock=clock, **kwargs)
 
     async def start(self, on_event):
         if self._task is None:

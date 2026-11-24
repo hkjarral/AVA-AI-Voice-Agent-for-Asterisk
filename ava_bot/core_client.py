@@ -1,0 +1,69 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""Direct, signed HTTP transport to the install's designated Compose bridge gateway."""
+
+import asyncio
+import ipaddress
+import json
+import os
+
+import aiohttp
+
+
+class CoreUnavailable(ConnectionError):
+    def __init__(self):
+        super().__init__("core_unavailable")
+
+
+class StaleConfiguration(CoreUnavailable):
+    pass
+
+
+class CoreClient:
+    def __init__(self, pairing, *, host=None, port=None):
+        host = ipaddress.IPv4Address(host or os.getenv("AVA_CHAT_CORE_HOST", "172.31.248.1"))
+        if not any(host in net for net in _BRIDGE_RANGES):
+            raise ValueError("invalid_core_bridge")
+        port = int(port or os.getenv("AVA_CHAT_CORE_PORT", "3003"))
+        if not 1 <= port <= 65535:
+            raise ValueError("invalid_core_port")
+        self._origin = f"http://{host}:{port}"
+        self._pairing = pairing
+        self._session = None
+
+    async def post(self, path, body):
+        raw, headers = await asyncio.to_thread(self._pairing.signed_json, "POST", path, body)
+        if self._session is None:
+            self._session = aiohttp.ClientSession(
+                trust_env=False,
+                auto_decompress=False,
+                timeout=aiohttp.ClientTimeout(total=60, connect=3),
+            )
+        try:
+            async with self._session.post(
+                self._origin + path, data=raw, headers=headers, allow_redirects=False
+            ) as response:
+                if response.status == 409:
+                    raise StaleConfiguration()
+                if response.status != 200:
+                    raise CoreUnavailable()
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(8192):
+                    if len(data) + len(chunk) > 128 * 1024:
+                        raise CoreUnavailable()
+                    data.extend(chunk)
+                result = json.loads(data)
+                if not isinstance(result, dict):
+                    raise CoreUnavailable()
+                return result
+        except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
+            raise CoreUnavailable() from None
+
+    async def close(self):
+        if self._session is not None:
+            await self._session.close()
+            self._session = None
+
+
+_BRIDGE_RANGES = tuple(
+    ipaddress.IPv4Network(cidr) for cidr in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)

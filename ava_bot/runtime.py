@@ -1,0 +1,242 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""Run only the channels configured for this install and protocol version."""
+
+import asyncio
+import hashlib
+import re
+import time
+
+from .channels.base import Button, ButtonPress, Card
+from .channels.telegram import TelegramChannel
+from .license import InvalidLicense, license_status, verify_key
+
+API_VERSION = 1
+CONTROL = "/internal/chat/control"
+REDEEM = "/internal/chat/redeem"
+MESSAGE = "/internal/chat/message"
+POLL_SECONDS = 15
+LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
+LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
+HANDLE = re.compile(r"cc_[a-z]{24}")
+
+
+def _channel(token, on_connected):
+    return TelegramChannel(token=token, on_connected=on_connected)
+
+
+def _timestamp(value):
+    return type(value) is int and 0 < value < 2**53
+
+
+def _contact(action, item_id, version, digest):
+    return (
+        action == "pick_contact"
+        and type(version) is int
+        and version == 1
+        and isinstance(item_id, str)
+        and HANDLE.fullmatch(item_id)
+        and digest == hashlib.sha256(item_id.encode("ascii")).hexdigest()
+    )
+
+
+def _card(obj):
+    if obj["kind"] not in {"contact_candidates", "contact_selected"}:
+        raise ValueError("unknown_card")
+    fields, buttons = obj["fields"], obj["buttons"]
+    if (
+        not isinstance(fields, list)
+        or len(fields) > 24
+        or not isinstance(buttons, list)
+        or len(buttons) > 24
+        or any(
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(isinstance(x, str) for x in pair)
+            for pair in fields
+        )
+    ):
+        raise ValueError("invalid_card")
+    mapped = tuple(Button(**button) for button in buttons)
+    if any(
+        not isinstance(b.label, str) or not _contact(b.action, b.item_id, b.version, b.hash)
+        for b in mapped
+    ):
+        raise ValueError("invalid_card")
+    return Card(obj["kind"], tuple(tuple(pair) for pair in fields), mapped)
+
+
+class Runtime:
+    def __init__(self, core, *, make_channel=_channel, clock=time.time):
+        self.core = core
+        self.make_channel = make_channel
+        self.clock = clock
+        self.channel = None
+        self.binding = None
+        self.first = None
+        self.key = None
+        self.invalid_key = False
+        self.count = 0
+
+    async def close(self):
+        channel, self.channel = self.channel, None
+        self.binding = self.first = self.key = None
+        self.invalid_key = False
+        self.count = 0
+        if channel:
+            await channel.stop()
+
+    async def refresh(self):
+        try:
+            data = await self.core.post(CONTROL, {"op": "handshake", "api_version": API_VERSION})
+            if (
+                data["compatible"] is not True
+                or type(data["api_version"]) is not int
+                or data["api_version"] != API_VERSION
+                or not data["channels"]
+            ):
+                await self.close()
+                return
+            install, generation, first = (
+                data["install_id"],
+                data["generation"],
+                data["first_connected_at"],
+            )
+            if (
+                not isinstance(install, str)
+                or not re.fullmatch(r"[a-f0-9]{32}", install)
+                or type(generation) is not int
+                or not 0 <= generation <= 2**31 - 1
+                or (first is not None and not _timestamp(first))
+                or set(data["channels"]) != {"telegram"}
+            ):
+                raise ValueError("invalid_handshake")
+            binding = {
+                "install_id": install,
+                "generation": generation,
+                "channel": "telegram",
+                "api_version": API_VERSION,
+            }
+            if binding != self.binding:
+                await self.close()
+                self.binding = binding
+                self.first = first
+                if "license_key" in data:
+                    try:
+                        self.key = verify_key(data["license_key"], install_id=install)
+                    except InvalidLicense:
+                        self.invalid_key = True
+
+                async def connected(username):
+                    cmd = {**binding, "op": "connected"}
+                    if username is not None:
+                        cmd["bot_username"] = username
+                    result = await self.core.post(CONTROL, cmd)
+                    if self.channel is not channel or not _timestamp(result["first_connected_at"]):
+                        raise ValueError("invalid_connection_ack")
+                    self.first = result["first_connected_at"]
+
+                channel = self.make_channel(data["channels"]["telegram"]["token"], connected)
+                self.channel = channel
+                await channel.start(lambda event: self._handle(channel, event))
+            health = self.channel.health()
+            status = self._license()
+            await self.core.post(
+                CONTROL,
+                {
+                    **binding,
+                    "op": "health",
+                    "state": health.state,
+                    "last_error": "invalid_license" if self.invalid_key else health.last_error,
+                    "count": self.count,
+                    "license_state": status.state,
+                    "days_remaining": min(status.days_remaining, 100000),
+                    "warn": status.warn,
+                },
+            )
+        except Exception:
+            # A stale, offline or incompatible Core cannot authorize further channel traffic.
+            await self.close()
+
+    def _license(self):
+        return license_status(first_connected_at=self.first, key=self.key, now=int(self.clock()))
+
+    async def _handle(self, channel, event):
+        if channel is not self.channel or self.first is None:
+            return
+        if not self._license().allows_messages:
+            await channel.send_text(event.conversation, LAPSED)
+            return
+        sender = {
+            "channel": "telegram",
+            "external_id": event.user,
+            "conversation_id": event.conversation,
+            "is_group": event.group is not None,
+        }
+        if event.group is not None:
+            sender["group_id"] = event.group
+        if isinstance(event, ButtonPress):
+            if not _contact(event.action, event.item_id, event.version, event.hash):
+                return
+            text = "pick " + event.item_id
+        else:
+            text = event.text.strip()
+        code = text.removeprefix("/start ")
+        if text.startswith("/start avl_") or text.startswith("avl_"):
+            linked = False
+            if event.group is None and LINK.fullmatch(code):
+                result = await self.core.post(REDEEM, {**sender, "code": code})
+                linked = result.get("linked") is True
+            if channel is self.channel:
+                await channel.send_text(
+                    event.conversation,
+                    (
+                        "Your AVA account is linked."
+                        if linked
+                        else "Send a current linking code in a direct chat."
+                    ),
+                )
+            return
+        if event.group is None and text == "/start ava_test_calls":
+            text = "How many calls today?"
+        if not 0 < len(text) <= 4000:
+            await channel.send_text(event.conversation, "Send a message of 1–4,000 characters.")
+            return
+        result = await self.core.post(MESSAGE, {**sender, "text": text, "want_receipt": True})
+        if channel is not self.channel:
+            return
+        if not self._license().allows_messages:
+            await channel.send_text(event.conversation, LAPSED)
+            return
+        if result["kind"] == "card":
+            sent = await channel.send_card(event.conversation, _card(result["card"]))
+        elif result["kind"] == "text" and isinstance(result["text"], str) and result["text"]:
+            text = result["text"]
+            for offset in range(0, len(text), 4096):
+                if channel is not self.channel or not self._license().allows_messages:
+                    return
+                sent = await channel.send_text(event.conversation, text[offset : offset + 4096])
+                if sent.conversation != event.conversation:
+                    return
+        else:
+            raise ValueError("unsupported_reply")
+        receipt = result.get("receipt")
+        if (
+            channel is self.channel
+            and sent.conversation == event.conversation
+            and isinstance(receipt, str)
+            and re.fullmatch(r"[a-zA-Z0-9_-]{32}", receipt)
+        ):
+            ack = await self.core.post(MESSAGE, {**sender, "kind": "delivered", "receipt": receipt})
+            if ack.get("accepted") is True:
+                self.count = min(2**31 - 1, self.count + 1)
+
+    async def run(self, stop):
+        try:
+            while not stop.is_set():
+                await self.refresh()
+                try:
+                    await asyncio.wait_for(stop.wait(), POLL_SECONDS)
+                except TimeoutError:
+                    pass
+        finally:
+            await self.close()
