@@ -19,7 +19,7 @@ import ipaddress
 import socket
 import yaml
 from string import Formatter
-from urllib.parse import urlparse, urljoin, quote, quote_plus
+from urllib.parse import urlparse, quote, quote_plus
 from settings import get_setting
 from . import config as config_api
 from src.tools.http.template import TemplateError, _PLACEHOLDER, body_media_type, render_template
@@ -983,6 +983,8 @@ async def test_http_tool(request: TestHTTPRequest):
             # private one). Accepted for this admin-only authenticated endpoint; see the note
             # at the resolve site and docs/Configuration-Reference.md.
             max_hops = 10
+            initial_url = httpx.URL(resolved_url)
+            initial_origin = (initial_url.scheme, initial_url.raw_host, initial_url.port)
             resp = None
             for _ in range(max_hops + 1):
                 resp = await client.request(**kwargs)
@@ -991,10 +993,12 @@ async def test_http_tool(request: TestHTTPRequest):
                 if not (follow_redirects and is_redirect):
                     break
 
-                next_url = urljoin(str(resp.url), str(resp.headers.get("location") or ""))
-                if stored_values and url_origin(next_url) != url_origin(resolved_url):
+                # Compare HTTPX's actual request origins, including the effective
+                # port. Headers, query parameters and bodies can all carry secrets.
+                next_url = resp.url.join(resp.headers["location"])
+                if (next_url.scheme, next_url.raw_host, next_url.port) != initial_origin:
                     break
-                _validate_http_tool_test_target(next_url)
+                _validate_http_tool_test_target(str(next_url))
 
                 # RFC-ish behavior: 303 always becomes GET.
                 if resp.status_code == 303:
