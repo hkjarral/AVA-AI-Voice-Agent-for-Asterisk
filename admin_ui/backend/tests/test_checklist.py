@@ -58,17 +58,23 @@ async def test_verified_cloud_credential_is_bound_to_current_saved_value_and_exp
     value="generated-sample-cloud-key"
     wizard.ENV_PATH.write_text("OPENAI_API_KEY="+value)
     assert states(await svc.read())["provider"]=="unknown"
-    verdict=AsyncMock(return_value={"valid":True,"message":"Synthetic valid response"})
-    monkeypatch.setattr(wizard,"_validate_api_key",verdict)
+    import httpx
+    code = [200]
+    class Vendor:
+        async def __aenter__(self): return self
+        async def __aexit__(self,*_): pass
+        async def get(self,url,**options):
+            assert options["headers"]["Authorization"]=="Bearer "+value
+            return httpx.Response(code[0],json={})
+    monkeypatch.setattr(httpx,"AsyncClient",Vendor)
     assert (await wizard.validate_api_key(wizard.ApiKeyValidation(provider="openai")))["valid"]
-    assert verdict.await_args.args[0].api_key == value
     assert states(await svc.read())["provider"]=="done"
     wizard.ENV_PATH.write_text("OPENAI_API_KEY=changed-fixture")
     assert states(await svc.read())["provider"]=="unknown"
     wizard.ENV_PATH.write_text("OPENAI_API_KEY="+value)
     clock[0]+=svc.VERIFICATION_TTL+1
     assert states(await svc.read())["provider"]=="unknown"
-    verdict.return_value={"valid":False,"error":"Invalid API key"}
+    code[0]=401
     await wizard.validate_api_key(wizard.ApiKeyValidation(provider="openai"))
     assert states(await svc.read())["provider"]=="todo"
     assert value.encode() not in (tmp/"alerts.db").read_bytes()
@@ -126,6 +132,10 @@ async def test_modular_auth_receipt_requires_verified_vendor_origin_and_authenti
         assert states(await svc.read())["provider"]=="unknown"
     await checklist.note_modular_verification("https://api.groq.com/openai/v1/models",value,200,"authentication")
     assert states(await svc.read())["provider"]=="done"
+    await checklist.note_modular_verification("https://api.groq.com/openai/v1/models",value,429,"none")
+    assert states(await svc.read())["provider"]=="unknown"
+    await checklist.note_modular_verification("https://api.groq.com/openai/v1/models",value,403,"none")
+    assert states(await svc.read())["provider"]=="todo"
 
 
 @pytest.mark.asyncio
@@ -135,3 +145,23 @@ async def test_mock_local_models_and_unhealthy_engine_cannot_complete_live_steps
     snapshot["components"]["local_ai_server"]["details"]["config"]={"mock_models":True}
     value=states(await svc.read())
     assert value["provider"]=="todo" and value["pbx"]=="unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("status","wizard_valid","observed"),[(200,True,"done"),(429,True,"unknown"),(403,False,"todo")])
+async def test_google_wizard_advisory_and_project_denial_are_distinct_observations(setup,monkeypatch,status,wizard_valid,observed):
+    import httpx
+    from api import wizard
+    svc,snapshot,tmp=setup
+    snapshot["components"]["local_ai_server"]["state"]="unreachable"
+    (tmp/".env").write_text("GOOGLE_API_KEY=synthetic-google-fixture")
+    class Vendor:
+        async def __aenter__(self): return self
+        async def __aexit__(self,*_): pass
+        async def get(self,url,**options):
+            assert url=="https://generativelanguage.googleapis.com/v1beta/models"
+            return httpx.Response(status,json={"models":[]})
+    monkeypatch.setattr(httpx,"AsyncClient",Vendor)
+    result=await wizard.validate_api_key(wizard.ApiKeyValidation(provider="google"))
+    assert result["valid"] is wizard_valid
+    assert states(await svc.read())["provider"]==observed

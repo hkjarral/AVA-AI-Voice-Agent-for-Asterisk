@@ -55,7 +55,7 @@ async def note_verification(provider, credential, valid):
 
 
 async def note_http_verification(provider, credential, status):
-    valid = True if status == 200 else (False if status == 401 else None)
+    valid = True if status == 200 else (False if status in (401,403) else None)
     await note_verification(provider, credential, valid)
 
 
@@ -65,7 +65,7 @@ async def note_modular_verification(url, credential, status, level):
     providers.update({"https://openrouter.ai/api/v1/models":"openrouter",
                       "https://api.deepseek.com/v1/models":"deepseek"})
     vendor=providers.get(url)
-    if vendor and (status==401 or level in ("authentication","inference")):
+    if vendor and (status >= 400 or level in ("authentication","inference")):
         await note_http_verification(vendor,credential,status)
 
 
