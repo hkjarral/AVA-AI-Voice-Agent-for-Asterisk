@@ -25,6 +25,22 @@ def _agents():
         return [dict(row) for row in db.execute("SELECT slug, is_active FROM agents ORDER BY slug")] if db else []
 
 
+def _engine_stopped():
+    """Only Docker's positive observation of a stopped process can replace engine stats."""
+    try:
+        client = docker.from_env(timeout=3)
+        try:
+            state = client.containers.get("ai_engine").attrs["State"]
+            return (state.get("Status") in ("created", "exited")
+                    and state.get("Running") is False and state.get("Restarting") is False
+                    and state.get("Paused") is False and type(state.get("Pid")) is int
+                    and state["Pid"] == 0)
+        finally:
+            client.close()
+    except (docker.errors.DockerException, OSError, KeyError, TypeError, AttributeError):
+        return False
+
+
 def _running_bindings_match():
     raw = env_writes.read_setup_env()
     expected = dotenv_values(stream=io.StringIO((raw or b"").decode()), interpolate=False)
@@ -80,7 +96,9 @@ class Runtime:
         try:
             stats = await _fetch_ai_engine_sessions_stats()
         except Exception:
-            return False
+            stats = None
+        if stats is None:
+            return await asyncio.to_thread(_engine_stopped)
         if not isinstance(stats, dict):
             return False
         counts = [stats[key] for key in ("active_calls", "active_sessions") if key in stats]

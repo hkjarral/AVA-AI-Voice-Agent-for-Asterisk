@@ -18,6 +18,7 @@ ACTOR = Actor("operator", "user", "fixture-account")
     ({"active_calls": 0}, True), ({"active_sessions": 0}, True),
 ])
 async def test_idle_requires_explicit_zero(monkeypatch, stats, expected):
+    monkeypatch.setattr("services.pbx_setup_runtime._engine_stopped", lambda: False)
     monkeypatch.setattr(system, "_fetch_ai_engine_sessions_stats", AsyncMock(return_value=stats))
     assert await Runtime().engine_idle() is expected
 

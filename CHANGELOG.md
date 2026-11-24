@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A failed engine recreation can roll back on an idle PBX when Docker confirms the engine has exited. Recovery reports live calls and unverifiable activity separately.
+
 - The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.
 
 - Add a local Asterisk route and audio self-test for active Agents, with a separate administrator confirmation of two-way audio. The diagnostic checks the loaded routes and idle state before originating, and reports route, returned audio and cleanup independently.

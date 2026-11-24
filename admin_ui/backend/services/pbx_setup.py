@@ -316,12 +316,11 @@ async def _idle(runtime, d):
         engine_idle = await runtime.engine_idle()
     except Exception:
         raise Refused("idle_not_verified") from None
-    if (
-        facts.get("config_dir") != d.config_dir
-        or type(facts.get("channels")) is not int
-        or facts["channels"] != 0
-        or engine_idle is not True
-    ):
+    if facts.get("config_dir") != d.config_dir or type(facts.get("channels")) is not int:
+        raise Refused("pbx_idle_unverified")
+    if facts["channels"] > 0:
+        raise Refused("calls_in_progress")
+    if facts["channels"] != 0 or engine_idle is not True:
         raise Refused("idle_not_verified")
 
 
@@ -783,6 +782,14 @@ async def _rollback(runtime, d, row, actor, failed):
             raise Refused("target_changed")
         await _idle(runtime, fresh)
         await _access(runtime, fresh)
+    except Refused as exc:
+        errors.append({
+            "target_changed": "the detected Asterisk files or control socket changed",
+            "calls_in_progress": "calls in progress, try again when idle",
+            "pbx_idle_unverified": "Asterisk did not confirm its active channel count",
+            "idle_not_verified": "engine or diagnostic activity could not be verified; retry when idle",
+            "write_access_unverified": "write access to the managed files could not be verified",
+        }.get(str(exc), "recovery preconditions could not be verified"))
     except Exception:
         errors.append("identity or access")
     if not errors:
