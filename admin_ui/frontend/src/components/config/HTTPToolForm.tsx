@@ -688,6 +688,7 @@ const HTTPToolForm = ({ config, onChange, phase, contexts, presentation = 'modal
             const response = await axios.post(
                 '/api/tools/test-http',
                 {
+                    tool_name: editingTool === 'new_tool' ? undefined : editingTool,
                     url: committedToolForm.url,
                     method: committedToolForm.method || 'GET',
                     headers: committedToolForm.headers || {},

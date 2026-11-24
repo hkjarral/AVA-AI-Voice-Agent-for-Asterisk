@@ -3,6 +3,7 @@ import docker
 import logging
 import copy
 from fastapi import APIRouter, HTTPException
+from services.private_inputs import PrivateInputRoute
 from pydantic import BaseModel
 import httpx
 import os
@@ -48,7 +49,7 @@ from services.google_live_validation import (
     select_google_live_model as _select_google_live_model,
 )
 
-router = APIRouter()
+router = APIRouter(route_class=PrivateInputRoute)
 
 DISK_WARNING_BYTES = 10 * 1024 * 1024 * 1024  # 10 GB
 DISK_BLOCK_BYTES = 2 * 1024 * 1024 * 1024  # 2 GB (hard stop for downloads)

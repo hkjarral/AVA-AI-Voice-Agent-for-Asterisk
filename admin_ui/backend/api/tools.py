@@ -2,8 +2,10 @@
 Tools API endpoints for testing HTTP tools before saving.
 """
 import asyncio
+from copy import deepcopy
 
 from fastapi import APIRouter, HTTPException, Request
+from services.private_inputs import PrivateInputRoute
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 from typing import Dict, Any, Optional, List, Literal
 import httpx
@@ -22,9 +24,10 @@ from settings import get_setting
 from . import config as config_api
 from src.tools.http.template import TemplateError, _PLACEHOLDER, body_media_type, render_template
 from src.tools.http.template_contract import assert_valid_template, render_request, request_preview, validate_template, variable_catalog
+from services.yaml_secrets import has_markers, mask_config, restore_config
 from services.ari_endpoint_discovery import DestinationReview, validate_additions
 
-router = APIRouter()
+router = APIRouter(route_class=PrivateInputRoute)
 logger = logging.getLogger(__name__)
 
 
@@ -103,6 +106,7 @@ DEFAULT_TEST_VALUES = {
 
 class TestHTTPRequest(BaseModel):
     """Request model for testing HTTP tools."""
+    tool_name: Optional[str] = None
     url: str
     method: str = "GET"
     headers: Dict[str, str] = {}
@@ -849,6 +853,32 @@ async def test_http_tool(request: TestHTTPRequest):
     2. Makes the HTTP request
     3. Returns the response with suggested variable mappings
     """
+    stored_values = []
+    if has_markers(request.model_dump()):
+        cfg = _load_cfg()
+        name = request.tool_name or ""
+        block, saved = _find_managed_tool(cfg, name)
+        if not saved or request.url != saved.get("url") or request.phase != _phase_for(block, saved):
+            raise HTTPException(400, "Save the tool destination before testing with a stored credential.")
+        # Do not apply test-variable substitution to a saved credential's
+        # origin or allow a new Host header to direct it to another tenant.
+        authority = urlparse(request.url).netloc
+        if not authority or "{" in authority or any(k.lower() == "host" for k in request.headers):
+            raise HTTPException(400, "A stored credential requires a fixed tool destination.")
+        fields = {"headers": request.headers, "query_params": request.query_params}
+        draft = {block: {name: fields}}
+        restored = _restore_tool_settings(draft, cfg)[block][name]
+        for field, mapping in fields.items():
+            for key, value in mapping.items():
+                if has_markers(value):
+                    credential = restored[field][key]
+                    if not isinstance(credential, str):
+                        raise HTTPException(400, "Stored HTTP credentials must be strings.")
+                    stored_values.append(credential)
+                    if credential.lower().startswith(("bearer ", "basic ")):
+                        stored_values.append(credential.split(" ", 1)[1])
+        request = request.model_copy(update=restored)
+
     # Merge default test values with provided ones
     test_values = {**DEFAULT_TEST_VALUES,
                    **{item["name"]: item["example"] for item in variable_catalog(request.phase, request.generate_summary)},
@@ -930,7 +960,7 @@ async def test_http_tool(request: TestHTTPRequest):
                 resp = await client.request(**kwargs)
 
                 is_redirect = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("location"))
-                if not (follow_redirects and is_redirect):
+                if stored_values or not (follow_redirects and is_redirect):
                     break
 
                 next_url = urljoin(str(resp.url), str(resp.headers.get("location") or ""))
@@ -983,7 +1013,7 @@ async def test_http_tool(request: TestHTTPRequest):
 
     # A test receiver may echo credentials in its body or response headers.
     secret_values = set()
-    for value in environments.values():
+    for value in [*environments.values(), *stored_values]:
         if value:
             # Receivers can echo a JSON string or an encoded URL/form value.
             secret_values.update((value, json.dumps(value, ensure_ascii=True)[1:-1],
@@ -1164,8 +1194,8 @@ class ManagedToolWrite(BaseModel):
     kind: Optional[str] = None
     method: Optional[str] = None
     timeout_ms: Optional[int] = None
-    headers: Dict[str, str] = {}
-    query_params: Optional[Dict[str, str]] = None
+    headers: Dict[str, str | Dict[str, StrictBool]] = {}
+    query_params: Optional[Dict[str, str | Dict[str, StrictBool]]] = None
     body_template: Optional[str] = None
     payload_template: Optional[str] = None
     output_variables: Optional[Dict[str, str]] = None
@@ -1264,8 +1294,8 @@ class ManagedToolPatch(BaseModel):
     kind: Optional[str] = None
     method: Optional[str] = None
     timeout_ms: Optional[int] = None
-    headers: Optional[Dict[str, str]] = None
-    query_params: Optional[Dict[str, str]] = None
+    headers: Optional[Dict[str, str | Dict[str, StrictBool]]] = None
+    query_params: Optional[Dict[str, str | Dict[str, StrictBool]]] = None
     body_template: Optional[str] = None
     payload_template: Optional[str] = None
     output_variables: Optional[Dict[str, str]] = None
@@ -1584,6 +1614,13 @@ def _build_tool_doc(data: Dict[str, Any], phase: str) -> Dict[str, Any]:
     return doc
 
 
+def _restore_tool_settings(data, current):
+    try:
+        return restore_config(data, current)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from None
+
+
 def _load_cfg() -> Dict[str, Any]:
     cfg = config_api._read_merged_config_dict() or {}
     if not isinstance(cfg, dict):
@@ -1591,9 +1628,19 @@ def _load_cfg() -> Dict[str, Any]:
     return cfg
 
 
-async def _persist_cfg(cfg: Dict[str, Any]) -> dict:
-    content = yaml.dump(cfg, default_flow_style=False, sort_keys=False)
-    result = await asyncio.to_thread(config_api.persist_config_content, content)
+def _begin_config_edit():
+    current = _load_cfg()
+    return current, deepcopy(current)
+
+
+async def _persist_cfg(cfg: Dict[str, Any], previous: Optional[dict] = None) -> dict:
+    def save():
+        with config_api._CONFIG_UPDATE_LOCK:
+            if previous is not None and not config_api._same(previous, _load_cfg()):
+                raise HTTPException(409, "Configuration changed during this edit. Reload and retry.")
+            content = yaml.safe_dump(cfg, default_flow_style=False, sort_keys=False)
+            return config_api.persist_config_content(content)
+    result = await asyncio.to_thread(save)
     return await config_api.reconcile_apply_result_with_engine_state(result)
 
 
@@ -1634,8 +1681,7 @@ def _to_out(
     apply_result: Optional[dict] = None,
 ) -> ManagedToolOut:
     phase = _phase_for(block, doc)
-    if doc.get("kind") == "a2a_agent":
-        doc = {key: value for key, value in doc.items() if key not in {"token", "bearer_token", "api_key"}}
+    safe_doc = config_api.public_config({block: {name: doc}})[block][name]
     return ManagedToolOut(
         name=name,
         phase=phase,
@@ -1643,7 +1689,7 @@ def _to_out(
         block=block,
         enabled=bool(doc.get("enabled", True)),
         is_global=bool(doc.get("is_global", False)),
-        config=_safe_jsonable(doc),
+        config=safe_doc,
         **(_apply_metadata(apply_result) if apply_result is not None else {}),
     )
 
@@ -1701,12 +1747,13 @@ async def create_managed_tool(body: ManagedToolWrite):
     name = (body.name or "").strip()
     _validate_tool_name(name, max_length=64 if body.kind in {"pushover", "a2a_agent"} else None)
 
-    cfg = _load_cfg()
+    previous, cfg = _begin_config_edit()
     if _raw_name_exists(cfg, name):
         raise HTTPException(status_code=409, detail=f"A tool named '{name}' already exists")
 
     block = _block_for_phase(body.phase)
-    doc = _build_tool_doc({**body.model_dump(exclude_none=True), "name": name}, body.phase)
+    data = _restore_tool_settings(body.model_dump(exclude_none=True), {})
+    doc = _build_tool_doc({**data, "name": name}, body.phase)
     await _validate_summary_provider_selection(doc)
 
     section = cfg.setdefault(block, {})
@@ -1714,7 +1761,7 @@ async def create_managed_tool(body: ManagedToolWrite):
         raise HTTPException(status_code=500, detail=f"Config '{block}' block is not a mapping")
     section[name] = doc
 
-    apply_result = await _persist_cfg(cfg)
+    apply_result = await _persist_cfg(cfg, previous)
     return _to_out(block, name, doc, apply_result)
 
 
@@ -1732,13 +1779,14 @@ async def get_managed_tool(name: str):
 async def replace_managed_tool(name: str, body: ManagedToolWrite):
     """Replace a managed HTTP tool's full configuration (changing phase moves it between blocks)."""
     _validate_tool_name(name, max_length=64 if body.kind in {"pushover", "a2a_agent"} else None)
-    cfg = _load_cfg()
-    cur_block, _ = _find_managed_tool(cfg, name)
+    previous, cfg = _begin_config_edit()
+    cur_block, current = _find_managed_tool(cfg, name)
     if cur_block is None:
         raise HTTPException(status_code=404, detail=f"Tool '{name}' not found")
 
     target_block = _block_for_phase(body.phase)
-    doc = _build_tool_doc({**body.model_dump(exclude_none=True), "name": name}, body.phase)
+    data = _restore_tool_settings(body.model_dump(exclude_none=True), current)
+    doc = _build_tool_doc({**data, "name": name}, body.phase)
     await _validate_summary_provider_selection(doc)
 
     _remove_tool_everywhere(cfg, name)
@@ -1747,19 +1795,19 @@ async def replace_managed_tool(name: str, body: ManagedToolWrite):
         raise HTTPException(status_code=500, detail=f"Config '{target_block}' block is not a mapping")
     section[name] = doc
 
-    apply_result = await _persist_cfg(cfg)
+    apply_result = await _persist_cfg(cfg, previous)
     return _to_out(target_block, name, doc, apply_result)
 
 
 @router.patch("/managed/{name}", response_model=ManagedToolOut)
 async def patch_managed_tool(name: str, body: ManagedToolPatch):
     """Partially update a managed HTTP tool. Only provided fields change."""
-    cfg = _load_cfg()
+    previous, cfg = _begin_config_edit()
     cur_block, cur_doc = _find_managed_tool(cfg, name)
     if cur_block is None:
         raise HTTPException(status_code=404, detail=f"Tool '{name}' not found")
 
-    patch = body.model_dump(exclude_unset=True)
+    patch = _restore_tool_settings(body.model_dump(exclude_unset=True), cur_doc)
     if "parameters" in patch and patch["parameters"] is not None:
         patch["parameters"] = [
             p if isinstance(p, dict) else p.model_dump() for p in patch["parameters"]
@@ -1788,7 +1836,7 @@ async def patch_managed_tool(name: str, body: ManagedToolPatch):
             raise HTTPException(422, "A2A tool type and phase cannot change")
         validate_document(name, merged, cur_doc)
         cfg[cur_block][name] = merged
-        apply_result = await _persist_cfg(cfg)
+        apply_result = await _persist_cfg(cfg, previous)
         return _to_out(cur_block, name, merged, apply_result)
     if current_kind == "pushover" and requested_kind not in (None, "", "pushover"):
         raise HTTPException(status_code=422, detail="kind cannot be changed for a Pushover tool")
@@ -1832,19 +1880,19 @@ async def patch_managed_tool(name: str, body: ManagedToolPatch):
         raise HTTPException(status_code=500, detail=f"Config '{target_block}' block is not a mapping")
     section[name] = merged
 
-    apply_result = await _persist_cfg(cfg)
+    apply_result = await _persist_cfg(cfg, previous)
     return _to_out(target_block, name, merged, apply_result)
 
 
 @router.delete("/managed/{name}", response_model=ManagedToolDeleteOut)
 async def delete_managed_tool(name: str):
     """Delete a managed HTTP tool from the config."""
-    cfg = _load_cfg()
+    previous, cfg = _begin_config_edit()
     block, _ = _find_managed_tool(cfg, name)
     if block is None:
         raise HTTPException(status_code=404, detail=f"Tool '{name}' not found")
     _remove_tool_everywhere(cfg, name)
-    apply_result = await _persist_cfg(cfg)
+    apply_result = await _persist_cfg(cfg, previous)
     return ManagedToolDeleteOut(name=name, **_apply_metadata(apply_result))
 
 
@@ -1941,7 +1989,7 @@ def _builtin_to_out(name: str, cfg: Dict[str, Any]) -> BuiltinToolOut:
         name=name,
         enabled=bool(doc.get("enabled", False)),
         configured=configured,
-        config=_safe_jsonable(doc),
+        config=mask_config(doc),
     )
 
 
@@ -1985,13 +2033,13 @@ async def patch_builtin_tool(name: str, body: Dict[str, Any]):
     _validate_builtin_name(name)
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="Request body must be a JSON object")
-    cfg = _load_cfg()
+    previous, cfg = _begin_config_edit()
     tools = cfg.setdefault("tools", {})
     if not isinstance(tools, dict):
         raise HTTPException(status_code=500, detail="Config 'tools' block is not a mapping")
     current = tools.get(name)
-    tools[name] = _deep_merge(current if isinstance(current, dict) else {}, body)
-    await _persist_cfg(cfg)
+    tools[name] = _deep_merge(current if isinstance(current, dict) else {}, _restore_tool_settings(body, current))
+    await _persist_cfg(cfg, previous)
     return _builtin_to_out(name, cfg)
 
 
@@ -2001,12 +2049,12 @@ async def replace_builtin_tool(name: str, body: Dict[str, Any]):
     _validate_builtin_name(name)
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="Request body must be a JSON object")
-    cfg = _load_cfg()
+    previous, cfg = _begin_config_edit()
     tools = cfg.setdefault("tools", {})
     if not isinstance(tools, dict):
         raise HTTPException(status_code=500, detail="Config 'tools' block is not a mapping")
-    tools[name] = dict(body)
-    await _persist_cfg(cfg)
+    tools[name] = _restore_tool_settings(body, tools.get(name))
+    await _persist_cfg(cfg, previous)
     return _builtin_to_out(name, cfg)
 
 
@@ -2022,7 +2070,7 @@ async def get_tools_settings():
     delay = cfg.get(_FAREWELL_DELAY_KEY)
     return ToolsSettingsOut(
         farewell_hangup_delay_sec=delay if isinstance(delay, (int, float)) else None,
-        settings=_safe_jsonable(_non_tool_settings(cfg)),
+        settings=mask_config(_non_tool_settings(cfg)),
     )
 
 
@@ -2037,7 +2085,7 @@ async def patch_tools_settings(body: Dict[str, Any]):
     """
     if not isinstance(body, dict):
         raise HTTPException(status_code=422, detail="Request body must be a JSON object")
-    cfg = _load_cfg()
+    previous, cfg = _begin_config_edit()
 
     patch = dict(body)
     if _FAREWELL_DELAY_KEY in patch:
@@ -2084,11 +2132,11 @@ async def patch_tools_settings(body: Dict[str, Any]):
                 raise HTTPException(status_code=422, detail=f"'{k}' is a reserved built-in/engine tool name; use the Tools API, not /settings")
             if isinstance(v, dict) and "kind" in v:
                 raise HTTPException(status_code=422, detail=f"'{k}' looks like a managed tool (has 'kind'); use POST/PUT /api/tools/managed/{k}")
-        cfg["tools"] = _deep_merge(tools, patch)
+        cfg["tools"] = _deep_merge(tools, _restore_tool_settings(patch, tools))
 
-    await _persist_cfg(cfg)
+    await _persist_cfg(cfg, previous)
     delay = cfg.get(_FAREWELL_DELAY_KEY)
     return ToolsSettingsOut(
         farewell_hangup_delay_sec=delay if isinstance(delay, (int, float)) else None,
-        settings=_safe_jsonable(_non_tool_settings(cfg)),
+        settings=mask_config(_non_tool_settings(cfg)),
     )

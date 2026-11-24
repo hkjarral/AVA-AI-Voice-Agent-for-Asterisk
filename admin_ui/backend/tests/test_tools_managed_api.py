@@ -46,7 +46,7 @@ def client(monkeypatch):
     }
     monkeypatch.setattr(tools_api, "_load_cfg", lambda: copy.deepcopy(state["cfg"]))
 
-    async def fake_persist(cfg):
+    async def fake_persist(cfg, previous=None):
         state["cfg"] = copy.deepcopy(cfg)
         return {
             "status": "success",

@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
+from services.private_inputs import PrivateInputRoute
 import yaml
 from yaml.constructor import ConstructorError
 from yaml.nodes import MappingNode, SequenceNode, ScalarNode
@@ -27,6 +28,7 @@ from typing import Dict, Any, Optional, Union
 import settings
 import auth
 from services.secret_keys import is_secret_key, redact_mapping
+from services.yaml_secrets import has_markers, mask_config, restore_config
 
 PROJECT_SOURCE_ROOT = Path(settings.PROJECT_ROOT)
 if str(PROJECT_SOURCE_ROOT) not in sys.path:
@@ -55,7 +57,7 @@ from services.provider_validation import (
 # A11: Maximum number of backups to keep
 MAX_BACKUPS = 5
 
-router = APIRouter()
+router = APIRouter(route_class=PrivateInputRoute)
 logger = logging.getLogger(__name__)
 # Transactions call _write_local_config(), which re-enters this lock while
 # preserving the writer's direct-call safety for tests and synchronous helpers.
@@ -518,21 +520,15 @@ def _read_merged_config_dict() -> dict:
     try:
         with open(settings.LOCAL_CONFIG_PATH, "r") as f:
             local = _safe_load_no_duplicates(f.read()) or {}
-    except (_RecursiveYamlAliasError, _NonFiniteYamlKeyError):
+    except yaml.YAMLError:
         raise
-    except Exception:
+    except FileNotFoundError:
         return base
 
     if not isinstance(local, dict):
         return base
 
     return _deep_merge_dicts(base, local)
-
-
-def _read_merged_config_content() -> str:
-    """Return the merged config as a YAML string (for display / validation)."""
-    merged = _read_merged_config_dict()
-    return yaml.dump(merged, default_flow_style=False, sort_keys=False) if merged else ""
 
 
 class _CommentsNotKept(Exception):
@@ -803,7 +799,7 @@ def _keep_local_comments(previous: bytes, content: str) -> str:
             return content
         return kept
     except Exception:
-        logger.debug("Could not keep comments in local config", exc_info=True)
+        logger.debug("Could not keep comments in local config")
         return content
 
 
@@ -1261,7 +1257,7 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
     try:
         parsed = _safe_load_no_duplicates(content) or {}
     except yaml.YAMLError as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid YAML: {str(exc)}")
+        raise _yaml_input_error(exc) from None
 
     if not isinstance(parsed, dict):
         raise HTTPException(status_code=400, detail="Invalid YAML: expected a mapping at the document root")
@@ -1392,7 +1388,16 @@ def _validate_ai_agent_config(content: str, *, provider_names: Optional[set[str]
             affected = provider_names if provider_names is not None else _affected_provider_settings(_read_merged_config_dict() or {}, parsed, loaded.model_dump())
             validate_provider_settings(loaded.providers, provider_names=affected)
     except ValidationError as exc:
-        raise HTTPException(status_code=400, detail=f"Config schema validation failed: {exc}")
+        errors = exc.errors(include_input=False, include_context=False)
+        problems = []
+        for error in errors:
+            location = ".".join(map(str, error["loc"]))
+            # Model-level validators include the setting path and recovery action
+            # in their first line. Nested Pydantic errors can embed raw input on
+            # subsequent lines, or after a "; got ..." suffix.
+            message = error["msg"].splitlines()[0].split("; got ", 1)[0]
+            problems.append(f"{location}: {message}" if location else message)
+        raise HTTPException(400, "Config schema validation failed: " + "; ".join(problems)) from None
     except Exception as exc:
         raise HTTPException(status_code=400, detail=f"Config validation failed: {exc}")
     finally:
@@ -1765,7 +1770,7 @@ async def reset_pipeline_audio(pipeline_name: str):
 @router.get("/")
 async def get_config():
     try:
-        safe = _redact_websocket_media_secrets(_read_merged_config_dict())
+        safe = public_config(_read_merged_config_dict())
     except _RecursiveYamlAliasError as exc:
         raise HTTPException(
             status_code=422,
@@ -1782,15 +1787,17 @@ async def get_config():
                 "configuration file by replacing .nan/.inf keys with ordinary text keys."
             ),
         ) from exc
+    except yaml.YAMLError as exc:
+        raise _yaml_input_error(exc) from None
     # Existing operator overrides may predate write-time validation. Return a
     # controlled, actionable response while leaving /yaml available for repair.
     _assert_finite_config_numbers(safe, status_code=422)
     return safe
 
 
-def _redact_websocket_media_secrets(config: Dict[str, Any]) -> Dict[str, Any]:
-    """Defensively keep an accidentally hand-written WS secret out of API reads."""
-    safe = deepcopy(config)
+def public_config(config: Dict[str, Any], *, raw: bool = False) -> Dict[str, Any]:
+    """Omit forbidden credential inputs and mask supported inline credentials."""
+    safe = deepcopy(mask_config(config, raw=raw))
     if isinstance(safe.get("tools"), dict) and "calendly_calendar" in safe["tools"]:
         from src.tools.business.calendly_client import public_config
         safe["tools"]["calendly_calendar"] = public_config(safe["tools"]["calendly_calendar"])
@@ -1872,77 +1879,65 @@ async def get_websocket_media_status():
         ) from exc
 
 
+def _yaml_input_error(exc):
+    # PyYAML's str(exc) includes source lines, including inline credentials.
+    mark = getattr(exc, "problem_mark", None)
+    location = f" at line {mark.line + 1}, column {mark.column + 1}" if mark else ""
+    if isinstance(exc, _RecursiveYamlAliasError):
+        return HTTPException(400, f"Configuration contains a recursive YAML alias{location}")
+    return HTTPException(400, f"Invalid YAML{location}. Check the configuration file.")
+
+
+def _save_editor_config(content):
+    # Resolve references under the writer lock so a concurrent password rotation
+    # cannot be reverted by an older form's unchanged marker.
+    with _CONFIG_UPDATE_LOCK:
+        incoming = _safe_load_no_duplicates(content)
+        _assert_finite_config_numbers(incoming)
+        current = _read_merged_config_dict()
+        try:
+            restored = restore_config(incoming, current)
+        except ValueError as exc:
+            raise HTTPException(400, str(exc)) from None
+        if not _same(restored, incoming):
+            if _same(restored, current):
+                return {
+                    "status": "success", "apply_required": False, "restart_required": False,
+                    "recommended_apply_method": "none", "apply_plan": [], "warnings": [],
+                    "message": "Configuration unchanged.",
+                }
+            content = yaml.safe_dump(restored, sort_keys=False, allow_unicode=True)
+        return persist_config_content(content)
+
+
 @router.post("/yaml")
 async def update_yaml_config(update: ConfigUpdate):
     try:
-        # Persist via the shared helper (also used by the structured tools CRUD
-        # API). MED-E1 email validation now lives inside persist_config_content
-        # so every persistence path enforces it (not just this endpoint).
-        result = await asyncio.to_thread(persist_config_content, update.content)
+        result = await asyncio.to_thread(_save_editor_config, update.content)
         return await reconcile_apply_result_with_engine_state(result)
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except yaml.YAMLError as exc:
+        raise _yaml_input_error(exc) from None
+    except Exception:
+        logger.warning("Unable to save config YAML")
+        raise HTTPException(500, "Unable to save configuration") from None
+
 
 @router.get("/yaml")
 async def get_yaml_config():
-    print(f"Accessing config at {settings.CONFIG_PATH}")
     if not os.path.exists(settings.CONFIG_PATH):
-        print("Config file not found")
-        raise HTTPException(status_code=404, detail="Config file not found")
+        raise HTTPException(404, "Config file not found")
     try:
-        # Return the merged config (base + local overrides) so the editor
-        # always shows the effective configuration the engine will use.
-        config_content = _read_merged_config_content()
-        parsed = _safe_load_no_duplicates(config_content)  # Validate YAML and reject duplicate keys
-        safe_content = yaml.dump(
-            _redact_websocket_media_secrets(parsed or {}),
-            default_flow_style=False,
-            sort_keys=False,
-        )
-        return {"content": safe_content}
-    except yaml.YAMLError as e:
-        logger.info("YAML parse error while reading config YAML", exc_info=True)
-        # Extract detailed error information for user-friendly display
-        error_info = {
-            "type": "yaml_error",
-            "message": "Invalid YAML",
-            "line": None,
-            "column": None,
-            "context": None,
-            "snippet": None,
-        }
-        # Extract line/column from YAML error marks
-        if hasattr(e, 'problem_mark') and e.problem_mark:
-            mark = e.problem_mark
-            error_info["line"] = mark.line + 1  # Convert to 1-indexed
-            error_info["column"] = mark.column + 1
-        if hasattr(e, 'context_mark') and e.context_mark:
-            ctx_mark = e.context_mark
-            error_info["context"] = f"Line {ctx_mark.line + 1}, column {ctx_mark.column + 1}"
-        # Try to extract a snippet around the error line
-        if error_info["line"]:
-            try:
-                lines = config_content.splitlines()
-                line_num = error_info["line"] - 1  # 0-indexed
-                start = max(0, line_num - 2)
-                end = min(len(lines), line_num + 3)
-                snippet_lines = []
-                for i in range(start, end):
-                    prefix = ">>> " if i == line_num else "    "
-                    snippet_lines.append(f"{prefix}{i+1}: {lines[i]}")
-                error_info["snippet"] = "\n".join(snippet_lines)
-            except Exception:
-                pass
-        # Return content along with error so Raw YAML editor can still load it for fixing
-        return {
-            "content": config_content,
-            "yaml_error": error_info
-        }
-    except Exception as e:
-        logger.error("Unexpected error while reading config YAML", exc_info=True)
-        raise HTTPException(status_code=500, detail="Failed to read config YAML") from e
+        merged = _read_merged_config_dict()
+        content = yaml.safe_dump(public_config(merged, raw=True), sort_keys=False, allow_unicode=True)
+        return {"content": content}
+    except yaml.YAMLError as exc:
+        raise _yaml_input_error(exc) from None
+    except Exception:
+        logger.warning("Unable to read config YAML")
+        raise HTTPException(500, "Failed to read config YAML") from None
+
 
 def _credential_env_references() -> set[str]:
     """Include operator-named credential sources as well as conventional env names."""
@@ -2303,6 +2298,21 @@ async def test_provider_connection(request: ProviderTestRequest):
         import httpx
         import os
         
+        if has_markers(request.config):
+            current = _read_merged_config_dict()
+            saved = (current.get("providers") or {}).get(request.name)
+            draft = {"providers": {request.name: request.config}}
+            try:
+                resolved = restore_config(draft, current)["providers"][request.name]
+            except ValueError:
+                return {"success": False, "message": "Reload the provider's saved configuration and retry."}
+            # Untrusted form changes may alter both the destination and the
+            # provider branch performing the probe. Bind stored inputs to the
+            # complete saved instance before sending its credential.
+            if not isinstance(saved, dict) or not _same(resolved, saved):
+                return {"success": False, "message": "Save provider changes before testing with a stored credential."}
+            request = request.model_copy(update={"config": resolved})
+
         # Helper to read API keys from .env file
         def get_env_key(key_name: str) -> str:
             """Read API key from .env file"""
@@ -6073,7 +6083,8 @@ async def get_providers_voice_meta():
             agent_language = raw_language.replace("_", "-").split("-", 1)[0] or "en"
             from src.config.loaders import _expand_env_vars_with_defaults
             with _temporary_dotenv(settings.ENV_PATH):
-                tts_version = _expand_env_vars_with_defaults(str(entry.get("tts_version") or "v1")) or "v1"
+                version = _expand_env_vars_with_defaults(str(entry.get("tts_version") or "v1"))
+                tts_version = "v2" if version == "v2" else "v1"
         out.append({
             "name": name,
             "kind": kind,

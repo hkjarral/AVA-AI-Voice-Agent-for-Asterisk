@@ -676,9 +676,9 @@ def _system_bundle_sync(request: SystemBundleRequest, *, deprecated: bool = Fals
 
         if request.include_config:
             try:
-                from api.config import _read_merged_config_dict
+                from api.config import _read_merged_config_dict, public_config
 
-                archive.writestr("config/current_config.sanitized.json", _json_bytes(sanitize_value(_read_merged_config_dict())))
+                archive.writestr("config/current_config.sanitized.json", _json_bytes(sanitize_value(public_config(_read_merged_config_dict()))))
             except Exception:
                 manifest["omissions"].append("Sanitized configuration was unavailable and was omitted.")
         try:

@@ -1,4 +1,5 @@
 from fastapi import APIRouter, HTTPException
+from services.private_inputs import PrivateInputRoute
 import asyncio
 import docker
 from typing import List, Optional
@@ -242,7 +243,7 @@ def get_docker_compose_cmd() -> List[str]:
     
     raise FileNotFoundError('docker-compose not found in PATH or standard locations')
 
-router = APIRouter()
+router = APIRouter(route_class=PrivateInputRoute)
 
 class ContainerInfo(BaseModel):
     id: str
