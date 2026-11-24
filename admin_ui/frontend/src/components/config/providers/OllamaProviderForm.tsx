@@ -1,3 +1,4 @@
+import { Field, Select, TextInput } from '@/components/ui';
 import React, { useState } from 'react';
 import axios from 'axios';
 import { Loader2, CheckCircle2, XCircle, Server, Cpu, Wrench } from 'lucide-react';
@@ -74,12 +75,9 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
 
       {/* Base URL */}
       <div>
-        <div className="flex items-center gap-1.5 mb-2">
-          <label className="block text-sm font-medium">
-            Ollama Server URL <span className="text-red-500">*</span>
-          </label>
-          <HelpTooltip
-            content={
+        <Field
+            label={<>Ollama Server URL <span className="text-red-500">*</span></>}
+            help={
               <>
                 <strong>Ollama Server URL</strong> — base URL of your Ollama server. AAVA talks to its
                 OpenAI-compatible endpoint at <code>/v1/chat/completions</code>.
@@ -91,17 +89,16 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
                 <code>OLLAMA_HOST=0.0.0.0 ollama serve</code>.
               </>
             }
-            link="https://ollama.com/library"
-            linkText="Ollama model library"
-          />
-        </div>
-        <input
-          type="text"
-          value={config.base_url || 'http://localhost:11434'}
-          onChange={(e) => onChange({ base_url: e.target.value })}
-          placeholder="http://192.168.1.100:11434"
-          className="w-full px-3 py-2 bg-background border rounded-md focus:ring-2 focus:ring-primary"
-        />
+            helpLink="https://ollama.com/library"
+            helpLinkText="Ollama model library"
+        >
+            <TextInput
+              type="text"
+              value={config.base_url || 'http://localhost:11434'}
+              onChange={(e) => onChange({ base_url: e.target.value })}
+              placeholder="http://192.168.1.100:11434"
+            />
+        </Field>
         <p className="text-xs text-muted-foreground mt-1">
           <strong>Important:</strong> For Docker, use your host machine's IP address (not localhost).
           Run Ollama with: <code className="bg-muted px-1 rounded">OLLAMA_HOST=0.0.0.0 ollama serve</code>
@@ -159,21 +156,21 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
           />
         </div>
         <div className="flex gap-2">
-          <input
+          <TextInput
             type="text"
             value={config.model || 'llama3.2'}
             onChange={(e) => onChange({ model: e.target.value })}
+            aria-label="Ollama model"
             placeholder="llama3.2"
-            className="flex-1 px-3 py-2 bg-background border rounded-md focus:ring-2 focus:ring-primary"
+            className="flex-1"
           />
           {availableModels.length > 0 && (
-            <select
+            <Select
               onChange={(e) => {
                 if (e.target.value) {
                   onChange({ model: e.target.value });
                 }
               }}
-              className="px-3 py-2 bg-background border rounded-md focus:ring-2 focus:ring-primary"
               value=""
             >
               <option value="">Select from available...</option>
@@ -182,7 +179,7 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
                   {model.name} ({formatSize(model.size)}) {model.tools_capable ? '🔧' : ''}
                 </option>
               ))}
-            </select>
+            </Select>
           )}
         </div>
         <p className="text-xs text-muted-foreground mt-1">
@@ -237,29 +234,28 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
 
       {/* Temperature */}
       <div>
-        <div className="flex items-center gap-1.5 mb-2">
-          <label className="block text-sm font-medium">Temperature</label>
-          <HelpTooltip
-            content={
+        <Field
+            label="Temperature"
+            help={
               <>
                 <strong>Temperature</strong> — sampling randomness, 0.0–2.0. Lower (0.2–0.5) for
                 deterministic transactional flows; higher (0.7–1.0) for natural conversational tone.
                 Default <code>0.7</code> works well for most voice agents.
               </>
             }
-            link="https://ollama.com/library"
-            linkText="Ollama model library"
-          />
-        </div>
-        <input
-          type="number"
-          step="0.1"
-          min="0"
-          max="2"
-          value={config.temperature ?? 0.7}
-          onChange={(e) => onChange({ temperature: parseFloat(e.target.value) })}
-          className="w-32 px-3 py-2 bg-background border rounded-md focus:ring-2 focus:ring-primary"
-        />
+            helpLink="https://ollama.com/library"
+            helpLinkText="Ollama model library"
+        >
+            <TextInput
+              type="number"
+              step="0.1"
+              min="0"
+              max="2"
+              value={config.temperature ?? 0.7}
+              onChange={(e) => onChange({ temperature: parseFloat(e.target.value) })}
+              className="w-32"
+            />
+        </Field>
         <p className="text-xs text-muted-foreground mt-1">
           Controls randomness. Lower = more focused, higher = more creative.
         </p>
@@ -267,28 +263,27 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
 
       {/* Max Tokens */}
       <div>
-        <div className="flex items-center gap-1.5 mb-2">
-          <label className="block text-sm font-medium">Max Tokens</label>
-          <HelpTooltip
-            content={
+        <Field
+            label="Max Tokens"
+            help={
               <>
                 <strong>Max Tokens</strong> — caps response length per turn. For voice, keep low
                 (<code>100</code>–<code>200</code>) so replies stay short and the model returns
                 quickly. Raise only if you see truncated answers.
               </>
             }
-            link="https://ollama.com/library"
-            linkText="Ollama model library"
-          />
-        </div>
-        <input
-          type="number"
-          min="50"
-          max="2000"
-          value={config.max_tokens ?? 200}
-          onChange={(e) => onChange({ max_tokens: parseInt(e.target.value) })}
-          className="w-32 px-3 py-2 bg-background border rounded-md focus:ring-2 focus:ring-primary"
-        />
+            helpLink="https://ollama.com/library"
+            helpLinkText="Ollama model library"
+        >
+            <TextInput
+              type="number"
+              min="50"
+              max="2000"
+              value={config.max_tokens ?? 200}
+              onChange={(e) => onChange({ max_tokens: parseInt(e.target.value) })}
+              className="w-32"
+            />
+        </Field>
         <p className="text-xs text-muted-foreground mt-1">
           Maximum response length. Keep low (100-200) for voice applications.
         </p>
@@ -296,10 +291,9 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
 
       {/* Timeout */}
       <div>
-        <div className="flex items-center gap-1.5 mb-2">
-          <label className="block text-sm font-medium">Timeout (seconds)</label>
-          <HelpTooltip
-            content={
+        <Field
+            label="Timeout (seconds)"
+            help={
               <>
                 <strong>Timeout</strong> — how long to wait for a completion before aborting.
                 Local models — especially larger ones on CPU — can be slow on first inference
@@ -307,18 +301,18 @@ const OllamaProviderForm: React.FC<OllamaProviderFormProps> = ({ config, onChang
                 <code>120</code>+ for 70B-class models without a GPU.
               </>
             }
-            link="https://ollama.com/library"
-            linkText="Ollama model library"
-          />
-        </div>
-        <input
-          type="number"
-          min="10"
-          max="300"
-          value={config.timeout_sec ?? 60}
-          onChange={(e) => onChange({ timeout_sec: parseInt(e.target.value) })}
-          className="w-32 px-3 py-2 bg-background border rounded-md focus:ring-2 focus:ring-primary"
-        />
+            helpLink="https://ollama.com/library"
+            helpLinkText="Ollama model library"
+        >
+            <TextInput
+              type="number"
+              min="10"
+              max="300"
+              value={config.timeout_sec ?? 60}
+              onChange={(e) => onChange({ timeout_sec: parseInt(e.target.value) })}
+              className="w-32"
+            />
+        </Field>
         <p className="text-xs text-muted-foreground mt-1">
           Local models may be slower. Increase for larger models.
         </p>

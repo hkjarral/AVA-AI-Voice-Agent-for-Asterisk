@@ -9,6 +9,7 @@ import Generic from './GenericProviderForm';
 import GoogleLive from './GoogleLiveProviderForm';
 import Grok from './GrokProviderForm';
 import Local from './LocalProviderForm';
+import Ollama from './OllamaProviderForm';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
 vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
@@ -27,6 +28,7 @@ const cases = [
     { name:'Google Live', Form:GoogleLive, field:'websocket_endpoint' },
     { name:'Grok', Form:Grok, field:'base_url' },
     { name:'Local', Form:Local, field:'ws_url' },
+    { name:'Ollama', Form:Ollama, field:'base_url' },
 ];
 
 describe.each(cases)('$name editor', ({ name, Form, field }) => {

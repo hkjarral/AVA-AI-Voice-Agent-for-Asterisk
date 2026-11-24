@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Use shared labelled controls for these provider settings: Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local.
+- Use shared labelled controls for these provider settings: Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama.
 
 - MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
 
