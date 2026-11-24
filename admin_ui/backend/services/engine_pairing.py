@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from contextlib import contextmanager
 import fcntl
+import hashlib
 import ipaddress
 import json
 import os
@@ -11,14 +12,13 @@ from pathlib import Path
 import re
 import secrets
 import stat
-import time
 from urllib.parse import urlsplit, urlunsplit
 
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 from services.admin_state import AdminStateError, configured_state_dir
-from src.core.admin_request_auth import PUBLIC_KEY, has_trust_mount, signature_input
+from src.core.admin_request_auth import PUBLIC_KEY, has_trust_mount, signature_input_for_digest, signed_timestamp
 
 
 _PRIVATE = "admin-engine.key"
@@ -157,6 +157,11 @@ def _provision(rotate):
                 if not rotate:
                     live = _read(priv_fd, _PRIVATE, 0o600)
                     public = _read(pub_fd, PUBLIC_KEY.name, 0o644)
+                    if live is not None and public is None and not os.listdir(pub_fd):
+                        # A replacement empty trust volume can recover the existing
+                        # public identity without rotating the surviving private key.
+                        _write(pub_fd, PUBLIC_KEY.name, _public_bytes(live), 0o644)
+                        return "paired"
                     if live is not None or public is not None:
                         return (
                             "paired"
@@ -250,12 +255,13 @@ def signed_json_request(method, url, payload):
             payload, ensure_ascii=False, allow_nan=False, separators=(",", ":")
         ).encode("utf-8")
     )
-    timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    timestamp, nonce = signed_timestamp(), secrets.token_hex(16)
+    digest = hashlib.sha256(raw).hexdigest()
     try:
         with _directories(write=False) as (priv_fd, pub_fd):
             key = Ed25519PrivateKey.from_private_bytes(_active(priv_fd, pub_fd))
             signature = key.sign(
-                signature_input(method, path, raw, timestamp, nonce)
+                signature_input_for_digest(method, path, digest, timestamp, nonce)
             ).hex()
     except (OSError, AdminStateError):
         raise PairingUnavailable() from None
@@ -264,4 +270,5 @@ def signed_json_request(method, url, payload):
         "X-AVA-Timestamp": timestamp,
         "X-AVA-Nonce": nonce,
         "X-AVA-Signature": signature,
+        "X-AVA-Content-SHA256": digest,
     }

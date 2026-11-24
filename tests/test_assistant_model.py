@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import json
 import secrets
 import time
@@ -9,7 +10,7 @@ from aiohttp import ClientSession, web
 import pytest
 
 from src.core.assistant_model import AssistantModel, select_provider
-from src.core.admin_request_auth import AdminRequestVerifier, signature_input
+from src.core.admin_request_auth import AdminRequestVerifier, signature_input, signed_timestamp
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives import serialization
 from src.engine import Engine
@@ -34,9 +35,9 @@ def pair_fixture_engines(tmp_path, monkeypatch):
 
 
 def signed_headers(data):
-    timestamp, nonce = str(int(time.time())), secrets.token_hex(16)
+    timestamp, nonce = signed_timestamp(), secrets.token_hex(16)
     message = signature_input("POST", "/assistant/complete", data, timestamp, nonce)
-    return {"X-AVA-Timestamp":timestamp, "X-AVA-Nonce":nonce,
+    return {"X-AVA-Content-SHA256":hashlib.sha256(data).hexdigest(), "X-AVA-Timestamp":timestamp, "X-AVA-Nonce":nonce,
             "X-AVA-Signature":_fixture_key.sign(message).hex(), "Content-Type":"application/json"}
 
 
@@ -52,6 +53,8 @@ def request(payload=BODY, peer="127.0.0.1", token=None):
 
 def engine(providers=None):
     result = Engine.__new__(Engine)
+    from src.core import admin_request_auth
+    result._admin_request_verifier = admin_request_auth.AdminRequestVerifier()
     result.config = SimpleNamespace(providers=providers or {}, pipelines={}, llm=SimpleNamespace(prompt="private call persona"))
     result.config.operator_assistant = {"enabled": True, "provider": next(iter(providers or {"native_llm":None}))}
     result._assistant_model = AssistantModel()

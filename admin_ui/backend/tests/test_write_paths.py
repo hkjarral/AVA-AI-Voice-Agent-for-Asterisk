@@ -514,7 +514,8 @@ def test_only_key_basename_and_reviewed_material_are_published_by_pairing():
     writes = {ast.unparse(node) for node in ast.walk(module) if
               isinstance(node, ast.Call) and ast.unparse(node.func) == "_write"}
     assert writes == {"_write(priv_fd, _NEXT, pending, 384)",
-                      "_write(pub_fd, PUBLIC_KEY.name, _public_bytes(pending), 420)"}
+                      "_write(pub_fd, PUBLIC_KEY.name, _public_bytes(pending), 420)",
+                      "_write(pub_fd, PUBLIC_KEY.name, _public_bytes(live), 420)"}
     names = {ast.unparse(n.targets[0]): ast.literal_eval(n.value) for n in module.body
              if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in {"_NEXT", "_PRIVATE"}}
     assert names == {"_NEXT": "admin-engine.next", "_PRIVATE": "admin-engine.key"}

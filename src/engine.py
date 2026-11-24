@@ -463,6 +463,8 @@ class Engine:
     _OUTBOUND_ENDPOINT_CACHE_MAX_ENTRIES = 1024
 
     def __init__(self, config: AppConfig):
+        from .core.admin_request_auth import AdminRequestVerifier
+        self._admin_request_verifier = AdminRequestVerifier()
         self.config = config
         self._legacy_context_warning_emitted = False
         self._tool_reload_lock = asyncio.Lock()
@@ -22738,9 +22740,7 @@ class Engine:
         return False
 
     async def _guarded_admin_request(self, request, service):
-        from .core.admin_request_auth import AdminRequestVerifier, Refused
-        if not hasattr(self, "_admin_request_verifier"):
-            self._admin_request_verifier = AdminRequestVerifier()
+        from .core.admin_request_auth import Refused
         try:
             raw_body = await self._admin_request_verifier.read(request)
         except Refused as exc:

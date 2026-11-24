@@ -28,6 +28,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Bound Asterisk control-socket operations and verify their replies with command-specific parsers.
 
 - Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
+- Ask AVA, typed Agent tests and connection checks explain the loopback requirement on split-host installations. Admin restores its existing public key on an empty replacement trust volume. Agent file imports now require the ETag from the reviewed preview.
+
+- Signed Admin requests now authenticate the body fingerprint before accepting uploads. The engine rejects pre-start timestamps and verifies IPv4-mapped loopback connections.
 
 - Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
 
