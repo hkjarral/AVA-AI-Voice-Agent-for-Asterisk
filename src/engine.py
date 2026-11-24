@@ -34,7 +34,7 @@ except ImportError:
 
 from prometheus_client import CONTENT_TYPE_LATEST, generate_latest, Histogram, Counter, Gauge
 
-from .ari_client import ARIClient
+from .ari_client import ARIClient, observe_hangup_acceptance
 from .core.audio_backlog import AudioBacklogQueue
 from .core.input_gain import InputGainState
 from aiohttp import web
@@ -127,6 +127,7 @@ from src.tools.telephony.hangup_policy import (
 )
 from src.tools.runtime_config import ToolConfigPolicyError
 from src.tools.execution_history import (
+    execute_in_call_tool,
     normalize_tool_terminal_status,
     record_in_call_tool_result,
     stable_tool_call_id,
@@ -986,6 +987,8 @@ class Engine:
                 return
         else:
             await self.session_store.upsert_call(session)
+        if new:
+            session.stage_events.mark("session_registered", source="engine")
         if self.conversation_coordinator:
             if new:
                 await self.conversation_coordinator.register_call(session)
@@ -8177,6 +8180,8 @@ class Engine:
                 session = await self.session_store.get_by_call_id(call_id) or session
                 action = dict(getattr(session, "current_action", None) or {})
                 action["answered"] = True
+                session.stage_events.transfer(action.get("transfer_type") or "extension", "answered",
+                    evidence="answered predial leg bridged", attempt_id=action.get("deferred_action_id"))
                 action["bridged"] = True
                 action["predial_channel_id"] = predial_channel_id
                 action["channel_id"] = predial_channel_id
@@ -10411,7 +10416,10 @@ class Engine:
 
         # Bridge agent directly to caller bridge.
         try:
-            await self.ari_client.add_channel_to_bridge(session.bridge_id, agent_channel_id)
+            bridged = await self.ari_client.add_channel_to_bridge(session.bridge_id, agent_channel_id)
+            if bridged is True:
+                session.stage_events.transfer("attended_transfer", "answered", evidence="accepted destination leg bridged",
+                                              attempt_id=(session.current_action or {}).get("id"))
         except Exception:
             logger.error("Failed to bridge agent channel during attended transfer", call_id=call_id, agent_channel_id=agent_channel_id, exc_info=True)
             await self._attended_transfer_abort_and_resume(session, agent_channel_id, reason="bridge-failed")
@@ -10702,6 +10710,12 @@ class Engine:
                         reason="websocket-destroyed-before-stasis",
                     )
             await self._handle_outbound_channel_destroyed(event)
+            store = getattr(self, "session_store", None)
+            if store is not None:
+                owner = await store.get_by_call_id(channel_id)
+                if owner and owner.caller_channel_id == channel_id:
+                    cause = event.get("cause")
+                    owner.stage_events.hangup(side="unknown", cause=str(cause) if isinstance(cause, int) else None, source="asterisk")
             # Preserve Asterisk's terminal evidence even when StasisEnd has
             # already started cleanup. The application's default caller_hangup
             # outcome alone cannot distinguish a phone action from SIP timeout.
@@ -11969,6 +11983,13 @@ class Engine:
             # This is the value the UI should display as "Barge-ins".
             barge_in_count = int(getattr(session, 'barge_in_count', 0) or 0)
             
+            snapshot = build_call_diagnostics_snapshot(getattr(self, "config", None), session)
+            try:
+                session.stage_events.hangup(side="unknown", cause=None, source="engine")
+                snapshot["stage_events"] = session.stage_events.to_dict()
+            except Exception:
+                logger.warning("Call stage evidence unavailable", call_id=call_id)
+
             record = CallRecord(
                 call_id=call_id,
                 caller_number=session.caller_number,
@@ -12004,7 +12025,7 @@ class Engine:
                 caller_audio_format=session.caller_audio_format,
                 codec_alignment_ok=session.codec_alignment_ok,
                 barge_in_count=barge_in_count,
-                diagnostics_snapshot=build_call_diagnostics_snapshot(getattr(self, "config", None), session),
+                diagnostics_snapshot=snapshot,
                 external_platform=getattr(session, 'external_platform', None),
                 external_call_id=getattr(session, 'external_call_id', None),
                 external_direction=getattr(session, 'external_direction', None),
@@ -12189,6 +12210,11 @@ class Engine:
             ):
                 logger.debug("No active session for caller; dropping AudioSocket audio", conn_id=conn_id, caller_channel_id=caller_channel_id)
                 return
+
+            if not session.stage_events.seen_caller_frame:
+                if (session.audiosocket_conn_id == conn_id and audio_bytes and len(audio_bytes) % 2 == 0
+                        and AUDIO_TYPE_TO_FORMAT.get(frame.message_type) == (frame_format, frame_rate)):
+                    session.stage_events.mark("caller_frame_first_received", source="engine", detail="audiosocket")
 
             # Track frame count per call
             self._audiosocket_frame_count[caller_channel_id] = self._audiosocket_frame_count.get(caller_channel_id, 0) + 1
@@ -14391,6 +14417,17 @@ class Engine:
                 )
                 return
 
+            if not session.stage_events.seen_caller_frame:
+                if pcm_16k and len(pcm_16k) % 2 == 0 and pcm_sample_rate > 0 and not (
+                    session.cleanup_in_progress or session.cleanup_completed
+                ):
+                    if source == "websocket":
+                        session.stage_events.mark("caller_frame_first_received", source="engine", detail="websocket")
+                    elif source == "externalmedia" and getattr(self, "rtp_server", None):
+                        binding = self.rtp_server.get_session_info(caller_channel_id)
+                        if binding and binding.get("ssrc") == ssrc and self.rtp_server.has_remote_endpoint(caller_channel_id):
+                            session.stage_events.mark("caller_frame_first_received", source="engine", detail="externalmedia")
+
             # Capture the decoded caller stream before any TTS/VAD/provider
             # gating can drop or replace it. AudioCaptureManager owns privacy
             # policy; capture failures are diagnostic-only and never block the
@@ -15345,6 +15382,13 @@ class Engine:
                 return
             if call_id in (getattr(self, "_deferred_transfer_watchdogs", None) or {}):
                 self._note_deferred_transfer_caller_speech(call_id, etype, event)
+            if etype == "TranscriptionFailed":
+                session.stage_events.record_error("speech_recognised", event.get("error_class"), source="provider")
+                return
+            if etype == "Transcript" and event.get("role") == "user" and event.get("is_final") is True and event.get("text"):
+                session.stage_events.mark("user_transcript_first_final", source="provider")
+            if etype in ("Transcript", "agent_transcript") and event.get("stage_purpose") == "model_reply" and event.get("text"):
+                session.stage_events.mark("model_output_first", source="provider")
             if etype == "CallerSpeechStopped":
                 return
 
@@ -15357,6 +15401,7 @@ class Engine:
                     return
             if etype == "ConversationText" and str(event.get("role") or "").lower() == "user":
                 if str(event.get("text") or event.get("content") or "").strip():
+                    session.stage_events.mark("user_transcript_first_final", source="provider")
                     await self._no_input_note_activity(call_id, "provider:conversation_text")
                     await self._no_input_note_processing(call_id, True)
 
@@ -15566,6 +15611,10 @@ class Engine:
                 chunk: bytes = event.get("data") or b""
                 if not chunk:
                     return
+                stage_purpose = event.get("stage_purpose")
+                if not session.stage_events.seen_model_output:
+                    if stage_purpose == "model_reply" and event.get("_handoff_real_audio", True):
+                        session.stage_events.mark("model_output_first", source="provider")
                 if call_id in (getattr(self, "_deferred_transfer_watchdogs", None) or {}):
                     # Reply audio started after the tool result was sent; its
                     # AgentAudioDone owns the commit unless a barge-in cuts it.
@@ -15840,6 +15889,12 @@ class Engine:
                     if getattr(self.streaming_playback_manager, 'continuous_stream', False):
                         if call_id not in self._segment_tts_active:
                             await self.streaming_playback_manager.start_segment_gating(call_id)
+                            # A persistent stream can still contain a previous turn's
+                            # bytes. Clear its pending observation before accepting
+                            # another turn of potentially different provenance.
+                            prior = self.streaming_playback_manager.active_streams.get(call_id)
+                            if prior and prior.get("pending_stage"):
+                                prior["pending_stage"] = None
                             self._segment_tts_active.add(call_id)
                             # Safety net: verify gating was actually set; if not, apply directly
                             try:
@@ -15933,6 +15988,7 @@ class Engine:
                                 call_id,
                                 q,
                                 playback_type=playback_type,
+                                stage_purpose=stage_purpose,
                                 source_encoding=(
                                     fmt_info.get("playback_encoding")
                                     or fmt_info.get("encoding")
@@ -16022,6 +16078,7 @@ class Engine:
                                     call_id,
                                     q,
                                     playback_type=playback_type,
+                                    stage_purpose=stage_purpose,
                                     source_encoding=src_encoding,
                                     source_sample_rate=src_rate,
                                     target_encoding=target_encoding,
@@ -16727,6 +16784,8 @@ class Engine:
                         session.no_input_state.pop("provider_silence_turn", None)
                     except Exception:
                         pass
+                    if event.get("is_final", True) is True:
+                        session.stage_events.mark("user_transcript_first_final", source="provider")
                     await self._no_input_note_activity(call_id, "provider:transcript")
                     await self._no_input_note_processing(call_id, True)
                     # Keep a quick-access copy for guardrails (e.g., hangup intent) and observability.
@@ -17232,7 +17291,10 @@ class Engine:
                                 or self._session_has_pending_attended_transfer(latest)
                                 or isinstance(getattr(latest, "pending_deferred_transfer", None), dict)):
                             return False
-                        return await self.ari_client.hangup_channel(owner_channel)
+                        with observe_hangup_acceptance(
+                            owner_channel, lambda: latest.stage_events.hangup(side="agent", cause=None, source="engine"),
+                        ):
+                            return await self.ari_client.hangup_channel(owner_channel)
 
                     try:
                         accepted = await asyncio.wait_for(
@@ -18159,7 +18221,8 @@ class Engine:
                             PIPELINE_STT_SAMPLE_RATE_HZ,
                             stt_options,
                         )
-                    except Exception:
+                    except Exception as exc:
+                        session.stage_events.error("speech_recognised", exc)
                         logger.debug("STT transcribe failed", call_id=call_id, exc_info=True)
                         return
                     if session.cleanup_in_progress or session.cleanup_completed:
@@ -18167,6 +18230,7 @@ class Engine:
                     transcript = (transcript or "").strip()
                     if not transcript:
                         return
+                    session.stage_events.mark("user_transcript_first_final", source="provider")
                     # Record time when a final transcript is obtained
                     try:
                         self._last_transcript_ts[call_id] = time.time()
@@ -18262,6 +18326,8 @@ class Engine:
                             if session.cleanup_in_progress or session.cleanup_completed:
                                 return
                             try:
+                                if isinstance(final, str) and final.strip():
+                                    session.stage_events.mark("user_transcript_first_final", source="provider")
                                 # Record time when a final transcript arrives
                                 self._last_transcript_ts[call_id] = time.time()
                                 transcript_queue.put_nowait(final)
@@ -18279,7 +18345,8 @@ class Engine:
                                 await transcript_queue.put(final)
                     except asyncio.CancelledError:
                         pass
-                    except Exception:
+                    except Exception as exc:
+                        session.stage_events.error("speech_recognised", exc)
                         logger.debug(
                             "Streaming STT receive loop error",
                             call_id=call_id,
@@ -18553,6 +18620,8 @@ class Engine:
                             async for token in pipeline.llm_adapter.generate_stream(
                                 call_id, transcript_text, context_for_llm, llm_options,
                             ):
+                                if token and not session.stage_events.seen_model_output:
+                                    session.stage_events.mark("model_output_first", source="provider")
                                 sentence_buffer += token
                                 full_response_text += token
 
@@ -18696,7 +18765,8 @@ class Engine:
                                 context_for_llm,  # Include conversation history
                                 llm_options,  # Use context-injected options (includes system_prompt)
                             )
-                        except Exception:
+                        except Exception as exc:
+                            session.stage_events.error("reply_generated", exc)
                             logger.debug("LLM generate failed", call_id=call_id, exc_info=True)
                             return
 
@@ -18712,6 +18782,9 @@ class Engine:
                         else:
                             response_text = (str(llm_result) or "").strip()
                             tool_calls = []
+
+                    if response_text or tool_calls:
+                        session.stage_events.mark("model_output_first", source="provider")
 
                     # Contexts are the source of truth for tool allowlisting: enforce at execution time too.
                     allowed_tools: set[str] = set()
@@ -19009,7 +19082,8 @@ class Engine:
                                             except Exception:
                                                 pass
                                         tts_bytes.extend(tts_chunk)
-                            except Exception:
+                            except Exception as exc:
+                                session.stage_events.error("reply_spoken", exc)
                                 logger.debug("TTS synth failed", call_id=call_id, exc_info=True)
                                 # If TTS fails but we have tools, continue to tools
                                 if not tool_calls:
@@ -19114,7 +19188,7 @@ class Engine:
                                     # Slow-response UX (pipeline only): speak a waiting message if the tool takes too long.
                                     slow_threshold_ms = int(getattr(tool, "slow_response_threshold_ms", 0) or 0)
                                     slow_message = str(getattr(tool, "slow_response_message", "") or "").strip()
-                                    tool_task = asyncio.create_task(tool.execute(args, tool_ctx))
+                                    tool_task = asyncio.create_task(execute_in_call_tool(tool, args, tool_ctx, tool_call["name"]))
                                     if slow_threshold_ms > 0 and slow_message:
                                         done, _pending = await asyncio.wait(
                                             {tool_task},
@@ -19378,7 +19452,7 @@ class Engine:
                                                             next_tool_start = time.time()
                                                             slow_threshold_ms = int(getattr(next_tool, "slow_response_threshold_ms", 0) or 0)
                                                             slow_message = str(getattr(next_tool, "slow_response_message", "") or "").strip()
-                                                            next_task = asyncio.create_task(next_tool.execute(next_args, tool_ctx))
+                                                            next_task = asyncio.create_task(execute_in_call_tool(next_tool, next_args, tool_ctx, next_name))
                                                             try:
                                                                 if slow_threshold_ms > 0 and slow_message:
                                                                     done, _pending = await asyncio.wait(
@@ -22633,6 +22707,7 @@ class Engine:
             _sess = locals().get("session")
             try:
                 if _sess is not None:
+                    _sess.stage_events.error("provider_setup", exc)
                     if not getattr(_sess, "error_message", None):
                         _sess.error_message = f"provider_start_failed: {exc}"
                     await self._save_session(_sess)
@@ -23159,7 +23234,7 @@ class Engine:
                     except Exception:
                         pass
                 if tool:
-                    result = await tool.execute(parameters, context)
+                    result = await execute_in_call_tool(tool, parameters, context, function_name)
 
                     # Handle special tools
                     if function_name == "hangup_call" and result.get("will_hangup"):

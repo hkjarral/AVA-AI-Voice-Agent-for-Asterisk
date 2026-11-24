@@ -59,6 +59,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         self._agent_audio_done_tasks: Dict[str, asyncio.Task] = {}
         # Initial greeting text provided by engine/config (optional)
         self._initial_greeting: Optional[str] = None
+        self._stage_greeting_request_id: Optional[str] = None
         # Mode for local_ai_server: "full" or "stt" (for hybrid pipelines with cloud LLM)
         self._mode: str = getattr(config, 'mode', 'full') or 'full'
         # Track if server port is unavailable (not running at all)
@@ -605,6 +606,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                     "type": "agent_transcript",
                     "call_id": call_id,
                     "text": response_text,
+                    "stage_purpose": "model_reply",
                 }
             )
             logger.debug("Emitted agent transcript for history", call_id=call_id, text=response_text[:50])
@@ -1850,6 +1852,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
         encoding: str,
         sample_rate: Optional[int],
         source_mode: Optional[str] = None,
+        request_id: Optional[str] = None,
     ) -> None:
         if not audio_bytes or not self.on_event:
             return
@@ -1864,6 +1867,10 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             "encoding": normalized_encoding,
             "sample_rate": effective_rate,
             "source_mode": source_mode,
+            "stage_purpose": (
+                "greeting" if request_id and request_id == self._stage_greeting_request_id
+                else "model_reply" if source_mode == "full" else None
+            ),
         })
 
         # A whole synthesized blob has been admitted. Playback drain remains engine-owned.
@@ -1902,9 +1909,11 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                 "type": "tts_request",
                 "call_id": call_id,
                 "text": greeting_text,
+                "request_id": uuid4().hex,
                 **self._tts_output_preferences(),
             }
 
+            self._stage_greeting_request_id = tts_message["request_id"]
             await self.websocket.send(json.dumps(tts_message))
             logger.info("Sent greeting TTS request to Local AI Server", call_id=call_id)
             
@@ -2131,6 +2140,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                         encoding=encoding,
                         sample_rate=sample_rate,
                         source_mode=meta.get("mode"),
+                        request_id=meta.get("request_id"),
                     )
                 # Handle JSON messages (TTS responses, etc.)
                 elif isinstance(message, str):
@@ -2228,6 +2238,7 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                                                 audio_bytes,
                                                 encoding=encoding,
                                                 sample_rate=sample_rate,
+                                                request_id=data.get("request_id"),
                                             )
                                             # Signal farewell TTS received for hangup coordination
                                             if text and text.lower() == "goodbye":

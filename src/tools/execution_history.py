@@ -449,6 +449,29 @@ def build_in_call_tool_record(
     }
 
 
+async def execute_in_call_tool(tool, parameters, context, name):
+    """Observe execution before provider delivery, preserving the tool's result."""
+    invocation = getattr(context, "tool_call_id", None)
+    rec = None
+    if invocation:
+        try:
+            session = await context.get_session()
+            rec = session.stage_events
+            rec.tool_started(invocation, name)
+        except Exception:
+            logger.debug("Tool stage recording unavailable", tool=name)
+    try:
+        result = await tool.execute(parameters, context)
+    except Exception:
+        if rec:
+            rec.tool_finished(invocation, "failed")
+        raise
+    if rec:
+        status = normalize_tool_terminal_status(result)
+        rec.tool_finished(invocation, "ok" if status == "success" else "failed")
+    return result
+
+
 async def record_in_call_tool_result(
     *,
     session_store: Any,

@@ -5,6 +5,7 @@ Focuses on robust connection and logging to debug startup issues.
 
 import asyncio
 import contextlib
+import contextvars
 import json
 import os
 import re
@@ -29,6 +30,20 @@ from .config import AsteriskConfig
 from .logging_config import get_logger
 
 logger = get_logger(__name__)
+
+# The terminal owner (as opposed to generic cleanup) can observe the actual ARI
+# response in this task. An idempotent 404 never establishes who hung up.
+_hangup_observer = contextvars.ContextVar("ari_hangup_observer", default=None)
+
+
+@contextlib.contextmanager
+def observe_hangup_acceptance(channel_id: str, callback: Callable[[], None]):
+    token = _hangup_observer.set((channel_id, callback))
+    try:
+        yield
+    finally:
+        _hangup_observer.reset(token)
+
 
 _UNSAFE_DIALPLAN_TARGET_RE = re.compile(r"[,()\x00-\x1f\x7f]")
 
@@ -902,6 +917,9 @@ class ARIClient:
         if not isinstance(response, dict):
             return False
         status = response.get("status")
+        observer = _hangup_observer.get()
+        if observer and observer[0] == channel_id and isinstance(status, int) and 200 <= status < 300:
+            observer[1]()
         return status is None or int(status) < 400
 
     async def execute_application(self, channel_id: str, app_name: str, app_data: str) -> bool:

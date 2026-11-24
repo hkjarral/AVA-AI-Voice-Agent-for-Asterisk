@@ -16,6 +16,7 @@ EVENT shape differs: Grok emits ``response.function_call_arguments.done`` with
 from typing import Dict, Any, List, Optional
 from src.tools.registry import ToolRegistry
 from src.tools.context import ToolExecutionContext
+from src.tools.execution_history import execute_in_call_tool
 from src.tools.adapters.sanitize import notify_result_not_sent, sanitize_tool_result_for_json_string
 import structlog
 import json
@@ -156,7 +157,7 @@ class GrokToolAdapter:
             return block_result
 
         try:
-            raw_result = await tool.execute(parameters, exec_context)
+            raw_result = await execute_in_call_tool(tool, parameters, exec_context, function_name)
             sanitized = sanitize_tool_result_for_json_string(raw_result, tool_name=function_name)
             # Tools can return non-dict payloads (str/list/etc.). Wrap so
             # the call_id / function_name attachment below is always safe

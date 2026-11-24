@@ -7,6 +7,7 @@ Handles translation between unified tool format and Google's function calling fo
 from typing import Dict, Any, List
 from src.tools.registry import ToolRegistry
 from src.tools.context import ToolExecutionContext
+from src.tools.execution_history import execute_in_call_tool
 import structlog
 import json
 
@@ -213,7 +214,7 @@ class GoogleToolAdapter:
         
         # Execute tool
         try:
-            result = await tool.execute(arguments, context)
+            result = await execute_in_call_tool(tool, arguments, context, function_name)
             logger.info(
                 f"✅ Tool {function_name} executed: {result.get('status')}",
                 call_id=context.call_id,

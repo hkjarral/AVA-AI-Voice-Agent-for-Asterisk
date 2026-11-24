@@ -272,7 +272,7 @@ async def test_session_update_includes_xai_native_extra_tools(grok_config):
 async def test_response_text_delta_event_emits_transcript(provider):
     captured: list[tuple[str, bool]] = []
 
-    async def fake_emit(text, *, is_final):
+    async def fake_emit(text, *, is_final, response_id=None):
         captured.append((text, is_final))
 
     provider._emit_transcript = fake_emit
@@ -286,7 +286,7 @@ async def test_response_output_text_delta_still_handled(provider):
     """Defensive — if xAI later adds the OpenAI-style event, we still route it."""
     captured: list[tuple[str, bool]] = []
 
-    async def fake_emit(text, *, is_final):
+    async def fake_emit(text, *, is_final, response_id=None):
         captured.append((text, is_final))
 
     provider._emit_transcript = fake_emit

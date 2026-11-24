@@ -1852,7 +1852,7 @@ class GoogleLiveProvider(AIProviderInterface):
         assistant_text = (self._output_transcription_buffer or self._model_text_buffer or "").strip()
         if user_text:
             self._last_final_user_text = user_text
-            await self._track_conversation_message("user", user_text)
+            await self._track_conversation_message("user", user_text, final_user=True)
             self._input_transcription_buffer = ""
             self._last_input_transcription_fragment = ""
         if assistant_text:
@@ -2051,7 +2051,7 @@ class GoogleLiveProvider(AIProviderInterface):
                     call_id=self._call_id,
                     text=self._input_transcription_buffer[:150],
                 )
-                await self._track_conversation_message("user", self._input_transcription_buffer)
+                await self._track_conversation_message("user", self._input_transcription_buffer, final_user=True)
                 self._input_transcription_buffer = ""
                 self._last_input_transcription_fragment = ""
 
@@ -3013,7 +3013,7 @@ class GoogleLiveProvider(AIProviderInterface):
                 exc_info=True,
             )
 
-    async def _track_conversation_message(self, role: str, text: str) -> None:
+    async def _track_conversation_message(self, role: str, text: str, *, final_user: bool = False) -> None:
         """
         Track conversation message to session history for transcripts.
         
@@ -3040,6 +3040,8 @@ class GoogleLiveProvider(AIProviderInterface):
         try:
             session = await session_store.get_by_call_id(self._call_id)
             if session:
+                if final_user:
+                    session.stage_events.mark("user_transcript_first_final", source="provider")
                 # Add to conversation history
                 session.conversation_history.append({
                     "role": role,  # "user" or "assistant"

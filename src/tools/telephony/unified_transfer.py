@@ -563,11 +563,11 @@ class UnifiedTransferTool(Tool):
                 )
 
         if transfer_type == "extension":
-            return await self._transfer_to_extension(context, target, description, dialplan_context=dialplan_context)
+            return await self._transfer_to_extension(context, target, description, dialplan_context=dialplan_context, attempt_id=action.get("id"))
         if transfer_type == "queue":
-            return await self._transfer_to_queue(context, target, description, dialplan_context=dialplan_context)
+            return await self._transfer_to_queue(context, target, description, dialplan_context=dialplan_context, attempt_id=action.get("id"))
         if transfer_type == "ringgroup":
-            return await self._transfer_to_ringgroup(context, target, description, dialplan_context=dialplan_context)
+            return await self._transfer_to_ringgroup(context, target, description, dialplan_context=dialplan_context, attempt_id=action.get("id"))
 
         return {
             "status": "failed",
@@ -581,6 +581,7 @@ class UnifiedTransferTool(Tool):
         description: str,
         *,
         dialplan_context: Optional[str] = None,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Transfer to a direct extension using ARI redirect.
@@ -610,6 +611,7 @@ class UnifiedTransferTool(Tool):
             description=description,
             transfer_type="extension",
             dialplan_context=dialplan_context,
+            attempt_id=attempt_id,
             transfer_state="transferring",
         )
     
@@ -620,6 +622,7 @@ class UnifiedTransferTool(Tool):
         description: str,
         *,
         dialplan_context: Optional[str] = None,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Transfer to a queue using ARI continue to FreePBX ext-queues context.
@@ -648,6 +651,7 @@ class UnifiedTransferTool(Tool):
             description=description,
             transfer_type="queue",
             dialplan_context=dialplan_context,
+            attempt_id=attempt_id,
             transfer_state="in_queue",
         )
     
@@ -658,6 +662,7 @@ class UnifiedTransferTool(Tool):
         description: str,
         *,
         dialplan_context: Optional[str] = None,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Transfer to a ring group using ARI continue to FreePBX ext-group context.
@@ -686,6 +691,7 @@ class UnifiedTransferTool(Tool):
             description=description,
             transfer_type="ringgroup",
             dialplan_context=dialplan_context,
+            attempt_id=attempt_id,
             transfer_state="in_ringgroup",
         )
 
@@ -698,8 +704,13 @@ class UnifiedTransferTool(Tool):
         transfer_type: str,
         dialplan_context: str,
         transfer_state: str,
+        attempt_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         """Validate and hand caller ownership to a concrete dialplan target."""
+        session = await context.get_session()
+        attempt_id = attempt_id or context.tool_call_id
+        if session:
+            session.stage_events.transfer(transfer_type, "requested", evidence="dialplan handoff requested", attempt_id=attempt_id)
         priority = 1
         target_exists: Optional[bool] = None
         validator = getattr(context.ari_client, "dialplan_target_exists", None)
@@ -722,6 +733,8 @@ class UnifiedTransferTool(Tool):
                 )
 
         if target_exists is False:
+            if session:
+                session.stage_events.transfer(transfer_type, "failed", evidence="dialplan target absent", source="asterisk", attempt_id=attempt_id)
             logger.error(
                 "Transfer dialplan target does not exist",
                 call_id=context.call_id,
@@ -747,7 +760,6 @@ class UnifiedTransferTool(Tool):
                 priority=priority,
             )
 
-        session = await context.get_session()
         previous_transfer_state = {
             "transfer_active": bool(getattr(session, "transfer_active", False)),
             "transfer_state": getattr(session, "transfer_state", None),
@@ -782,6 +794,10 @@ class UnifiedTransferTool(Tool):
 
         handoff_indeterminate = handed_off is not True and handed_off is not False
 
+        if session and handed_off is True:
+            session.stage_events.transfer(transfer_type, "pbx_accepted", evidence="dialplan continue accepted", attempt_id=attempt_id)
+        elif session and handed_off is False:
+            session.stage_events.transfer(transfer_type, "failed", source="asterisk", evidence="dialplan continue rejected", attempt_id=attempt_id)
         if handed_off is True:
             logger.info(
                 "Dialplan transfer initiated",

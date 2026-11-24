@@ -465,6 +465,7 @@ class StreamingPlaybackManager:
         source_sample_rate: Optional[int] = None,
         target_encoding: Optional[str] = None,
         target_sample_rate: Optional[int] = None,
+        stage_purpose: Optional[str] = None,
     ) -> Optional[str]:
         """
         Start streaming audio playback for a call.
@@ -843,11 +844,16 @@ class StreamingPlaybackManager:
             # Initialize call-level taps if enabled
             self._ensure_call_tap_buffers(call_id, resolved_target_rate)
 
+            rec = getattr(session, 'stage_events', None)
             self.active_streams[call_id] = {
                 'stream_id': stream_id,
                 'audio_source_queue': audio_chunks,
                 'segment_gate_epoch': 0,
                 'playback_type': playback_type,
+                # Only positively attributed source audio may satisfy a stage.
+                'pending_stage': rec.pending_audio(
+                    stage_purpose or {"pipeline-tts": "model_reply", "pipeline-tts-greeting": "greeting"}.get(playback_type)
+                ) if rec else None,
                 'streaming_task': streaming_task,
                 'pacer_task': pacer_task,
                 'keepalive_task': keepalive_task,
@@ -1789,6 +1795,10 @@ class StreamingPlaybackManager:
                 logger.debug("Greeting fallback check failed", call_id=call_id, exc_info=True)
             return "error"
         if not filler:
+            if emitting_info.get("pending_stage"):
+                rec = session.stage_events
+                if rec.audio_written(emitting_info["pending_stage"], frame, target_fmt):
+                    emitting_info["pending_stage"] = None
             if guard:
                 guard.phase = 'done'
                 emitting_info.pop('greeting_media_guard', None)

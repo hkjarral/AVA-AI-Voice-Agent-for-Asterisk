@@ -104,6 +104,10 @@ class SessionStore:
             if session.tool_calls is None:
                 session.tool_calls = []
             session.tool_calls.append(record)
+            invocation = record.get("tool_call_id")
+            status = record.get("status")
+            if invocation and status in ("success", "failure", "failed", "error"):
+                session.stage_events.tool_finished(invocation, "ok" if status == "success" else "failed")
             pending = getattr(session, "pending_deferred_transfer", None)
             if (
                 deferred_action_id

@@ -6,6 +6,7 @@ Handles tool schema conversion and execution for ElevenLabs Conversational AI.
 import logging
 from typing import Any, Callable, Dict, List, Optional
 from src.tools.context import ToolExecutionContext
+from src.tools.execution_history import execute_in_call_tool
 
 logger = logging.getLogger(__name__)
 
@@ -177,7 +178,7 @@ class ElevenLabsToolAdapter:
                     }
             
             # Execute the tool
-            result = await tool.execute(parameters, exec_context)
+            result = await execute_in_call_tool(tool, parameters, exec_context, tool_name)
             return {
                 "success": True,
                 "result": result,

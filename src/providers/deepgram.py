@@ -2032,6 +2032,8 @@ class DeepgramProvider(AIProviderInterface):
                                         try:
                                             session = await self._session_store.get_by_call_id(self.call_id)
                                             if session:
+                                                if role == "user":
+                                                    session.stage_events.mark("user_transcript_first_final", source="provider")
                                                 # Add to conversation history
                                                 session.conversation_history.append({
                                                     "role": role,  # "user" or "assistant"
