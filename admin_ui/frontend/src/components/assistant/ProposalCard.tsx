@@ -4,6 +4,7 @@ import axios from 'axios';
 import { Button, Card } from '../ui';
 import {
     binding,
+    creationEffect,
     describeApply,
     loadProposal,
     proposalUrl,
@@ -90,7 +91,9 @@ export default function ProposalCard({ reference }: { reference: ProposalRef }) 
                         <dl className="space-y-2">
                             {p.changes.map(c => (
                                 <div key={c.path} className="rounded-lg border p-3">
-                                    <dt className="font-medium">{c.path}</dt>
+                                    <dt className="font-medium">
+                                        {c.path === 'is_active' ? 'Activation' : c.path === 'is_default' ? 'Default routing' : c.path}
+                                    </dt>
                                     <dd className="mt-2 grid gap-2 sm:grid-cols-2">
                                         {[
                                             ['Before', c.before],
@@ -101,7 +104,7 @@ export default function ProposalCard({ reference }: { reference: ProposalRef }) 
                                                     {String(label)}
                                                 </span>
                                                 <p className="whitespace-pre-wrap [overflow-wrap:anywhere]">
-                                                    {renderValue(value)}
+                                                    {label === 'After' && p.kind === 'agent_create' && creationEffect(c) || renderValue(value)}
                                                 </p>
                                             </div>
                                         ))}

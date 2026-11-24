@@ -155,6 +155,13 @@ def _create(principal, kind, target, requested, reasons, summary):
             mapped = {}
             for change in changes:
                 path = change["path"]
+                if kind == "agent_create" and path == "is_active":
+                    mapped[path] = "New agents are active when created."
+                    continue
+                if kind == "agent_create" and path == "is_default":
+                    mapped[path] = ("There are no active agents yet." if change["after"]
+                                    else "An active default agent already exists.")
+                    continue
                 reason = reasons.get(_LOGICAL.get(path, path))
                 if not reason:
                     raise ToolError("missing_reason")

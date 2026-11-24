@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Agent creation proposals show and bind activation and default routing before approval. Revisions record their editor, reject unchanged edits and preserve accepted decisions through expiration.
+
 - Check the reviewed revision inside the agent write transaction, recheck administrator authority before applying, and omit rejected input values from proposal errors.
 
 - Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.

@@ -1,5 +1,5 @@
 import type { AgentTestDraft } from '../agents/TestAgentModal';
-import type { Change, Proposal } from './proposalReview';
+import { creationEffect, type Change, type Proposal } from './proposalReview';
 
 export type Draft = Required<
     Pick<AgentTestDraft, 'display_name' | 'engine' | 'greeting' | 'prompt' | 'voice' | 'tools'>
@@ -20,6 +20,7 @@ export function proposalDraft(p: Proposal): Draft {
     if (p.kind !== 'agent_create') throw new Error('Invalid draft');
     const d = blankDraft();
     for (const c of p.changes) {
+        if (creationEffect(c)) continue;
         const v = c.after;
         if (v == null || (typeof v === 'object' && 'missing' in v)) continue;
         if (c.path === 'tools_json' && Array.isArray(v) && v.every(t => typeof t === 'string')) d.tools = v;

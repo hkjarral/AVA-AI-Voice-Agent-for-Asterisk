@@ -320,3 +320,63 @@ def test_resource_writer_rejects_non_session_approval_without_http(site, princip
     assert denied.value.status_code == 403
     with AgentsStore() as store:
         assert store.get_by_slug("desk")["greeting"] == "Welcome"
+
+
+def test_accepted_decision_survives_expiry_during_the_write(site, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from api import proposals as routes
+    from assistant import proposals
+    client, _, url, proof = site
+    original = routes.apply_bound
+
+    def advance_clock(item, principal):
+        proposals.expire_due(datetime.now(timezone.utc) + timedelta(days=2))
+        return original(item, principal)
+
+    monkeypatch.setattr(routes, "apply_bound", advance_clock)
+    response = client.post(url + "/approve", json=proof)
+    assert response.status_code == 200 and response.json()["state"] == "approved"
+    assert len(response.json()["applied_revs"]) == 1
+
+
+def test_simultaneous_approve_and_reject_choose_one_terminal_state(site):
+    from threading import Barrier
+    from agents_store import AgentsStore
+    client, _, url, proof = site
+    start = Barrier(2)
+
+    def decide(action):
+        start.wait(timeout=5)
+        return client.post(url + "/" + action, json=proof)
+
+    with ThreadPoolExecutor(2) as pool:
+        responses = list(pool.map(decide, ("approve", "reject")))
+    assert sorted(r.status_code for r in responses) == [200, 409]
+    final = client.get(url).json()
+    assert final["state"] in ("approved", "rejected")
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == ("Hello" if final["state"] == "approved" else "Welcome")
+
+
+def test_worker_crash_before_starting_resource_write_allows_safe_retry(site):
+    from api.proposals import _settle
+    from services.revisions import RevisionStore
+    client, _, url, proof = site
+    id = url.rsplit("/", 1)[1]
+    store = RevisionStore()
+    _settle(store, id)
+    with store._connect() as db:
+        db.execute("INSERT INTO proposal_decisions VALUES(?,?,?)", (id,ADMIN.id,store._now()))
+    approved = client.post(url + "/approve", json=proof).json()
+    assert approved["state"] == "approved" and len(approved["applied_revs"]) == 1
+
+
+def test_decisions_are_absent_from_model_http_and_dispatch_tables():
+    from assistant.registry import load_tools, tool_schemas, REGISTRY
+    from src.core.assistant_model import ASSISTANT_TOOLS
+    load_tools()
+    names = set(REGISTRY)
+    offered = {entry["function"]["name"] for entry in tool_schemas(ADMIN)}
+    assert names == ASSISTANT_TOOLS and len(names) == 18
+    assert offered <= names
+    assert not any(word in name for name in names for word in ("approve", "reject"))

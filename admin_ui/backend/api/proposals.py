@@ -168,10 +168,15 @@ def approve(id: str, body: Proof, principal: Principal = Depends(get_principal))
         if item["state"] != "pending":
             raise HTTPException(409, item["state"])
         with store._connect() as db:
-            db.execute(
-                "INSERT INTO proposal_decisions VALUES (?,?,?)",
-                (id, principal.id, store._now()),
+            now = store._now()
+            inserted = db.execute(
+                """INSERT INTO proposal_decisions(id,actor,decided_at)
+                   SELECT id,?,? FROM proposals WHERE id=? AND state='pending'
+                   AND version=? AND content_hash=? AND expires_at>?""",
+                (principal.id, now, id, body.version, body.content_hash, now),
             )
+            if inserted.rowcount != 1:
+                raise HTTPException(409, "proposal_no_longer_pending")
         try:
             apply_bound(item, principal)
         except ProposalTargetChanged:

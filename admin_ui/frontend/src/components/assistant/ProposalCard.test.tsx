@@ -118,3 +118,16 @@ it('refuses a secret field even when the summary and response have matching vers
     expect(screen.queryByText('fixture-two')).toBeNull();
     expect(screen.queryByRole('button', { name: 'Approve & apply' })).toBeNull();
 });
+
+it.each([true, false])('describes the reviewed activation and default outcome (%s)', async becomesDefault => {
+    await show(true, {
+        ...detail, kind: 'agent_create',
+        changes: [
+            { path: 'is_active', before: {missing:true}, after: true },
+            { path: 'is_default', before: {missing:true}, after: becomesDefault },
+        ],
+        reasons: { is_active: 'Ordinary creation.', is_default: 'Current routing state.' },
+    });
+    expect(await screen.findByText('This agent will be active.')).toBeVisible();
+    expect(screen.getByText(becomesDefault ? 'This agent will become the default.' : 'The existing default agent will stay in place.')).toBeVisible();
+});

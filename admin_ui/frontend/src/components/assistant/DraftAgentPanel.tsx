@@ -1,6 +1,6 @@
 import { Card, Field, Select, TextArea, TextInput, Toggle } from '../ui';
 import { advanced, type Draft, type Engine } from './agentDraft';
-import type { Proposal } from './proposalReview';
+import { creationEffect, type Proposal } from './proposalReview';
 type Props = {
     draft: Draft;
     engines: Engine[];
@@ -25,6 +25,9 @@ export default function DraftAgentPanel({
     const update = <K extends keyof Draft>(key: K, value: Draft[K]) => onChange({ ...d, [key]: value });
     return (
         <Card title="Agent draft">
+            {proposal?.changes.filter(c => creationEffect(c)).map(c => (
+                <p key={c.path} className="mb-2">{creationEffect(c)}</p>
+            ))}
             <fieldset disabled={disabled} className="space-y-4" onBlur={onBlur}>
                 <Field label="Display name" hint={reason('display_name')}>
                     <TextInput

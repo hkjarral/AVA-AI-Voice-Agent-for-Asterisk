@@ -24,11 +24,15 @@ const proposal = {
         change('display_name', 'Front desk'),
         change('extra_json.pipeline', 'studio'),
         change('greeting', 'Good morning'),
+        change('is_active', true),
+        change('is_default', true),
     ],
     reasons: {
         display_name: 'Names the reception team.',
         'extra_json.pipeline': 'Configured local pipeline.',
         greeting: 'Welcomes visitors.',
+        is_active: 'Ordinary creation activates the agent.',
+        is_default: 'There are no active agents yet.',
     },
 };
 let enabled = true;
@@ -96,6 +100,8 @@ it('loads the bound proposal, explains each choice, saves an edit and approves o
     view();
     await describe();
     expect(screen.getByText(proposal.reasons.greeting)).toBeVisible();
+    expect(screen.getByText('This agent will be active.')).toBeVisible();
+    expect(screen.getByText('This agent will become the default.')).toBeVisible();
     const field = screen.getByLabelText('Greeting');
     const newer = {
         ...proposal,

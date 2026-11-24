@@ -8,6 +8,45 @@ import yaml
 from services.config_diff import MISSING, get_path
 
 
+CREATE_ROUTING_PATHS = frozenset({"is_active", "is_default"})
+
+
+def creation_routing(db):
+    """Predict the ordinary active-agent creation without changing routing."""
+    if db is None:
+        return {"is_active": True, "is_default": True}
+    active, defaults, active_defaults = db.execute(
+        "SELECT COUNT(*) FILTER (WHERE is_active=1), COUNT(*) FILTER (WHERE is_default=1), "
+        "COUNT(*) FILTER (WHERE is_active=1 AND is_default=1) FROM agents"
+    ).fetchone()
+    if defaults != active_defaults or active_defaults != int(active > 0):
+        # Repairing a third agent would add a routing change outside this proposal.
+        raise ValueError("agent_routing_needs_repair")
+    return {"is_active": True, "is_default": active == 0}
+
+
+def read_creation_routing():
+    from services.agent_writes import _agent_reader
+
+    with _agent_reader() as db:
+        return creation_routing(db)
+
+
+def reviewed_routing(changes):
+    flags = {}
+    for change in changes:
+        path = change["path"]
+        if path in CREATE_ROUTING_PATHS:
+            before = change["before"]
+            if (not isinstance(before, dict) or set(before) != {"missing"} or before["missing"] is not True
+                    or type(change["after"]) is not bool or path in flags):
+                raise ValueError("invalid_create_routing")
+            flags[path] = change["after"]
+    if flags.keys() != CREATE_ROUTING_PATHS or flags["is_active"] is not True:
+        raise ValueError("invalid_create_routing")
+    return flags
+
+
 def prepare(kind, target, requested, *, validate_only=True):
     """Translate operator-facing keys into the journal's field names, without persisting."""
     if validate_only is not True:
@@ -64,6 +103,8 @@ def prepare(kind, target, requested, *, validate_only=True):
         }:
             raise ValueError("not_proposable")
         wanted.update(advanced)
+        if kind == "agent_create":
+            wanted.update(read_creation_routing())
         if "engine" in requested or "tools" in requested:
             engines, tools = _inventory(cfg)
             if "engine" in requested:
@@ -126,12 +167,16 @@ def _validated(kind, target, changes, document, cfg):
         config._validate_ai_agent_config(content)
         return desired
 
+    if kind == "agent_create":
+        reviewed_routing(changes)
     fields = {}
     engines, tools = _inventory(cfg)
     for change in changes:
         key, value = change["path"], change["after"]
         if get_path(document, key) != change["before"]:
             raise ValueError("target_changed")
+        if kind == "agent_create" and key in CREATE_ROUTING_PATHS:
+            continue
         if key == "extra_json.pipeline":
             extra = deepcopy(document.get("extra_json") or {})
             if not isinstance(extra, dict) or "secret" in extra:
@@ -245,4 +290,14 @@ def apply_bound(item, principal):
         }
         mark_editor_fields(fields, submitted, existing, modes=modes)
         operation = "create" if kind == "agent_create" else "update"
+        if kind == "agent_create":
+            expected = reviewed_routing(item["changes"])
+
+            def routing_matches():
+                try:
+                    return creation_routing(store.conn) == expected
+                except ValueError:
+                    return False
+
+            options["precondition"] = routing_matches
         return store_operation(store, operation, slug, fields, expected_rev=item["base_rev"], **options)[1]

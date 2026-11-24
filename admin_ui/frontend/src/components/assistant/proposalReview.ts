@@ -43,10 +43,16 @@ const agentPaths = new Set([
     'role_label',
     'audio_profile',
 ]);
+export function creationEffect(change: Change): string | undefined {
+    if (change.path === 'is_active' && change.after === true) return 'This agent will be active.';
+    if (change.path === 'is_default' && typeof change.after === 'boolean')
+        return change.after ? 'This agent will become the default.' : 'The existing default agent will stay in place.';
+}
+
 function knownField(p: Proposal, path: string) {
     return p.kind === 'setting_change'
         ? p.target === 'yaml' && /^(vad|barge_in)\.[a-z0-9_]+$/.test(path)
-        : /^agent:[a-zA-Z0-9_-]+$/.test(p.target) && agentPaths.has(path);
+        : /^agent:[a-zA-Z0-9_-]+$/.test(p.target) && (agentPaths.has(path) || (p.kind === 'agent_create' && ['is_active', 'is_default'].includes(path)));
 }
 export function describeApply(plan: ApplyPlan | undefined, kind: Proposal['kind']): string[] {
     const services: Record<string, string> = {
@@ -96,6 +102,11 @@ export function reviewed(value: Proposal, ref: ProposalRef): Proposal {
                 safeValue(c.before) &&
                 safeValue(c.after)
         ) ||
+        (value.kind === 'agent_create' && value.state === 'pending' &&
+            !['is_active', 'is_default'].every(path => {
+                const flags = value.changes.filter(c => c.path === path);
+                return flags.length === 1 && !!creationEffect(flags[0]);
+            })) ||
         !Object.values(value.reasons).every(r => typeof r === 'string')
     )
         throw new Error('Unreviewable proposal');
