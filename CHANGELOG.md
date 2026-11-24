@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Limit viewer and delegated reads to published routing and revision metadata, including filters and pagination. Explicitly granted call content and administrator detail stay available.
+
 - Dedicated speech and engine endpoints refuse issued AVA credentials at principal resolution with HTTP 403 while continuing to accept their existing configured keys.
 
 - Add viewer navigation, read-only call inspection and Ask AVA. Operators can see the evidence and limitations behind a call explanation when a model is unavailable.

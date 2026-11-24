@@ -14,7 +14,8 @@ from api.logs import _extract_ids_from_kv, _read_container_logs_sync
 from api.system import _fetch_ai_engine_sessions_stats
 from assistant.dispatcher import ToolError
 from assistant.redaction import redact_for
-from assistant.registry import Principal, tool
+from assistant.registry import Principal, direct_admin, tool
+from services.viewer_projection import call_reference, display_id
 from services.revisions import JournalNotReady, RevisionStore
 from src.core.call_history import get_call_history_store_async
 from src.core.call_stages import Stage, compute_stages, explain
@@ -182,21 +183,42 @@ class LatencyResult(BaseModel):
     stacks: list[Stack]
 
 
+def _require_public_lookup(principal, *, call_ids=(), agent=None):
+    if direct_admin(principal):
+        return
+    if any(value != call_reference(value) for value in call_ids) or (agent is not None and display_id(agent, None) is None):
+        raise ToolError("forbidden")
+
+
+def _routing_labels(principal, values, source):
+    if direct_admin(principal):
+        return values
+    labels = {"call_id": call_reference(values["call_id"])}
+    for key in ("provider_name", "pipeline_name", "context_name", "outcome",
+                "provider", "pipeline", "context", "status", "conversation_state"):
+        if values.get(key) is not None:
+            labels[key] = display_id(values[key])
+    return {**values, **redact_for(principal, labels, source=source)}
+
+
 @tool("list_calls", capability="calls.read", args=ListCallsArgs, returns=CallsResult,
       summary="List recent calls filtered by inclusive timestamps, agent or outcome.")
 async def list_calls(principal: Principal, args: ListCallsArgs):
     if args.caller_contains and not principal.has("calls.content"):
         raise ToolError("forbidden")
+    _require_public_lookup(principal, agent=args.agent)
     store = await get_call_history_store_async()
     records = await store.list(start_date=args.since, end_date=args.until, context_name=args.agent,
                                caller_number=args.caller_contains, outcome=args.outcome, limit=args.limit,
                                include_details=False, normalize_time=True)
-    return {"calls": [CallSummary.model_validate(record, from_attributes=True) for record in records]}
+    return {"calls": [_routing_labels(principal, CallSummary.model_validate(record, from_attributes=True).model_dump(), vars(record))
+                      for record in records]}
 
 
 @tool("call_stats", capability="calls.read", args=StatsArgs, returns=StatsResult,
       summary="Count calls and calculate average duration in the selected time window and agent.")
 async def call_stats(principal: Principal, args: StatsArgs):
+    _require_public_lookup(principal, agent=args.agent)
     store = await get_call_history_store_async()
     until = datetime.now(timezone.utc)
     stats = await store.get_stats(start_date=until - timedelta(hours=args.window_hours), end_date=until,
@@ -215,17 +237,19 @@ async def list_active_calls(principal: Principal, args: Arguments):
     if stats is None or stats.get("error") or not isinstance(stats.get("active_calls"), int):
         return {"available": False}
     return {"available": True, "active_calls": stats["active_calls"],
-            "sessions": [Session.model_validate(item) for item in stats.get("sessions", [])]}
+            "sessions": [_routing_labels(principal, Session.model_validate(item).model_dump(), item)
+                         for item in stats.get("sessions", [])]}
 
 
 @tool("get_call", capability="calls.read", args=CallArgs, returns=CallResult,
       summary="Read a call by call ID. Transcript messages require calls.content.")
 async def get_call(principal: Principal, args: CallArgs):
+    _require_public_lookup(principal, call_ids=(args.call_id,))
     store = await get_call_history_store_async()
     record = await store.get_by_call_id(args.call_id)
     if record is None:
         return {"found": False}
-    data = CallSummary.model_validate(record, from_attributes=True).model_dump()
+    data = _routing_labels(principal, CallSummary.model_validate(record, from_attributes=True).model_dump(), vars(record))
     if principal.has("calls.content"):
         messages = [
             {"role": msg["role"], "content": msg["content"]}
@@ -240,6 +264,7 @@ async def get_call(principal: Principal, args: CallArgs):
 @tool("get_call_stages", capability="calls.read", args=CallArgs, returns=StagesResult,
       summary="Explain the recorded call stages and the evidence that was missing.")
 async def get_call_stages(principal: Principal, args: CallArgs):
+    _require_public_lookup(principal, call_ids=(args.call_id,))
     store = await get_call_history_store_async()
     record = await store.get_by_call_id(args.call_id)
     if record is None:
@@ -251,6 +276,7 @@ async def get_call_stages(principal: Principal, args: CallArgs):
 @tool("compare_calls", capability="calls.read", args=CompareArgs, returns=CompareResult,
       summary="Compare call settings and stages with a selected call or the agent's last successful call.")
 async def compare_calls(principal: Principal, args: CompareArgs):
+    _require_public_lookup(principal, call_ids=(args.call_id, args.other))
     store = await get_call_history_store_async()
     record = await store.get_by_call_id(args.call_id)
     if record is None:
@@ -287,7 +313,17 @@ async def compare_calls(principal: Principal, args: CompareArgs):
         else:
             revisions_available = True
             revisions = [RevisionRef(rev=item.rev, ts=item.ts) for item in entries]
-    return {"found": True, "other_call_id": other.call_id, "basis": basis,
+    reference = other.call_id
+    if not direct_admin(principal):
+        reference = call_reference(reference)
+        for item in differences:
+            for key in ("this", "other"):
+                if item[key] is not None:
+                    item[key] = display_id(item[key])
+        sanitized = redact_for(principal, {"reference": reference, "differences": differences},
+                               source=[vars(record), vars(other)])
+        reference, differences = sanitized["reference"], sanitized["differences"]
+    return {"found": True, "other_call_id": reference, "basis": basis,
             "differences": differences, "revisions_between": revisions, "revisions_available": revisions_available}
 
 
@@ -349,6 +385,7 @@ def _read_call_events(principal, record, limit):
 @tool("get_call_logs", capability="calls.content", args=LogsArgs, returns=LogsResult,
       summary="Read a bounded set of recent log events correlated to this call, channel or bridge.")
 async def get_call_logs(principal: Principal, args: LogsArgs):
+    _require_public_lookup(principal, call_ids=(args.call_id,))
     store = await get_call_history_store_async()
     record = await store.get_by_call_id(args.call_id)
     if record is None:
@@ -363,4 +400,6 @@ async def latency_by_stack(principal: Principal, args: WindowArgs):
     until = datetime.now(timezone.utc)
     since = until - timedelta(hours=args.window_hours)
     stacks = await store.latency_by_stack(since_ts=since.timestamp(), until_ts=until.timestamp())
+    if not direct_admin(principal):
+        stacks = [{**row, "stack": display_id(row["stack"])} for row in stacks]
     return {"window_hours": args.window_hours, "stacks": stacks}

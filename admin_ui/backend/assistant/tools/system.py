@@ -9,7 +9,8 @@ from pydantic import BaseModel, ConfigDict
 from api import live_status
 from api.system import _ai_engine_health_urls, _get_health_api_token
 from src.core.assistant_settings import public_settings
-from assistant.registry import tool
+from assistant.registry import direct_admin, tool
+from services.viewer_projection import display_id
 
 
 class NoArgs(BaseModel):
@@ -59,6 +60,8 @@ class SettingsResult(BaseModel):
       summary="Read the status hub's overall state and component states.")
 async def system_health(principal, args):
     snapshot = await live_status.get_live_status()
+    if not direct_admin(principal):
+        snapshot = live_status._viewer_snapshot(snapshot)
     return {
         "state": _health_state(snapshot.get("summary", {}).get("state")),
         "components": [
@@ -79,7 +82,7 @@ async def provider_health(principal, args):
         return {"available": False, "providers": []}
     providers = []
     for name, item in raw.items():
-        if isinstance(item, dict):
+        if isinstance(item, dict) and (direct_admin(principal) or display_id(name, None) is not None):
             ready = item.get("ready")
             providers.append({"name": name, "ready": ready if type(ready) is bool else None})
     return {"available": bool(providers), "providers": providers}

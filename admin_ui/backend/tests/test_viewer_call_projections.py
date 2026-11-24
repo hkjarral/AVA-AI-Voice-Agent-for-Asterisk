@@ -81,3 +81,18 @@ def test_labels_in_calls_filter_stats_latency_and_comparison_do_not_carry_free_t
         response=viewer.get(path)
         assert response.status_code==200, (path,response.text)
         assert PRIVATE not in response.text and PHONE not in response.text, path
+
+
+@pytest.mark.parametrize("route", ["/api/calls", "/api/calls/stats"])
+def test_routing_filters_only_accept_identifiers_in_the_viewers_projection(api, route):
+    client, _, store = api
+    reader = client("calls.read", "calls.content")
+    for key in ("provider_name", "pipeline_name", "context_name", "outcome", "exclude_outcome"):
+        value = "completed," + PRIVATE if key.endswith("outcome") else PRIVATE
+        response = reader.get(route, params={key: value})
+        assert response.status_code == 403 and PRIVATE not in response.text, key
+    store.list.assert_not_awaited()
+    store.get_stats.assert_not_awaited()
+    assert reader.get(route, params={"provider_name":"local","context_name":"front-desk",
+                                     "outcome":"completed, transferred"}).status_code == 200
+    assert client("calls.read","calls.content", admin=True).get(route,params={"context_name":PRIVATE}).status_code == 200

@@ -12,6 +12,11 @@ class Principal(Protocol):
     def has(self, capability: str) -> bool: ...
 
 
+def direct_admin(principal: Principal) -> bool:
+    """Only a directly authenticated administrator can read operator prose."""
+    return getattr(principal, "kind", None) == "user" and getattr(principal, "is_admin", False)
+
+
 @dataclass(frozen=True)
 class ToolSpec:
     name: str

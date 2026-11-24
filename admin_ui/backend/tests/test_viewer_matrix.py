@@ -8,7 +8,7 @@ import re
 import secrets
 import subprocess
 import sys
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
 from test_no_secret_in_responses import ASSET, BACKEND, REPO, _fixture, _isolate, _request
 
@@ -45,6 +45,35 @@ def expected(identity, path, rule):
     if identity == "viewer":
         return rule in ("authenticated", "cap(calls.read)", "cap(config.read)")
     return rule == f"credential({identity})"
+
+
+async def check_open_stream(viewer, store, token):
+    """Consume the real SSE iterator across a named account disablement."""
+    from starlette.requests import Request
+    from api import live_status
+    from services import principal
+
+    queue = asyncio.Queue()
+    event = {"id": 1, "event": "snapshot", "data": {"summary": {"state": "ready"},
+             "components": {"ai_engine": {"state": "ready", "details": {"note": "synthetic private note"}}}}}
+    request = Request({"type": "http", "method": "GET", "path": "/api/system/live-status/stream",
+                       "headers": [(b"authorization", ("Bearer " + token).encode())]})
+    before = await principal.get_principal(request)
+    assert before.id == viewer.id
+    now = [200.]
+    with patch.object(principal, "_clock", lambda: now[0]), patch.object(request, "is_disconnected", AsyncMock(return_value=False)), \
+            patch.object(live_status, "_ensure_probe_loop"), \
+            patch.object(live_status.status_hub, "subscribe", AsyncMock(return_value=queue)), \
+            patch.object(live_status.status_hub, "unsubscribe", AsyncMock()) as unsubscribe:
+        response = await live_status.stream_live_status(request, before)
+        queue.put_nowait(event)
+        first = await anext(response.body_iterator)
+        assert "ai_engine" in first and "synthetic private note" not in first
+        store.set_disabled(viewer.id, True)
+        now[0] += 31
+        queue.put_nowait(event)
+        assert await anext(response.body_iterator, None) is None
+        unsubscribe.assert_awaited_once_with(queue)
 
 
 async def exercise(root, report):
@@ -103,15 +132,19 @@ async def exercise(root, report):
                 labels.clear()
                 status, _ = await _request(app, concrete(path), token, method=actual_method, extra_headers=headers)
                 allow = expected(identity, path, rule)
+                denied_statuses = (403,) if identity in ("assistant", "gateway", "api_token") else (401, 403)
                 if method == "MOUNT":
-                    correct = status == 200 if allow else status in (401,403)
+                    correct = status == 200 if allow else status in denied_statuses
                 elif allow:
                     correct = status == 418 and labels == [route.endpoint]
                 else:
-                    correct = status in (401,403) and not labels
+                    correct = status in denied_statuses and not labels
                 counts[identity]["admitted" if allow else "refused"] += 1
                 if not correct:
                     report["errors"].append(f"{identity} {actual_method} {path} {rule} returned {status}")
+    await check_open_stream(viewer, store, identities["viewer"][0])
+    report["stream_revocation"] = "closed at next event after 31 s; subscriber removed"
+    report["routes"] = sorted(matrix, key=lambda item: (item[1], item[0]))
     report["counts"] = {"registered":len(matrix),"per_identity":counts}
     assert {sum(group.values()) for group in counts.values()} == {len(matrix)+1}
 

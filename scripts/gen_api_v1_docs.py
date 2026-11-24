@@ -42,6 +42,11 @@ def render(schema):
         "Call transcripts and filtering by caller number also require `calls.content`. "
         "Readers with only `calls.read` see masked phone numbers. Detail reads return `found: false` when a record is absent. "
         "For paged agents or revisions, pass the returned cursor to `after` or `before`, respectively.", "",
+        "Scoped tokens and viewer sessions see the agent slug as its display name and can page through agents with public slugs. "
+        "Routing fields and their filters use bounded public identifiers. Legacy labels containing private text are hidden. "
+        "Revision details use numbered field labels and `{\"values_hidden\": true}` on both sides of each change. "
+        "Revision targets containing hidden identifiers cannot be used to search for a match. "
+        "Direct administrator sessions can read ordinary operator text. Stored credentials remain redacted.", "",
         "Regenerate this reference with the Admin backend Python environment by running `python scripts/gen_api_v1_docs.py`.", "",
         "## Endpoints", "",
         "| Method and path | Capability | Response | Description |", "| --- | --- | --- | --- |",

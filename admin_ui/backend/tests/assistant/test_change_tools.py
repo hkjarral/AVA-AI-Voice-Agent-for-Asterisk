@@ -5,8 +5,10 @@ from assistant.testing import FakePrincipal
 from services.config_actor import SYSTEM
 from services.config_diff import SECRET
 from services.revisions import RevisionStore
+from services.principal import Principal
 
 READ = FakePrincipal("config.read")
+ADMIN = Principal("user", "fixture", "fixture", frozenset({"config.read"}), True)
 
 
 @pytest.mark.asyncio
@@ -67,7 +69,7 @@ async def test_engine_reporting_and_ordinary_connection_credentials_are_safe_thr
     assert rev
     status = await call_tool(READ, "list_changes", {"target": "env"})
     assert status["revisions"][0]["rev"] == rev
-    response = await call_tool(READ, "get_change", {"rev": rev})
+    response = await call_tool(ADMIN, "get_change", {"rev": rev})
     row = response["revision"]
     assert row["has_secret_change"]
     assert row["changes"] == [
@@ -114,7 +116,7 @@ async def test_read_tools_use_the_current_wal_snapshot_and_wait_for_its_privacy_
         writer.execute("PRAGMA wal_autocheckpoint=0")
         writer.execute("UPDATE config_revisions SET summary='Current generation' WHERE rev=?", (rev,))
         writer.commit()
-        result = await call_tool(READ, "get_change", {"rev": rev})
+        result = await call_tool(ADMIN, "get_change", {"rev": rev})
         assert result["revision"]["summary"] == "Current generation"
 
         writer.execute("INSERT INTO revision_privacy_cleanup VALUES (6)")

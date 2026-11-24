@@ -19,7 +19,7 @@ async def test_legacy_agent_directory_pages_and_resolves_without_migration(tmp_p
         db.executemany("INSERT INTO agents VALUES(?,?,'local','phone',1,0,'private text')",
                        [("beta", "Beta"), ("alpha", "Alpha")])
     first = await call_tool(READ, "list_agents", {"limit": 1})
-    assert first == {"agents": [{"slug": "alpha", "display_name": "Alpha", "provider": "local",
+    assert first == {"agents": [{"slug": "alpha", "display_name": "alpha", "provider": "local",
                                  "voice": None, "audio_profile": "phone", "is_active": True,
                                  "is_default": False}], "next_after": "alpha"}
     second = await call_tool(READ, "list_agents", {"limit": 1, "after": first["next_after"]})
@@ -47,6 +47,6 @@ async def test_current_agent_omits_private_operator_fields():
         store.create(slug="fixture", display_name="Fixture agent", provider="local", prompt="Hi",
                      notes="private note", extra_json='{"api_key":"fixture-private"}')
     row = (await call_tool(READ, "get_agent", {"slug": "fixture"}))["agent"]
-    assert row["display_name"] == "Fixture agent"
+    assert row["display_name"] == "fixture"
     assert row.keys() == {"slug", "display_name", "voice", "provider", "is_active", "is_default", "audio_profile"}
     assert "fixture-private" not in str(row) and "private note" not in str(row)

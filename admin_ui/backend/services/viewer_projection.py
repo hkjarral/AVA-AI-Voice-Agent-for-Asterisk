@@ -20,3 +20,12 @@ def call_reference(value):
     if isinstance(value, str) and re.fullmatch(r"(?:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}|\d{9,12}\.\d{1,12})", value):
         return value
     return display_id(value)
+
+
+def viewer_target(value):
+    """Project a revision target without exposing account IDs or operator prose."""
+    kind, _, identifier = value.partition(":")
+    target = kind if kind in {"yaml", "env", "agent", "user", "api_token"} else "configuration"
+    if kind in {"agent", "yaml"} and identifier:
+        target += ":" + display_id(identifier)
+    return target

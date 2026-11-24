@@ -13,7 +13,7 @@ from services.apply_advice import public_steps
 from services.config_actor import current_actor
 from services.config_diff import has_secret_change, redact
 from services.principal import Principal, get_principal
-from services.viewer_projection import display_id
+from services.viewer_projection import viewer_target
 from services.revisions import IMPORT_FILE_STATES, JournalNotReady, RevisionStore
 
 router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
@@ -94,13 +94,9 @@ def _blocked(rows, aliases):
 
 
 def _viewer_summary(row):
-    kind, _, identifier = row.target.partition(":")
-    target = kind if kind in {"yaml", "env", "agent", "user", "api_token"} else "configuration"
-    if kind in {"agent", "yaml"} and identifier:
-        target += ":" + display_id(identifier)
     actor = row.actor_type if row.actor_type in {"user", "assistant", "migration", "external", "system"} else "unknown"
     return {"rev": row.rev, "ts": row.ts, "actor_type": actor, "actor_id": None,
-            "target": target, "summary": "Configuration change", "state": row.state,
+            "target": viewer_target(row.target), "summary": "Configuration change", "state": row.state,
             "has_secret_change": row.has_secret_change, "approved_by": None, "undo_of": row.undo_of}
 
 
@@ -140,7 +136,7 @@ def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Quer
         store = RevisionStore()
     else:
         store = RevisionStore(read_only=True)
-        if not store.path.exists():
+        if (target is not None and target != viewer_target(target)) or not store.path.exists():
             return {'revisions': [], 'next_before': None, 'history_incomplete': False}
     try:
         rows = store.list(limit=limit, before=before, target=target, state=state, collapse_imports=True)

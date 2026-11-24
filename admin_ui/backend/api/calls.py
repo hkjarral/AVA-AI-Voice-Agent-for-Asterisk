@@ -459,6 +459,12 @@ def _public_call(principal, record, names, *, detail=False):
 
 
 def _require_filter_grants(principal, filters):
+    if not principal.is_admin:
+        labels = [filters.get(key) for key in ("provider_name", "pipeline_name", "context_name")]
+        for key in ("outcome", "exclude_outcome"):
+            labels.extend(item.strip() for item in (filters.get(key) or "").split(","))
+        if any(label and display_id(label, None) is None for label in labels):
+            raise HTTPException(403, "Use a public routing identifier to filter calls.")
     if not principal.has("calls.content") and any(filters.get(key) for key in (
         "caller_number", "caller_name", "transcript_search", "call_metadata_key", "call_metadata_value",
     )):
