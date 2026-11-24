@@ -109,7 +109,7 @@ def _service(token, behalf):
 
 async def get_principal(request: Request) -> Principal | None:
     from auth import oauth2_scheme
-    from services.route_policy import PUBLIC, request_policy
+    from services.route_policy import MCP_TOKEN, PUBLIC, request_policy
 
     rule = request_policy(request)
     if rule.kind == "credential":
@@ -130,7 +130,7 @@ async def get_principal(request: Request) -> Principal | None:
             raise HTTPException(403, "Credential not allowed here")
         return await asyncio.to_thread(_service, token, request.headers.get("x-ava-on-behalf-of"))
     if token.startswith("ava_"):
-        if not request.url.path.startswith("/api/v1/"):
+        if not (request.url.path.startswith("/api/v1/") or (request.url.path == "/mcp" and rule == MCP_TOKEN)):
             raise HTTPException(403, "Credential not allowed here")
         from services.api_tokens import verify_token
         identity = await asyncio.to_thread(verify_token, token)

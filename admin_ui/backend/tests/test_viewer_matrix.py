@@ -84,7 +84,7 @@ async def exercise(root, report):
     load_dotenv(root / ".env")
     from fastapi import Depends, HTTPException, Request
     from fastapi.routing import iter_route_contexts
-    from services import api_tokens, frontend_static, route_policy
+    from services import api_tokens, frontend_static, mcp_settings, route_policy
     from services.accounts import AccountStore
     from services.principal import get_principal
     from services.service_identities import issue_service_token
@@ -95,6 +95,7 @@ async def exercise(root, report):
         from main import app
 
     store = AccountStore()
+    mcp_settings.set_enabled(True, expected=False, actor="matrix-admin")
     viewer = store.create("matrix-viewer", secrets.token_urlsafe(24), "viewer")
     issued = api_tokens.issue(store,name="matrix-read",scopes=["calls.read"],expires_at=None,
                               actor="matrix-admin",creator_id=viewer.id)

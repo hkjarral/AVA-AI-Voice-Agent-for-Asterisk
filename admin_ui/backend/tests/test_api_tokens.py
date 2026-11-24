@@ -141,7 +141,10 @@ async def test_every_non_versioned_route_rejects_a_real_api_bearer_before_handle
                              "path":resolved.path,"query_string":b"","endpoint":endpoint,
                              "headers":[(b"authorization",("Bearer "+token).encode())]})
             with pytest.raises(HTTPException) as denied:
-                await get_principal(request)
+                principal = await get_principal(request)
+                if resolved.path == "/mcp":
+                    from services.route_policy import enforce
+                    await enforce(request, principal)
             assert denied.value.status_code==403
             checked.add((method,resolved.path))
     assert {("POST","/api/auth/login"),("GET","/api/users/tokens"),("GET","/v1/models"),("GET","/docs")} <= checked

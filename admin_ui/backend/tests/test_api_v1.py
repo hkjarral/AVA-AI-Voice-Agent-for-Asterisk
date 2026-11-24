@@ -26,6 +26,13 @@ ROUTES = {
 ROOT = Path(__file__).resolve().parents[3]
 
 
+@pytest.fixture(autouse=True)
+def isolated_read_audit(tmp_path, monkeypatch):
+    from services.accounts import AccountStore
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    AccountStore()
+
+
 def client_for(principal):
     from api import v1
     app = FastAPI(dependencies=[Depends(enforce)], openapi_url=None)

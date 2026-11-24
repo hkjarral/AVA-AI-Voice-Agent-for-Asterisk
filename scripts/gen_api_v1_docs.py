@@ -36,6 +36,10 @@ def _constraints(schema):
 def render(schema):
     lines = [
         "# AVA read API v1", "",
+        "API tokens share a budget across v1 and MCP of 120 tool calls per token and 1,200 across the installation per UTC minute. "
+        "Limits may tighten within v1. Exhausting either budget returns HTTP 429 with a `Retry-After` delay in seconds. "
+        "The private audit keeps at most 10,000 invocation outcomes with tool name, token ID and duration. "
+        "Entries older than seven days are removed on use and hourly while Admin runs.", "",
         "Within v1, fields may be added. Existing fields retain their names and remain available.", "",
         "Send a session bearer or a scoped API token in the `Authorization: Bearer <token>` header. "
         "Read your account's API schema at `GET /api/v1/openapi.json`. Its routes and call-content fields reflect your grants.", "",

@@ -65,5 +65,8 @@
   "service(assistant,gateway)": [
     "GET /api/assistant/tools",
     "POST /api/assistant/tools/{name}"
+  ],
+  "token(mcp)": [
+    "POST /mcp"
   ]
 }

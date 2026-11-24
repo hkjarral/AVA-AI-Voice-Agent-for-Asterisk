@@ -12,7 +12,7 @@ import uuid
 from services.account_audit import enqueue, identity
 from services.accounts import account_db_path, _account, _legacy_login_enabled, ROLE_CAPABILITIES
 
-SCOPES = ("calls.read", "calls.content", "config.read")
+SCOPES = ("calls.read", "calls.content", "config.read", "mcp")
 _TOKEN = re.compile(r"ava_[A-Za-z0-9_-]{43}")
 _FIELDS = "id,name,scopes,created_by,created_at,expires_at,last_used_at,revoked_at,recovery_creator"
 
@@ -48,6 +48,7 @@ def _creator_status(db, row, scopes, legacy):
         if not _legacy_login_enabled(legacy.get(row['recovery_creator'])):
             return 'creator disabled'
         capabilities = ROLE_CAPABILITIES['admin']
+        creator_is_admin = True
     else:
         account = _account(db.execute('SELECT * FROM accounts WHERE id=?', (row['created_by'],)).fetchone())
         if account is None:
@@ -55,7 +56,10 @@ def _creator_status(db, row, scopes, legacy):
         if account.disabled or any(key.casefold()==account.username.casefold() for key in legacy):
             return 'creator disabled'
         capabilities = account.capabilities
+        creator_is_admin = account.role == "admin"
     for scope in scopes:
+        if scope == "mcp" and creator_is_admin:
+            continue
         if scope not in capabilities:
             return 'creator no longer has ' + scope
     return None

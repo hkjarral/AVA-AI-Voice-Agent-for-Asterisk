@@ -149,7 +149,8 @@ async def _lifespan(_app):
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning("Could not provision local %s credential", name)
     from services.alerts import background
-    async with background():
+    from services.token_reads import retention
+    async with background(), retention():
         yield
 
 
@@ -281,6 +282,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
+from api import mcp_server
+app.add_middleware(mcp_server.MCPBoundary)
+
+
 def include_admin_router(router, **kwargs):
     router_policy(router, ADMIN)
     app.include_router(router, **kwargs)
@@ -318,6 +323,7 @@ include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])
 include_admin_router(assistant.ask_router, tags=["assistant"])
+include_admin_router(mcp_server.router, tags=["mcp"])
 include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
 include_admin_router(speech.router)
 
