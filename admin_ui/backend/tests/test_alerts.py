@@ -1,0 +1,233 @@
+"""Synthetic observations exercise the durable Home alert source."""
+import asyncio
+from pathlib import Path
+from unittest.mock import AsyncMock
+from datetime import datetime, timezone
+
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+import pytest
+
+from services.principal import Principal, get_principal
+from services.route_policy import enforce
+
+START = 1_700_000_000
+PRIVATE = "synthetic private visitor notes 12025550123"
+
+
+@pytest.fixture
+def observe(tmp_path, monkeypatch):
+    from services import alerts
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    clock = [START]
+    monkeypatch.setattr(alerts, "_now", lambda: clock[0])
+    facts = alerts.Facts()
+    source = AsyncMock(return_value=facts)
+    monkeypatch.setattr(alerts, "observe", source)
+    async def tick(seconds=16):
+        clock[0] += seconds
+        return await alerts.evaluate()
+    return alerts, facts, tick, source
+
+
+@pytest.mark.asyncio
+async def test_provider_requires_distinct_consecutive_fresh_checks_and_records_recurring_episodes(observe):
+    alerts, facts, tick, _ = observe
+    facts.providers, facts.provider_sample = {"local":False}, "a"
+    assert not await tick()
+    assert not await tick()  # Identical hub sample.
+    facts.providers, facts.provider_sample = None, None
+    assert not await tick()
+    facts.providers, facts.provider_sample = {"local":False}, "b"
+    assert not await tick()
+    facts.provider_sample = "c"
+    first, = await tick()
+    assert first["kind"] == "provider_down" and first["subject"] == "local"
+    assert first["state"] == "open"
+    facts.provider_sample = "d"
+    same, = await tick()
+    assert same["id"] == first["id"] and same["last_seen"] > first["last_seen"]
+    ack = await alerts.acknowledge(first["id"], "actor-id")
+    assert ack["acknowledged_by"] == "actor-id"
+    assert (await alerts.acknowledge(first["id"], "other-id"))["acknowledged_by"] == "actor-id"
+    facts.providers = None
+    assert (await tick())[0]["state"] == "acknowledged"
+    for n in range(2):
+        facts.providers, facts.provider_sample = {"local":True}, "ok" + str(n)
+        assert (await tick())[0]["state"] == "resolved"
+        for sample in ("bad1","bad2"):
+            facts.providers, facts.provider_sample = {"local":False}, sample+str(n)
+            await tick()
+    history = await alerts.list_alerts()
+    assert len({item["id"] for item in history}) == 3
+    assert len(await alerts.list_alerts(state="resolved")) == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind","key","bad","ok"), [
+    ("agent_failing","agents",{"desk":{"failed":2,"unknown":1,"calls":5}},{"desk":{"failed":0,"unknown":0,"calls":5}}),
+    ("export_stalled","export",{"enabled":True,"backlog":1,"oldest_enqueued_at":START-901,"quarantine_errors":{}},
+     {"enabled":True,"backlog":0,"quarantine_errors":{}}),
+    ("export_stalled","export",{"enabled":True,"backlog":0,"quarantine_errors":{"DataError":1}},
+     {"enabled":False}),
+    ("history_gap","gap",True,False),
+    ("import_recovery","recovery",True,False),
+])
+async def test_each_rule_preserves_open_episode_while_source_unknown_and_resolves_on_recovery(observe,kind,key,bad,ok):
+    alerts, facts, tick, _ = observe
+    setattr(facts,key,bad)
+    first, = await tick()
+    assert first["kind"] == kind
+    setattr(facts,key,None)
+    assert (await tick())[0] == first
+    setattr(facts,key,ok)
+    assert (await tick())[0]["state"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_restart_uses_real_container_start_and_initial_sample_is_a_baseline(observe):
+    _, facts, tick, _ = observe
+    facts.starts = {"ai_engine":START-3600}
+    assert not await tick()
+    facts.starts = {"ai_engine":START+20}
+    episode, = await tick()
+    assert episode["kind"] == "service_restarted"
+    facts.starts = None
+    assert (await tick())[0]["state"] == "open"
+    facts.starts = {"ai_engine":START+20}
+    assert (await tick())[0]["state"] == "resolved"
+
+
+@pytest.mark.asyncio
+async def test_evaluators_claim_one_slot_and_failed_or_abandoned_workers_can_be_replaced(observe):
+    alerts, facts, tick, source = observe
+    facts.gap=True
+    gate=asyncio.Event()
+    started=asyncio.Event()
+    async def wait():
+        started.set()
+        await gate.wait()
+        return facts
+    source.side_effect=wait
+    active=asyncio.create_task(tick())
+    await started.wait()
+    assert await tick(1) == []
+    assert source.await_count == 1
+    gate.set()
+    first,=await active
+    assert (await tick(1))[0] == first and source.await_count == 1
+    await tick(15)
+    assert source.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_hub_facts_drop_arbitrary_or_stale_labels_and_do_not_store_prose(observe):
+    alerts, facts, tick, _=observe
+    raw={"ai_engine":{"freshness":"fresh","state":"degraded","updated_at":"stamp",
+         "details":{"providers":{"local":{"ready":False,"message":PRIVATE},PRIVATE:{"ready":False},
+                                 "empty":{},"unknown":{"ready":"failure"}}}}}
+    assert alerts.provider_facts({"components":raw}) == ("stamp",{"local":False})
+    facts.providers, facts.provider_sample = {"local":False,PRIVATE:False},"a"
+    await tick()
+    facts.provider_sample="b"
+    rows=await tick()
+    assert [row["subject"] for row in rows] == ["local"]
+    assert PRIVATE not in str(rows)
+    raw["ai_engine"]["freshness"]="stale"
+    assert alerts.provider_facts({"components":raw}) == (None,None)
+
+
+def test_real_routes_check_grants_and_acknowledgement_actor(observe):
+    from api import alerts as routes
+    alerts, facts, _, _=observe
+    facts.gap=True
+    app=FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(routes.router,prefix="/api")
+    grants=frozenset({"config.read","calls.read"})
+    user = Principal("user","viewer-id","viewer",grants,False)
+    app.dependency_overrides[get_principal]=lambda:user
+    client=TestClient(app)
+    first=client.get("/api/alerts").json()["alerts"][0]
+    endpoint=f"/api/alerts/{first['id']}/acknowledge"
+    assert client.post(endpoint).status_code==403
+    user=Principal("user","recovery","operator",grants,True)
+    assert client.post(endpoint).json()["acknowledged_by"]=="recovery"
+    user=Principal("user","viewer-id","viewer",grants,False)
+    assert client.get("/api/alerts",params={"state":"acknowledged"}).json()["alerts"][0].get("acknowledged_by") is None
+    assert client.get("/api/alerts",params={"limit":101}).status_code==422
+
+
+@pytest.mark.asyncio
+async def test_new_service_after_valid_baseline_and_private_sample_is_never_saved(observe):
+    alerts, facts, tick, _ = observe
+    facts.starts = {}
+    facts.providers, facts.provider_sample = {"local": False}, PRIVATE
+    assert not await tick()
+    facts.starts = None
+    await tick()
+    facts.starts = {"ai_engine": START+23}
+    rows = await tick()
+    assert [row["kind"] for row in rows] == ["service_restarted"]
+    assert PRIVATE.encode() not in alerts._path().read_bytes()
+    assert not (alerts._path().stat().st_mode & 0o077)
+
+
+def test_stale_worker_cannot_overwrite_new_evaluation(observe):
+    alerts, facts, _, _ = observe
+    previous = alerts._claim(START)
+    assert previous and alerts._claim(START+44) is None
+    newer = alerts._claim(START+46)
+    assert previous != newer
+    facts.gap=True
+    alerts._apply(newer,facts,START+47)
+    facts.gap=False
+    alerts._apply(previous,facts,START+48)
+    assert alerts._read("open",1,False,True,True)[0]["kind"]=="history_gap"
+
+
+def test_last_five_stage_outcomes_use_only_active_roster_and_real_call_order(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from services.home_health import agent_health
+    agents, calls = tmp_path/"agents.db", tmp_path/"calls.db"
+    monkeypatch.setenv("AGENTS_DB_PATH", str(agents))
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(calls))
+    with closing(sqlite3.connect(agents)) as db, db:
+        db.execute("CREATE TABLE agents(slug TEXT,is_active INTEGER)")
+        db.executemany("INSERT INTO agents VALUES(?,?)", [("front",1),("idle",1),("retired",0)])
+    with closing(sqlite3.connect(calls)) as db, db:
+        db.execute("CREATE TABLE call_records(id INTEGER PRIMARY KEY,context_name TEXT,start_time TEXT,outcome TEXT,diagnostics_snapshot TEXT)")
+        sample = {"stage_events":{"v":1,"events":{}, "errors":{"greeting":{"at_ms":10,"source":"provider","error_class":"authentication"}}}}
+        db.executemany("INSERT INTO call_records VALUES(?, 'front', ?, ?, ?)", [
+            (1,"2026-01-01T16:00:00+10:00","abandoned",None),
+            (2,"2026-01-01T07:00:00Z","completed",json.dumps(sample)),
+            (3,"2026-01-01T08:00:00Z","transferred",None),
+            (4,"2026-01-01T09:00:00Z","error",None),
+            (5,"2026-01-01T10:00:00Z","completed",None),
+            (6,"2026-01-01T10:00:00Z","unrecorded",None),
+        ])
+    groups = agent_health()
+    assert groups["front"] == {"calls":5,"failed":2,"unknown":1,"outcomes":["unknown","ok","failed","ok","failed"]}
+    assert groups["idle"]["outcomes"] == [] and "retired" not in groups
+
+
+@pytest.mark.asyncio
+async def test_home_lifespan_tears_down_shared_probe_and_alert_timers(monkeypatch):
+    from api import live_status
+    from services import alerts
+    async def forever():
+        await asyncio.Event().wait()
+    monkeypatch.setattr(alerts, "periodic", forever)
+    probe=asyncio.create_task(forever())
+    monkeypatch.setattr(live_status,"_probe_task",probe)
+    try:
+        before=asyncio.all_tasks()
+        async with alerts.background():
+            background = asyncio.all_tasks()-before
+            assert len(background)==1
+        assert all(job.done() for job in background)
+        assert probe.cancelled() and live_status._probe_task is None
+    finally:
+        probe.cancel()
+        await asyncio.gather(probe, return_exceptions=True)

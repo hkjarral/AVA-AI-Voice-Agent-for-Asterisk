@@ -4,7 +4,7 @@ import asyncio
 from typing import Literal, get_args
 
 import httpx
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from api import live_status
 from api.system import _ai_engine_health_urls, _get_health_api_token
@@ -30,9 +30,19 @@ class Component(BaseModel):
     state: HealthState
 
 
+class OpenAlert(BaseModel):
+    id: str
+    kind: str
+    subject: str
+    severity: str
+    summary: str
+    href: str
+
+
 class Health(BaseModel):
     state: HealthState
     components: list[Component]
+    alerts: list[OpenAlert] = Field(default_factory=list)
 
 
 class Provider(BaseModel):
@@ -59,10 +69,12 @@ class SettingsResult(BaseModel):
 @tool("system_health", capability="config.read", args=NoArgs, returns=Health,
       summary="Read the status hub's overall state and component states.")
 async def system_health(principal, args):
+    from services.alerts import list_alerts
     snapshot = await live_status.get_live_status()
     if not direct_admin(principal):
         snapshot = live_status._viewer_snapshot(snapshot)
     return {
+        "alerts": await list_alerts(state="open", limit=10, include_calls=principal.has("calls.read"), priority=True),
         "state": _health_state(snapshot.get("summary", {}).get("state")),
         "components": [
             {"name": name, "state": _health_state(item.get("state"))}

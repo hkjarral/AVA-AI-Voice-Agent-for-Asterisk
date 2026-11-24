@@ -19,7 +19,7 @@ ROUTES = {
     "/calls/fixture/stages": ("get_call_stages", {"found": False, "stages": [], "explain": None}),
     "/agents": ("list_agents", {"agents": [], "next_after": None}),
     "/agents/desk": ("get_agent", {"found": False, "agent": None}),
-    "/health": ("system_health", {"state": "ready", "components": []}),
+    "/health": ("system_health", {"state": "ready", "components": [], "alerts": []}),
     "/changes": ("list_changes", {"revisions": [], "next_before": None}),
     "/changes/1": ("get_change", {"found": False, "revision": None}),
 }

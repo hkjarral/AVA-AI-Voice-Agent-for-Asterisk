@@ -337,6 +337,14 @@ def _ensure_probe_loop() -> None:
     _probe_task = asyncio.create_task(_probe_loop(), name="live-status-probe-loop")
 
 
+async def stop_probe_loop() -> None:
+    global _probe_task
+    task, _probe_task = _probe_task, None
+    if task is not None:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 async def _probe_loop() -> None:
     while True:
         try:

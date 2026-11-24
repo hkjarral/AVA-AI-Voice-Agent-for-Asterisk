@@ -484,6 +484,7 @@ class CallHistoryStore:
         "CREATE INDEX IF NOT EXISTS idx_call_records_provider ON call_records(provider_name)",
         "CREATE INDEX IF NOT EXISTS idx_call_records_pipeline ON call_records(pipeline_name)",
         "CREATE INDEX IF NOT EXISTS idx_call_records_context ON call_records(context_name)",
+        "CREATE INDEX IF NOT EXISTS idx_call_records_agent_recent ON call_records(context_name, julianday(start_time) DESC, id DESC)",
     ]
 
     def __init__(self, db_path: Optional[str] = None):

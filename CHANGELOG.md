@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Track recurring Home alerts as distinct episodes and share them with the system health API. An unavailable status source keeps an incident open until a later observation confirms recovery.
+
 - Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
 
 - Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
