@@ -4,6 +4,8 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("POST", "/api/pbx/selftest"): "Start an internal route and echo diagnostic in an administrator session.",
+    ("POST", "/api/pbx/confirm-audio"): "Record the administrator’s real-call audio observation.",
     ("POST", "/api/pbx/plan"): "Preview managed changes using read-only detection.",
     ("POST", "/api/pbx/apply"): "Apply the reviewed plan in the administrator's own session.",
     ("POST", "/api/pbx/resolve"): "Recover the specified interrupted operation in the administrator's own session.",

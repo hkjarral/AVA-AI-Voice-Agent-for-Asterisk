@@ -321,9 +321,10 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, engine_pairing, pbx, proposals, users, v1
+from api import assistant, engine_pairing, pbx, pbx_audio, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
+include_admin_router(pbx_audio.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
 include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])

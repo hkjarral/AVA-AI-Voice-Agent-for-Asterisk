@@ -47,7 +47,9 @@
     "GET /api/config/providers/meta",
     "GET /api/home/agents",
     "GET /api/home/checklist",
+    "GET /api/pbx/audio-confirmation",
     "GET /api/pbx/detect",
+    "GET /api/pbx/selftest/{id}",
     "GET /api/providers/health",
     "GET /api/system/connection-check",
     "GET /api/system/health",
@@ -81,7 +83,9 @@
     "POST /api/assistant/proposals/{id}/approve",
     "POST /api/assistant/proposals/{id}/reject",
     "POST /api/pbx/apply",
+    "POST /api/pbx/confirm-audio",
     "POST /api/pbx/resolve",
+    "POST /api/pbx/selftest",
     "POST /api/pbx/undo"
   ]
 }
