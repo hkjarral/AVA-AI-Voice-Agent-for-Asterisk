@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/HTTPToolForm.json';
 import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
@@ -66,6 +67,7 @@ describe('HTTPToolForm editor colors', () => {
         expect(screen.getByPlaceholderText('Value (use ${VAR} for secrets)')).toHaveValue('');
         await waitFor(() => expect(screen.getByRole('button', {name: 'Save'})).toBeEnabled());
         fireEvent.click(screen.getByRole('button', {name: 'Save'}));
+        expect(onChange.mock.calls[0][0]).toEqual(savedPayload);
         expect(onChange.mock.calls[0][0].lookup.headers).toEqual({'Content-Type': 'application/json'});
         expect(onChange.mock.calls[0][0].lookup.body_template).toBe('{}');
     });

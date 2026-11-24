@@ -16,7 +16,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/EmailTemplateModal.tsx': 1,
     'components/config/EndpointDiscoveryModal.tsx': 1,
     'components/config/HTTPTemplateGuidance.tsx': 1,
-    'components/config/HTTPToolForm.tsx': 21,
     'components/config/MicrosoftBookingSettings.tsx': 2,
     'components/config/PipelineForm.tsx': 5,
     'components/config/PushoverToolFields.tsx': 1,
