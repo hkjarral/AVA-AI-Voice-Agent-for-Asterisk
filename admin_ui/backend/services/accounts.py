@@ -30,6 +30,7 @@ class Account:
     disabled: bool
     token_version: int
     is_recovery: bool = False
+    session_generation: str = ""
 
     @property
     def capabilities(self) -> frozenset[str]:
@@ -62,7 +63,7 @@ def _account(row):
     if row is None:
         return None
     return Account(row["id"], row["username"], row["role"], frozenset(json.loads(row["extra_capabilities"])),
-                   bool(row["disabled"]), row["token_version"])
+                   bool(row["disabled"]), row["token_version"], session_generation=row["session_generation"])
 
 
 def account_db_path() -> Path:
@@ -81,7 +82,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 5:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -105,7 +106,16 @@ class AccountStore:
                 account_id TEXT NOT NULL, actor TEXT NOT NULL, request_id TEXT NOT NULL,
                 PRIMARY KEY(account_id,actor,request_id))""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(4,?)", (self._now(),))
-            db.execute("PRAGMA user_version=4")
+            if "session_generation" not in {row[1] for row in db.execute("PRAGMA table_info(accounts)")}:
+                db.execute("ALTER TABLE accounts ADD COLUMN session_generation TEXT NOT NULL DEFAULT ''")
+            db.execute("CREATE TABLE IF NOT EXISTS account_import_receipts(id TEXT PRIMARY KEY)")
+            db.execute("""CREATE TABLE IF NOT EXISTS account_import_token_bindings(
+                id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, created_by TEXT NOT NULL,
+                scopes TEXT NOT NULL, expires_at TEXT, revoked_at TEXT)""")
+            db.execute("""CREATE TABLE IF NOT EXISTS account_import_issuance(
+                created_by TEXT NOT NULL, issuance_id TEXT NOT NULL, PRIMARY KEY(created_by,issuance_id))""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(5,?)", (self._now(),))
+            db.execute("PRAGMA user_version=5")
 
     @staticmethod
     def _now():

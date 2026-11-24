@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Password-confirmed credential backups can restore named accounts and scoped API tokens in one recoverable import. Restoring access ends prior named sessions, issues fresh service credentials and records grouped changes.
+
 - Move revision history and login origins into private Admin storage on upgrade. Interrupted moves resume after verification. Lost journal keys produce an audit entry and prevent unsafe historical undo. Engine migration markers no longer need a journal key.
 
 - Store new Admin credentials on an Admin-only Compose volume. Installation, preflight and connection checks identify a missing mount or incorrect permissions.

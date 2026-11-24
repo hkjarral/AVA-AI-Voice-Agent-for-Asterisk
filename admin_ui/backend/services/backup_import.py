@@ -21,6 +21,10 @@ from services.config_state import file_hash
 _checked = {}
 
 
+class AccountCommitPending(OSError):
+    """Keep pending revision rows until the separate account database is readable."""
+
+
 class BackupImportError(OSError):
     def __init__(self, target, states):
         self.backup_states = states
@@ -110,8 +114,10 @@ def _database(path):
         yield db
 
 
-def _create_file(history):
+def _create_file(history, *, private_only=False):
     for path in _locations(history):
+        if private_only and path.parent != Path(history).resolve().parent:
+            continue
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
             fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
@@ -132,9 +138,9 @@ def _address(path):
     return file_hash(os.fsencode(path.absolute()))
 
 
-def prepare(history, originals, texts):
+def prepare(history, originals, texts, *, private_only=False):
     group = uuid.uuid4().hex
-    path = _create_file(history)
+    path = _create_file(history, private_only=private_only)
     try:
         with _database(path) as db, db:
             signing_key = _new_key(path, group)
@@ -261,7 +267,7 @@ def _rollback(db, group, signing_key, *, retry=False):
     return states
 
 
-def apply(path, group, originals, texts):
+def apply(path, group, originals, texts, *, accounts=None, actor=None):
     from services import config_writers, env_writes
     import settings
     with _database(path) as db:
@@ -288,8 +294,28 @@ def apply(path, group, originals, texts):
             for key in originals:
                 if _content(_target(key)) != texts[key].encode():
                     raise OSError
+            if accounts is not None:
+                from services import account_backup
+                # Every file is durable. The account transaction and its receipt
+                # decide the whole group. A process exit on either side of that
+                # commit is distinguishable without storing another password hash.
+                with db:
+                    db.execute("UPDATE operations SET phase='account_commit' WHERE id=?", (group,))
+                try:
+                    account_backup.restore(accounts, group, actor)
+                except Exception:
+                    try:
+                        applied = account_backup.committed(group)
+                    except Exception:
+                        raise AccountCommitPending("Operator state needs recovery.") from None
+                    if not applied:
+                        key = "accounts"
+                        raise
+                return  # finish/restart provisions fresh service identities.
             with db:
                 db.execute("UPDATE operations SET phase='applied' WHERE id=?", (group,))
+        except AccountCommitPending:
+            raise
         except Exception:
             check = db.execute("SELECT key_check FROM operations WHERE id=?", (group,)).fetchone()[0]
             raise BackupImportError(key, _rollback(db, group, _read_key(path, group, check))) from None
@@ -403,9 +429,23 @@ def recover(history, *, sweep_orphans=False, retry_restores=True):
                 for op in db.execute("SELECT * FROM operations").fetchall():
                     group, phase, check = op
                     if not re.fullmatch("[0-9a-f]{32}", group) or phase not in (
-                            "applying", "applied", "repair", "retained", "failed", "recovered", "accepting", "accepted"):
+                            "applying", "applied", "account_commit", "repair", "retained", "failed", "recovered", "accepting", "accepted"):
                         raise ValueError
                     seen.add(group)
+                    if phase == "account_commit":
+                        from services import account_backup
+                        if account_backup.committed(group):
+                            # Both old service hashes were revoked in the account
+                            # transaction. Publication safely resumes for either file.
+                            account_backup.ensure_services()
+                            from services.account_audit import deliver_after_write
+                            from services.accounts import AccountStore
+                            deliver_after_write(AccountStore())
+                            phase = "applied"
+                        else:
+                            phase = "applying"
+                        with db:
+                            db.execute("UPDATE operations SET phase=? WHERE id=?", (phase, group))
                     if phase == "retained":
                         continue
                     if phase == "accepting":

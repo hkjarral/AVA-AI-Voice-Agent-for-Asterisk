@@ -75,6 +75,7 @@ class UserInDB(User):
     hashed_password: str
     account_id: str = "recovery"
     token_version: int = 0
+    session_generation: str = ""
     must_change_password: Optional[bool] = False
 
 class ChangePasswordRequest(BaseModel):
@@ -327,6 +328,8 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
 
     must_change = user.must_change_password
     claims = {"sub": user.username} if user.is_recovery else {"sub": "u:" + user.account_id, "tv": user.token_version}
+    if not user.is_recovery and user.session_generation:
+        claims["ag"] = user.session_generation
     access_token = create_access_token(data=claims, expires_delta=timedelta(minutes=ACCESS_TOKEN_EXPIRE_MINUTES))
     return {"access_token": access_token, "token_type": "bearer", "must_change_password": must_change}
 

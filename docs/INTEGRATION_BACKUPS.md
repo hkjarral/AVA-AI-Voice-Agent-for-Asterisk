@@ -64,3 +64,12 @@ not cancel appointments or establish that a submission never happened.
 Agent avatars remain part of `agents.db`; YAML exports are not an appearance backup.
 See [Agents rollback](AGENTS_EXPERIENCE_ROLLOUT.md) and
 [Calendly storage/recovery](Calendly-calendar-tool.md#storage-privacy-and-recovery).
+
+
+## Named operator access in the Admin configuration ZIP
+
+The configuration export requires the current administrator's password. Select **Include credentials** to include the environment file and a versioned logical snapshot of named accounts and scoped API tokens. The snapshot contains password verifiers and API token hashes, roles, extra capabilities, disabled state, token scopes and expiry. Store the ZIP privately. The manifest identifies which members were included.
+
+Importing a ZIP with `operator/accounts.json` replaces the named accounts and scoped tokens along with the selected configuration files. Named users must sign in again. Previously revoked local tokens stay revoked when the same credential appears in the snapshot. Tokens whose named creator is missing from the restored accounts are retained as revoked. The backend issues fresh assistant and gateway credentials in their private locations during restore. The host-managed recovery login remains available.
+
+Configuration-only exports and backups from older releases leave operator access in place. An interrupted import is resolved through the grouped import recovery in Change History. Restoring a scoped token hash allows its existing holder to use the token if its scopes, expiry and revocation permit it. The archive cannot display or reissue its original bearer string.

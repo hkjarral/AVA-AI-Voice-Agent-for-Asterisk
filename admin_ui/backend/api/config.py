@@ -2665,6 +2665,10 @@ async def export_configuration(
                         disk = sqlite3.connect(tmp_name)
                         try:
                             src.backup(disk)
+                            tables = {row[0] for row in disk.execute(
+                                "SELECT name FROM sqlite_schema WHERE type='table'") if not row[0].startswith("sqlite_")}
+                            if "agents" not in tables or tables - {"agents", "schema_migrations"}:
+                                raise ValueError("Unexpected agent database schema")
                         finally:
                             disk.close()
                         zip_file.write(tmp_name, "operator/agents.db")
@@ -2676,9 +2680,18 @@ async def export_configuration(
                                 os.unlink(tmp_name)
                             except OSError:
                                 pass
-                except Exception as e:
-                    logger.warning("agents.db snapshot failed — excluded from export: %s", e)
+                except Exception:
+                    logger.warning("Agent database snapshot unavailable or contains unrelated tables; excluded from export")
 
+            from services import account_backup
+            if include_secrets:
+                snapshot = await asyncio.to_thread(account_backup.export_snapshot)
+                zip_file.writestr(account_backup.MEMBER, snapshot)
+                access_line = ("Included: named operator accounts, password hashes and scoped API token hashes. "
+                               "Restoring replaces named accounts, ends their sessions and re-issues service credentials.\n")
+            else:
+                access_line = "Excluded: operator accounts and scoped API token hashes. Existing access is preserved on restore.\n"
+            access_line += "Service tokens and their hashes are never archived. Service credentials are re-issued on an account restore.\n"
             # README explaining what is (and is not) included — three distinct cases:
             # (1) secrets requested and .env present  (2) requested but no .env on disk
             # (3) not requested (default).
@@ -2693,7 +2706,7 @@ async def export_configuration(
             readme = (
                 "AVA configuration export\n"
                 f"Created: {datetime.utcnow().isoformat()}Z\n\n"
-                + env_line
+                + env_line + access_line
                 + ("operator/agents.db contains your agent configurations including prompts.\n" if agents_db_included else "")
             )
             zip_file.writestr("EXPORT_README.txt", readme)
@@ -2702,10 +2715,13 @@ async def export_configuration(
             timestamp = datetime.now().isoformat()
             zip_file.writestr('backup_info.txt',
                               f'Backup created: {timestamp}\n'
-                              'operator/agents.db contains your agent configurations including prompts.\n')
+                              + ('operator/agents.db contains your agent configurations including prompts.\n' if agents_db_included else ''))
         
+        with zipfile.ZipFile(zip_buffer) as ready:
+            if await asyncio.to_thread(account_backup.archive_contains_issued_secret, ready):
+                raise HTTPException(409, "Remove copied AVA credentials from exportable configuration before downloading.")
         zip_buffer.seek(0)
-        
+
         # Return as downloadable file
         from fastapi.responses import StreamingResponse
         from services.config_actor import actor_from_user
@@ -2717,8 +2733,10 @@ async def export_configuration(
             media_type="application/zip",
             headers={"Cache-Control": "no-store", "Content-Disposition": f"attachment; filename=config-backup-{datetime.now().strftime('%Y%m%d-%H%M%S')}.zip"}
         )
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(500, "Could not create the configuration backup.") from None
 
 
 @router.post("/env/smtp/test")
@@ -2849,6 +2867,7 @@ async def import_configuration(file: UploadFile = File(...)):
         import io
         from services.config_actor import current_actor
         from services.config_writers import import_backup
+        from services import account_backup
 
         content = await file.read()
         zip_buffer = io.BytesIO(content)
@@ -2857,20 +2876,33 @@ async def import_configuration(file: UploadFile = File(...)):
         with zipfile.ZipFile(zip_buffer) as archive:
             names = set(archive.namelist())
             yaml_name = next((n for n in ("ai-agent.local.yaml", "ai-agent.yaml") if n in names), None)
-            if not yaml_name and ".env" not in names:
+            accounts = None
+            members = [entry for entry in archive.infolist() if entry.filename == account_backup.MEMBER]
+            if members:
+                if len(members) != 1 or members[0].file_size > account_backup.MAX_BYTES:
+                    raise HTTPException(400, "Invalid operator account backup.")
+                try:
+                    accounts = account_backup.parse(archive.read(members[0]))
+                    await asyncio.to_thread(account_backup.check_destination, accounts)
+                except (account_backup.InvalidSnapshot, zipfile.BadZipFile, RuntimeError):
+                    raise HTTPException(400, "Invalid operator account backup.") from None
+            if not yaml_name and ".env" not in names and accounts is None:
                 raise HTTPException(400, "ZIP must contain ai-agent.yaml, ai-agent.local.yaml, or .env")
             try:
                 yaml_text = archive.read(yaml_name).decode() if yaml_name else None
                 env_text = archive.read(".env").decode() if ".env" in names else None
             except UnicodeDecodeError:
                 raise HTTPException(400, "Configuration files must be UTF-8 text") from None
-        await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor())
+        if accounts is None:
+            await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor())
+        else:
+            await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor(), accounts=accounts)
         return {"success": True, "message": "Configuration imported successfully."}
         
     except HTTPException:
         raise
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Import failed: {str(e)}")
+    except Exception:
+        raise HTTPException(500, "Import failed. Check Change History for the recovery status.") from None
 
 
 def update_yaml_provider_field(provider_name: str, field: str, value: Any) -> bool:

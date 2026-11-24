@@ -174,7 +174,10 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
             try:
                 persist()
             except Exception as failure:
-                from services.backup_import import BackupImportError
+                from services.backup_import import BackupImportError, AccountCommitPending
+                if isinstance(failure, AccountCommitPending):
+                    # The access-store transaction decides this group's outcome on recovery.
+                    raise
                 try:
                     if isinstance(failure, BackupImportError) and group_id:
                         store.finish_import_group(group_id, failure.backup_states)
@@ -433,22 +436,35 @@ def record_export(actor):
         store.commit(rev)
 
 
-def import_backup(yaml_text, env_text, *, actor):
+def import_backup(yaml_text, env_text, *, actor, accounts=None):
     from services import backup_import
 
     with configuration_lock:
         texts = {key: text for key, text in (("yaml", yaml_text), ("env", env_text)) if text is not None}
-        if not texts:
+        if not texts and accounts is None:
             return
+        if accounts is not None:
+            from services.accounts import AccountStore
+            AccountStore()  # Ensure the commit-receipt table exists before changing any file.
         history = _history_path()
         try:
             originals = {key: backup_import._content(Path(_file_path(key))) for key in texts}
-            path, group = backup_import.prepare(history, originals, texts)
+            path, group = backup_import.prepare(history, originals, texts, private_only=accounts is not None)
         except Exception:
             raise backup_import.BackupImportError("preparation", dict.fromkeys(texts, "unchanged")) from None
 
         def persist():
-            backup_import.apply(path, group, originals, texts)
+            if accounts is None:
+                backup_import.apply(path, group, originals, texts)
+            else:
+                backup_import.apply(path, group, originals, texts, accounts=accounts, actor=actor.id)
+
+        if not texts:
+            try:
+                persist()
+            finally:
+                backup_import.finish(path, history)
+            return
 
         try:
             store = RevisionStore()

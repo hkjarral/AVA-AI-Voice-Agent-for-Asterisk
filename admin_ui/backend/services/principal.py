@@ -34,7 +34,7 @@ def named_user(account, password_hash):
     import auth
     return auth.UserInDB(username=account.username, hashed_password=password_hash, account_id=account.id,
                          role=account.role, capabilities=sorted(account.capabilities),
-                         is_recovery=False, token_version=account.token_version)
+                         is_recovery=False, token_version=account.token_version, session_generation=account.session_generation)
 
 
 def _resolve_session(token):
@@ -53,6 +53,7 @@ def _resolve_session(token):
             raise _unauthorized()
         account, password_hash = snapshot
         if (account.disabled or type(claims["tv"]) is not int or account.token_version != claims["tv"]
+                or claims.get("ag", "") != account.session_generation
                 or any(name.casefold() == account.username.casefold() for name in auth.load_users())):
             raise _unauthorized()
         user = named_user(account, password_hash)

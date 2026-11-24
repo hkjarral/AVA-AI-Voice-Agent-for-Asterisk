@@ -59,7 +59,9 @@ def issue(store, *, name, scopes, expires_at, actor, creator_id, request_id=None
     ident = uuid.uuid4().hex
     with store.transaction() as db:
         if request_id is not None and db.execute(
-            "SELECT 1 FROM api_tokens WHERE created_by=? AND issuance_id=?", (creator_id, str(request_id))
+            """SELECT 1 FROM api_tokens WHERE created_by=?1 AND issuance_id=?2
+               UNION ALL SELECT 1 FROM account_import_issuance WHERE created_by=?1 AND issuance_id=?2""",
+            (creator_id, str(request_id))
         ).fetchone():
             raise AlreadyIssued("This token was already issued. Revoke it if you did not receive it.")
         db.execute("""INSERT INTO api_tokens(id,name,token_hash,scopes,created_by,created_at,expires_at,issuance_id)
@@ -87,7 +89,7 @@ def verify_token(text):
     """Return only the identity and scopes that remain valid at this request."""
     if not isinstance(text, str) or not _TOKEN.fullmatch(text):
         return None
-    path=account_db_path()
+    path = account_db_path()
     if path.is_symlink() or not path.is_file():
         return None
     query = """SELECT id,name,scopes,last_used_at FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL

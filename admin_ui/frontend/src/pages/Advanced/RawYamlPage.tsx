@@ -60,6 +60,7 @@ const RawYamlPage = () => {
         } catch (error) {
             const status = (error as {response?: {status: number}}).response?.status;
             setExportError(status === 401 ? 'Incorrect current password. Try again.'
+                : status === 409 ? 'Remove copied AVA credentials from exportable configuration before downloading.'
                 : status === 429 ? 'Too many failed attempts. Try again after the lockout expires.'
                 : 'The backup could not be downloaded. Try again.');
             setExportPassword('');
@@ -144,7 +145,7 @@ const RawYamlPage = () => {
 
         const confirmed = await confirm({
             title: 'Import Configuration?',
-            description: 'This will overwrite your current configuration. A backup will be created.',
+            description: 'This will overwrite the configuration files in the ZIP. If it includes operator accounts, it also replaces named accounts and scoped API tokens, ends named sessions and re-issues service credentials. The host recovery login stays available.',
             confirmText: 'Import',
             variant: 'destructive'
         });
@@ -236,7 +237,7 @@ const RawYamlPage = () => {
                     <label className="flex items-center gap-2 text-sm">
                         <input type="checkbox" checked={exportIncludeSecrets}
                             onChange={e => setExportIncludeSecrets(e.target.checked)} />
-                        Include credentials from .env
+                        Include credentials from .env and operator account and scoped API token hashes
                     </label>
                     <p className="text-xs text-muted-foreground">The ZIP can contain credentials stored in configuration files. Keep it private.</p>
                     {exportError && <p role="alert" className="text-sm text-destructive">{exportError}</p>}
