@@ -11,7 +11,9 @@ type Revision = {
     target: string; summary: string; state: RevisionState; has_secret_change: boolean; undo_of: number | null;
 };
 type Change = { path: string; before: unknown; after: unknown };
-type Detail = Revision & { changes: Change[] };
+type Detail = Revision & { changes: Change[]; group?: {rev: number; target: string}[]; undo_blocked_reason?: string | null };
+type Conflict = { path: string; target: string; expected: unknown; current: unknown; actor_id?: string; ts?: string; rev?: number };
+type UndoFailure = {reason: string; conflicts: Conflict[]};
 type Page = { revisions: Revision[]; next_before: number | null };
 
 const button = 'rounded-md border border-border px-3 py-2 text-sm font-medium hover:bg-accent focus-visible:ring-2 focus-visible:ring-primary';
@@ -56,11 +58,13 @@ function ReadError({ message, retry }: { message: string; retry: () => void }) {
     </div>;
 }
 
-function undoReason(row: Revision) {
+function undoReason(row: Detail) {
+    if (row.undo_blocked_reason) return row.undo_blocked_reason;
     if (row.state === 'pending') return 'Undo is unavailable while this revision is still pending.';
     if (row.state === 'failed') return 'This revision failed before it was committed.';
     if (row.actor_type === 'external') return 'This configuration was changed outside AVA and cannot be undone here.';
     if (row.has_secret_change) return 'Undo is unavailable because the previous secret value was never stored.';
+    if (!row.changes.length) return 'No field changes are available to undo.';
 }
 
 function hasMarker(value: unknown, key: 'secret' | 'missing') {
@@ -70,10 +74,64 @@ function hasMarker(value: unknown, key: 'secret' | 'missing') {
 function displayValue(value: unknown) {
     if (hasMarker(value, 'missing')) return 'Not set';
     if (typeof value === 'string') return value || '""';
+    if (value && typeof value === 'object' && 'literal' in value && Object.keys(value).length === 1) return JSON.stringify(value.literal);
     return JSON.stringify(value);
 }
 
-function RevisionDetail({ rev }: { rev: number }) {
+function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: number) => void }) {
+    const [busy, setBusy] = useState(false);
+    const [failure, setFailure] = useState<UndoFailure | null>(null);
+    const pending = useRef(false);
+    const mounted = useRef(false);
+    useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+    const blocked = undoReason(detail);
+    const group = detail.group || [];
+    const submit = async () => {
+        if (blocked || pending.current) return;
+        pending.current = true;
+        setBusy(true);
+        setFailure(null);
+        try {
+            const { data } = await axios.post(`/api/changes/${detail.rev}/undo`);
+            if (!mounted.current) return;
+            if (data?.ok !== true || !Number.isSafeInteger(data.new_rev) || data.new_rev <= 0) throw Error();
+            onUndone(data.new_rev);
+        } catch (error) {
+            if (!mounted.current) return;
+            const response = (error as {response?: {status?: number; data?: UndoFailure}})?.response;
+            const refusal = response?.status === 409 ? response.data : undefined;
+            setFailure({reason: typeof refusal?.reason === 'string' ? refusal.reason : 'Undo could not be confirmed. Refresh Change History to check the latest revision.',
+                conflicts: Array.isArray(refusal?.conflicts) ? refusal.conflicts : []});
+        } finally {
+            pending.current = false;
+            if (mounted.current) setBusy(false);
+        }
+    };
+    return <div className="space-y-3 border-t pt-3 text-sm">
+        {group.length > 1 && <div><p className="font-medium">These revisions were saved together.</p>
+            <ul className="list-inside list-disc">{group.map(member => <li key={member.rev}>
+                <Link to={`/changes?rev=${member.rev}`} className="text-primary underline">Revision {member.rev} · {member.target}</Link>
+            </li>)}</ul></div>}
+        {blocked ? <p className="text-muted-foreground">{blocked}</p> :
+            <button type="button" className={button} disabled={busy} aria-busy={busy} onClick={() => void submit()}>
+                {busy ? 'Undoing…' : group.length > 1 ? `Undo ${group.length} revisions` : 'Undo revision'}
+            </button>}
+        {failure && <div role="alert" className="space-y-2 rounded border border-destructive/40 p-3">
+            <p>{failure.reason}</p>
+            {failure.conflicts.length > 0 && <ul className="space-y-2">{failure.conflicts.map((conflict, i) => <li key={i}>
+                <p><code>{conflict.path}</code> · {conflict.target}</p>
+                {hasMarker(conflict.expected, 'secret') || hasMarker(conflict.current, 'secret') ? <p>Changed</p> :
+                    <dl className="grid grid-cols-[auto_1fr] gap-x-2"><dt>Expected</dt><dd>{displayValue(conflict.expected)}</dd>
+                        <dt>Current</dt><dd>{displayValue(conflict.current)}</dd></dl>}
+                <p>{conflict.actor_id ? <span>{conflict.actor_id}</span> : 'Attribution unavailable'}
+                    {conflict.ts && <> · <time dateTime={conflict.ts}>{new Date(conflict.ts).toLocaleString()}</time></>}
+                    {conflict.rev && <> · <Link to={`/changes?rev=${conflict.rev}`} className="text-primary underline">Revision {conflict.rev}</Link></>}</p>
+            </li>)}</ul>}
+        </div>}
+    </div>;
+}
+
+function RevisionDetail({ rev, onUndone }: { rev: number; onUndone: (rev: number) => void }) {
     const { data, retry } = useRead<Detail>(`/api/changes/${rev}`);
     const heading = useRef<HTMLHeadingElement>(null);
     useEffect(() => { heading.current?.focus(); }, [rev]);
@@ -104,7 +162,7 @@ function RevisionDetail({ rev }: { rev: number }) {
                         </tr>)}</tbody>
                     </table>
                 </div> : <p className="text-sm text-muted-foreground">No field changes were recorded.</p>}
-                {undoReason(data) && <p className="border-t pt-3 text-sm text-muted-foreground">{undoReason(data)}</p>}
+                <UndoControl detail={data} onUndone={onUndone} />
             </>}
     </section>;
 }
@@ -112,6 +170,7 @@ function RevisionDetail({ rev }: { rev: number }) {
 export default function ChangeHistoryPage() {
     const [search, setSearch] = useSearchParams();
     const [filter, setFilter] = useState('');
+    const [undoNotice, setUndoNotice] = useState('');
     const [cursors, setCursors] = useState<number[]>([]);
     const params = new URLSearchParams({ limit: '25' });
     if (filter) params.set('state', filter);
@@ -139,7 +198,11 @@ export default function ChangeHistoryPage() {
                 </select>
             </label>
         </header>
-        {selectedRev && <RevisionDetail rev={selectedRev} />}
+        {undoNotice && <p role="status" aria-label="Undo result" className="rounded border border-border p-3 text-sm">{undoNotice}</p>}
+        {selectedRev && <RevisionDetail key={selectedRev} rev={selectedRev} onUndone={rev => {
+            setUndoNotice(`Undo saved as revision ${rev}.`);
+            setFilter(''); setCursors([]); setSearch({rev: String(rev)}); retry();
+        }} />}
         {data === undefined ? <Loading>Loading revisions</Loading> : !data || !Array.isArray(data.revisions) ?
             <ReadError message="Could not load change history." retry={retry} /> :
             data.revisions.length === 0 ?

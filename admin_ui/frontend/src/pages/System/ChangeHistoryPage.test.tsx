@@ -7,7 +7,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import ChangeHistoryPage from './ChangeHistoryPage';
 
-vi.mock('axios', () => ({ default: { get: vi.fn() } }));
+vi.mock('axios', () => ({ default: { get: vi.fn(), post: vi.fn() } }));
 const get = vi.mocked(axios.get);
 const row = {
     rev: 18, ts: '2026-03-11T12:15:00Z', actor_id: 'operator', actor_type: 'user',
@@ -17,7 +17,7 @@ const row = {
 const open = (path = '/changes') => render(<MemoryRouter initialEntries={[path]}><ChangeHistoryPage /></MemoryRouter>);
 const page = (revisions = [row], next_before: number | null = null) => ({ data: { revisions, next_before } });
 
-beforeEach(() => { get.mockReset(); });
+beforeEach(() => { get.mockReset(); vi.mocked(axios.post).mockReset(); });
 afterEach(cleanup);
 
 describe('Change History', () => {
@@ -87,4 +87,57 @@ it('keeps a readable error on a malformed history response', async () => {
     get.mockResolvedValue({ data: '<html>synthetic fallback</html>' });
     open();
     expect(await screen.findByRole('alert')).toHaveTextContent('Could not load change history.');
+});
+
+
+it('undoes a grouped edit and navigates to the committed reversal', async () => {
+    const change = {path:'greeting',before:'Hi',after:'Hello'};
+    get.mockImplementation(async url => {
+        if (url === '/api/changes/18') return {data:{...row,changes:[change],group:[{rev:18,target:'agent:reception'},{rev:19,target:'yaml'}]}};
+        if (url === '/api/changes/20') return {data:{...row,rev:20,summary:'Undo of revision 18',undo_of:18,changes:[change]}};
+        return page();
+    });
+    vi.mocked(axios.post).mockResolvedValue({data:{ok:true,new_rev:20,conflicts:[],reason:null}});
+    open('/changes?rev=18');
+    expect(await screen.findByText(/19.*yaml/)).toBeVisible();
+    await userEvent.click(screen.getByRole('button',{name:'Undo 2 revisions'}));
+    expect(axios.post).toHaveBeenCalledWith('/api/changes/18/undo');
+    expect(await screen.findByRole('heading',{name:'Revision 20'})).toBeVisible();
+    expect(screen.getByRole('status', {name:'Undo result'})).toHaveTextContent(/revision 20/i);
+});
+
+it('keeps the revision open and identifies conflicting fields, who and when',async () => {
+    get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[{path:'voice',before:'a',after:'b'}]}} : page());
+    vi.mocked(axios.post).mockRejectedValue({response:{status:409,data:{reason:'One or more fields changed after this revision.',
+        conflicts:[{path:'voice',target:'agent:reception',current:'new voice',expected:'b',actor_id:'Bob',ts:row.ts,rev:21}]}}});
+    open('/changes?rev=18');
+    await userEvent.click(await screen.findByRole('button',{name:'Undo revision'}));
+    const alert=await screen.findByRole('alert');
+    expect(within(alert).getByText('voice')).toBeVisible();
+    expect(within(alert).getByText('Bob')).toBeVisible();
+    expect(alert.querySelector('time')).toHaveAttribute('datetime',row.ts);
+    expect(within(alert).getByText('new voice')).toBeVisible();
+    expect(screen.getByRole('region',{name:'Revision 18'})).toBeVisible();
+});
+
+it('explains formatting-only revisions without submitting an undo',async()=>{
+    get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[],undo_blocked_reason:'No field changes are available to undo.'}} : page());
+    open('/changes?rev=18');
+    expect(await screen.findByText('No field changes are available to undo.')).toBeVisible();
+    expect(screen.queryByRole('button',{name:/undo/i})).not.toBeInTheDocument();
+});
+
+it('submits once, and a response for a closed detail cannot navigate back into it', async () => {
+    let finish!: (value: unknown) => void;
+    vi.mocked(axios.post).mockImplementation(() => new Promise(resolve => { finish = resolve; }));
+    get.mockImplementation(async url => url === '/api/changes/18' ? {data:{...row,changes:[{path:'voice',before:'a',after:'b'}]}} : page());
+    open('/changes?rev=18');
+    const button = await screen.findByRole('button',{name:'Undo revision'});
+    await userEvent.dblClick(button);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button',{name:'Undoing…'})).toBeDisabled();
+    await userEvent.click(screen.getByRole('link',{name:'Close details'}));
+    finish({data:{ok:true,new_rev:20}});
+    await new Promise(resolve => setTimeout(resolve,0));
+    expect(screen.queryByRole('region',{name:'Revision 20'})).not.toBeInTheDocument();
 });
