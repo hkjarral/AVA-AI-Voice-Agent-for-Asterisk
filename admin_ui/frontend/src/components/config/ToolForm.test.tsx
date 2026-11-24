@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '@/pages/__payloads__/ToolForm.json';
 import { useState } from 'react';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, act, fireEvent, waitFor } from '@testing-library/react';
@@ -87,6 +88,7 @@ describe('ToolForm — deferred transfer audio safety (issue #662)', () => {
         fireEvent.change(timeout, { target: { value: '0' } });
         fireEvent.change(quiet, { target: { value: '0' } });
         let lastCall = onChange.mock.calls[onChange.mock.calls.length - 1][0];
+        expect(lastCall).toEqual(savedPayload);
         expect(lastCall.transfer.deferred_audio_drain_timeout_sec).toBe(0);
         expect(lastCall.transfer.deferred_audio_drain_quiet_ms).toBe(0);
 

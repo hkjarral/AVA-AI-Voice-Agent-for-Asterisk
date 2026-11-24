@@ -1,3 +1,4 @@
+import { Field, Select, TextArea, TextInput } from '@/components/ui';
 import { ToolSection } from './toolSections';
 import TransferHandoffFields from './TransferHandoffFields';
 import EndpointDiscoveryModal from './EndpointDiscoveryModal';
@@ -1960,8 +1961,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             <FormLabel tooltip="Spoken to the caller before screening capture begins. The AI/provider speaks this prompt, then the engine records the next caller utterance. Ensure your deployment satisfies any local caller notice or consent requirements before enabling caller recording.">
                                                 Caller Screening Prompt
                                             </FormLabel>
-                                            <textarea
-                                                className="w-full p-3 rounded-md border border-input bg-transparent text-sm min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
+                                            <TextArea
+                                                className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
                                                 value={config.attended_transfer?.caller_screening_prompt || 'Before I connect you, please say your name and the reason for your call.'}
                                                 onChange={(e) => updateNestedConfig('attended_transfer', 'caller_screening_prompt', e.target.value)}
                                                 placeholder="Before I connect you, please say your name and the reason for your call."
@@ -1989,8 +1990,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             <FormLabel tooltip="Spoken to the destination agent before the AI-generated summary. AI Briefing is experimental, needs Local AI Server LLM capability to write the summary, and falls back to Basic TTS when summary generation is unavailable.">
                                                 AI Briefing Intro Template (Experimental)
                                             </FormLabel>
-                                            <textarea
-                                                className="w-full p-3 rounded-md border border-input bg-transparent text-sm min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
+                                            <TextArea
+                                                className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
                                                 value={config.attended_transfer?.ai_briefing_intro_template ?? DEFAULT_ATTENDED_AI_BRIEFING_INTRO_TEMPLATE}
                                                 onChange={(e) => updateNestedConfig('attended_transfer', 'ai_briefing_intro_template', e.target.value)}
                                                 placeholder={DEFAULT_ATTENDED_AI_BRIEFING_INTRO_TEMPLATE}
@@ -2020,8 +2021,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                     <FormLabel tooltip="Spoken to the destination agent (one-way) before requesting DTMF acceptance. Placeholders: {caller_display}, {caller_name}, {caller_number}, {context_name}, {destination_description}, {screening_summary}, {screened_caller_name}, {screened_call_reason}, {screened_caller_display}, {screened_reason_display}. {caller_name} is the caller ID name. The screened_* placeholders are filled from the name and reason the caller told the AI agent during the call; {screened_caller_display} falls back to {caller_display}, and {screened_reason_display} falls back to the screening summary, then {context_name}.">
                                         Agent Announcement Template
                                     </FormLabel>
-                                    <textarea
-                                        className="w-full p-3 rounded-md border border-input bg-transparent text-sm min-h-[100px] focus:outline-none focus:ring-1 focus:ring-ring"
+                                    <TextArea
+                                        className="p-3 bg-transparent min-h-[100px] focus:outline-none focus:ring-1 focus:ring-ring"
                                         value={config.attended_transfer?.announcement_template ?? DEFAULT_ATTENDED_ANNOUNCEMENT_TEMPLATE}
                                         onChange={(e) => updateNestedConfig('attended_transfer', 'announcement_template', e.target.value)}
                                         placeholder="Hi, this is Ava. I'm transferring {caller_display} regarding {context_name}."
@@ -2042,8 +2043,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                     <FormLabel tooltip="Spoken to the destination agent to request acceptance/decline (DTMF). Supports the same placeholders as the announcement template.">
                                         Agent DTMF Prompt Template
                                     </FormLabel>
-                                    <textarea
-                                        className="w-full p-3 rounded-md border border-input bg-transparent text-sm min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
+                                    <TextArea
+                                        className="p-3 bg-transparent min-h-[80px] focus:outline-none focus:ring-1 focus:ring-ring"
                                         value={config.attended_transfer?.agent_accept_prompt_template ?? DEFAULT_ATTENDED_AGENT_DTMF_PROMPT_TEMPLATE}
                                         onChange={(e) => updateNestedConfig('attended_transfer', 'agent_accept_prompt_template', e.target.value)}
                                         placeholder="Press 1 to accept this transfer, or 2 to decline."
@@ -2294,8 +2295,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                 <FormLabel tooltip="Caller-side phrases that indicate they want to end the call. If a transcript contains one of these markers, the hangup guardrail is more likely to allow call termination.">
                                                     End Call Markers
                                                 </FormLabel>
-                                                <textarea
-                                                    className="w-full p-2 rounded border border-input bg-background text-sm min-h-[120px]"
+                                                <TextArea
+                                                    className="min-h-[120px]"
                                                     value={endCallMarkerDraft}
                                                     onChange={(e) => setEndCallMarkerDraft(e.target.value)}
                                                     onBlur={() => updateHangupMarkers('end_call', parseMarkerList(endCallMarkerDraft))}
@@ -2308,8 +2309,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                 <FormLabel tooltip="Assistant-side phrases used to recognize that the AI has delivered a farewell. Helps fallback logic avoid hanging up before the closing message is complete.">
                                                     Assistant Farewell Markers
                                                 </FormLabel>
-                                                <textarea
-                                                    className="w-full p-2 rounded border border-input bg-background text-sm min-h-[120px]"
+                                                <TextArea
+                                                    className="min-h-[120px]"
                                                     value={assistantFarewellMarkerDraft}
                                                     onChange={(e) => setAssistantFarewellMarkerDraft(e.target.value)}
                                                     onBlur={() => updateHangupMarkers('assistant_farewell', parseMarkerList(assistantFarewellMarkerDraft))}
@@ -2524,82 +2525,85 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                 {/* Core Info Row */}
                                 <div className="flex flex-col xl:flex-row gap-4 xl:items-end items-start w-full">
 	                                <div className="w-full xl:w-24 shrink-0">
-                                        <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 ml-1">Ext</label>
-	                                    <input
-	                                        className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
-	                                        placeholder="E.g. 6000"
-	                                        value={internalExtKeyDraftByRowId[rowId] ?? String(key || '')}
-	                                        onChange={(e) => setInternalExtKeyDraftByRowId((prev) => ({ ...prev, [rowId]: e.target.value }))}
-	                                        onBlur={() => commitInternalExtensionKeyDraft(rowId, key)}
-	                                        onKeyDown={(e) => {
-	                                            if (e.key === 'Enter') {
-	                                                e.preventDefault();
-	                                                commitInternalExtensionKeyDraft(rowId, key);
-	                                                (e.target as HTMLInputElement).blur();
-	                                            }
-	                                        }}
-	                                        title="Numeric extension key used for Live Agent routing. New placeholder keys can be renamed here or auto-derived from the dial string."
-	                                    />
+                                        <Field label="Ext">
+                                            <TextInput
+                                                className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
+                                                placeholder="E.g. 6000"
+                                                value={internalExtKeyDraftByRowId[rowId] ?? String(key || '')}
+                                                onChange={(e) => setInternalExtKeyDraftByRowId((prev) => ({ ...prev, [rowId]: e.target.value }))}
+                                                onBlur={() => commitInternalExtensionKeyDraft(rowId, key)}
+                                                onKeyDown={(e) => {
+                                                    if (e.key === 'Enter') {
+                                                        e.preventDefault();
+                                                        commitInternalExtensionKeyDraft(rowId, key);
+                                                        (e.target as HTMLInputElement).blur();
+                                                    }
+                                                }}
+                                                title="Numeric extension key used for Live Agent routing. New placeholder keys can be renamed here or auto-derived from the dial string."
+                                            />
+                                        </Field>
 	                                </div>
 	                                <div className="w-full xl:w-64 shrink-0">
-                                        <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 ml-1">Agent Name</label>
-	                                    <input
-	                                        className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
-	                                        placeholder="E.g. Support Team"
-                                            value={ext.name || ''}
-                                            onChange={(e) => {
-                                                const updated = { ...(config.extensions?.internal || {}) };
-                                                updated[key] = { ...ext, name: e.target.value };
-                                                updateNestedConfig('extensions', 'internal', updated);
-                                            }}
-                                            title="Agent Name"
-                                        />
+                                        <Field label="Agent Name">
+                                            <TextInput
+                                             className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
+                                             placeholder="E.g. Support Team"
+                                                value={ext.name || ''}
+                                                onChange={(e) => {
+                                                    const updated = { ...(config.extensions?.internal || {}) };
+                                                    updated[key] = { ...ext, name: e.target.value };
+                                                    updateNestedConfig('extensions', 'internal', updated);
+                                                }}
+                                                title="Agent Name"
+                                            />
+                                        </Field>
                                     </div>
 	                                <div className="w-full xl:flex-1 shrink-0">
-                                        <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 ml-1">Dial String</label>
-	                                    <input
-	                                        className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
-	                                        placeholder="E.g. PJSIP/6000"
-	                                        value={ext.dial_string || ''}
-	                                        onChange={(e) => {
-                                                const nextDial = e.target.value;
-	                                            const existing = { ...(config.extensions?.internal || {}) };
-	                                            existing[key] = { ...ext, dial_string: nextDial };
+                                        <Field label="Dial String">
+                                            <TextInput
+                                                className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
+                                                placeholder="E.g. PJSIP/6000"
+                                                value={ext.dial_string || ''}
+                                                onChange={(e) => {
+                                                       const nextDial = e.target.value;
+                                                    const existing = { ...(config.extensions?.internal || {}) };
+                                                    existing[key] = { ...ext, dial_string: nextDial };
 
-                                                const rowId = getInternalExtRowId(key);
-                                                const meta = getInternalExtRowMeta(rowId);
+                                                       const rowId = getInternalExtRowId(key);
+                                                       const meta = getInternalExtRowMeta(rowId);
 
-                                                const derivedKey = extractNumericExtensionKeyFromDialString(nextDial);
-                                                const canAutoRename =
-                                                    Boolean(derivedKey) &&
-                                                    derivedKey !== key &&
-                                                    // Always allow placeholder keys to be renamed.
-                                                    (!isNumericKey(key) || meta.autoDerivedKey);
+                                                       const derivedKey = extractNumericExtensionKeyFromDialString(nextDial);
+                                                       const canAutoRename =
+                                                           Boolean(derivedKey) &&
+                                                           derivedKey !== key &&
+                                                           // Always allow placeholder keys to be renamed.
+                                                           (!isNumericKey(key) || meta.autoDerivedKey);
 
-                                                if (canAutoRename) {
-                                                    if (Object.prototype.hasOwnProperty.call(existing, derivedKey)) {
-                                                        const toastKey = `internal-ext-rename-conflict:${rowId}:${derivedKey}`;
-                                                        if (internalExtRenameToastKeyRef.current !== toastKey) {
-                                                            internalExtRenameToastKeyRef.current = toastKey;
-                                                            toast.error(`An extension with key '${derivedKey}' already exists.`);
-                                                        }
-                                                    } else {
-                                                        meta.autoDerivedKey = true;
-                                                        const renamed: Record<string, any> = {};
-                                                        Object.entries(existing).forEach(([k, v]) => {
-                                                            if (k === key) renamed[derivedKey] = v;
-                                                            else renamed[k] = v;
-                                                        });
-                                                        moveInternalExtRowId(key, derivedKey);
-                                                        updateNestedConfig('extensions', 'internal', renamed);
-                                                        return;
-                                                    }
-                                                }
+                                                       if (canAutoRename) {
+                                                           if (Object.prototype.hasOwnProperty.call(existing, derivedKey)) {
+                                                               const toastKey = `internal-ext-rename-conflict:${rowId}:${derivedKey}`;
+                                                               if (internalExtRenameToastKeyRef.current !== toastKey) {
+                                                                   internalExtRenameToastKeyRef.current = toastKey;
+                                                                   toast.error(`An extension with key '${derivedKey}' already exists.`);
+                                                               }
+                                                           } else {
+                                                               meta.autoDerivedKey = true;
+                                                               const renamed: Record<string, any> = {};
+                                                               Object.entries(existing).forEach(([k, v]) => {
+                                                                   if (k === key) renamed[derivedKey] = v;
+                                                                   else renamed[k] = v;
+                                                               });
+                                                               moveInternalExtRowId(key, derivedKey);
+                                                               updateNestedConfig('extensions', 'internal', renamed);
+                                                               return;
+                                                           }
+                                                       }
 
-	                                            updateNestedConfig('extensions', 'internal', existing);
-	                                        }}
-	                                        title="PJSIP/..."
-	                                    />
+                                                    updateNestedConfig('extensions', 'internal', existing);
+                                                }}
+                                                title="PJSIP/..."
+                                            />
+                                        </Field>
 	                                </div>
 
                                     {/* Action Buttons Compacted into Row 1 */}
@@ -2650,18 +2654,19 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
 
                                 {/* Full width description row */}
                                 <div className="w-full mt-2">
-                                    <label className="block text-xs font-semibold text-muted-foreground uppercase tracking-wider mb-1.5 ml-1">Description</label>
-                                    <input
-                                        className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
-                                        placeholder="Describe this extension..."
-                                        value={ext.description || ''}
-                                        onChange={(e) => {
-                                            const updated = { ...(config.extensions?.internal || {}) };
-                                            updated[key] = { ...ext, description: e.target.value };
-                                            updateNestedConfig('extensions', 'internal', updated);
-                                        }}
-                                        title="Description"
-                                    />
+                                    <Field label="Description">
+                                        <TextInput
+                                            className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
+                                            placeholder="Describe this extension..."
+                                            value={ext.description || ''}
+                                            onChange={(e) => {
+                                                const updated = { ...(config.extensions?.internal || {}) };
+                                                updated[key] = { ...ext, description: e.target.value };
+                                                updateNestedConfig('extensions', 'internal', updated);
+                                            }}
+                                            title="Description"
+                                        />
+                                    </Field>
                                 </div>
 
                                 {/* Expert Row */}
@@ -2672,71 +2677,74 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         </div>
                                         <div className="grid grid-cols-1 md:grid-cols-3 gap-5 items-start mt-1">
                                             <div>
-                                                <label className="block text-[11px] font-medium text-muted-foreground mb-1.5 uppercase tracking-wider">Device Tech</label>
-                                                <select
-                                                    className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
-                                                    value={ext.device_state_tech || 'auto'}
-                                                    onChange={(e) => {
-                                                        const updated = { ...(config.extensions?.internal || {}) };
-                                                        updated[key] = { ...ext, device_state_tech: e.target.value };
-                                                        updateNestedConfig('extensions', 'internal', updated);
-                                                    }}
-                                                    title="Device state technology for availability checks"
-                                                >
-                                                    <option value="auto">auto</option>
-                                                    <option value="PJSIP">PJSIP</option>
-                                                    <option value="SIP">SIP</option>
-                                                    <option value="IAX2">IAX2</option>
-                                                    <option value="DAHDI">DAHDI</option>
-                                                </select>
+                                                <Field label="Device Tech">
+                                                    <Select
+                                                        className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow"
+                                                        value={ext.device_state_tech || 'auto'}
+                                                        onChange={(e) => {
+                                                            const updated = { ...(config.extensions?.internal || {}) };
+                                                            updated[key] = { ...ext, device_state_tech: e.target.value };
+                                                            updateNestedConfig('extensions', 'internal', updated);
+                                                        }}
+                                                        title="Device state technology for availability checks"
+                                                    >
+                                                        <option value="auto">auto</option>
+                                                        <option value="PJSIP">PJSIP</option>
+                                                        <option value="SIP">SIP</option>
+                                                        <option value="IAX2">IAX2</option>
+                                                        <option value="DAHDI">DAHDI</option>
+                                                    </Select>
+                                                </Field>
                                             </div>
                                             <div>
-                                                <label className="block text-[11px] font-medium text-muted-foreground mb-1.5 uppercase tracking-wider">Action Type</label>
-                                                <select
-                                                    className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
-                                                    value={ext.action_type || 'transfer'}
-                                                    onChange={(e) => {
-                                                        const updated = { ...(config.extensions?.internal || {}) };
-                                                        updated[key] = { ...ext, action_type: e.target.value };
-                                                        updateNestedConfig('extensions', 'internal', updated);
-                                                    }}
-                                                    title="Action type used when transfer tool resolves this target"
-                                                    disabled={!showLiveAgentsExpert}
-                                                >
-                                                    <option value="transfer">transfer</option>
-                                                    <option value="voicemail">voicemail</option>
-                                                    <option value="queue">queue</option>
-                                                    <option value="ringgroup">ringgroup</option>
-                                                </select>
+                                                <Field label="Action Type">
+                                                    <Select
+                                                        className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
+                                                        value={ext.action_type || 'transfer'}
+                                                        onChange={(e) => {
+                                                            const updated = { ...(config.extensions?.internal || {}) };
+                                                            updated[key] = { ...ext, action_type: e.target.value };
+                                                            updateNestedConfig('extensions', 'internal', updated);
+                                                        }}
+                                                        title="Action type used when transfer tool resolves this target"
+                                                        disabled={!showLiveAgentsExpert}
+                                                    >
+                                                        <option value="transfer">transfer</option>
+                                                        <option value="voicemail">voicemail</option>
+                                                        <option value="queue">queue</option>
+                                                        <option value="ringgroup">ringgroup</option>
+                                                    </Select>
+                                                </Field>
                                             </div>
                                             <div>
-                                                <label className="block text-[11px] font-medium text-muted-foreground mb-1.5 uppercase tracking-wider">Aliases (comma-separated)</label>
-                                                <input
-                                                    className="w-full border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
-                                                    placeholder="e.g. support, agent"
-                                                    value={internalAliasesDraftByRowId[rowId] ?? (Array.isArray(ext.aliases) ? ext.aliases.join(', ') : (ext.aliases || ''))}
-                                                    onChange={(e) => {
-                                                        const raw = String(e.target.value || '');
-                                                        setInternalAliasesDraftByRowId((prev) => ({ ...prev, [rowId]: raw }));
-                                                    }}
-                                                    onBlur={() => {
-                                                        const raw = internalAliasesDraftByRowId[rowId] ?? '';
-                                                        const aliases = String(raw)
-                                                            .split(',')
-                                                            .map((s) => s.trim())
-                                                            .filter(Boolean);
-                                                        const committed = aliases.join(', ');
+                                                <Field label="Aliases (comma-separated)">
+                                                    <TextInput
+                                                        className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
+                                                        placeholder="e.g. support, agent"
+                                                        value={internalAliasesDraftByRowId[rowId] ?? (Array.isArray(ext.aliases) ? ext.aliases.join(', ') : (ext.aliases || ''))}
+                                                        onChange={(e) => {
+                                                            const raw = String(e.target.value || '');
+                                                            setInternalAliasesDraftByRowId((prev) => ({ ...prev, [rowId]: raw }));
+                                                        }}
+                                                        onBlur={() => {
+                                                            const raw = internalAliasesDraftByRowId[rowId] ?? '';
+                                                            const aliases = String(raw)
+                                                                .split(',')
+                                                                .map((s) => s.trim())
+                                                                .filter(Boolean);
+                                                            const committed = aliases.join(', ');
 
-                                                        internalAliasesCommittedRef.current[rowId] = committed;
-                                                        setInternalAliasesDraftByRowId((prev) => ({ ...prev, [rowId]: committed }));
+                                                            internalAliasesCommittedRef.current[rowId] = committed;
+                                                            setInternalAliasesDraftByRowId((prev) => ({ ...prev, [rowId]: committed }));
 
-                                                        const updated = { ...(config.extensions?.internal || {}) };
-                                                        updated[key] = { ...ext, aliases };
-                                                        updateNestedConfig('extensions', 'internal', updated);
-                                                    }}
-                                                    title="Alternative names users can say to target this live agent"
-                                                    disabled={!showLiveAgentsExpert}
-                                                />
+                                                            const updated = { ...(config.extensions?.internal || {}) };
+                                                            updated[key] = { ...ext, aliases };
+                                                            updateNestedConfig('extensions', 'internal', updated);
+                                                        }}
+                                                        title="Alternative names users can say to target this live agent"
+                                                        disabled={!showLiveAgentsExpert}
+                                                    />
+                                                </Field>
                                             </div>
                                         </div>
 
@@ -2752,9 +2760,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             <div className="space-y-2">
                                                 {(Array.isArray(ext.device_states) ? ext.device_states : []).map((ds: DeviceStateRow, dsIdx: number) => (
                                                     <div key={dsIdx} className="flex items-center gap-2">
-                                                        <input
+                                                        <TextInput
                                                             aria-label={`Custom device state ${dsIdx + 1} identifier`}
-                                                            className="flex-1 border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
+                                                            className="flex-1 focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
                                                             placeholder="e.g. Custom:DND102"
                                                             value={ds?.id || ''}
                                                             onChange={(e) => {
@@ -2767,9 +2775,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                             title="Device state id (e.g. Custom:DND102)"
                                                             disabled={!showLiveAgentsExpert}
                                                         />
-                                                        <select
+                                                        <Select
                                                             aria-label={`Custom device state ${dsIdx + 1} status`}
-                                                            className="border border-input rounded-md px-3 py-2 text-sm bg-background focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
+                                                            className="focus:ring-1 focus:ring-ring focus:outline-none transition-shadow disabled:cursor-not-allowed disabled:opacity-50"
                                                             value={ds?.status || 'busy'}
                                                             onChange={(e) => {
                                                                 const updated = { ...(config.extensions?.internal || {}) };
@@ -2784,7 +2792,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                             {DEVICE_STATE_STATUS_OPTIONS.map((opt) => (
                                                                 <option key={opt.value} value={opt.value}>{opt.label}</option>
                                                             ))}
-                                                        </select>
+                                                        </Select>
                                                         <button
                                                             type="button"
                                                             aria-label={`Remove custom device state ${dsIdx + 1}`}
@@ -2925,8 +2933,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {Object.entries(config.send_email_summary?.admin_email_by_context || {}).map(([ctx, val]: [string, any]) => (
                                                         <div key={`summary-admin-${ctx}`} className="flex items-center gap-2">
                                                             <div className="text-xs w-40 truncate" title={ctx}>{ctx}</div>
-                                                            <input
-                                                                className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                            <TextInput
+                                                                className="flex-1 px-2 py-1 bg-transparent"
                                                                 value={String(val ?? '')}
                                                                 onChange={(e) => updateByContextMap('send_email_summary', 'admin_email', ctx, e.target.value)}
                                                                 placeholder="admin@yourdomain.com"
@@ -2944,8 +2952,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             )}
 
                                             <div className="flex items-center gap-2">
-                                                <select
-                                                    className="border rounded px-2 py-1 text-sm bg-transparent"
+                                                <Select
+                                                    className="px-2 py-1 bg-transparent"
                                                     value={summaryAdminCtx}
                                                     onChange={(e) => setSummaryAdminCtx(e.target.value)}
                                                 >
@@ -2953,9 +2961,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {contextNames.map((c) => (
                                                         <option key={`summary-admin-opt-${c}`} value={c}>{c}</option>
                                                     ))}
-                                                </select>
-                                                <input
-                                                    className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                </Select>
+                                                <TextInput
+                                                    className="flex-1 px-2 py-1 bg-transparent"
                                                     value={summaryAdminVal}
                                                     onChange={(e) => setSummaryAdminVal(e.target.value)}
                                                     placeholder="admin@yourdomain.com"
@@ -2984,8 +2992,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {Object.entries(config.send_email_summary?.from_email_by_context || {}).map(([ctx, val]: [string, any]) => (
                                                         <div key={`summary-from-${ctx}`} className="flex items-center gap-2">
                                                             <div className="text-xs w-40 truncate" title={ctx}>{ctx}</div>
-                                                            <input
-                                                                className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                            <TextInput
+                                                                className="flex-1 px-2 py-1 bg-transparent"
                                                                 value={String(val ?? '')}
                                                                 onChange={(e) => updateByContextMap('send_email_summary', 'from_email', ctx, e.target.value)}
                                                                 placeholder="agent@yourdomain.com"
@@ -3003,8 +3011,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             )}
 
                                             <div className="flex items-center gap-2">
-                                                <select
-                                                    className="border rounded px-2 py-1 text-sm bg-transparent"
+                                                <Select
+                                                    className="px-2 py-1 bg-transparent"
                                                     value={summaryFromCtx}
                                                     onChange={(e) => setSummaryFromCtx(e.target.value)}
                                                 >
@@ -3012,9 +3020,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {contextNames.map((c) => (
                                                         <option key={`summary-from-opt-${c}`} value={c}>{c}</option>
                                                     ))}
-                                                </select>
-                                                <input
-                                                    className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                </Select>
+                                                <TextInput
+                                                    className="flex-1 px-2 py-1 bg-transparent"
                                                     value={summaryFromVal}
                                                     onChange={(e) => setSummaryFromVal(e.target.value)}
                                                     placeholder="agent@yourdomain.com"
@@ -3167,8 +3175,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {Object.entries(config.request_transcript?.admin_email_by_context || {}).map(([ctx, val]: [string, any]) => (
                                                         <div key={`transcript-admin-${ctx}`} className="flex items-center gap-2">
                                                             <div className="text-xs w-40 truncate" title={ctx}>{ctx}</div>
-                                                            <input
-                                                                className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                            <TextInput
+                                                                className="flex-1 px-2 py-1 bg-transparent"
                                                                 value={String(val ?? '')}
                                                                 onChange={(e) => updateByContextMap('request_transcript', 'admin_email', ctx, e.target.value)}
                                                                 placeholder="admin@yourdomain.com"
@@ -3186,8 +3194,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             )}
 
                                             <div className="flex items-center gap-2">
-                                                <select
-                                                    className="border rounded px-2 py-1 text-sm bg-transparent"
+                                                <Select
+                                                    className="px-2 py-1 bg-transparent"
                                                     value={transcriptAdminCtx}
                                                     onChange={(e) => setTranscriptAdminCtx(e.target.value)}
                                                 >
@@ -3195,9 +3203,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {contextNames.map((c) => (
                                                         <option key={`transcript-admin-opt-${c}`} value={c}>{c}</option>
                                                     ))}
-                                                </select>
-                                                <input
-                                                    className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                </Select>
+                                                <TextInput
+                                                    className="flex-1 px-2 py-1 bg-transparent"
                                                     value={transcriptAdminVal}
                                                     onChange={(e) => setTranscriptAdminVal(e.target.value)}
                                                     placeholder="admin@yourdomain.com"
@@ -3226,8 +3234,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {Object.entries(config.request_transcript?.from_email_by_context || {}).map(([ctx, val]: [string, any]) => (
                                                         <div key={`transcript-from-${ctx}`} className="flex items-center gap-2">
                                                             <div className="text-xs w-40 truncate" title={ctx}>{ctx}</div>
-                                                            <input
-                                                                className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                            <TextInput
+                                                                className="flex-1 px-2 py-1 bg-transparent"
                                                                 value={String(val ?? '')}
                                                                 onChange={(e) => updateByContextMap('request_transcript', 'from_email', ctx, e.target.value)}
                                                                 placeholder="agent@yourdomain.com"
@@ -3245,8 +3253,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                             )}
 
                                             <div className="flex items-center gap-2">
-                                                <select
-                                                    className="border rounded px-2 py-1 text-sm bg-transparent"
+                                                <Select
+                                                    className="px-2 py-1 bg-transparent"
                                                     value={transcriptFromCtx}
                                                     onChange={(e) => setTranscriptFromCtx(e.target.value)}
                                                 >
@@ -3254,9 +3262,9 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     {contextNames.map((c) => (
                                                         <option key={`transcript-from-opt-${c}`} value={c}>{c}</option>
                                                     ))}
-                                                </select>
-                                                <input
-                                                    className="flex-1 border rounded px-2 py-1 text-sm bg-transparent"
+                                                </Select>
+                                                <TextInput
+                                                    className="flex-1 px-2 py-1 bg-transparent"
                                                     value={transcriptFromVal}
                                                     onChange={(e) => setTranscriptFromVal(e.target.value)}
                                                     placeholder="agent@yourdomain.com"
@@ -3440,7 +3448,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                 {/* Hidden file input — triggered by the Upload button in the
                                                     identity/verify sub-row below. Kept here next to the path
                                                     field so the ref is colocated with what it ultimately fills. */}
-                                                <input
+                                                <TextInput
                                                     ref={(el) => { calendarFileInputRefs.current[key] = el; }}
                                                     type="file"
                                                     accept="application/json,.json"
@@ -3646,8 +3654,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     return (
                                                         <div className="flex flex-wrap items-center gap-2 text-xs">
                                                             <span className="text-muted-foreground">{cals.length} calendars accessible — pick one:</span>
-                                                            <select
-                                                                className="px-2 py-1 rounded border bg-background"
+                                                            <Select
+                                                                className="px-2 py-1"
                                                                 onChange={(e) => {
                                                                     const idx = parseInt(e.target.value, 10);
                                                                     if (Number.isFinite(idx) && cals[idx]) {
@@ -3662,7 +3670,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                                         {c.summary || c.id} ({c.access_role}) — {c.timezone}
                                                                     </option>
                                                                 ))}
-                                                            </select>
+                                                            </Select>
                                                         </div>
                                                     );
                                                 })()}
@@ -3765,33 +3773,34 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                                     </summary>
                                                     <div className="mt-2 space-y-2 pl-4 border-l-2 border-border/40">
                                                         <div className="flex items-center gap-2">
-                                                            <label className="text-muted-foreground whitespace-nowrap min-w-[8rem]">Impersonate as:</label>
-                                                            <input
-                                                                type="email"
-                                                                className="flex-1 px-2 py-1 rounded border bg-background"
-                                                                placeholder="user@yourdomain.com"
-                                                                value={(val as any)?.subject || ''}
-                                                                onChange={(e) => {
-                                                                    const cals = { ...(config.google_calendar?.calendars || {}) };
-                                                                    cals[key] = { ...(cals[key] || {}), subject: e.target.value };
-                                                                    onChange({ ...config, google_calendar: { ...(config.google_calendar || {}), calendars: cals } });
-                                                                }}
-                                                                onBlur={() => {
-                                                                    // Re-fire verify on blur if all three are set
-                                                                    // so DWD setup mistakes surface immediately
-                                                                    // (dwd_not_configured error code) rather than
-                                                                    // at first call time. Same dedupe as Calendar ID.
-                                                                    const cal = config?.google_calendar?.calendars?.[key] || {};
-                                                                    const calId = ((cal as any)?.calendar_id || '').trim();
-                                                                    const path = ((cal as any)?.credentials_path || '').trim();
-                                                                    const subj = ((cal as any)?.subject || '').trim();
-                                                                    if (!calId || !path) return;
-                                                                    // Reset previous result so the verify status
-                                                                    // reflects the new subject value
-                                                                    setVerifyByKey((prev) => ({ ...prev, [key]: undefined as any }));
-                                                                    if (subj || verifyByKey[key]?.ok) runCalendarVerify(key);
-                                                                }}
-                                                            />
+                                                            <Field label="Impersonate as:">
+                                                                <TextInput
+                                                                    type="email"
+                                                                    className="flex-1 px-2 py-1"
+                                                                    placeholder="user@yourdomain.com"
+                                                                    value={(val as any)?.subject || ''}
+                                                                    onChange={(e) => {
+                                                                        const cals = { ...(config.google_calendar?.calendars || {}) };
+                                                                        cals[key] = { ...(cals[key] || {}), subject: e.target.value };
+                                                                        onChange({ ...config, google_calendar: { ...(config.google_calendar || {}), calendars: cals } });
+                                                                    }}
+                                                                    onBlur={() => {
+                                                                        // Re-fire verify on blur if all three are set
+                                                                        // so DWD setup mistakes surface immediately
+                                                                        // (dwd_not_configured error code) rather than
+                                                                        // at first call time. Same dedupe as Calendar ID.
+                                                                        const cal = config?.google_calendar?.calendars?.[key] || {};
+                                                                        const calId = ((cal as any)?.calendar_id || '').trim();
+                                                                        const path = ((cal as any)?.credentials_path || '').trim();
+                                                                        const subj = ((cal as any)?.subject || '').trim();
+                                                                        if (!calId || !path) return;
+                                                                        // Reset previous result so the verify status
+                                                                        // reflects the new subject value
+                                                                        setVerifyByKey((prev) => ({ ...prev, [key]: undefined as any }));
+                                                                        if (subj || verifyByKey[key]?.ok) runCalendarVerify(key);
+                                                                    }}
+                                                                />
+                                                            </Field>
                                                         </div>
                                                         <div className="text-muted-foreground space-y-1">
                                                             <div>
@@ -4018,15 +4027,15 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                                         {msCalendars.length > 0 && (
                                             <div className="flex items-center gap-2 text-xs flex-wrap">
                                                 <span className="text-muted-foreground">Choose calendar:</span>
-                                                <select
-                                                    className="px-2 py-1 rounded border bg-background"
+                                                <Select
+                                                    className="px-2 py-1"
                                                     value={microsoftAccount.calendar_id || ''}
                                                     onChange={(e) => updateMicrosoftAccount({ calendar_id: e.target.value })}
                                                 >
                                                     {msCalendars.map((cal) => (
                                                         <option key={cal.id} value={cal.id}>{cal.name || cal.id}{cal.is_default_calendar ? ' (default)' : ''}</option>
                                                     ))}
-                                                </select>
+                                                </Select>
                                             </div>
                                         )}
                                         {msVerify.ok && (

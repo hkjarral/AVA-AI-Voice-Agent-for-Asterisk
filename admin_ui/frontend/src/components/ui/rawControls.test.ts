@@ -20,7 +20,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/MicrosoftBookingSettings.tsx': 2,
     'components/config/PipelineForm.tsx': 5,
     'components/config/PushoverToolFields.tsx': 1,
-    'components/config/ToolForm.tsx': 31,
     'components/config/TransferHandoffFields.tsx': 4,
     'components/logs/CallTroubleshootView.tsx': 2,
     'components/models/CustomModelsPanel.tsx': 8,
