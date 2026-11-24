@@ -91,3 +91,17 @@ def test_old_writer_clear_releases_one_field_and_preserves_other_agent():
                            (wanted, [dict(seen[0], target="agent:event_desk")])):
         with pytest.raises(ValueError):
             rehearse.assert_old_edit(markers, rows)
+
+
+def test_created_blank_agent_rehearsal_requires_actual_resolved_selector_and_unchanged_ownership():
+    states = {"created_blank":{"greeting":"inheriting","prompt":"inheriting"}}
+    row = {"selector":"AI_AGENT","selector_value":"created_blank","agent":"created_blank",
+           "outcome":"resolved","provider":"desk_voice","pipeline":None,
+           "greeting":"Welcome to the visitor desk.","prompt_sha256":"fixture-digest"}
+    assert rehearse.blank_agent_route(states,[row]) == row
+    for broken_states, rows in [
+        ({"created_blank":{"greeting":"materialized","prompt":"inheriting"}},[row]),
+        (states,[]),(states,[dict(row,agent="visitor_desk")]),(states,[dict(row,greeting=None)]),
+        (states,[dict(row,selector="default")])]:
+        with pytest.raises(ValueError):
+            rehearse.blank_agent_route(broken_states,rows)

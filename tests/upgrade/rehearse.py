@@ -217,6 +217,19 @@ def assert_old_edit(markers, external):
         raise ValueError("Expected one durable external revision for the old-writer edit")
 
 
+def blank_agent_route(fields, routes):
+    if fields.get("created_blank") != {"greeting":"inheriting", "prompt":"inheriting"}:
+        raise ValueError("Blank create claimed the new agent's greeting or prompt")
+    matches = [row for row in routes if row["selector"] == "AI_AGENT" and row["selector_value"] == "created_blank"]
+    if len(matches) != 1:
+        raise ValueError("Missing explicit selector for the new agent")
+    row = matches[0]
+    if (row["outcome"] != "resolved" or row["agent"] != "created_blank" or row["provider"] != "desk_voice"
+            or row["greeting"] != "Welcome to the visitor desk." or not row["prompt_sha256"]):
+        raise ValueError("The new agent did not use the expected provider fallback")
+    return row
+
+
 def old_writer_rehearsal(daemon, prefix, dest, engine, admin):
     case = "compatible_provider"
     baseline = json.loads((dest / (case + "-upgrade.json")).read_text())
@@ -263,6 +276,27 @@ def old_writer_rehearsal(daemon, prefix, dest, engine, admin):
                     raise ValueError("Repeated start recorded the old edit again")
                 first_new = proof["external"]
             write_receipt(dest/(case+"-"+hop+".json"), dict(phase=hop,volume=alternate,routes=rows,**proof))
+
+    # Use the already isolated old-writer copy. Never add a new Agent to the main rollback fixture.
+    created = None
+    for old in (False, True):
+        hop = "7x-read-blank" if old else "8x-create-blank"
+        source = prefix + "-code-" + ("old" if old else "candidate")
+        shared = mount(alternate, PROJECT)
+        mounts = (shared + mount(alternate+"-private","/var/lib/ava-admin") +
+                  mount(alternate+"-recovery","/e1-recovery") + mount(source, PROJECT+"/src", True))
+        with running_admin(daemon, alternate+"-admin", OLD_ADMIN if old else admin, mounts) as name:
+            agents = [] if old else [{"slug":"created_blank", "display_name":"Created Blank",
+                                      "provider":"desk_voice","greeting":"","prompt":"","is_active":True,"is_default":False}]
+            proof = admin_check(daemon, name, create=agents, observe=True, check_blank_agent=True)
+            command = ["python", PROJECT+"/e1-probe.py"] if old else ["python","-c",(HERE/"candidate_probe.py").read_text()]
+            rows = extract_result(daemon.run(OLD_ENGINE if old else engine, shared, command, data=b"{}"))
+            selected = blank_agent_route(proof["fields"], rows)
+            if old:
+                compare([created], [selected])
+            else:
+                created = selected
+            write_receipt(dest/(case+"-"+hop+".json"),dict(phase=hop,volume=alternate,route=selected,**proof))
 
 
 def checkpoint(daemon, prefix, case, dest):
