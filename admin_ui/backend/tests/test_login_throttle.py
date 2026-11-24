@@ -1,4 +1,6 @@
 import asyncio
+import ipaddress
+from unittest.mock import AsyncMock
 import secrets
 import sys
 from pathlib import Path
@@ -65,13 +67,27 @@ def test_sliding_window_and_fixed_lockout():
     assert throttle.retry_after(key) == 0
 
 
-def test_bounded_storage_evicts_oldest_key():
-    throttle = LoginThrottle(max_failures=1, clock=lambda: 0)
-    for index in range(10_001):
-        throttle.record_failure(f"generated-{index}")
-    assert throttle.retry_after("generated-0") == 0
-    assert throttle.retry_after("generated-1") == 900
-    assert throttle.retry_after("generated-10000") == 900
+def test_capacity_preserves_locks_and_recovers_after_expiry():
+    now = [0]
+    throttle = LoginThrottle(max_failures=2, capacity=2, clock=lambda: now[0])
+    for key in ("first", "second"):
+        throttle.record_failure(key)
+        throttle.record_failure(key)
+    assert throttle.retry_after("new") == 900
+    assert throttle.retry_after("first") == 900
+    now[0] = 900
+    assert throttle.retry_after("new") == 0
+    throttle.record_failure("new")
+    assert throttle.retry_after("new") == 0
+
+
+def test_unlocked_entries_can_be_evicted_under_pressure():
+    throttle = LoginThrottle(max_failures=2, capacity=2, clock=lambda: 0)
+    for key in ("known", "known", "partial", "new"):
+        throttle.record_failure(key)
+    assert throttle.retry_after("known") == 900
+    throttle.record_failure("new")
+    assert throttle.retry_after("new") == 900
 
 
 @pytest.mark.asyncio
@@ -85,7 +101,7 @@ async def test_account_lock_is_case_insensitive_and_checked_before_lookup(login,
     assert (await post(uuid4().hex)).status_code == 401
 
     monkeypatch.setattr(auth, "get_user", lambda _: pytest.fail("lookup during lockout"))
-    known_reply = await post(username, password, host=uuid4().hex)
+    known_reply = await post(username, password)
     unknown_reply = await post(unknown)
     assert known_reply.status_code == unknown_reply.status_code == 429
     assert known_reply.json() == unknown_reply.json()
@@ -108,7 +124,7 @@ async def test_success_clears_account_failures(login):
 async def test_login_succeeds_at_end_of_account_lockout(login, monkeypatch):
     post, username, password = login
     now = [0.0]
-    monkeypatch.setattr(auth, "_username_throttle", LoginThrottle(clock=lambda: now[0]))
+    monkeypatch.setattr(auth, "_pair_throttle", LoginThrottle(clock=lambda: now[0]))
     for _ in range(5):
         assert (await post()).status_code == 401
     now[0] = 899.5
@@ -140,3 +156,55 @@ async def test_concurrent_login_attempts_respect_account_limit(login):
     statuses = [response.status_code for response in responses]
     assert statuses.count(401) == 5
     assert statuses.count(429) == 7
+
+@pytest.mark.asyncio
+async def test_distinct_origins_slow_unfamiliar_logins_but_do_not_lock_an_account(login, monkeypatch):
+    post, username, password = login
+    wait = AsyncMock()
+    monkeypatch.setattr(auth, "_delay_login", wait)
+    home, other = uuid4().hex, uuid4().hex
+    assert (await post(username, password, host=home)).status_code == 200
+    for _ in range(8):
+        assert (await post(host=uuid4().hex)).status_code == 401
+    assert len(wait.await_args_list) >= 2
+    assert wait.await_args_list[-1].args[0] > wait.await_args_list[0].args[0]
+    wait.reset_mock()
+    assert (await post(username, password, host=home)).status_code == 200
+    wait.assert_not_awaited()
+    for _ in range(5):
+        assert (await post(host=other)).status_code == 401
+    assert (await post(username, password, host=other)).status_code == 429
+    assert (await post(username, password, host=home)).status_code == 200
+
+
+@pytest.mark.asyncio
+async def test_unknown_user_still_runs_the_password_verifier(login, monkeypatch):
+    post, *_ = login
+    hashes = []
+    def verify(_, encoded):
+        hashes.append(encoded)
+        return False
+    monkeypatch.setattr(auth, "verify_password", verify)
+    assert (await post(uuid4().hex)).status_code == 401
+    assert len(hashes) == 1
+    assert auth.pwd_context.identify(hashes[0]) == auth.pwd_context.default_scheme()
+
+
+def test_recognized_origin_expires_after_thirty_days(tmp_path):
+    from services.login_throttle import known_login_origin, remember_login_origin
+    location = tmp_path / "origins.db"
+    remember_login_origin(location, "user", "first", now=100)
+    assert known_login_origin(location, "user", "first", now=100 + 29*86400)
+    assert not known_login_origin(location, "user", "second", now=101)
+    assert not known_login_origin(location, "other", "first", now=101)
+    assert not known_login_origin(location, "user", "first", now=100 + 30*86400)
+
+
+def test_forwarded_chain_uses_only_explicitly_trusted_hops():
+    from services.login_throttle import client_address
+    external, untrusted, proxy, inner = map(lambda n: str(ipaddress.IPv4Address(n)), (1, 2, 3, 4))
+    chain = ", ".join([external, untrusted, inner])
+    assert client_address(proxy, chain, "") == proxy
+    assert client_address(proxy, chain, inner) == proxy
+    assert client_address(proxy, chain, f"{proxy}/32,{inner}") == untrusted
+    assert client_address(proxy, "invalid", proxy) == proxy

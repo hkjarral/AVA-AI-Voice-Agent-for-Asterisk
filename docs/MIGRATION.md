@@ -4,6 +4,7 @@ This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
 ## Upcoming Admin API changes
 
+- For a reverse proxy, set `AAVA_TRUSTED_PROXIES` to its IP address or CIDR. The default uses the direct connection address. Failed logins from one origin can lock that account at that origin. An unfamiliar origin can also encounter a short delay. Export password retries are counted separately for each signed-in session.
 - Environment clients reading `GET /api/config/env` receive `{"set": true}` for a populated credential and `{"set": false}` for an empty one. An absent variable can still be absent from the response. Read ordinary settings as strings. To preserve a credential, omit it from the patch or echo its presence object. To replace it, send the new string in `POST /api/config/env`.
 - Switch backup scripts from `GET /api/config/export` to `POST /api/config/export` with a valid bearer session and the current operator password in the JSON body. Read the password from a protected input. The optional `include_secrets=true` query parameter adds the environment file. Treat every downloaded ZIP as sensitive because operator YAML may also contain credentials. A rejected password returns HTTP 401 and repeated failures can return HTTP 429 with a retry time.
 

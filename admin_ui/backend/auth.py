@@ -1,4 +1,8 @@
 import os
+import asyncio
+import logging
+import sqlite3
+from pathlib import Path
 import json
 import secrets
 from datetime import datetime, timedelta
@@ -8,7 +12,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from passlib.context import CryptContext
 from jose import JWTError, jwt
-from services.login_throttle import LoginThrottle
+from services.login_throttle import LoginThrottle, client_address, known_login_origin, remember_login_origin
 from settings import USERS_PATH
 
 # Paths exempt from the must_change_password 403 gate (router mounted at prefix="/api/auth" in main.py)
@@ -34,7 +38,14 @@ pwd_context = CryptContext(schemes=["pbkdf2_sha256"], deprecated="auto")
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 router = APIRouter()
-_username_throttle = LoginThrottle()
+_pair_throttle = LoginThrottle()
+_username_throttle = LoginThrottle(max_failures=10)
+_export_throttle = LoginThrottle()
+# Serialize attempts from each origin across the asynchronous hash verification.
+_login_guards = tuple(asyncio.Lock() for _ in range(64))
+_export_guards = tuple(asyncio.Lock() for _ in range(64))
+_delay_login = asyncio.sleep
+_dummy_password_hash = pwd_context.hash(secrets.token_urlsafe())
 _address_throttle = LoginThrottle(max_failures=30)
 
 class Token(BaseModel):
@@ -190,7 +201,7 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None):
         expire = datetime.utcnow() + expires_delta
     else:
         expire = datetime.utcnow() + timedelta(minutes=15)
-    to_encode.update({"exp": expire})
+    to_encode.update({"exp": expire, "jti": secrets.token_hex(16)})
     encoded_jwt = jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
     return encoded_jwt
 
@@ -225,42 +236,71 @@ async def get_current_user(request: Request, token: str = Depends(oauth2_scheme)
 
 # --- Routes ---
 
-def password_attempt_keys(request: Request, username: str) -> tuple[str, str]:
-    username_key = username.lower()
-    address_key = request.client.host if request.client else ""
-    retry_after = max(
-        _username_throttle.retry_after(username_key),
-        _address_throttle.retry_after(address_key),
-    )
+def check_password_budget(retry_after: int) -> None:
     if retry_after:
         raise HTTPException(
             status_code=status.HTTP_429_TOO_MANY_REQUESTS,
-            detail="Too many failed login attempts",
+            detail="Too many failed attempts",
             headers={"Retry-After": str(retry_after)},
         )
 
-    return username_key, address_key
+
+def _verify_login(username: str, password: str):
+    user = get_user(username)
+    matched = verify_password(password, user.hashed_password if user else _dummy_password_hash)
+    return user if matched else None
 
 
-def record_failed_password(username_key: str, address_key: str) -> None:
-    _username_throttle.record_failure(username_key)
-    _address_throttle.record_failure(address_key)
+async def verify_export_password(request: Request, user: UserInDB, password: str) -> None:
+    # The bearer dependency has verified this session. Keep a separate budget
+    # for password re-entry, including when the same account has two sessions.
+    token = await oauth2_scheme(request)
+    async with _export_guards[hash(token) % len(_export_guards)]:
+        check_password_budget(_export_throttle.retry_after(token))
+        if not await asyncio.to_thread(verify_password, password, user.hashed_password):
+            _export_throttle.record_failure(token)
+            raise HTTPException(401, "Incorrect current password.", headers={"X-AVA-Reauthentication": "required"})
+        _export_throttle.record_success(token)
 
 
 @router.post("/login", response_model=Token)
 async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
-    username_key, address_key = password_attempt_keys(request, form_data.username)
-    user = get_user(form_data.username)
-    if not user or not verify_password(form_data.password, user.hashed_password):
-        record_failed_password(username_key, address_key)
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Incorrect username or password",
-            headers={"WWW-Authenticate": "Bearer"},
-        )
+    username = form_data.username.lower()
+    address = client_address(request.client.host if request.client else "",
+                             request.headers.get("x-forwarded-for", ""), os.getenv("AAVA_TRUSTED_PROXIES", ""))
+    pair = f"{username}\0{address}"
+    origins = Path(USERS_PATH).with_name("login_origins.db")
 
-    # Preserve the shared client failure budget across successful account logins.
-    _username_throttle.record_success(username_key)
+    def check_origin_budget():
+        check_password_budget(max(_pair_throttle.retry_after(pair), _address_throttle.retry_after(address)))
+
+    check_origin_budget()
+    count = _username_throttle.failure_count(username)
+    if count >= 5:
+        try:
+            known = await asyncio.to_thread(known_login_origin, origins, username, address)
+        except (OSError, sqlite3.Error):
+            known = False
+        if not known:
+            await _delay_login(min(2.0, 0.125 * 2 ** (count - 5)))
+
+    async with _login_guards[hash(address) % len(_login_guards)]:
+        check_origin_budget()
+        user = await asyncio.to_thread(_verify_login, form_data.username, form_data.password)
+        if user is None:
+            for throttle, key in ((_pair_throttle, pair), (_address_throttle, address), (_username_throttle, username)):
+                throttle.record_failure(key)
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Incorrect username or password",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        _pair_throttle.record_success(pair)
+        _username_throttle.record_success(username)
+    try:
+        await asyncio.to_thread(remember_login_origin, origins, username, address)
+    except (OSError, sqlite3.Error):
+        logging.getLogger(__name__).warning("Could not remember a successful login origin")
 
     # Check if user needs to change password
     users = load_users()
