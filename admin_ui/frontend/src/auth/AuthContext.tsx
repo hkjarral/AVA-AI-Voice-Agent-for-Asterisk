@@ -24,6 +24,8 @@ interface AuthContextType {
     user: User | null;
     token: string | null;
     isAdmin: boolean;
+    hadExistingSession: boolean;
+    hadNavigationPreferences: boolean;
     capabilities: string[];
     login: (username: string, password: string) => Promise<void>;
     logout: () => void;
@@ -38,6 +40,13 @@ const AuthContext = createContext<AuthContextType | null>(null);
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
     const [user, setUser] = useState<User | null>(null);
     const [token, setToken] = useState<string | null>(localStorage.getItem('token'));
+    // Capture upgrade signals before a first login or a child writes new defaults.
+    const [initialToken] = useState(token);
+    const [hadNavigationPreferences] = useState(() => {
+        try { return Array.from({length:localStorage.length}, (_, index) => localStorage.key(index)).some(key => key?.startsWith('ava.') || key === 'ava-theme' || key === 'ava-sidebar-collapsed'); }
+        catch { return false; }
+    });
+    const [hadExistingSession, setHadExistingSession] = useState(false);
     const [loading, setLoading] = useState(true);
     const [mustChangePassword, setMustChangePassword] = useState(false);
 
@@ -59,6 +68,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
                 .then(response => {
                     if (!active) return;
                     setUser(response.data);
+                    setHadExistingSession(token === initialToken);
                     setMustChangePassword(response.data.must_change_password || false);
                     setLoading(false);
                 })
@@ -175,7 +185,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, token, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword }}>
+        <AuthContext.Provider value={{ user, token, hadExistingSession, hadNavigationPreferences, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword }}>
             {children}
         </AuthContext.Provider>
     );

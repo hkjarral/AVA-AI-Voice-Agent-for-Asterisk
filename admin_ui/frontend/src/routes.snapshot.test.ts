@@ -1,0 +1,33 @@
+// @vitest-environment jsdom
+/// <reference types="vite/client" />
+import { createElement } from 'react';
+import { render, screen } from '@testing-library/react';
+import { beforeAll, expect, it, vi } from 'vitest';
+import { MemoryRouter } from 'react-router-dom';
+import legacyRoutes from './routes.7x.json';
+
+vi.mock('axios', () => ({ default: { get: vi.fn(async () => ({data:{configured:true}})) } }));
+vi.mock('./auth/AuthContext', async importActual => ({
+    ...await importActual<typeof import('./auth/AuthContext')>(),
+    useAuth: () => ({user:{username:'fixture',role:'admin'},isAdmin:true,isAuthenticated:true,token:'fixture',capabilities:['calls.read','config.read']}),
+}));
+vi.mock('./components/layout/AppShell', () => ({ default: ({children}: {children:React.ReactNode})=>children }));
+
+// Mount the production route tree. Stub leaf data views so each assertion can
+// identify the page React actually selected, without unrelated API requests.
+const views = Object.keys(import.meta.glob('./pages/**/*.tsx')).filter(path=>!path.includes('.test.'));
+let ApplicationRoutes: typeof import('./App')['ApplicationRoutes'];
+beforeAll(async()=>{
+    for (const page of new Set(Object.values(legacyRoutes))) {
+        if (page==='LegacyContextsRedirect') continue;
+        const path=views.find(view=>view.endsWith('/'+page+'.tsx'));
+        if (!path) throw new Error('Missing baseline view '+page);
+        vi.doMock(path,()=>({default:()=>createElement('output',null,'Mounted '+page)}));
+    }
+    ({ApplicationRoutes}=await import('./App'));
+});
+it.each(Object.entries(legacyRoutes))('preserves the 7.x deep link %s',async(pattern,page)=>{
+    render(createElement(MemoryRouter,{initialEntries:[pattern.replace(':slug','fixture-agent')]},createElement(ApplicationRoutes)));
+    if (page==='LegacyContextsRedirect') expect(await screen.findByRole('heading',{name:'Contexts were replaced by Agents'})).toBeTruthy();
+    else expect(await screen.findByText('Mounted '+page)).toBeTruthy();
+});

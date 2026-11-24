@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Modal } from '../ui/Modal';
+import {TextArea} from '../ui/TextArea';
 
 type Answer = {
     text: string;
@@ -9,8 +10,9 @@ type Answer = {
     model: { provider: string; model: string } | null;
 };
 const eventName = 'ava:ask';
-export function openAskAva(callId?: string) {
-    window.dispatchEvent(new CustomEvent(eventName, { detail: callId }));
+type AskRequest = string | {question: string; submit?: boolean};
+export function openAskAva(request?: AskRequest) {
+    window.dispatchEvent(new CustomEvent(eventName, { detail: request }));
 }
 
 export default function AskAvaDrawer() {
@@ -48,15 +50,18 @@ export default function AskAvaDrawer() {
 
     useEffect(() => {
         function show(event: Event) {
-            const id = (event as CustomEvent<string | undefined>).detail || undefined;
+            const detail = (event as CustomEvent<AskRequest | undefined>).detail;
+            const id = typeof detail === 'string' ? detail : undefined;
+            const prompt = typeof detail === 'object' ? detail.question.trim().slice(0, 4000) : '';
             request.current?.abort();
             setCallId(id);
-            setQuestion('');
+            setQuestion(prompt);
             setAnswer(null);
             setError(false);
             setBusy(false);
             setOpen(true);
             if (id) void submit('Explain this call', id);
+            else if (prompt && typeof detail === 'object' && detail.submit) void submit(prompt);
         }
         window.addEventListener(eventName, show);
         return () => {
@@ -76,7 +81,7 @@ export default function AskAvaDrawer() {
             <label htmlFor="ask-ava-question" className="block text-sm font-medium">
                 Question
             </label>
-            <textarea
+            <TextArea
                 id="ask-ava-question"
                 className="w-full rounded border bg-background p-2"
                 value={question}

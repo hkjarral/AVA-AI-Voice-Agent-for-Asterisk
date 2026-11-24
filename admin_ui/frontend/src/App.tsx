@@ -3,6 +3,11 @@ import { createBrowserRouter, RouterProvider, Routes, Route, Navigate, useNaviga
 import { Toaster } from 'sonner';
 import { ConfirmDialogProvider } from './hooks/useConfirmDialog';
 import AppShell from './components/layout/AppShell';
+import { RoutedPageBoundary } from './components/layout/RoutedPageBoundary';
+import QuerySessionBoundary from './components/QuerySessionBoundary';
+import SettingsNavigationGuard from './components/SettingsNavigationGuard';
+import {Skeleton} from './components/ui/Skeleton';
+import ErrorPanel from './components/ui/ErrorPanel';
 import axios from 'axios';
 import { loadProvidersPage } from './pages/loadProvidersPage';
 
@@ -44,11 +49,7 @@ const UpdatesPage = lazy(() => import('./pages/System/UpdatesPage'));
 const AsteriskPage = lazy(() => import('./pages/System/AsteriskPage'));
 
 // Loading fallback for lazy-loaded pages
-const PageLoader = () => (
-    <div className="flex items-center justify-center min-h-[400px]">
-        <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-    </div>
-);
+const PageLoader = () => <div aria-label="Loading page" className="min-h-32 py-4"><Skeleton lines={4}/></div>;
 
 // Auth/Setup Guard
 export const SetupGuard = ({ children }: { children: React.ReactNode }) => {
@@ -58,6 +59,7 @@ export const SetupGuard = ({ children }: { children: React.ReactNode }) => {
     const [retryCount, setRetryCount] = useState(0);
     const navigate = useNavigate();
     const location = useLocation();
+    const initialPath = useRef(location.pathname);
     const navigateRef = useRef(navigate);
     const locationPathRef = useRef(location.pathname);
     navigateRef.current = navigate;
@@ -81,7 +83,7 @@ export const SetupGuard = ({ children }: { children: React.ReactNode }) => {
 
                 if (mounted) {
                     // If not configured and not already on wizard, redirect
-                    if ((!res.data.configured || res.data.resume_required) && locationPathRef.current !== '/wizard') {
+                    if ((!res.data.configured || res.data.resume_required) && locationPathRef.current === initialPath.current && locationPathRef.current !== '/wizard') {
                         setRedirectingToWizard(true);
                         navigateRef.current('/wizard');
                     }
@@ -128,28 +130,22 @@ export const SetupGuard = ({ children }: { children: React.ReactNode }) => {
 
     const Frame = location.pathname === '/wizard' ? React.Fragment : AppShell;
 
-    if (loading || (redirectingToWizard && location.pathname !== '/wizard')) {
-        return (
-            <Frame><div className="min-h-[400px] flex items-center justify-center flex-col gap-4">
-                <div className="animate-spin rounded-full h-8 w-8 border-b-2 border-primary"></div>
-                <p className="text-muted-foreground text-sm">Connecting to system...</p>
-            </div></Frame>
-        );
+    // The initial page waits for its setup decision. Explicit operator navigation
+    // can still open a different page while that request is slow or unavailable.
+    const initialPage = location.pathname === initialPath.current;
+    if (initialPage && (loading || (redirectingToWizard && location.pathname !== '/wizard'))) {
+        return <Frame><PageLoader/></Frame>;
     }
 
-    if (error) {
+    if (error && initialPage) {
         const isHttpError = error.kind === 'http';
         console.warn("SetupGuard: setup status check failed:", error.message);
         return (
             <Frame><div className="min-h-[400px] flex items-center justify-center flex-col gap-4 px-6 text-center">
-                <h1 className="text-xl font-semibold">
-                    {isHttpError ? 'Setup status check failed' : 'Backend unavailable'}
-                </h1>
-                <p className="text-muted-foreground text-sm max-w-md">
-                    {isHttpError
-                        ? `${error.message} The backend is reachable, but it could not complete the setup check. Check the Admin UI service logs and permissions, then retry.`
-                        : `${error.message} The admin UI cannot load until the AVA backend is running and reachable. Check that the service is up, then retry.`}
-                </p>
+                <ErrorPanel title={isHttpError ? 'Setup status check failed' : 'Backend unavailable'}
+                    message={isHttpError
+                        ? `${error.message} Check the Admin UI service logs and permissions, then retry.`
+                        : `${error.message} Check that the service is up and reachable, then retry.`}/>
                 <button
                     onClick={() => setRetryCount((c) => c + 1)}
                     className="px-4 py-2 text-sm font-medium bg-primary text-primary-foreground rounded-md hover:bg-primary/90"
@@ -173,13 +169,13 @@ function AccessFrame({ children }: { children: React.ReactNode }) {
 export function ApplicationRoutes() {
     const { isAdmin } = useAuth();
     return (
-        <Routes>
+        <QuerySessionBoundary><SettingsNavigationGuard/><Routes>
             <Route path="/login" element={<Suspense fallback={<PageLoader />}><LoginPage /></Suspense>} />
 
             <Route path="*" element={
                 <RequireAuth>
                     <AccessFrame>
-                        <Suspense fallback={<PageLoader />}>
+                        <RoutedPageBoundary><Suspense fallback={<PageLoader />}>
                             <Routes>
                                 {/* Setup Wizard Route (lazy) */}
                                 <Route path="/wizard" element={<Wizard />} />
@@ -225,11 +221,11 @@ export function ApplicationRoutes() {
                                 {/* Fallback */}
                                 <Route path="*" element={<Navigate to="/" replace />} />
                             </Routes>
-                        </Suspense>
+                        </Suspense></RoutedPageBoundary>
                     </AccessFrame>
                 </RequireAuth>
             } />
-        </Routes>
+        </Routes></QuerySessionBoundary>
     );
 }
 

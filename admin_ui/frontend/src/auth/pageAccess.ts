@@ -1,16 +1,9 @@
-type PageAccess = { isAdmin: boolean; capabilities: readonly string[] };
+import { NAV, visibleItem, type NavAccess } from '../components/layout/nav';
 
-export function canVisitPage(path: string, access: PageAccess): boolean {
+const pages = new Map(NAV.flatMap(group => group.items.filter(item => !item.external).map(item => [item.path, item] as const)));
+
+export function canVisitPage(path: string, access: NavAccess): boolean {
     if (access.isAdmin) return true;
-    switch (path.toLowerCase().replace(/\/+$/, '') || '/') {
-        case '/history':
-            return access.capabilities.includes('calls.read');
-        case '/':
-        case '/agents':
-        case '/providers':
-        case '/changes':
-            return access.capabilities.includes('config.read');
-        default:
-            return false;
-    }
+    const item = pages.get(path.toLowerCase().replace(/\/+$/, '') || '/');
+    return Boolean(item && visibleItem(item, access));
 }

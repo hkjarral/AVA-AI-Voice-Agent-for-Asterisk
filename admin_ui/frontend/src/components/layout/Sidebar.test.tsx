@@ -45,9 +45,9 @@ describe('Sidebar — collapse (issue #596)', () => {
         renderSidebar();
 
         // Visible label text is gone...
-        expect(screen.queryByText('Dashboard')).not.toBeInTheDocument();
+        expect(screen.queryByText('Home')).not.toBeInTheDocument();
         // ...but the link is still named (aria-label) for screen readers.
-        expect(screen.getByRole('link', { name: 'Dashboard' })).toBeInTheDocument();
+        expect(screen.getByRole('link', { name: 'Home' })).toBeInTheDocument();
         // Toggle reflects collapsed state.
         expect(screen.getByRole('button', { name: /expand sidebar/i })).toHaveAttribute('aria-expanded', 'false');
     });
@@ -59,7 +59,7 @@ describe('Sidebar — collapse (issue #596)', () => {
 
         await user.click(screen.getByRole('button', { name: /expand sidebar/i }));
 
-        expect(screen.getByText('Dashboard')).toBeInTheDocument();
+        expect(screen.getByText('Home')).toBeInTheDocument();
         expect(screen.getByRole('button', { name: /collapse sidebar/i })).toHaveAttribute('aria-expanded', 'true');
     });
 });
@@ -78,7 +78,8 @@ it('warms the Providers route on hover or focus without loading it during sideba
 
 it('links Change History as the last page in System', () => {
     renderSidebar();
-    const system = screen.getByText('System').parentElement!;
+    fireEvent.click(screen.getByRole('button', {name:'System'}));
+    const system = screen.getByRole('region', {name:'System'});
     const links = within(system).getAllByRole('link');
     expect(links[links.length - 1]).toHaveAccessibleName('Change History');
     expect(links[links.length - 1]).toHaveAttribute('href', '/changes');
