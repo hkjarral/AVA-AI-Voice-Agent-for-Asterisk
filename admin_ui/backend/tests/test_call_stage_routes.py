@@ -50,3 +50,51 @@ def test_empty_latency_window_and_aggregation(routes):
     store.latency_by_stack.return_value = [dict(stack="pipeline", samples=1, median_ms=500, p95_ms=500)]
     assert client.get("/api/calls/latency").json()["stacks"] == store.latency_by_stack.return_value
     assert client.get("/api/calls/latency?hours=0").status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("basis", ["8.0 evidence", "legacy record"])
+async def test_compare_uses_recent_confirmed_success_and_redacts_revision_values(tmp_path, monkeypatch, basis):
+    from datetime import datetime, timedelta, timezone
+    from src.core.call_history import CallHistoryStore, CallRecord
+    from services.revisions import RevisionStore, Actor
+    anchor = datetime(2026, 1, 15, tzinfo=timezone.utc)
+    store = CallHistoryStore(str(tmp_path / "calls.db"))
+    app = FastAPI()
+    app.include_router(calls.router, prefix="/api")
+    monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
+    revisions = RevisionStore()
+    monkeypatch.setattr(revisions, "_now", lambda: (anchor - timedelta(minutes=30)).isoformat())
+    rev = revisions.begin(target="yaml", actor=Actor("operator", "user"), summary="Provider key updated",
+                          changes=[{"path":"providers.demo.api_key", "before":{"secret":True}, "after":{"secret":True}}],
+                          inverse=[], base_hash="a", new_hash="b", has_secret_change=True)
+    revisions.commit(rev)
+    success = json.loads((Path(__file__).resolve().parents[3] /
+        "tests/fixtures/call_stage_cases/complete-no-tools.json").read_text())["record"]["diagnostics_snapshot"]
+    for call_id, age, slug, outcome, diagnostics, conversation in [
+        ("original", 0, "agent-a", "error", None, []),
+        ("unknown", 1, "agent-a", "completed", None, []),
+        ("greeting-only", 2, "agent-a", "completed", None, [{"role":"assistant", "content":"Greeting"}]),
+        ("other-agent", 3, "agent-b", "completed", success, []),
+        ("abandoned", 4, "agent-a", "abandoned", success, []),
+        ("good", 60, "agent-a", "completed", success if basis == "8.0 evidence" else None,
+         [{"role":"user","content":"Hello"},{"role":"assistant","content":"Reply"}]),
+        ("too-old", 31*24*60, "agent-a", "completed", success, []),
+    ]:
+        stamp = anchor - timedelta(minutes=age)
+        row = CallRecord(call_id=call_id, context_name=slug, outcome=outcome, diagnostics_snapshot=diagnostics,
+                         conversation_history=conversation, start_time=stamp, end_time=stamp,
+                         provider_name="current" if call_id == "original" else "previous")
+        assert await store.save(row)
+    with TestClient(app) as client:
+        resp = client.get("/api/calls/original/compare?with=last_good")
+        assert resp.status_code == 200
+        data = resp.json()
+        assert (data["other_call_id"], data["basis"]) == ("good", basis)
+        assert data["revisions_between"] == [{"rev":rev, "ts":revisions.get(rev).ts, "summary":"Provider key updated"}]
+        assert {"field":"providers.demo.api_key", "other":"changed", "this":"changed"} in data["differences"]
+        assert {"field":"provider_name", "other":"previous", "this":"current"} in data["differences"]
+        await store.delete((await store.get_by_call_id("good")).id)
+        assert client.get("/api/calls/original/compare").json()["other_call_id"] is None
+        assert client.get("/api/calls/missing/compare").status_code == 404

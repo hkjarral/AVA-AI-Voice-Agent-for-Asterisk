@@ -956,6 +956,44 @@ class CallHistoryStore:
 
         return await asyncio.to_thread(read)
 
+    async def previous_successful_call(self, record: CallRecord):
+        """Find the most recent supported comparison for this resolved agent."""
+        from src.core.call_stages import comparison_basis
+
+        if not record.context_name or not record.start_time:
+            return None
+        start = record.start_time
+        start = start.astimezone(timezone.utc) if start.tzinfo else start.replace(tzinfo=timezone.utc)
+        lower = start - timedelta(days=30)
+
+        def utc_stamp(raw):
+            try:
+                parsed = datetime.fromisoformat(raw)
+                parsed = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+                return parsed.isoformat(timespec="microseconds")
+            except (TypeError, ValueError, OverflowError):
+                return None
+
+        def read():
+            with closing(self._get_connection()) as db:
+                db.create_function("call_utc", 1, utc_stamp, deterministic=True)
+                # The indexed local-date range includes historical UTC offsets.
+                # Normalize the smaller candidate set for exact ordering and bounds.
+                rows = db.execute("""SELECT * FROM call_records WHERE context_name=? AND outcome='completed'
+                    AND start_time>=? AND start_time<? AND call_utc(start_time)>=? AND call_utc(start_time)<?
+                    ORDER BY call_utc(start_time) DESC, id DESC""",
+                    (record.context_name, (lower - timedelta(days=1)).date().isoformat(),
+                     (start + timedelta(days=2)).date().isoformat(),
+                     lower.isoformat(timespec="microseconds"), start.isoformat(timespec="microseconds")))
+                for row in rows:
+                    candidate = CallRecord.from_dict(dict(row))
+                    basis = comparison_basis(vars(candidate))
+                    if basis:
+                        return candidate, basis
+            return None
+
+        return await asyncio.to_thread(read)
+
     async def get_by_call_id(self, call_id: str) -> Optional[CallRecord]:
         """
         Get a call record by Asterisk call ID.

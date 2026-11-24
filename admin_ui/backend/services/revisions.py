@@ -171,6 +171,16 @@ class RevisionStore:
             rows = db.execute(f"SELECT * FROM config_revisions{where} ORDER BY rev DESC LIMIT ?", (*params, limit))
             return [Revision.from_row(row) for row in rows]
 
+    def committed_between(self, earlier: datetime, later: datetime, agent: str) -> list[Revision]:
+        def utc(value):
+            value = value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
+            return value.isoformat()
+        with self._connect() as db:
+            rows = db.execute("""SELECT * FROM config_revisions WHERE state='committed'
+                AND target IN ('env','yaml',?) AND ts>? AND ts<=? ORDER BY rev""",
+                (f"agent:{agent}", utc(earlier), utc(later)))
+            return [Revision.from_row(row) for row in rows]
+
     def last_committed(self, target: str) -> Revision | None:
         with self._connect() as db:
             row = db.execute("""SELECT * FROM config_revisions WHERE target=? AND state='committed'

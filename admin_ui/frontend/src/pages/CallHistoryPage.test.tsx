@@ -101,6 +101,11 @@ describe('CallHistoryPage deep links', () => {
             if (url === '/api/calls/filters') {
                 return { data: { providers: [], pipelines: [], contexts: [], outcomes: [] } };
             }
+            if (url === '/api/calls/asterisk-1/compare') return { data: {
+                other_call_id: 'earlier', basis: 'legacy record',
+                differences: [{ field: 'providers.demo.api_key', other: 'changed', this: 'changed' }],
+                revisions_between: [{ rev: 4, ts: '2026-07-19T20:00:00Z', summary: 'Provider setting updated' }],
+            } };
             if (url === '/api/calls/asterisk-1/stages') {
                 const names = ['reached', 'greeting', 'caller_audio', 'speech_recognised', 'reply_generated',
                     'reply_spoken', 'tools', 'transfer', 'hangup'];
@@ -154,6 +159,24 @@ describe('CallHistoryPage deep links', () => {
         expect(screen.getAllByText('Not enough information')).toHaveLength(1);
     });
 
+    it('labels the basis for a successful comparison and links its revisions', async () => {
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
+        expect(await screen.findByRole('heading', { name: 'Compared with the last good call' })).toBeVisible();
+        expect(await screen.findByText(/legacy record/)).toBeVisible();
+        expect(screen.getByText('Changed between calls')).toBeVisible();
+        expect(screen.getByRole('link', { name: /Provider setting updated/ })).toHaveAttribute('href', '/changes?rev=4');
+    });
+
+    it('shows an explicit empty comparison when no earlier successful call qualifies', async () => {
+        const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            if (url !== '/api/calls/asterisk-1/compare') return originalGet(url, config);
+            return { data: { other_call_id: null, basis: null, differences: [], revisions_between: [] } };
+        });
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
+        expect(await screen.findByText('No earlier successful call to compare with')).toBeVisible();
+    });
+
     it('removes the deep-link id when closing so the modal stays closed', async () => {
         render(
             <MemoryRouter initialEntries={['/history?range=7d&id=record-1']}>
@@ -200,9 +223,10 @@ describe('CallHistoryPage deep links', () => {
         const dialog = await screen.findByRole('dialog', { name: 'Call Details' });
         await waitFor(() => expect(dialog).toHaveFocus());
 
-        const dialogButtons = Array.from(dialog.querySelectorAll<HTMLButtonElement>('button'));
-        const firstButton = dialogButtons[0];
-        const lastButton = dialogButtons[dialogButtons.length - 1];
+        await screen.findByRole('link', { name: /Provider setting updated/ });
+        const controls = dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], summary');
+        const firstButton = controls[0];
+        const lastButton = controls[controls.length - 1];
 
         lastButton.focus();
         fireEvent.keyDown(document, { key: 'Tab' });

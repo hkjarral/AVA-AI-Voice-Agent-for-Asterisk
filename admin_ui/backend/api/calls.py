@@ -691,6 +691,39 @@ async def get_call_stages(call_id: str):
     return {"stages": [asdict(stage) for stage in compute_stages(data)], "explain": explain(data)}
 
 
+@router.get("/calls/{call_id}/compare")
+async def compare_call(call_id: str, comparison: str = Query("last_good", alias="with", pattern="^last_good$")):
+    from src.core.call_stages import compute_stages
+    from services.revisions import RevisionStore
+
+    store = await asyncio.to_thread(_get_call_history_store)
+    record = await store.get_by_call_id(call_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Call record not found")
+    previous = await store.previous_successful_call(record)
+    if previous is None:
+        return {"other_call_id": None, "basis": None, "differences": [], "revisions_between": []}
+    other, basis = previous
+    differences = []
+    for field in ("provider_name", "pipeline_name", "voice", "routing_method", "outcome"):
+        before, after = getattr(other, field), getattr(record, field)
+        if before != after:
+            differences.append({"field": field, "other": before, "this": after})
+    for before, after in zip(compute_stages(vars(other)), compute_stages(vars(record))):
+        if before.status != after.status:
+            differences.append({"field": after.name, "other": before.status, "this": after.status})
+
+    def between():
+        return RevisionStore().committed_between(other.start_time, record.start_time, record.context_name)
+
+    revisions = await asyncio.to_thread(between)
+    secret_fields = {change["path"] for rev in revisions for change in rev.changes
+                     if any(change.get(key) == {"secret": True} for key in ("before", "after"))}
+    differences.extend({"field": path, "this": "changed", "other": "changed"} for path in sorted(secret_fields))
+    return {"other_call_id": other.call_id, "basis": basis, "differences": differences,
+            "revisions_between": [{"rev": rev.rev, "ts": rev.ts, "summary": rev.summary} for rev in revisions]}
+
+
 @router.get("/calls/{record_id}", response_model=CallRecordResponse)
 async def get_call(record_id: str):
     """

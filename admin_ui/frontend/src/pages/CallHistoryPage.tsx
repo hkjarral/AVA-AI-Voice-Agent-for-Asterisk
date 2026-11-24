@@ -7,7 +7,7 @@ import {
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
-import { CallStages } from '../components/calls/CallStages';
+import { CallComparison, CallStages } from '../components/calls/CallStages';
 import { CallRecordingPlayer } from '../components/calls/CallRecordingPlayer';
 import { EmptyState } from '../components/ui/EmptyState';
 
@@ -220,7 +220,7 @@ const buildFilterParams = (filters: CallHistoryFilters, transcriptSearch: string
 };
 
 const CALL_DETAILS_FOCUSABLE_SELECTOR =
-    'a[href], button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
+    'a[href], summary, button:not([disabled]), textarea:not([disabled]), input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])';
 
 // How a call was routed to its agent (engine writes call_records.routing_method).
 // Older calls predating the column have method === null and render nothing.
@@ -1215,7 +1215,10 @@ return (
                                     Loading full call details…
                                 </div>
                             )}
-                            <CallStages key={modalCall.call_id} callId={modalCall.call_id} />
+                            <div key={modalCall.call_id} className="grid items-start gap-4 xl:grid-cols-2">
+                                <CallStages callId={modalCall.call_id} />
+                                <CallComparison callId={modalCall.call_id} />
+                            </div>
                             {/* Overview */}
                             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                                 <div>

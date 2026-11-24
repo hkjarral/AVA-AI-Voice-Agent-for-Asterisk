@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Compare a call with the same agent’s most recent confirmed successful conversation within 30 days, including redacted configuration changes and links to revisions.
+
 - Added a Change History page under System for browsing configuration revisions and viewing redacted field changes.
 
 - Added local storage for configuration revisions with monotonic IDs, terminal states and recovery of interrupted writes from target hashes.

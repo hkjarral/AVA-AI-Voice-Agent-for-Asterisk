@@ -227,3 +227,25 @@ def explain(record: dict) -> dict:
         "next_step": next_step,
         "legacy": legacy,
     }
+
+
+def comparison_basis(record: dict) -> str | None:
+    """Require an observed reply or an actual legacy exchange in a completed call."""
+    if record.get("outcome") != "completed":
+        return None
+    stages, legacy = _compute(record)
+    if any(stage.status == "failed" for stage in stages):
+        return None
+    if not legacy:
+        return "8.0 evidence" if next(s for s in stages if s.name == "reply_spoken").status == "ok" else None
+    messages = _decode(record.get("conversation_history"))
+    heard_user = False
+    for item in messages if isinstance(messages, list) else ():
+        msg = _mapping(item)
+        if not isinstance(msg.get("content"), str) or not msg["content"].strip():
+            continue
+        if msg.get("role") == "user":
+            heard_user = True
+        elif heard_user and msg.get("role") == "assistant":
+            return "legacy record"
+    return None
