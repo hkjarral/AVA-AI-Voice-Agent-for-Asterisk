@@ -1,3 +1,4 @@
+import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import {useQuery, useQueryStore} from '../lib/query';
 import {Skeleton} from '../components/ui/Skeleton';
 import { useAuth } from '../auth/AuthContext';
@@ -567,13 +568,13 @@ return (
                     {canContent && (<>
                         <div className="relative">
                             <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                            <input
+                            <TextInput
                                 type="text"
                                 value={transcriptSearchInput}
                                 onChange={(e) => handleTranscriptSearchChange(e.target.value)}
                                 placeholder="Search transcripts..."
                                 aria-label="Search transcripts"
-                                className="pl-9 pr-8 py-2 bg-background border rounded-lg text-sm w-56 focus:outline-none focus:ring-1 focus:ring-ring"
+                                className="pl-9 pr-8 w-56 focus:outline-none focus:ring-1 focus:ring-ring"
                             />
                             {transcriptSearchInput && (
                                 <button
@@ -760,64 +761,69 @@ return (
                     <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
                         {canContent && (<>
                             <div>
-                                <label className="text-sm text-muted-foreground">Caller Number</label>
-                                <input
-                                    type="text"
-                                    value={filters.caller_number}
-                                    onChange={(e) => updateFilters({ caller_number: e.target.value })}
-                                    placeholder="Phone number"
-                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                                />
+                                <Field label="Caller Number">
+                                    <TextInput
+                                        type="text"
+                                        value={filters.caller_number}
+                                        onChange={(e) => updateFilters({ caller_number: e.target.value })}
+                                        placeholder="Phone number"
+                                        className="mt-1"
+                                    />
+                                </Field>
                             </div>
                             <div>
-                                <label className="text-sm text-muted-foreground">Caller Name</label>
-                                <input
-                                    type="text"
-                                    value={filters.caller_name}
-                                    onChange={(e) => updateFilters({ caller_name: e.target.value })}
-                                    placeholder="Name"
-                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                                />
+                                <Field label="Caller Name">
+                                    <TextInput
+                                        type="text"
+                                        value={filters.caller_name}
+                                        onChange={(e) => updateFilters({ caller_name: e.target.value })}
+                                        placeholder="Name"
+                                        className="mt-1"
+                                    />
+                                </Field>
                             </div>
                         </>)}
                         <div>
-                            <label className="text-sm text-muted-foreground">Provider</label>
-                            <select
-                                value={filters.provider_name}
-                                onChange={(e) => updateFilters({ provider_name: e.target.value })}
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            >
-                                <option value="">All</option>
-                                {filterOptions?.providers.map(p => (
-                                    <option key={p} value={p}>{p}</option>
-                                ))}
-                            </select>
+                            <Field label="Provider">
+                                <Select
+                                    value={filters.provider_name}
+                                    onChange={(e) => updateFilters({ provider_name: e.target.value })}
+                                    className="mt-1"
+                                >
+                                    <option value="">All</option>
+                                    {filterOptions?.providers.map(p => (
+                                        <option key={p} value={p}>{p}</option>
+                                    ))}
+                                </Select>
+                            </Field>
                         </div>
                         <div>
-                            <label className="text-sm text-muted-foreground">Pipeline</label>
-                            <select
-                                value={filters.pipeline_name}
-                                onChange={(e) => updateFilters({ pipeline_name: e.target.value })}
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            >
-                                <option value="">All</option>
-                                {filterOptions?.pipelines.map(p => (
-                                    <option key={p} value={p}>{p}</option>
-                                ))}
-                            </select>
+                            <Field label="Pipeline">
+                                <Select
+                                    value={filters.pipeline_name}
+                                    onChange={(e) => updateFilters({ pipeline_name: e.target.value })}
+                                    className="mt-1"
+                                >
+                                    <option value="">All</option>
+                                    {filterOptions?.pipelines.map(p => (
+                                        <option key={p} value={p}>{p}</option>
+                                    ))}
+                                </Select>
+                            </Field>
                         </div>
                         <div>
-                            <label className="text-sm text-muted-foreground">Agent</label>
-                            <select
-                                value={filters.context_name}
-                                onChange={(e) => updateFilters({ context_name: e.target.value })}
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            >
-                                <option value="">All</option>
-                                {filterOptions?.contexts.map(c => (
-                                    <option key={c} value={c}>{agentNames[c] || c}</option>
-                                ))}
-                            </select>
+                            <Field label="Agent">
+                                <Select
+                                    value={filters.context_name}
+                                    onChange={(e) => updateFilters({ context_name: e.target.value })}
+                                    className="mt-1"
+                                >
+                                    <option value="">All</option>
+                                    {filterOptions?.contexts.map(c => (
+                                        <option key={c} value={c}>{agentNames[c] || c}</option>
+                                    ))}
+                                </Select>
+                            </Field>
                         </div>
                         <div className="col-span-2">
                             <div className="flex items-center justify-between gap-2">
@@ -843,8 +849,8 @@ return (
                                         key={o}
                                         className={`flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs capitalize ${filters.outcomes.includes(o) ? (filters.outcome_mode === 'exclude' ? 'border-red-500/50 bg-red-500/10 line-through' : 'border-primary bg-primary/10') : 'hover:bg-muted'}`}
                                     >
-                                        <input
-                                            type="checkbox"
+                                        <Toggle
+                                            role="checkbox"
                                             className="sr-only"
                                             checked={filters.outcomes.includes(o)}
                                             onChange={() => toggleOutcome(o)}
@@ -858,82 +864,89 @@ return (
                             </div>
                         </div>
                         <div>
-                            <label htmlFor="call-tool-usage" className="text-sm text-muted-foreground">Tool Usage</label>
-                            <select
-                                id="call-tool-usage"
-                                value={filters.has_tool_calls}
-                                onChange={(e) => updateFilters({ has_tool_calls: e.target.value as CallHistoryFilters['has_tool_calls'] })}
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            >
-                                <option value="">All</option>
-                                <option value="true">With tool calls</option>
-                                <option value="false">Without tool calls</option>
-                            </select>
+                            <Field label="Tool Usage" htmlFor="call-tool-usage">
+                                <Select
+                                    id="call-tool-usage"
+                                    value={filters.has_tool_calls}
+                                    onChange={(e) => updateFilters({ has_tool_calls: e.target.value as CallHistoryFilters['has_tool_calls'] })}
+                                    className="mt-1"
+                                >
+                                    <option value="">All</option>
+                                    <option value="true">With tool calls</option>
+                                    <option value="false">Without tool calls</option>
+                                </Select>
+                            </Field>
                         </div>
                         <div>
-                            <label htmlFor="call-min-duration" className="text-sm text-muted-foreground">Min Duration (s)</label>
-                            <input
-                                id="call-min-duration"
-                                type="number"
-                                min={0}
-                                value={filters.min_duration}
-                                onChange={(e) => updateFilters({ min_duration: e.target.value })}
-                                placeholder="0"
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
+                            <Field label="Min Duration (s)" htmlFor="call-min-duration">
+                                <TextInput
+                                    id="call-min-duration"
+                                    type="number"
+                                    min={0}
+                                    value={filters.min_duration}
+                                    onChange={(e) => updateFilters({ min_duration: e.target.value })}
+                                    placeholder="0"
+                                    className="mt-1"
+                                />
+                            </Field>
                         </div>
                         <div>
-                            <label htmlFor="call-max-duration" className="text-sm text-muted-foreground">Max Duration (s)</label>
-                            <input
-                                id="call-max-duration"
-                                type="number"
-                                min={0}
-                                value={filters.max_duration}
-                                onChange={(e) => updateFilters({ max_duration: e.target.value })}
-                                placeholder="Any"
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
+                            <Field label="Max Duration (s)" htmlFor="call-max-duration">
+                                <TextInput
+                                    id="call-max-duration"
+                                    type="number"
+                                    min={0}
+                                    value={filters.max_duration}
+                                    onChange={(e) => updateFilters({ max_duration: e.target.value })}
+                                    placeholder="Any"
+                                    className="mt-1"
+                                />
+                            </Field>
                         </div>
 <div>
-                            <label className="text-sm text-muted-foreground">From Date</label>
-                            <input
-                                type="date"
-                                value={filters.start_date}
-                                onChange={(e) => updateFilters({ start_date: e.target.value })}
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
+                            <Field label="From Date">
+                                <TextInput
+                                    type="date"
+                                    value={filters.start_date}
+                                    onChange={(e) => updateFilters({ start_date: e.target.value })}
+                                    className="mt-1"
+                                />
+                            </Field>
                         </div>
                         <div>
-                            <label className="text-sm text-muted-foreground">To Date</label>
-                            <input
-                                type="date"
-                                value={filters.end_date}
-                                onChange={(e) => updateFilters({ end_date: e.target.value })}
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
+                            <Field label="To Date">
+                                <TextInput
+                                    type="date"
+                                    value={filters.end_date}
+                                    onChange={(e) => updateFilters({ end_date: e.target.value })}
+                                    className="mt-1"
+                                />
+                            </Field>
                         </div>
                         {canContent && (<>
                             <div>
-                                <label htmlFor="call-metadata-key" className="text-sm text-muted-foreground">Metadata Field</label>
-                                <input
-                                    id="call-metadata-key"
-                                    type="text"
-                                    value={filters.call_metadata_key}
-                                    onChange={(e) => updateFilters({ call_metadata_key: e.target.value })}
-                                    placeholder="e.g. customer_tier"
-                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm font-mono"
-                                />
+                                <Field label="Metadata Field" htmlFor="call-metadata-key">
+                                    <TextInput
+                                        id="call-metadata-key"
+                                        type="text"
+                                        value={filters.call_metadata_key}
+                                        onChange={(e) => updateFilters({ call_metadata_key: e.target.value })}
+                                        placeholder="e.g. customer_tier"
+                                        className="mt-1 font-mono"
+                                    />
+                                </Field>
                             </div>
                             <div>
-                                <label htmlFor="call-metadata-value" className="text-sm text-muted-foreground">Metadata Value (exact)</label>
-                                <input
-                                    id="call-metadata-value"
-                                    type="text"
-                                    value={filters.call_metadata_value}
-                                    onChange={(e) => updateFilters({ call_metadata_value: e.target.value })}
-                                    placeholder="Exact value"
-                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                                />
+                                <Field label="Metadata Value (exact)" htmlFor="call-metadata-value">
+                                    <TextInput
+                                        id="call-metadata-value"
+                                        type="text"
+                                        value={filters.call_metadata_value}
+                                        onChange={(e) => updateFilters({ call_metadata_value: e.target.value })}
+                                        placeholder="Exact value"
+                                        className="mt-1"
+                                    />
+                                </Field>
                                 {(filters.call_metadata_key && !filters.call_metadata_value) ||
                                 (!filters.call_metadata_key && filters.call_metadata_value) ? (
                                     <div className="mt-1 text-xs text-amber-600 dark:text-amber-400">

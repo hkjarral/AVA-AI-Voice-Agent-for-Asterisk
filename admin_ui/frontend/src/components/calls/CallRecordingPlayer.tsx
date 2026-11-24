@@ -1,3 +1,4 @@
+import { TextInput } from '@/components/ui';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Download, Loader2, Pause, Play, RefreshCw } from 'lucide-react';
@@ -139,7 +140,7 @@ export function CallRecordingPlayer({ recordId }: { recordId: string }) {
                     </button>
                     <div className="flex-1 min-w-32">
                         <div className="text-xs truncate">{info.filename} ({Math.ceil(info.file_size_bytes / 1024)} KB)</div>
-                        <input aria-label="Recording position" type="range" min={0} max={Number.isFinite(duration) ? duration : 0}
+                        <TextInput aria-label="Recording position" type="range" min={0} max={Number.isFinite(duration) ? duration : 0}
                             step={0.1} value={position} disabled={!duration || !Number.isFinite(duration)} className="w-full"
                             onChange={event => { if (audio.current) { audio.current.currentTime = Number(event.target.value); setPosition(Number(event.target.value)); } }} />
                         <span className="text-xs text-muted-foreground">{time(position)} / {time(duration)}</span>
