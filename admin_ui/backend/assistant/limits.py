@@ -6,6 +6,11 @@ from contextlib import closing
 from uuid import uuid4
 
 
+USAGE_DB = "assistant-usage.db"
+CREATE_ASKS = """CREATE TABLE IF NOT EXISTS asks (
+    slot TEXT PRIMARY KEY, account TEXT NOT NULL, started REAL NOT NULL, active INTEGER NOT NULL)"""
+
+
 class Limited(Exception):
     pass
 
@@ -13,7 +18,7 @@ class Limited(Exception):
 class AskLimits:
     def __init__(self, path=None, *, clock=time.time, per_user=20, in_flight=4, user_in_flight=2):
         from services.accounts import account_db_path
-        self.path = path or account_db_path().with_name("assistant-usage.db")
+        self.path = path or account_db_path().with_name(USAGE_DB)
         self.clock = clock
         self.per_user = per_user
         self.in_flight = in_flight
@@ -28,7 +33,7 @@ class AskLimits:
             os.close(fd)
         with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("CREATE TABLE IF NOT EXISTS asks (slot TEXT PRIMARY KEY, account TEXT NOT NULL, started REAL NOT NULL, active INTEGER NOT NULL)")
+            db.execute(CREATE_ASKS)
             db.execute("DELETE FROM asks WHERE started<=?", (now-600,))
             db.execute("UPDATE asks SET active=0 WHERE active=1 AND started<=?", (now-300,))
             recent, active = db.execute("SELECT COUNT(*),COALESCE(SUM(active),0) FROM asks WHERE account=?", (user,)).fetchone()

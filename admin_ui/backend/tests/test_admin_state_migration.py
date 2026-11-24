@@ -1,4 +1,5 @@
 import sqlite3
+import shutil
 
 import pytest
 
@@ -215,3 +216,83 @@ def test_service_migration_requires_owned_directory_entries(layout, tmp_path, si
     assert (source / "credential.token").read_text() == "fixture"
     if side == "private":
         assert list(outside.iterdir()) == []
+
+
+def test_upgrade_keeps_active_assistant_slots_and_recent_request_counts(layout, monkeypatch):
+    from assistant.limits import AskLimits, Limited
+    from services.admin_state_migration import migrate_admin_state
+
+    _, config, private, _ = layout
+    options = dict(clock=lambda: 1000, per_user=2, in_flight=2, user_in_flight=1)
+    with monkeypatch.context() as direct:
+        direct.delenv("AAVA_ADMIN_STATE_DIR")
+        limits = AskLimits(**options)
+        assert limits.path == config / "assistant-usage.db"
+        active = limits.acquire("active")
+        for _ in range(2):
+            limits.release(limits.acquire("at-window-limit"))
+
+    migrate_admin_state(private)
+    migrate_admin_state(private)
+    limits = AskLimits(**options)
+    assert limits.path == private / "assistant-usage.db"
+    assert not (config / limits.path.name).exists()
+    assert limits.path.stat().st_mode & 0o777 == 0o600
+    with pytest.raises(Limited):
+        limits.acquire("active")
+    with pytest.raises(Limited):
+        limits.acquire("at-window-limit")
+    limits.release(active)
+    limits.release(limits.acquire("active"))
+
+
+def test_reupgrade_combines_direct_and_private_quota_without_counting_a_slot_twice(layout, monkeypatch):
+    from assistant.limits import AskLimits, Limited
+    from services.admin_state_migration import migrate_admin_state
+
+    _, _, private, _ = layout
+    options = dict(clock=lambda: 1000, per_user=2, in_flight=2, user_in_flight=2)
+    with monkeypatch.context() as direct:
+        direct.delenv("AAVA_ADMIN_STATE_DIR")
+        older = AskLimits(**options)
+        previous = older.acquire("same-operator")
+    # A restart interrupted retirement of the direct copy. The private copy
+    # later released the shared slot and recorded an additional active request.
+    private_limits = AskLimits(**options)
+    shutil.copyfile(older.path, private_limits.path)
+    private_limits.release(previous)
+    private_limits.acquire("other-operator")
+    older.acquire("same-operator")
+    migrate_admin_state(private)
+    migrate_admin_state(private)
+    with pytest.raises(Limited):
+        private_limits.acquire("same-operator")
+    with pytest.raises(Limited):
+        private_limits.acquire("new-operator")
+    with sqlite3.connect(private_limits.path) as db:
+        assert db.execute("SELECT COUNT(*), SUM(active) FROM asks").fetchone() == (3, 2)
+        assert db.execute("SELECT active FROM asks WHERE slot=?", (previous,)).fetchone() == (0,)
+
+
+def test_conflicting_quota_slot_preserves_both_databases_and_rolls_back_merge(layout, monkeypatch):
+    from assistant.limits import AskLimits
+    from services.admin_state_migration import migrate_admin_state
+
+    _, _, private, _ = layout
+    with monkeypatch.context() as direct:
+        direct.delenv("AAVA_ADMIN_STATE_DIR")
+        older = AskLimits()
+        older.acquire("first-operator")
+        conflicting = older.acquire("second-operator")
+    current = AskLimits()
+    current_slot = current.acquire("private-operator")
+    with sqlite3.connect(current.path) as db:
+        db.execute("UPDATE asks SET slot=? WHERE slot=?", (conflicting, current_slot))
+
+    with pytest.raises(RuntimeError, match="Conflicting assistant quota slots"):
+        migrate_admin_state(private)
+
+    with sqlite3.connect(older.path) as db:
+        assert db.execute("SELECT COUNT(*) FROM asks").fetchone() == (2,)
+    with sqlite3.connect(current.path) as db:
+        assert db.execute("SELECT account,active FROM asks").fetchall() == [("private-operator", 1)]

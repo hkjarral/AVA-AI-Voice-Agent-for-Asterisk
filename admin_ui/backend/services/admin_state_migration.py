@@ -10,6 +10,7 @@ import sqlite3
 import stat
 import tempfile
 
+from assistant.limits import CREATE_ASKS, USAGE_DB
 from services import backup_import, history_gaps
 
 
@@ -96,17 +97,35 @@ def _locked_database(stack, path):
     return db
 
 
-def _merge_login_origins(source, destination):
-    # Rollback can re-create the 7.x origin cache while the 8.0 cache is offline.
-    # Keep the latest successful login per pseudonymous origin on the next upgrade.
+def _merge_ask_slots(source, db):
+    # An interrupted initial acquire can leave a valid, empty SQLite database.
+    if not source.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='asks'").fetchone():
+        return
+    db.execute(CREATE_ASKS)
+    for row in source.execute("SELECT slot,account,started,active FROM asks"):
+        merged = db.execute("""INSERT INTO asks(slot,account,started,active) VALUES(?,?,?,?)
+            ON CONFLICT(slot) DO UPDATE SET active=MIN(asks.active, excluded.active)
+            WHERE asks.account=excluded.account AND asks.started=excluded.started""", row)
+        if not merged.rowcount:
+            raise RuntimeError("Conflicting assistant quota slots. Both databases are preserved.")
+
+
+def _merge_recreated_database(source, destination):
+    # Returning to direct installation can recreate either operational cache.
+    # Retain the latest login or the union of distinct quota slots. Release is
+    # final for a slot that appears in both locations.
     for suffix in ("-journal", "-wal", "-shm"):
         _regular(Path(str(destination) + suffix))
     with closing(sqlite3.connect(destination.resolve().as_uri() + "?mode=rw", uri=True)) as db, db:
         db.execute("PRAGMA trusted_schema=OFF")
         db.execute("PRAGMA synchronous=FULL")
-        db.executemany("""INSERT INTO login_origins(origin,last_login) VALUES (?,?)
-            ON CONFLICT(origin) DO UPDATE SET last_login=MAX(last_login, excluded.last_login)""",
-            source.execute("SELECT origin,last_login FROM login_origins"))
+        db.execute("BEGIN IMMEDIATE")
+        if destination.name == USAGE_DB:
+            _merge_ask_slots(source, db)
+        else:
+            db.executemany("""INSERT INTO login_origins(origin,last_login) VALUES (?,?)
+                ON CONFLICT(origin) DO UPDATE SET last_login=MAX(last_login, excluded.last_login)""",
+                source.execute("SELECT origin,last_login FROM login_origins"))
     os.chmod(destination, 0o600)
     _sync(destination.parent)
 
@@ -140,7 +159,8 @@ def _migrate(directory):
     pairs = [(old, journal), (old.with_name("revision-state.key"), directory / "revision-state.key"),
              (origins, directory / origins.name)]
     legacy_config = origins.parent
-    pairs.append((legacy_config / "accounts.db", directory / "accounts.db"))
+    usage = legacy_config / USAGE_DB
+    pairs.extend([(legacy_config / "accounts.db", directory / "accounts.db"), (usage, directory / USAGE_DB)])
     if legacy_config != directory:
         for service in ("assistant", "gateway"):
             legacy = _credential_directory(legacy_config, service)
@@ -173,9 +193,9 @@ def _migrate(directory):
                 if source in ledgers and db.execute("SELECT 1 FROM operations LIMIT 1").fetchone():
                     raise RuntimeError("There is an unfinished backup import. Resolve it in the previous Admin before upgrading.")
         for source, dest in selected:
-            if source == origins and _regular(dest):
+            if source in (origins, usage) and _regular(dest):
                 copied[source] = _identity(source)
-                _merge_login_origins(databases[origins], dest)
+                _merge_recreated_database(databases[source], dest)
             else:
                 copied[source] = _publish(source, dest)
     # Only retire originals after the entire set has been verified and synced.
