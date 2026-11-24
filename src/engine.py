@@ -22747,6 +22747,10 @@ class Engine:
             return web.json_response({"error": exc.code}, status=exc.status)
         return await service.handle(self, request, raw_body)
 
+    async def _pbx_ari_probe_handler(self, request):
+        from .core.pbx_probe import ARIProbe
+        return await self._guarded_admin_request(request, ARIProbe())
+
     async def _agent_test_turn_handler(self, request):
         if not hasattr(self, "_agent_test_turns"):
             from .core.agent_test_turn import AgentTestTurns
@@ -22770,6 +22774,7 @@ class Engine:
             app.router.add_post('/reload', self._reload_handler)
             app.router.add_post('/assistant/complete', self._assistant_complete_handler)
             app.router.add_post('/agents/test/turn', self._agent_test_turn_handler)
+            app.router.add_post('/pbx/ari-probe', self._pbx_ari_probe_handler)
             app.router.add_get('/mcp/status', self._mcp_status_handler)
             app.router.add_post('/mcp/test/{server_id}', self._mcp_test_handler)
             # Read-only tool catalog for Admin UI: includes built-in, HTTP, and MCP tool wrappers
