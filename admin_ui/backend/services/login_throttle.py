@@ -31,11 +31,11 @@ class LoginThrottle:
         while self._locks and next(iter(self._locks.values())) <= now:
             self._locks.popitem(last=False)
 
-    def retry_after(self, key: str) -> int:
+    def retry_after(self, key: str, *, include_saturation=True) -> int:
         now = self._clock()
         self._expire_locks(now)
         until = self._locks.get(self._key_id(key))
-        if until is None and len(self._locks) == self._capacity:
+        if until is None and include_saturation and len(self._locks) == self._capacity:
             until = next(iter(self._locks.values()))
         return math.ceil(until - now) if until is not None else 0
 
@@ -61,7 +61,13 @@ class LoginThrottle:
         identity = self._key_id(key)
         recent = self._partial.get(identity)
         if recent is None:
-            if len(self._partial) + len(self._locks) >= self._capacity:
+            # Reserved budgets accept only registered accounts or previously
+            # authenticated pairs. Expire idle entries in last-failure order.
+            if self._capacity is None:
+                cutoff = self._clock() - self._window_s
+                while self._partial and next(iter(self._partial.values()))[-1] <= cutoff:
+                    self._partial.popitem(last=False)
+            elif len(self._partial) + len(self._locks) >= self._capacity:
                 self._partial.popitem(last=False)
             recent = self._partial[identity] = deque()
         self._partial.move_to_end(identity)
