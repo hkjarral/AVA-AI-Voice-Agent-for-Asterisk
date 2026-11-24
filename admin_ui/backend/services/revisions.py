@@ -255,7 +255,9 @@ class RevisionStore:
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
               approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None, group_id=None, list_guards=None) -> int:
         if target not in ("yaml", "yaml:base", "env") and not (target.startswith("agent:") and target[6:]):
-            raise ValueError("unknown revision target")
+            from services.knowledge_writes import valid_target
+            if not valid_target(target):
+                raise ValueError("unknown revision target")
         if actor.type not in ("user", "assistant-approved", "system", "migration", "external") or not actor.id:
             raise ValueError("invalid revision actor")
         from services.apply_advice import public_steps

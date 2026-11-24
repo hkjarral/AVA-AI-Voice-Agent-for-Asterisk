@@ -96,6 +96,11 @@ def undo_revision(rev, actor):
             return UndoResult(False, reason="The previous secret value was never stored.")
         if any(not row.inverse for row in members):
             return UndoResult(False, reason="This revision has no field changes to undo.")
+        if any(row.target.startswith("knowledge:") for row in members):
+            from services.knowledge_writes import undo_knowledge
+            if len(members) != 1:
+                return UndoResult(False, reason="This group cannot be undone.")
+            return undo_knowledge(store, members[0], actor)
         targets, hashes, conflicts = {}, {}, []
         for row in members:
             target = row.target

@@ -181,6 +181,36 @@ _PATH_HELPER_CALLS = {
 }
 # For backup-import recovery, allow particular operations, operands and modes.
 # A reviewed destination is not general permission to rewrite or remove it.
+# Knowledge paths have been validated and opened using directory descriptors.
+_KNOWLEDGE_OPS = {
+    '_mkdir': {
+        'os.mkdir(name, mode, dir_fd=parent)',
+    },
+    '_publish': {
+        '_rename_at(directory, stage, directory, name, exchange=True)',
+        "os.fdopen(fd, 'wb')",
+        'os.link(stage, name, src_dir_fd=directory, dst_dir_fd=directory, follow_symlinks=False)',
+        'os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode, dir_fd=directory)',
+        'os.unlink(stage, dir_fd=directory)',
+    },
+    '_move_checked': {
+        '_rename_at(dstfd, new, srcfd, old)',
+        '_rename_at(srcfd, old, dstfd, new)',
+    },
+    '_delete_checked': {
+        'os.unlink(held, dir_fd=directory)',
+    },
+    '_remember': {
+        'os.unlink(entry, dir_fd=bucket)',
+        'os.unlink(expired, dir_fd=bucket)',
+    },
+    '_folder.persist': {
+        'os.mkdir(name, 488, dir_fd=root)',
+        'os.rmdir(name, dir_fd=root)',
+    },
+}
+
+
 _IMPORT_RECOVERY_OPS = {
     "_create_file": {"os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"},
     "_publish_if_absent": {"os.open(stage, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384)",
@@ -338,7 +368,10 @@ class WriteVisitor(ast.NodeVisitor):
                 problem = 'use the revisioned environment writer'
             destinations = self.destinations(node, qualified)
             approved = _DESTINATIONS.get(self.file, {}).get(scope, ())
-            if destinations and self.file == 'services/backup_import.py':
+            if self.file == 'services/knowledge_writes.py' and (destinations or method in {'mkdir', 'rmdir', '_rename_at'}):
+                if ast.unparse(node) not in _KNOWLEDGE_OPS.get(scope, ()):
+                    problem = 'unreviewed knowledge operation or directory descriptor'
+            elif destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
             elif destinations:
@@ -453,3 +486,15 @@ def test_home_state_only_opens_private_sibling_database():
     assert path_source == "return account_db_path().with_name('alerts.db')"
     assert ast.unparse(functions["_db"].body[0]) == "path = _path()"
     assert open_calls == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+
+
+@pytest.mark.parametrize('operation', [
+    'os.unlink(stage, dir_fd=other)',
+    'os.mkdir(untrusted, 448, dir_fd=directory)',
+    '_rename_at(directory, stage, other, name, exchange=True)',
+])
+def test_knowledge_file_operations_require_reviewed_descriptors_and_targets(tmp_path, operation):
+    module = tmp_path / 'services' / 'knowledge_writes.py'
+    module.parent.mkdir()
+    module.write_text('import os\ndef _publish(directory, stage):\n ' + operation)
+    assert inspect_writes(module, tmp_path)
