@@ -71,7 +71,7 @@ def test_group_with_one_failed_member_refuses_partial_undo(local):
     store = RevisionStore()
     fields = dict(actor=ALICE, summary="Change", changes=[{"path":"greeting","before":"a","after":"b"}],
                   inverse=[{"path":"greeting","before":"b","after":"a"}], base_hash="a",new_hash="b",
-                  has_secret_change=False, apply_plan={"group_id":"test-group"})
+                  has_secret_change=False, group_id="test-group")
     rev=store.begin(target="agent:a",**fields)
     store.commit(rev)
     other=store.begin(target="agent:b",**fields)

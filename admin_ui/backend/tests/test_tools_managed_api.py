@@ -705,7 +705,7 @@ def email_client(monkeypatch):
     monkeypatch.setattr(config_api, "_read_base_config_dict", lambda: {})
     monkeypatch.setattr(config_api, "_compute_local_override", lambda base, parsed: parsed)
 
-    def _record_write(content):
+    def _record_write(content, **kwargs):
         state["writes"].append(content)
         state["cfg"] = yaml.safe_load(content) or {}
 

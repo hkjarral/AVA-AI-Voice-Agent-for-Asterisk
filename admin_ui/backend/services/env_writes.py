@@ -1,14 +1,16 @@
 """Record environment edits in the configuration journal before persisting them."""
 import io
+from dataclasses import dataclass, field
 from pathlib import Path
 from datetime import datetime
 import tempfile
 
 import settings
+from services.apply_advice import env_steps
 from services.config_actor import current_actor
 from services.config_state import file_hash, read_file
 from services.config_writers import configuration_lock, record_file_text
-from services.fs import STANDALONE_ENV, atomic_write_text, edit_env_text
+from services.fs import EnvUpdateResult, STANDALONE_ENV, atomic_write_text, edit_env_text
 
 
 def _persist_env(path, text, backup):
@@ -28,15 +30,25 @@ def write_env_text(text, *, actor, summary, approved_by=None, undo_of=None, path
                             actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
 
 
-def patch_env(updates, *, actor, summary, approved_by=None, undo_of=None, path=None, header=None, backup=False, prequoted=True):
-    """Return the revision and changed keys for handlers that build restart plans."""
+@dataclass(frozen=True)
+class EnvSaveResult(EnvUpdateResult):
+    apply_steps: list[dict] = field(default_factory=list)
+
+
+def patch_env(updates, *, actor, summary, approved_by=None, undo_of=None, path=None, header=None, backup=False,
+              prequoted=True, credential_names=None):
+    """Return the committed change keys and the service advice recorded with them."""
     path = Path(path or settings.ENV_PATH)
     with configuration_lock:
         original = read_file(path).decode()
         text, result = edit_env_text(original, updates, header=header, prequoted=prequoted)
+        steps = env_steps(result.changed_keys, credential_names) if credential_names is not None else None
         revision = record_file_text("env", text, path=path, persist=lambda: _persist_env(path, text, backup),
-                                    actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
-        return revision, result
+                                    actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of,
+                                    apply_steps=steps)
+        if steps is None:
+            return revision, result
+        return revision, EnvSaveResult(result.updated_keys, result.added_keys, result.removed_keys, steps)
 
 
 def write_env(updates, *, actor, summary, approved_by=None, undo_of=None):

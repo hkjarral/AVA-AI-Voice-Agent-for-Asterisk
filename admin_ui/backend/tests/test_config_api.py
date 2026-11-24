@@ -578,7 +578,7 @@ def test_unrelated_config_save_preserves_absent_and_zero_recovery_fields(tmp_pat
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: deepcopy(parsed))
     monkeypatch.setattr(config, "_read_base_config_dict", lambda: {})
     written = []
-    monkeypatch.setattr(config, "_write_local_config", written.append)
+    monkeypatch.setattr(config, "_write_local_config", lambda content, **kwargs: written.append(content))
     config.persist_config_content(yaml.safe_dump(parsed, sort_keys=False))
     saved = yaml.safe_load(written[0])
     assert saved["providers"] == original
@@ -612,7 +612,7 @@ def test_greeting_media_save_reopen_and_unrelated_edit_preserve_yaml(monkeypatch
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: deepcopy(original))
     monkeypatch.setattr(config, "_read_base_config_dict", lambda: {})
     writes = []
-    monkeypatch.setattr(config, "_write_local_config", writes.append)
+    monkeypatch.setattr(config, "_write_local_config", lambda content, **kwargs: writes.append(content))
     config.persist_config_content(yaml.safe_dump(parsed, sort_keys=False))
     reopened = yaml.safe_load(writes[-1])
     reopened["streaming"]["jitter_buffer_ms"] = 111
@@ -802,7 +802,7 @@ def test_secret_migration_drops_local_comments(monkeypatch):
 
     config.persist_config_content("llm:\n  temperature: 0.3\n")
 
-    assert writes == [{"keep_comments": False}]
+    assert len(writes) == 1 and writes[0]["keep_comments"] is False
 
 
 def test_local_write_without_keep_comments_writes_plain_dump(monkeypatch, tmp_path):
@@ -930,7 +930,7 @@ def test_saved_greeting_controls_round_trip_without_inserting_defaults(monkeypat
     monkeypatch.setattr(config, "_read_merged_config_dict", lambda: deepcopy(parsed))
     monkeypatch.setattr(config, "_read_base_config_dict", lambda: {})
     writes = []
-    monkeypatch.setattr(config, "_write_local_config", writes.append)
+    monkeypatch.setattr(config, "_write_local_config", lambda content, **kwargs: writes.append(content))
     for chunk_size in (40, 60):
         parsed["streaming"]["chunk_size_ms"] = chunk_size
         config.persist_config_content(yaml.safe_dump(parsed, sort_keys=False))

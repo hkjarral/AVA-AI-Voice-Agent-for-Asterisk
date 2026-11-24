@@ -25,7 +25,7 @@ def add(store, *, target='yaml', state='committed', entries=None, actor='user', 
     rev = store.begin(target=target, actor=Actor('fixture',actor), changes=delta, inverse=inverse,
                       has_secret_change=any(c['after'] == {'secret': True} for c in delta),
                       summary='Edited setup', base_hash='synthetic-private-base', new_hash='synthetic-private-new',
-                      apply_plan={'group_id':group} if group else None)
+                      group_id=group)
     if state == 'committed': store.commit(rev)
     if state == 'failed': store.fail(rev,'fixture reason')
     return rev
@@ -157,3 +157,34 @@ def test_no_conflict_refusal_uses_only_approved_public_reasons(history, monkeypa
     assert response.status_code == 409
     assert (response.json()['reason'] == reason) is public
     assert 'private diagnostic' not in response.text
+
+
+def test_migration_blocks_service_and_group_undo_with_operator_reason(history, monkeypatch):
+    from services import config_undo
+    store, _, client = history
+    monkeypatch.setattr(config_undo, "RevisionStore", lambda: store)
+    migration = add(store, actor="migration", target="agent:imported", group="import")
+    sibling = add(store, target="yaml", group="import")
+    authorize(client)
+    for rev in (sibling, migration):
+        service = config_undo.undo_revision(rev, Actor("alice", "user"))
+        assert not service.ok and "migration" in service.reason.lower()
+        assert "migration" in client.get(f"/api/changes/{rev}").json()["undo_blocked_reason"].lower()
+        response = client.post(f"/api/changes/{rev}/undo")
+        assert response.status_code == 409 and "migration" in response.json()["reason"].lower()
+
+
+def test_failed_import_collapses_with_safe_file_states_and_pagination(history):
+    store, _, client = history
+    authorize(client)
+    original = add(store)
+    members = [store.begin(target=t, actor=Actor("operator","user"), group_id="backup-1",
+                           summary="Backup imported", changes=[], inverse=[], has_secret_change=False,
+                           base_hash="before", new_hash="after") for t in ("yaml", "env")]
+    store.finish_import_group("backup-1", {"yaml":"restored", "env":"unchanged"})
+    page = client.get("/api/changes?limit=1").json()
+    assert [r["rev"] for r in page["revisions"]] == [members[-1]]
+    assert client.get(f"/api/changes?before={page['next_before']}").json()["revisions"][0]["rev"] == original
+    detail = client.get(f"/api/changes/{members[-1]}").json()
+    assert {r["target"]:r["file_state"] for r in detail["group"]} == {"yaml":"restored","env":"unchanged"}
+    assert "earlier backup" in detail["undo_blocked_reason"]

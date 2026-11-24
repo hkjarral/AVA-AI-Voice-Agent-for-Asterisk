@@ -1,5 +1,8 @@
 """Field-level revision diffs, structural redaction and conflict-checked application."""
+import base64
 from copy import deepcopy
+from datetime import date, datetime
+import math
 import json
 import re
 from typing import Any, TypedDict
@@ -32,7 +35,7 @@ def _marker(value, name):
 def _map_key(key):
     if isinstance(key, str):
         return quote(key, safe="").replace(".", "%2E").replace("~", "%7E") or "%"
-    return "~" + quote(json.dumps(key, allow_nan=False), safe="").replace(".", "%2E")
+    return "~" + quote(json.dumps(_pack(key), allow_nan=False), safe="").replace(".", "%2E")
 
 
 def _path(parts):
@@ -59,8 +62,8 @@ def parse_path(path: str) -> tuple:
         if index is not None:
             parts.append(_Index(index))
         elif key.startswith("~"):
-            value = json.loads(unquote(key[1:]))
-            if not isinstance(value, (int, float, bool, type(None))):
+            value = _unpack(json.loads(unquote(key[1:])))
+            if not isinstance(value, (int, float, bool, date, bytes, tuple, type(None))):
                 raise ValueError("Invalid YAML mapping key")
             parts.append(value)
         else:
@@ -74,18 +77,35 @@ def _pack(value):
     # JSON silently converts non-string mapping keys to strings. Use pairs for
     # those maps and for literal maps that already use this envelope name.
     if isinstance(value, dict):
-        if set(value) == {"$map"} or any(not isinstance(k, str) for k in value):
-            return {"$map": [[key, _pack(child)] for key, child in value.items()]}
+        if set(value) in ({"$map"}, {"$yaml"}) or any(not isinstance(k, str) for k in value):
+            return {"$map": sorted([[_pack(key), _pack(child)] for key, child in value.items()], key=lambda item: json.dumps(item[0], sort_keys=True))}
         return {key: _pack(child) for key, child in value.items()}
     if isinstance(value, list):
         return [_pack(child) for child in value]
+    if isinstance(value, (datetime, date)):
+        return {"$yaml": [type(value).__name__, value.isoformat()]}
+    if isinstance(value, float) and not math.isfinite(value):
+        return {"$yaml": ["float", str(value)]}
+    if isinstance(value, bytes):
+        return {"$yaml": ["binary", base64.b64encode(value).decode("ascii")]}
+    if isinstance(value, (set, tuple)):
+        items = [_pack(item) for item in value]
+        if isinstance(value, set):
+            items.sort(key=lambda item: json.dumps(item, sort_keys=True))
+        return {"$yaml": [type(value).__name__, items]}
     return value
 
 
 def _unpack(value):
     if isinstance(value, dict):
         if set(value) == {"$map"}:
-            return {key: _unpack(child) for key, child in value['$map']}
+            return {_unpack(key): _unpack(child) for key, child in value['$map']}
+        if set(value) == {"$yaml"}:
+            kind, payload = value["$yaml"]
+            if kind in {"tuple", "set"}:
+                return (tuple if kind == "tuple" else set)(map(_unpack, payload))
+            return {"date": date.fromisoformat, "datetime": datetime.fromisoformat,
+                    "float": float, "binary": base64.b64decode}[kind](payload)
         return {key: _unpack(child) for key, child in value.items()}
     if isinstance(value, list):
         return [_unpack(child) for child in value]
@@ -120,6 +140,8 @@ def _same(left, right):
         return left.keys() == right.keys() and all(_same(left[k], right[k]) for k in left)
     if isinstance(left, list):
         return len(left) == len(right) and all(_same(a, b) for a, b in zip(left, right))
+    if isinstance(left, float) and math.isnan(left):
+        return math.isnan(right)
     return left == right
 
 

@@ -52,8 +52,7 @@ def test_interrupted_post_write_commit_recovers_without_duplicate_external(paths
         raise OSError("fixture journal unavailable")
     with monkeypatch.context() as mp:
         mp.setattr(RevisionStore,"finish_many",crash)
-        with pytest.raises(OSError):
-            write_yaml("voice: new\n", actor=SYSTEM, summary="Voice")
+        write_yaml("voice: new\n", actor=SYSTEM, summary="Voice")
     assert path.read_text() == "voice: new\n"
     assert RevisionStore().list()[0].state == "pending"
     assert detect_external("yaml") is None
@@ -87,3 +86,46 @@ def test_malformed_local_override_keeps_startup_repair_available(paths):
     assert exc.value.status_code == 503
     Path(settings.LOCAL_CONFIG_PATH).write_text("{}\n")
     assert refresh_history() == []
+
+
+def test_base_yaml_external_edit_is_visible_once_in_history_and_call_comparison(paths):
+    from datetime import datetime, timedelta, timezone
+    from services.config_writers import refresh_history
+    base = Path(settings.CONFIG_PATH)
+    base.write_text("providers:\n  demo:\n    model: first\n")
+    assert refresh_history(startup=True) == []
+    start = datetime.now(timezone.utc) - timedelta(seconds=1)
+    base.write_text("providers:\n  demo:\n    model: second\n")
+    assert refresh_history() == []
+    assert refresh_history() == []
+    history = RevisionStore()
+    row, = history.list()
+    assert (row.target, row.actor_type) == ("yaml:base", "external")
+    assert row.changes == [{"path":"providers.demo.model", "before":"first", "after":"second"}]
+    last = datetime.now(timezone.utc) + timedelta(seconds=1)
+    assert [r.rev for r in history.committed_between(start, last, "any-agent")] == [row.rev]
+
+
+@pytest.mark.asyncio
+async def test_call_compare_returns_observed_base_revision_without_credential_values(paths, monkeypatch):
+    from datetime import datetime, timedelta, timezone
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from api import calls
+    from src.core.call_history import CallRecord
+    base = Path(settings.CONFIG_PATH)
+    base.write_text("providers:\n  demo:\n    api_key: fixture-original\n")
+    assert detect_external("yaml:base") is None
+    before = datetime.now(timezone.utc) - timedelta(seconds=1)
+    base.write_text("providers:\n  demo:\n    api_key: fixture-replacement\n")
+    revision = detect_external("yaml:base")
+    after = datetime.now(timezone.utc) + timedelta(seconds=1)
+    row = CallRecord(call_id="later", context_name="sales", start_time=after)
+    other = CallRecord(call_id="earlier", context_name="sales", start_time=before)
+    store = SimpleNamespace(get_by_call_id=AsyncMock(return_value=row),
+                            previous_successful_call=AsyncMock(return_value=(other, "legacy record")))
+    monkeypatch.setattr(calls, "_get_call_history_store", lambda: store)
+    response = await calls.compare_call("later", "last_good")
+    assert [r["rev"] for r in response["revisions_between"]] == [revision]
+    assert response["differences"] == [{"field":"providers.demo.api_key", "this":"changed", "other":"changed"}]
+    assert "fixture-" not in str(response)

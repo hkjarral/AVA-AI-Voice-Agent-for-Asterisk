@@ -74,3 +74,12 @@ def test_concurrent_initialization_and_begin_allocate_distinct_revisions(tmp_pat
     with ThreadPoolExecutor(max_workers=2) as pool:
         revisions = list(pool.map(lambda target: begin(RevisionStore(path), target), ["yaml", "env"]))
     assert sorted(revisions) == [1, 2]
+
+
+def test_revision_database_is_private_on_creation_and_reopen(tmp_path):
+    path = tmp_path / "history.db"
+    RevisionStore(path)
+    assert path.stat().st_mode & 0o777 == 0o600
+    path.chmod(0o644)
+    RevisionStore(path)
+    assert path.stat().st_mode & 0o777 == 0o600

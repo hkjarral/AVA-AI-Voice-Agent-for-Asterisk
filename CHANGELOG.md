@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Change History preserves YAML-native values, reports journal gaps without losing normal saves, records the effective apply advice, and observes changes to the base configuration. Grouped backup imports recover after an interrupted write and report the file state of each target.
+- Protect revision fingerprints with an installation key, restrict database file permissions, and refuse undo when a list has changed or a revision belongs to a migration.
+
 - Preserve the operator identity when setup and repair jobs write configuration from worker threads. Configuration reads and writes no longer block the asynchronous Admin handlers on their journal lock.
 
 - Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.

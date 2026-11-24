@@ -12,7 +12,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable, Literal
 
+from functools import cached_property
+
 import agents_store
+
+IMPORT_FILE_STATES = frozenset({"restored", "unchanged", "external change", "restore failed", "recovery evidence unavailable"})
 
 
 @dataclass(frozen=True)
@@ -39,6 +43,7 @@ class Revision:
     state: str
     fail_reason: str | None
     undo_of: int | None
+    group_id: str | None
 
     @classmethod
     def from_row(cls, row):
@@ -69,6 +74,20 @@ class RevisionStore:
         self.path = Path(db_path) if db_path else Path(
             os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT).with_name("config_revisions.db")
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        # SQLite inherits the main file mode when it creates WAL/SHM files.
+        # Protect both new databases and sidecars left by an older release.
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            flags = os.O_RDWR | os.O_NOFOLLOW | (0 if suffix else os.O_CREAT)
+            try:
+                fd = os.open(str(self.path) + suffix, flags, 0o600)
+            except FileNotFoundError:
+                if suffix:
+                    continue
+                raise
+            try:
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
         with self._connect() as db:
             for attempt in range(4):
                 try:
@@ -97,6 +116,38 @@ class RevisionStore:
                 rev INTEGER PRIMARY KEY REFERENCES config_revisions(rev), flat TEXT NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (2,?)", (self._now(),))
 
+            if not db.execute("SELECT 1 FROM schema_migrations WHERE version=3").fetchone():
+                db.execute("ALTER TABLE config_revisions ADD COLUMN group_id TEXT")
+                db.execute("""UPDATE config_revisions SET group_id=json_extract(apply_plan,'$.group_id'),
+                            apply_plan=NULL WHERE json_type(apply_plan,'$.group_id')='text'""")
+                db.execute("CREATE INDEX revisions_by_group ON config_revisions(group_id,rev)")
+                db.execute("INSERT INTO schema_migrations VALUES (3,?)", (self._now(),))
+
+            from services.revision_privacy import upgrade
+            db.execute("CREATE TABLE IF NOT EXISTS revision_privacy_cleanup(version INTEGER PRIMARY KEY)")
+            upgrade(self, db)
+            pending = db.execute("SELECT version FROM revision_privacy_cleanup").fetchall()
+            if pending:
+                # A reader can retain old WAL frames. Keep a durable retry flag
+                # until both the main file and every old frame have been replaced.
+                db.commit()
+                db.execute("VACUUM")
+                if db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0] == 0:
+                    db.executemany("DELETE FROM revision_privacy_cleanup WHERE version=?", [(row[0],) for row in pending])
+
+    @cached_property
+    def privacy_key(self):
+        from src.core.revision_privacy import installation_key
+        return installation_key(self.path)
+
+    def document_digest(self, fingerprint):
+        from src.core.revision_privacy import document_digest
+        return document_digest(self.privacy_key, fingerprint)
+
+    def list_guards(self, rev):
+        with self._connect() as db:
+            return dict(db.execute("SELECT path,digest FROM revision_list_guards WHERE rev=?", (rev,)))
+
     @staticmethod
     def _now():
         return datetime.now(timezone.utc).isoformat()
@@ -110,11 +161,14 @@ class RevisionStore:
 
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
-              approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None) -> int:
-        if target not in ("yaml", "env") and not (target.startswith("agent:") and target[6:]):
+              approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None, group_id=None, list_guards=None) -> int:
+        if target not in ("yaml", "yaml:base", "env") and not (target.startswith("agent:") and target[6:]):
             raise ValueError("unknown revision target")
         if actor.type not in ("user", "assistant-approved", "system", "migration", "external") or not actor.id:
             raise ValueError("invalid revision actor")
+        from services.apply_advice import public_steps
+        from services.revision_privacy import validate_list_guards
+        validate_list_guards(list_guards, changes)
         forward = _serialized_changes(changes, target, secret_names)
         backward = _serialized_changes(inverse, target, secret_names)
         has_secret_change = has_secret_change or any(
@@ -123,12 +177,15 @@ class RevisionStore:
         with self._connect() as db:
             row = db.execute("""INSERT INTO config_revisions(
                 ts,actor_id,actor_type,approved_by,target,summary,changes,inverse,base_hash,
-                new_hash,has_secret_change,apply_plan,state,undo_of)
-                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?)""", (
+                new_hash,has_secret_change,apply_plan,state,undo_of,group_id)
+                VALUES(?,?,?,?,?,?,?,?,?,?,?,?,'pending',?,?)""", (
                     self._now(), actor.id, actor.type, approved_by, target, summary, forward, backward,
-                    base_hash, new_hash, has_secret_change,
-                    json.dumps(apply_plan, allow_nan=False) if apply_plan is not None else None, undo_of,
+                    self.document_digest(base_hash), self.document_digest(new_hash), has_secret_change,
+                    json.dumps({"steps": public_steps(apply_plan)}) if apply_plan is not None else None, undo_of, group_id,
                 ))
+            if list_guards:
+                db.executemany("INSERT INTO revision_list_guards(rev,path,digest) VALUES (?,?,?)",
+                               [(row.lastrowid, path, digest) for path, digest in list_guards.items()])
             if checkpoint is not None:
                 db.execute("INSERT INTO revision_checkpoints VALUES (?,?)",
                            (row.lastrowid, json.dumps(checkpoint, allow_nan=False)))
@@ -182,7 +239,13 @@ class RevisionStore:
     def initialize_baseline(self, target, digest, flat):
         with self._connect() as db:
             db.execute("INSERT OR IGNORE INTO config_state VALUES (?,?,?)",
-                       (target, digest, json.dumps(flat, allow_nan=False)))
+                       (target, self.document_digest(digest), json.dumps(flat, allow_nan=False)))
+
+    def advance_schema_baseline(self, target, previous_hash, digest, flat):
+        """Advance only the observed baseline after a nullable Agent column addition."""
+        with self._connect() as db:
+            db.execute("UPDATE config_state SET hash=?,flat=? WHERE target=? AND hash=?",
+                       (digest, json.dumps(flat, allow_nan=False), target, previous_hash))
 
     def commit(self, rev: int) -> None:
         with self._connect() as db:
@@ -197,15 +260,31 @@ class RevisionStore:
             for rev in revisions:
                 self._finish(db, rev, "failed" if failed else "committed", "write failed" if failed else None)
 
+    def pending_import_groups(self):
+        with self._connect() as db:
+            return [row[0] for row in db.execute("""SELECT DISTINCT group_id FROM config_revisions
+                WHERE state='pending' AND summary='Backup imported' AND group_id IS NOT NULL""")]
+
+    def finish_import_group(self, group_id, states=None):
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            rows = db.execute("""SELECT rev,target FROM config_revisions WHERE state='pending'
+                AND summary='Backup imported' AND group_id=? ORDER BY rev""", (group_id,)).fetchall()
+            for rev, target in rows:
+                reason = states.get(target, "recovery evidence unavailable") if states is not None else None
+                if reason is not None and reason not in IMPORT_FILE_STATES:
+                    raise ValueError("Unknown import outcome")
+                self._finish(db, rev, "failed" if reason else "committed", reason)
+
     def group(self, rev: int) -> list[Revision]:
         row = self.get(rev)
         if row is None:
             return []
-        group_id = (row.apply_plan or {}).get("group_id")
+        group_id = row.group_id
         if not group_id:
             return [row]
         with self._connect() as db:
-            rows = db.execute("""SELECT * FROM config_revisions WHERE json_extract(apply_plan, '$.group_id')=? ORDER BY rev""", (group_id,))
+            rows = db.execute("""SELECT * FROM config_revisions WHERE group_id=? ORDER BY rev""", (group_id,))
             return [Revision.from_row(record) for record in rows]
 
     def get(self, rev: int) -> Revision | None:
@@ -213,10 +292,14 @@ class RevisionStore:
             return Revision.from_row(db.execute("SELECT * FROM config_revisions WHERE rev=?", (rev,)).fetchone())
 
     def list(self, *, limit: int = 50, before: int | None = None, target: str | None = None,
-             state: str | None = None) -> list[Revision]:
+             state: str | None = None, collapse_imports: bool = False) -> list[Revision]:
         if not 1 <= limit <= 500:
             raise ValueError("revision page size must be between 1 and 500")
         filters, params = [], []
+        if collapse_imports and target is None:
+            # Use the newest member as the representative on every cursor page.
+            filters.append("""(group_id IS NULL OR summary!='Backup imported' OR rev=(
+                SELECT MAX(r.rev) FROM config_revisions r WHERE r.group_id=config_revisions.group_id))""")
         if before is not None:
             filters.append("rev < ?")
             params.append(before)
@@ -239,7 +322,7 @@ class RevisionStore:
             return value.isoformat()
         with self._connect() as db:
             rows = db.execute("""SELECT * FROM config_revisions WHERE state='committed'
-                AND target IN ('env','yaml',?) AND ts>? AND ts<=? ORDER BY rev""",
+                AND target IN ('env','yaml','yaml:base',?) AND ts>? AND ts<=? ORDER BY rev""",
                 (f"agent:{agent}", utc(earlier), utc(later)))
             return [Revision.from_row(row) for row in rows]
 
@@ -254,9 +337,12 @@ class RevisionStore:
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("""SELECT rev,target,base_hash,new_hash FROM config_revisions
-                                 WHERE state='pending' AND (? IS NULL OR target=?) ORDER BY rev""", (target, target)).fetchall()
+                                 WHERE state='pending' AND (group_id IS NULL OR summary!='Backup imported')
+                                   AND (? IS NULL OR target=?) ORDER BY rev""", (target, target)).fetchall()
             for rev, target, base_hash, new_hash in rows:
                 observed = current_hash(target)
+                if isinstance(observed, str):
+                    observed = self.document_digest(observed)
                 if observed == new_hash:
                     self._finish(db, rev, "committed", None)
                 else:

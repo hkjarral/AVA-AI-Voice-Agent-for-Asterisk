@@ -12,6 +12,7 @@ from agents_store import AgentsStore, _now, has_agent_routing, slugify
 from services.config_actor import MIGRATION, current_actor
 from services.revisions import RevisionStore
 from src.core import agent_revision_marker as marker
+from src.core.revision_privacy import receipt_digest
 from src.core.agent_revision_marker import canonical as _canonical, digest as snapshot_hash, row_document as _document
 
 
@@ -47,7 +48,7 @@ def _explained_changes(history, records, pending, previous):
     if not records:
         return {}
     candidates = {marker.IMPORT: [], marker.POLICIES: []}
-    empty = snapshot_hash({})
+    empty = history.document_digest(snapshot_hash({}))
     for target, (document, after) in pending.items():
         before = previous.get(target, empty)
         if before == empty and document.get("source_file") == "legacy YAML Context":
@@ -67,7 +68,7 @@ def _explained_changes(history, records, pending, previous):
     for receipt in records:
         op = receipt["operation"]
         batch = candidates[op]
-        if len(batch) == receipt["count"] and marker.batch_digest([(a, b) for _, a, b in batch]) == receipt["checksum"]:
+        if len(batch) == receipt["count"] and receipt_digest(history.privacy_key, [(a, b) for _, a, b in batch]) == receipt["checksum"]:
             matched.update((target, op) for target, _, _ in batch)
     return matched
 
@@ -82,11 +83,21 @@ def observe_agents(history, *, db_path=None):
         scanned, previous = history.agent_observation_targets()
         since = history.agent_observed_at()
         records = marker.recent_receipts(path, since, started) if since is not None else []
+        if not scanned:
+            # Migrate supported Admin schemas before taking their first baseline.
+            # Engine-only/minimal databases remain readable without changing them.
+            with _agent_reader(path) as db:
+                columns = {row[1] for row in db.execute("PRAGMA table_info(agents)")} if db else set()
+            missing = set(AgentsStore.COLUMNS) - columns
+            if missing and missing <= agents_store.NULLABLE_MIGRATION_COLUMNS:
+                with AgentsStore(str(path)):
+                    pass
         seen = set()
         pending = {}
-        empty_digest = snapshot_hash({})
+        empty_digest = history.document_digest(snapshot_hash({}))
 
         def inspect(target, document, digest):
+            digest = history.document_digest(digest)
             if previous.get(target) != digest:
                 pending[target] = (document, digest)
 
@@ -136,48 +147,45 @@ def _affected_slugs(store, slug):
 
 
 def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None):
-    """Stage row changes locally. Expose them only after all history rows are pending."""
-    from services.config_writers import record_writes, writer_lock
+    """Commit the Agent transaction once, including when audit storage is unavailable."""
+    from services.config_writers import _history_gap, record_writes, writer_lock
     from services.config_state import observe
 
     if store._writing_agents:
         return mutate(), {}
-    history = RevisionStore(Path(store.db_path).with_name("config_revisions.db"))
-    with writer_lock(history):
-        scanned_at = history.agent_observed_at()
-        if scanned_at is not None and marker.recent_receipts(store.db_path, scanned_at, time.time()):
-            observe_agents(history, db_path=store.db_path)
+    path = Path(store.db_path).with_name("config_revisions.db")
+    with writer_lock(path):
+        history = None
+        try:
+            history = RevisionStore(path)
+            scanned_at = history.agent_observed_at()
+            if scanned_at is not None and marker.recent_receipts(store.db_path, scanned_at, time.time()):
+                observe_agents(history, db_path=store.db_path)
+        except Exception as exc:
+            _history_gap(path, exc)
+            if undo_of is not None:
+                raise
+            history = None
         store.conn.execute("BEGIN IMMEDIATE")
         store._writing_agents = True
         committed = False
         try:
-            slugs = _affected_slugs(store, slug) if slug else None
-            before = _documents(store, slugs)
-            for key, document in before.items():
-                target = f"agent:{key}"
-                if scanned_at is not None and document and history.baseline(target) is None:
-                    observe(history, target, {}, snapshot_hash({}))
-                observe(history, target, document, snapshot_hash(document))
-            result = mutate()
-            after = _documents(store, slugs)
-            for key in after.keys() - before.keys():
-                observe(history, f"agent:{key}", {}, snapshot_hash({}))
-            entries = []
-            for key in sorted(before.keys() | after.keys()):
-                previous, current = before.get(key, {}), after.get(key, {})
-                if _canonical(previous) == _canonical(current):
-                    continue
-                old, new = previous.copy(), current.copy()
-                # Normal edits describe configuration fields only. Creation
-                # and deletion retain the timestamps required to restore a row.
-                if old and new:
-                    old.pop("updated_at", None)
-                    new.pop("updated_at", None)
-                if _canonical(old) != _canonical(new):
-                    entries.append(dict(target=f"agent:{key}", before=old, after=new,
-                                        base_hash=snapshot_hash(previous), new_hash=snapshot_hash(current),
-                                        state_after=current))
+            if history is not None:
+                try:
+                    slugs = _affected_slugs(store, slug) if slug else None
+                    before = _documents(store, slugs)
+                    for key, document in before.items():
+                        target = f"agent:{key}"
+                        if scanned_at is not None and document and history.baseline(target) is None:
+                            observe(history, target, {}, snapshot_hash({}))
+                        observe(history, target, document, snapshot_hash(document))
+                except Exception as exc:
+                    _history_gap(path, exc)
+                    if undo_of is not None:
+                        raise
+                    history = None
 
+            result = mutate()
             def persist():
                 nonlocal committed
                 store.conn.commit()
@@ -185,21 +193,56 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                 if publish is not None:
                     publish(result)
 
+            entries = []
+            if history is not None:
+                try:
+                    entries = _agent_entries(store, history, slugs, before)
+                except Exception as exc:
+                    _history_gap(path, exc)
+                    if undo_of is not None:
+                        raise
+                    history = None
             if entries:
                 revisions = record_writes(store=history, entries=entries, persist=persist, actor=actor,
                                           summary=summary, approved_by=approved_by, undo_of=undo_of)
             else:
-                # An empty import can still have written its migration marker.
                 persist()
-                last = history.last_committed(f"agent:{slug}") if slug else None
-                revisions = {f"agent:{slug}": last.rev} if last else {}
+                revisions = {}
+                if history is not None and slug:
+                    try:
+                        last = history.last_committed(f"agent:{slug}")
+                        if last:
+                            revisions[f"agent:{slug}"] = last.rev
+                    except Exception as exc:
+                        _history_gap(path, exc)
             return result, revisions
-        except BaseException:
+        finally:
             if not committed and store.conn.in_transaction:
                 store.conn.rollback()
-            raise
-        finally:
             store._writing_agents = False
+
+
+def _agent_entries(store, history, slugs, before):
+    from services.config_state import observe
+    after = _documents(store, slugs)
+    for key in after.keys() - before.keys():
+        observe(history, f"agent:{key}", {}, snapshot_hash({}))
+    entries = []
+    for key in sorted(before.keys() | after.keys()):
+        previous, current = before.get(key, {}), after.get(key, {})
+        if _canonical(previous) == _canonical(current):
+            continue
+        old, new = previous.copy(), current.copy()
+        # Normal edits describe configuration fields only. Creation
+        # and deletion retain the timestamps required to restore a row.
+        if old and new:
+            old.pop("updated_at", None)
+            new.pop("updated_at", None)
+        if _canonical(old) != _canonical(new):
+            entries.append(dict(target=f"agent:{key}", before=old, after=new,
+                                base_hash=snapshot_hash(previous), new_hash=snapshot_hash(current),
+                                state_after=current))
+    return entries
 
 
 _SUMMARIES = {"create": "Agent created", "update": "Agent updated", "delete": "Agent deleted",

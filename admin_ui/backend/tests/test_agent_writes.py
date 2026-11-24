@@ -379,3 +379,72 @@ def test_restore_rechecks_reader_hash_after_independent_sqlite_write(stores):
                        expected_hashes={'a':digest})
     assert agents.get_by_slug('a')['prompt'] == 'Hi'
     assert agents.get_by_slug('a')['voice'] == 'Outside'
+
+
+def test_agent_scan_after_nullable_schema_upgrade_preserves_actual_external_edit(tmp_path, monkeypatch):
+    import sqlite3
+    from services.agent_writes import observe_agents
+    path = tmp_path / "agents.db"
+    monkeypatch.setenv("AGENTS_DB_PATH", str(path))
+    with AgentsStore() as agents:
+        agents._create(display_name="Field agent", provider="local", prompt="v1")
+        agents.conn.commit()
+    with sqlite3.connect(path) as db:
+        db.execute("ALTER TABLE agents DROP COLUMN avatar_image")
+        db.execute("ALTER TABLE agents DROP COLUMN hangup_policy_json")
+    journal = RevisionStore()
+    assert observe_agents(journal) == []
+    with sqlite3.connect(path) as db:
+        assert "avatar_image" in {r[1] for r in db.execute("PRAGMA table_info(agents)")}
+    with AgentsStore():
+        pass
+    assert observe_agents(journal) == []
+    assert journal.list() == []
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE agents SET prompt='v2' WHERE slug='field_agent'")
+    rev, = observe_agents(journal)
+    assert journal.get(rev).changes == [dict(path="prompt", before="v1", after="v2")]
+
+
+@pytest.mark.parametrize("operator_edit", [False, True])
+def test_old_agent_baseline_omits_only_new_nullable_defaults(stores, operator_edit):
+    from services.agent_writes import agent_snapshot, observe_agents, snapshot_hash
+    from services.config_state import observe
+    from services.config_writers import writer_lock
+    agents, journal = stores
+    agents._create(display_name="Existing", provider="local", prompt="v1")
+    agents.conn.commit()
+    old = agent_snapshot("existing")
+    del old["avatar_image"], old["hangup_policy_json"]
+    with writer_lock(journal):
+        observe(journal, "agent:existing", old, snapshot_hash(old))
+        journal.finish_agent_observation()
+    if operator_edit:
+        with agents.conn:
+            agents.conn.execute("UPDATE agents SET prompt='v2',avatar_image='new' WHERE slug='existing'")
+    revisions = observe_agents(journal)
+    assert observe_agents(journal) == []
+    if operator_edit:
+        rev, = revisions
+        assert journal.get(rev).changes == [
+            dict(path="avatar_image", before={"missing": True}, after="new"),
+            dict(path="prompt", before="v1", after="v2")]
+    else:
+        assert not revisions and not journal.list()
+
+
+@pytest.mark.parametrize("stage", ["open", "observe", "checkpoint"])
+def test_history_failure_does_not_discard_or_replay_agent_change(stores, monkeypatch, stage):
+    from services import config_state, config_writers
+    agents, history = stores
+    def unavailable(*args, **kwargs):
+        raise OSError("synthetic journal outage")
+    if stage == "open":
+        monkeypatch.setattr(RevisionStore, "__init__", unavailable)
+    elif stage == "observe":
+        monkeypatch.setattr(config_state, "observe", unavailable)
+    else:
+        monkeypatch.setattr(RevisionStore, "begin", unavailable)
+    row = agents.create(display_name="Continuity", provider="local", prompt="Hello")
+    assert agents.get_by_slug("continuity")["id"] == row["id"]
+    assert len(agents.list_all()) == 1 and config_writers.history_incomplete(history.path)
