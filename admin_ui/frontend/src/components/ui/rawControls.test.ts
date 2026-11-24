@@ -26,7 +26,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/providers/ConnectionRecoveryFields.tsx': 1,
     'components/config/providers/OutputResamplerField.tsx': 1,
     'components/config/providers/ProviderCredentialsCard.tsx': 1,
-    'components/config/providers/TelnyxProviderForm.tsx': 7,
     'components/logs/CallTroubleshootView.tsx': 2,
     'components/models/CustomModelsPanel.tsx': 8,
     'components/outbound/VicidialRemoteAgentsTab.tsx': 11,

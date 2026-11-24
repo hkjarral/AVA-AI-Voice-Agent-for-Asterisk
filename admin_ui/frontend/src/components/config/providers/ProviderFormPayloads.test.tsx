@@ -12,6 +12,7 @@ import Local from './LocalProviderForm';
 import Ollama from './OllamaProviderForm';
 import OpenAI from './OpenAIProviderForm';
 import OpenAIRealtime from './OpenAIRealtimeProviderForm';
+import Telnyx from './TelnyxProviderForm';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
 vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
@@ -33,6 +34,7 @@ const cases = [
     { name:'Ollama', Form:Ollama, field:'base_url' },
     { name:'OpenAI', Form:OpenAI, field:'organization' },
     { name:'OpenAI Realtime', Form:OpenAIRealtime, field:'base_url' },
+    { name:'Telnyx', Form:Telnyx, field:'chat_base_url' },
 ];
 
 describe.each(cases)('$name editor', ({ name, Form, field }) => {
