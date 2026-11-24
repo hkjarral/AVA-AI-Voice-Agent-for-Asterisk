@@ -1477,7 +1477,6 @@ class AppConfig(BaseModel):
     operator_assistant: OperatorAssistantConfig = Field(default_factory=OperatorAssistantConfig)
     _declared_persona_keys: frozenset = PrivateAttr(default_factory=frozenset)
     _dynamic_persona_keys: frozenset = PrivateAttr(default_factory=frozenset)
-    _deprecated_settings: tuple = PrivateAttr(default=())
     _legacy_contexts_for_hash: Optional[Dict[str, Any]] = PrivateAttr(default=None)
 
     # Config schema marker used by migration tooling and release docs.
@@ -1539,6 +1538,15 @@ class AppConfig(BaseModel):
     provider_failure_redirect_context: Optional[str] = None
     provider_failure_redirect_extension: str = Field(default="s", min_length=1)
     provider_failure_redirect_priority: int = Field(default=1, ge=1)
+
+    @property
+    def deprecated_settings(self) -> tuple:
+        # Field provenance is already tracked by Pydantic and is independent
+        # of effective model equality. Only inspect the relevant sections.
+        specified = self.model_dump(exclude_unset=True, include={
+            "farewell_hangup_delay_sec", "vad", "providers", "pipelines",
+        })
+        return _deprecated_settings(specified)
 
     # Ensure tests that construct AppConfig(**dict) directly still get normalized pipelines
     # similar to load_config(), which calls _normalize_pipelines().
@@ -1883,7 +1891,7 @@ def _validate_grok_session_settings(providers: Any) -> None:
 
 
 def _deprecated_settings(raw: Dict[str, Any]) -> tuple:
-    """Describe only configured legacy keys, before adapters and defaults are inserted."""
+    """Describe retired settings present in the explicitly configured field projection."""
     delay = "farewell_hangup_delay_sec"
     drain = "Farewell playback drains automatically before hangup."
     telnyx = "Use telnyx_llm for the Telnyx pipeline adapter."
@@ -1937,7 +1945,6 @@ def load_config(path: str = "config/ai-agent.yaml") -> AppConfig:
         path, os.path.join(os.path.dirname(path), "contexts"), raw_layers=raw_layers
     )
     config_data = load_yaml_with_local_override(path)
-    deprecated = _deprecated_settings(config_data) if isinstance(config_data, dict) else ()
     if isinstance(config_data, dict):
         config_data.setdefault("config_version", 6)
 
@@ -1999,7 +2006,6 @@ def load_config(path: str = "config/ai-agent.yaml") -> AppConfig:
     # Preserve established AppConfig diagnostics (notably audio reset links)
     # before checking model-dependent provider settings.
     config._declared_persona_keys, config._dynamic_persona_keys = persona_sources(raw_layers)
-    config._deprecated_settings = deprecated
     config._legacy_contexts_for_hash = raw_legacy_contexts
     return config
 

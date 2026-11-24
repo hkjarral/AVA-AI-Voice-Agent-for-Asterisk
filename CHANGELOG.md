@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
+
 - Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.
 
 - Keep local model chat formatting and the voice preamble editable on LLM Defaults while retaining existing custom values and masked credentials.

@@ -78,6 +78,31 @@ async def test_only_configured_paths_warn_once_at_each_start(tmp_path, monkeypat
     assert cfg.vad.use_provider_vad and cfg.vad.vad_mode == "auto"
 
 
+def test_explicit_retired_default_warns_without_changing_effective_config(tmp_path, monkeypatch):
+    from src.config import load_config
+
+    monkeypatch.setenv("ASTERISK_ARI_USERNAME", "fixture")
+    monkeypatch.setenv("ASTERISK_ARI_PASSWORD", "fixture")
+    path = tmp_path / "ai-agent.yaml"
+    raw = {
+        "asterisk": {"app_name": "fixture"},
+        "default_provider": "local",
+        "providers": {"local": {}},
+        "llm": {"prompt": "fixture", "initial_greeting": "fixture"},
+        "vad": {"vad_mode": "auto"},
+    }
+    path.write_text(yaml.safe_dump(raw))
+    implicit = load_config(str(path))
+    raw["vad"]["use_provider_vad"] = False
+    path.write_text(yaml.safe_dump(raw))
+    explicit = load_config(str(path))
+
+    assert explicit == implicit
+    assert explicit.model_dump() == implicit.model_dump()
+    assert "vad.use_provider_vad" in dict(explicit.deprecated_settings)
+    assert "vad.use_provider_vad" not in dict(implicit.deprecated_settings)
+
+
 ALIAS = """import sys
 from src.config import load_config
 from src.pipelines.orchestrator import PipelineOrchestrator
