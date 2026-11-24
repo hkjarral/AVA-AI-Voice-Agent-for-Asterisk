@@ -16,7 +16,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/HTTPTemplateGuidance.tsx': 1,
     'components/config/MicrosoftBookingSettings.tsx': 2,
     'components/config/PipelineForm.tsx': 5,
-    'pages/Advanced/LLMPage.tsx': 5,
     'pages/Advanced/RawYamlPage.recovery.test.tsx': 1,
     'pages/Advanced/VADPage.tsx': 1,
     'pages/AgentsPage.tsx': 4,
