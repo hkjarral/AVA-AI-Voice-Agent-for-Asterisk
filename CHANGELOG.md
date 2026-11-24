@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add a local Asterisk route and audio self-test for active Agents, with a separate administrator confirmation of two-way audio. The diagnostic checks the loaded routes and idle state before originating, and reports route, returned audio and cleanup independently.
+
 - The wizard and Asterisk page share a consent-based setup panel with guided instructions, verified progress, journal recovery and ownership-bound undo. Route, test audio and human two-way audio confirmation have separate results. Configuration viewers can read the connection checks.
 
 - Administrators can reopen the verified recovery file list and instructions after refreshing the Asterisk page.

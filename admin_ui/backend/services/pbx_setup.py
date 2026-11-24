@@ -308,7 +308,10 @@ def _private_digest(row, key, value):
 
 
 async def _idle(runtime, d):
+    from services.pbx_audio import require_available
+
     try:
+        await require_available()
         facts = await runtime.helper(d, {"op": "detect"})
         engine_idle = await runtime.engine_idle()
     except Exception:
