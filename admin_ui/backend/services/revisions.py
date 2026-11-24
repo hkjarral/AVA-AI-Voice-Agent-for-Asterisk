@@ -52,19 +52,15 @@ class Revision:
         return cls(**fields)
 
 
-def _serialized_changes(changes):
+def _serialized_changes(changes, target, secret_names):
+    from services.config_diff import redact
+
     for item in changes:
         if (not isinstance(item, dict) or set(item) != {"path", "before", "after"}
                 or not isinstance(item["path"], str) or not item["path"]):
             raise ValueError("invalid revision change")
-        # Until the shared path classifier is connected, accept marker-only
-        # changes. Never put an unclassified value into SQLite or its WAL.
-        for value in (item["before"], item["after"]):
-            if not isinstance(value, dict) or not (
-                set(value) == {"secret"} and value["secret"] is True or
-                set(value) == {"missing"} and value["missing"] is True
-            ):
-                raise ValueError("unredacted secret")
+    if redact(changes, target=target, secret_names=secret_names) != changes:
+        raise ValueError("unredacted secret")
     return json.dumps(changes, allow_nan=False)
 
 
@@ -109,12 +105,13 @@ class RevisionStore:
 
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
-              approved_by: str | None = None, undo_of: int | None = None) -> int:
+              approved_by: str | None = None, undo_of: int | None = None, secret_names=()) -> int:
         if target not in ("yaml", "env") and not (target.startswith("agent:") and target[6:]):
             raise ValueError("unknown revision target")
         if actor.type not in ("user", "assistant-approved", "system", "migration", "external") or not actor.id:
             raise ValueError("invalid revision actor")
-        forward, backward = _serialized_changes(changes), _serialized_changes(inverse)
+        forward = _serialized_changes(changes, target, secret_names)
+        backward = _serialized_changes(inverse, target, secret_names)
         has_secret_change = has_secret_change or any(
             item[key] == {"secret": True} for item in (*changes, *inverse) for key in ("before", "after")
         )
@@ -145,6 +142,23 @@ class RevisionStore:
     def fail(self, rev: int, reason: str) -> None:
         with self._connect() as db:
             self._finish(db, rev, "failed", reason)
+
+    def finish_many(self, revisions, *, failed=False):
+        with self._connect() as db:
+            for rev in revisions:
+                self._finish(db, rev, "failed" if failed else "committed", "write failed" if failed else None)
+
+    def group(self, rev: int) -> list[Revision]:
+        row = self.get(rev)
+        if row is None or row.state != "committed":
+            return []
+        group_id = (row.apply_plan or {}).get("group_id")
+        if not group_id:
+            return [row]
+        with self._connect() as db:
+            rows = db.execute("""SELECT * FROM config_revisions WHERE state='committed'
+                                 AND json_extract(apply_plan, '$.group_id')=? ORDER BY rev""", (group_id,))
+            return [Revision.from_row(record) for record in rows]
 
     def get(self, rev: int) -> Revision | None:
         with self._connect() as db:
