@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Resolve inherited text through an available standalone engine and apply editor email validation to portable agent imports.
+
 - Verify administrator and viewer responses for portable agent files, typed tests and model qualification in the release checks.
 
 - Export a portable agent file and preview its configuration before importing it as a new inactive agent.

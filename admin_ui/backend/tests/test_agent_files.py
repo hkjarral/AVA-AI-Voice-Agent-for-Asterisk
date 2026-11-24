@@ -388,3 +388,52 @@ def test_first_parallel_imports_never_promote_default(site):
         assert store.get_default() is None and all(
             not row["is_active"] for row in store.list_all()
         )
+
+
+def test_import_reports_modular_adapter_as_missing_standalone_engine(site):
+    from pathlib import Path
+    import settings
+
+    client, _, _ = site
+    cfg = Path(settings.CONFIG_PATH)
+    raw = yaml.safe_load(cfg.read_text())
+    raw["providers"]["module_stt"] = {"type": "deepgram_stt", "enabled": True}
+    cfg.write_text(yaml.safe_dump(raw))
+    doc = portable()
+    doc["agent"]["engine"]["name"] = "module_stt"
+    assert client.post("/api/agents/import/inspect", json=doc).json()["missing_engine"]
+
+
+def test_obsolete_route_exports_actual_fallback_provider_text(site):
+    from src.config import load_config
+    from src.core.resolution_snapshot import AgentSource, snapshot
+    import settings
+
+    client, path, _ = site
+    with AgentsStore() as store:
+        store.create(display_name="Inherited", provider="removed_provider", prompt="")
+    record = next(
+        row
+        for row in snapshot(load_config(settings.CONFIG_PATH), AgentSource(path))
+        if row["selector"] == "AI_AGENT" and row["selector_value"] == "inherited"
+    )
+    assert record["provider"] == "desk" and record["greeting"] == "Welcome home"
+    exported = client.get("/api/agents/inherited/export")
+    assert exported.status_code == 200
+    assert exported.json()["agent"]["greeting"] == record["greeting"]
+    import hashlib
+
+    assert (
+        hashlib.sha256(exported.json()["agent"]["prompt"].encode()).hexdigest()
+        == record["prompt_sha256"]
+    )
+
+
+def test_import_reuses_agent_editor_email_validation(site):
+    client, path, _ = site
+    doc = portable()
+    doc["agent"]["advanced"]["email_recipient"] = "invalid address"
+    for url in ("/api/agents/import/inspect", "/api/agents/import"):
+        response = client.post(url, json=doc)
+        assert response.status_code == 422 and "invalid address" not in response.text
+    assert not path.exists()

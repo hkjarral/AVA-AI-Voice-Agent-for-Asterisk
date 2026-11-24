@@ -29,6 +29,11 @@ from services.yaml_secrets import (
 from src import __version__
 from src.core.agent_json import decode, INVALID
 from src.core.agent_text_markers import owns_text
+from src.config.provider_instances import (
+    is_full_agent_provider,
+    is_modular_provider_key,
+)
+from src.utils.email_validator import EmailValidator
 from src.tools.runtime_config import dump_agent_tool_configs
 from src.tools.telephony.hangup_policy import dump_agent_hangup_policy
 
@@ -248,6 +253,9 @@ def _validate(doc):
         if len({t.name for t in agent.tools}) != len(agent.tools):
             raise FileError("Tool names must be unique.")
         advanced = agent.advanced
+        for email in (advanced.email_recipient, advanced.email_from):
+            if email and not EmailValidator.validate_email(email):
+                raise FileError("An Agent email address is invalid.")
         tool_names = {tool.name for tool in agent.tools}
         for choices in (getattr(advanced, key) or [] for key in _PHASES):
             if len(set(choices)) != len(choices):
@@ -322,10 +330,31 @@ def _route(row, cfg, extra):
     if pipeline:
         return {"kind": "pipeline", "name": pipeline}
     provider = row.get("provider") or cfg.get("default_provider")
-    pipelines = cfg.get("pipelines") or {}
-    if provider in pipelines and provider not in (cfg.get("providers") or {}):
-        return {"kind": "pipeline", "name": provider}
     return {"kind": "provider", "name": provider}
+
+
+def _default_route_text(routes, engine, cfg):
+    # A saved provider can be removed or disabled after assigning the Agent.
+    # The engine tries the configured default provider, then its pipeline fallback.
+    from src.pipelines.orchestrator import selected_pipeline_name
+
+    providers = {
+        r["name"]: r
+        for r in routes
+        if r["kind"] == "provider"
+        and (cfg.get("providers", {}).get(r["name"]) or {}).get("enabled", True)
+    }
+    pipelines = {r["name"]: r for r in routes if r["kind"] == "pipeline"}
+    if engine["kind"] == "pipeline":
+        return pipelines.get(engine["name"])
+    provider = providers.get(engine["name"]) or providers.get(
+        cfg.get("default_provider")
+    )
+    if provider:
+        return provider
+    return pipelines.get(
+        selected_pipeline_name(None, cfg.get("active_pipeline"), pipelines)
+    )
 
 
 def export_agent(slug, *, administrator=True):
@@ -405,24 +434,7 @@ def export_agent(slug, *, administrator=True):
                             "Cannot resolve the Agent's inherited text.", 503
                         )
                 routes = report["agent_text"][slug][field]["routes"]
-                route = next(
-                    (
-                        r
-                        for r in routes
-                        if (r["kind"], r["name"]) == (eng["kind"], eng["name"])
-                    ),
-                    None,
-                )
-                if route is None and cfg.get("active_pipeline"):
-                    route = next(
-                        (
-                            r
-                            for r in routes
-                            if r["kind"] == "pipeline"
-                            and r["name"] == cfg["active_pipeline"]
-                        ),
-                        None,
-                    )
+                route = _default_route_text(routes, eng, cfg)
                 if route:
                     value = route["value"]
                     inherited.append(field)
@@ -461,7 +473,10 @@ def _inventory(cfg):
     engines = {
         ("provider", k)
         for k, v in providers.items()
-        if isinstance(v, dict) and v.get("enabled", True)
+        if isinstance(v, dict)
+        and v.get("enabled", True)
+        and not is_modular_provider_key(k)
+        and is_full_agent_provider(k, v)
     }
     engines.update(("pipeline", k) for k in (cfg.get("pipelines") or {}))
     configured = cfg.get("tools") or {}
