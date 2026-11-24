@@ -45,6 +45,11 @@ export default defineConfig({
     },
     server: {
         proxy: {
+            '^/api/agents/(?:[^/]+/)?test/audio$': {
+                target: 'http://localhost:8000',
+                ws: true,
+                changeOrigin: false,
+            },
             '/api': {
                 target: 'http://localhost:8000',
                 changeOrigin: true,

@@ -116,3 +116,38 @@ async def test_pipeline_uses_isolated_components_and_simulates_tool():
     for component in (stt, llm, tts):
         component.close_call.assert_awaited_once_with("browser-session")
         component.stop.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_local_full_agent_uses_scoped_vad_to_interrupt_its_response():
+    provider = SimpleNamespace(on_event=None, send_audio=AsyncMock(), notify_barge_in=AsyncMock())
+    output = BrowserOutput()
+    driver = RealtimeAudio(provider, "local", "local", "browser-fixture", {"tools": []}, output)
+    driver.vad.process_frame = AsyncMock(return_value=SimpleNamespace(is_speech=True))
+    await driver.event(
+        {"type": "AgentAudio", "data": b"\x01\x02" * 320, "encoding": "pcm16", "sample_rate": 16000}
+    )
+    await driver.audio(b"\x03\x04" * 320)
+    provider.notify_barge_in.assert_awaited_once_with("browser-fixture", rollback_assistant=True)
+    assert not output.frames
+    assert list(output.controls) == [{"type": "interrupt"}]
+
+
+def test_private_cloud_instances_use_selected_persona_and_keep_live_templates_intact():
+    from src.core.browser_audio_adapters import _private_provider
+    from src.config import DeepgramProviderConfig, GoogleProviderConfig, LLMConfig
+
+    for kind, cls in [("deepgram", DeepgramProviderConfig), ("google_live", GoogleProviderConfig)]:
+        template = SimpleNamespace(
+            config=cls(api_key="fixture", greeting="Live greeting", instructions="Live role"),
+            llm_config=LLMConfig(),
+        )
+        native = _private_provider(
+            SimpleNamespace(providers={"demo": template}),
+            "demo",
+            kind,
+            {"tools": [], "prompt": "Browser role", "greeting": "Browser greeting"},
+            BrowserOutput(),
+        )
+        assert native.config.instructions == "Browser role" and native.config.greeting == "Browser greeting"
+        assert template.config.instructions == "Live role" and template.config.greeting == "Live greeting"

@@ -5,6 +5,7 @@ import copy
 import json
 import time
 from types import SimpleNamespace
+from urllib.parse import urlsplit
 
 from src.audio.resampler import mulaw_to_pcm16le, resample_audio
 from src.audio.transports.browser_test import AudioTestError
@@ -60,6 +61,28 @@ def _private_provider(engine, name, kind, context, output):
     allowed = set(context["tools"])
 
     class OpenAITools:
+        async def _reconnect_with_backoff(self):
+            # A browser test ends on a broken upstream connection. It never
+            # retries the operator's paid session or the lost setup message.
+            await self.on_event({"type": "ProviderDisconnected"})
+
+        async def _handle_event(self, event):
+            if event.get("type") == "error":
+                error = event.get("error") or {}
+                code = error.get("code")
+                reasons = {
+                    "model_not_found": "model not found",
+                    "invalid_model": "invalid model",
+                    "permission_denied": "permission denied",
+                    "insufficient_quota": "insufficient quota",
+                    "rate_limit_exceeded": "rate limit exceeded",
+                    "invalid_api_key": "invalid API key",
+                }
+                if code in reasons:
+                    await self.on_event({"type": "ProviderError", "diagnostic": reasons[code]})
+                    return
+            await super()._handle_event(event)
+
         async def _handle_function_call(self, event):
             await simulated_realtime_tool(kind, event, self._send_json, output, allowed)
 
@@ -93,13 +116,21 @@ def _private_provider(engine, name, kind, context, output):
     async def detached(event):
         pass
 
+    if kind in {"deepgram", "google_live", "grok", "openai_realtime"}:
+        if context.get("prompt") is not None:
+            config.instructions = context["prompt"]
+        if context.get("greeting") is not None:
+            config.greeting = context["greeting"]
     if kind == "deepgram":
         return BrowserDeepgram(config, copy.deepcopy(template.llm_config), detached)
     if kind in {"grok", "openai_realtime"}:
+        wire_rate = 24000 if kind == "openai_realtime" else 16000
+        config.provider_input_encoding = "linear16"
+        config.provider_input_sample_rate_hz = wire_rate
+        config.output_encoding = "linear16"
+        config.output_sample_rate_hz = wire_rate
         config.target_encoding = "linear16"
         config.target_sample_rate_hz = 16000
-        config.instructions = context.get("prompt") or config.instructions
-        config.greeting = context.get("greeting") or config.greeting
     if kind == "grok":
         config.extra_tools = []
     cls = {
@@ -110,7 +141,15 @@ def _private_provider(engine, name, kind, context, output):
     }.get(kind)
     if cls is None:
         raise AudioTestError("This provider cannot run an isolated audio session. Use the typed test.")
-    return cls(config, detached)
+    instance = cls(config, detached)
+    if kind == "local":
+        if getattr(config, "mode", "full") != "full":
+            raise AudioTestError(
+                "This local provider runs transcription only. Choose its configured pipeline or use the typed test."
+            )
+        instance.set_input_mode("pcm16_16k")
+        instance.set_initial_greeting(context.get("greeting"))
+    return instance
 
 
 class RealtimeAudio:
@@ -125,11 +164,20 @@ class RealtimeAudio:
         self.input_state = self.output_state = None
         self.provider.on_event = self.event
         self.failed = False
+        self.failure_reason = None
+        self.playing = False
+        self.vad = None
+        if kind == "local":
+            from src.core.vad_manager import EnhancedVADManager
+
+            self.vad = EnhancedVADManager()
+            self.vad_pending = bytearray()
 
     async def start(self):
         config = self.provider.config
         model = config.get("model") if isinstance(config, dict) else getattr(config, "model", None)
-        label = f"{self.name} ({model or self.kind})"
+        model = model or getattr(config, "llm_model", None) or self.kind
+        label = f"{self.name} ({model})"
         try:
             async with asyncio.timeout(self.timeout):
                 await self.provider.start_session(self.key, context=self.context)
@@ -142,7 +190,7 @@ class RealtimeAudio:
                         await asyncio.sleep(0.025)
                 # Local start_session itself requires confirmed per-session settings.
                 if self.failed:
-                    raise AudioTestError(f"{label} disconnected during setup.")
+                    raise AudioTestError(f"{label}: {self.failure_reason or 'disconnected during setup'}.")
         except TimeoutError:
             raise AudioTestError(
                 f"{label} did not acknowledge session setup within eight seconds."
@@ -158,7 +206,9 @@ class RealtimeAudio:
                 "type": "provider",
                 "provider": self.name,
                 "model": model or self.kind,
-                "verified": self.kind == "openai_realtime",
+                "verified": self.kind == "openai_realtime"
+                and model == "gpt-realtime-2.1-mini"
+                and urlsplit(getattr(config, "base_url", "") or "").hostname == "api.openai.com",
             }
         )
 
@@ -175,7 +225,10 @@ class RealtimeAudio:
             if not 8000 <= rate <= 96000:
                 raise AudioTestError("The provider returned an unsupported sample rate.")
             pcm, self.output_state = resample_audio(pcm, rate, 16000, state=self.output_state)
+            self.playing = True
             self.output.audio(pcm)
+        elif kind == "AgentAudioDone":
+            self.playing = False
         elif kind in {"ProviderBargeIn", "UserStartedSpeaking", "PlaybackInterrupted"}:
             self.output_state = None
             self.output.interrupt()
@@ -193,9 +246,22 @@ class RealtimeAudio:
                 )
         elif kind in {"ProviderDisconnected", "ProviderError"}:
             self.failed = True
-            self.output.fail("The provider disconnected from the audio test.")
+            self.failure_reason = event.get("diagnostic") or "provider disconnected"
+            self.output.fail(f"{self.name}: {self.failure_reason}.")
+            ack = getattr(self.provider, "_session_ack_event", None)
+            if ack is not None:
+                ack.set()
 
     async def audio(self, data):
+        if self.vad is not None:
+            self.vad_pending.extend(data)
+            while len(self.vad_pending) >= 640:
+                frame = bytes(self.vad_pending[:640])
+                del self.vad_pending[:640]
+                if (await self.vad.process_frame(self.key, frame, 16000)).is_speech and self.playing:
+                    self.playing = False
+                    self.output.interrupt()
+                    await self.provider.notify_barge_in(self.key, rollback_assistant=True)
         rate = 16000
         if self.kind in {"openai_realtime", "grok"}:
             rate = int(self.provider.config.provider_input_sample_rate_hz)

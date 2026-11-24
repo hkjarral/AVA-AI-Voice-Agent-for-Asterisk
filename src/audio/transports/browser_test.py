@@ -1,6 +1,8 @@
 """Engine-side 16 kHz PCM transport for an authenticated Admin audio test."""
 
 import asyncio
+import audioop
+import time
 from collections import deque
 import ipaddress
 import json
@@ -15,12 +17,15 @@ class AudioTestError(Exception):
 
 class BrowserOutput:
     def __init__(self):
-        self.frames = deque(maxlen=12)
+        self.frames = deque(maxlen=100)  # At most two seconds of PCM16.
         self.controls = deque()
         self.changed = asyncio.Event()
         self.failure = None
+        self.last_activity = time.monotonic()
 
     def audio(self, data):
+        if data and audioop.rms(data, 2) >= 96:
+            self.last_activity = time.monotonic()
         for offset in range(0, len(data), 640):
             self.frames.append(data[offset : offset + 640])
         self.changed.set()
@@ -40,14 +45,25 @@ class BrowserOutput:
         self.control({"type": "interrupt"})
 
     async def write(self, sock):
+        loop = asyncio.get_running_loop()
+        next_frame = loop.time()
         while True:
             await self.changed.wait()
             if self.failure:
                 raise AudioTestError(self.failure)
             if self.controls:
-                await sock.send_json(self.controls.popleft())
+                control = self.controls.popleft()
+                if control["type"] == "interrupt":
+                    next_frame = loop.time()
+                await sock.send_json(control)
             elif self.frames:
-                await sock.send_bytes(self.frames.popleft())
+                remaining = next_frame - loop.time()
+                if remaining > 0:
+                    await asyncio.sleep(min(0.02, remaining))
+                    continue
+                frame = self.frames.popleft()
+                await sock.send_bytes(frame)
+                next_frame = loop.time() + len(frame) / 32000
             else:
                 self.changed.clear()
 
@@ -92,7 +108,14 @@ class BrowserTestIngress:
 
                 async def read():
                     while True:
-                        msg = await sock.receive(timeout=self.idle)
+                        remaining = output.last_activity + self.idle - time.monotonic()
+                        if remaining <= 0:
+                            raise TimeoutError
+                        try:
+                            msg = await sock.receive(timeout=remaining)
+                        except TimeoutError:
+                            continue  # Provider audio may have extended the deadline.
+
                         if msg.type in {
                             WSMsgType.CLOSE,
                             WSMsgType.CLOSED,
@@ -116,6 +139,8 @@ class BrowserTestIngress:
                             and 0 < len(msg.data) <= 6400
                             and len(msg.data) % 2 == 0
                         ):
+                            if audioop.rms(msg.data, 2) >= 96:
+                                output.last_activity = time.monotonic()
                             if audio.full():
                                 audio.get_nowait()
                             audio.put_nowait(msg.data)

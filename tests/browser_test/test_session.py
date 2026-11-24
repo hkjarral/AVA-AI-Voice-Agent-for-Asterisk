@@ -126,3 +126,61 @@ async def test_signed_route_controls_issuance_and_websocket_rejects_browser_orig
         with pytest.raises(WSServerHandshakeError):
             await client.ws_connect("/test/audio", headers={"Authorization": "Bearer " + grant})
         assert engine._guarded_admin_request.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_large_provider_chunks_are_paced_and_interrupts_overtake_queued_audio():
+    import time
+    from unittest.mock import AsyncMock
+    from src.audio.transports.browser_test import BrowserOutput
+
+    output = BrowserOutput()
+    stamps = []
+
+    async def send(data):
+        stamps.append(time.monotonic())
+
+    socket = type("Socket", (), {"send_bytes": staticmethod(send), "send_json": AsyncMock()})()
+    output.audio(b"\x01\x02" * 8000)
+    task = asyncio.create_task(output.write(socket))
+    try:
+        await asyncio.sleep(0.091)
+        assert 3 <= len(stamps) <= 7
+        output.interrupt()
+        await asyncio.sleep(0.03)
+        socket.send_json.assert_awaited_once_with({"type": "interrupt"})
+        assert not output.frames
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_continuous_silent_microphone_reaches_idle_timeout(subject):
+    from unittest.mock import AsyncMock
+
+    sessions = BrowserTestSessions()
+    adapter = AsyncMock()
+    ingress = BrowserTestIngress(sessions, lambda *_: adapter, idle=0.10, duration=1)
+    app = web.Application()
+    app.router.add_get("/audio", ingress.accept)
+    async with TestClient(TestServer(app)) as client:
+        ws = await client.ws_connect(
+            "/audio", headers={"Authorization": "Bearer " + sessions.issue(subject)}
+        )
+        await ws.send_json({"type": "start"})
+        await ws.receive_json()
+
+        async def silent_microphone():
+            while True:
+                await ws.send_bytes(bytes(640))
+                await asyncio.sleep(0.015)
+
+        silent = asyncio.create_task(silent_microphone())
+        try:
+            async with asyncio.timeout(0.5):
+                assert (await ws.receive_json())["type"] == "error"
+        finally:
+            silent.cancel()
+            await asyncio.gather(silent, return_exceptions=True)
+            await ws.close()
