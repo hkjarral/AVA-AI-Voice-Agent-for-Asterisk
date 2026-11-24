@@ -109,6 +109,9 @@ def _bounded(value: dict, *, max_bytes=_MAX_BYTES) -> dict:
 
 
 async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
+    if getattr(principal, "kind", None) == "phone":
+        from services.call_ava_tools import execute
+        return await execute(name, call_id=principal.call_id, grant=principal.grant, arguments=raw_args)
     registry.load_tools()
     spec = registry.REGISTRY.get(name) if isinstance(name, str) else None
     if spec is None:

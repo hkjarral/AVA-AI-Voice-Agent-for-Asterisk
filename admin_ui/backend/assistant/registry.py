@@ -7,6 +7,8 @@ from typing import Protocol
 
 from pydantic import BaseModel
 
+from src.core.phone_tools import PHONE_TOOLS, phone_tool_schemas
+
 
 class Principal(Protocol):
     def has(self, capability: str) -> bool: ...
@@ -35,6 +37,8 @@ PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "prop
 
 
 def permits_tool(principal, spec):
+    if getattr(principal, "kind", None) == "phone":
+        return spec.name in PHONE_TOOLS
     if spec.name in PROPOSE_TOOLS and not direct_admin(principal):
         return False
     return principal.has(spec.capability)
@@ -58,6 +62,8 @@ def tool(name: str, *, capability: str, args: type[BaseModel], returns: type[Bas
 
 def tool_schemas(principal: Principal) -> list[dict]:
     load_tools()
+    if getattr(principal, "kind", None) == "phone":
+        return phone_tool_schemas()
     schemas = []
     for name, spec in sorted(REGISTRY.items()):
         if permits_tool(principal, spec):

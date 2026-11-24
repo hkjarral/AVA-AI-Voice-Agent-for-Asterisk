@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call AVA grants access to four audited phone reads for system health, active calls, call outcomes and recorded stage failures.
+
 - Call AVA checks allowed callers and PINs, issues call-bound grants, and posts durable alerts for repeated access failures.
 
 - Administrators can configure Call AVA and rotate its private per-installation PIN. Viewers see whether a PIN is set, and changes appear in history without the credential.
