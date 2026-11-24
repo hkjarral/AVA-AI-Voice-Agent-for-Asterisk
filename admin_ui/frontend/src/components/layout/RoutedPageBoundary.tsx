@@ -2,8 +2,15 @@ import { Component, type PropsWithChildren } from 'react';
 import { useLocation } from 'react-router-dom';
 import ErrorPanel from '../ui/ErrorPanel';
 
-class PageBoundary extends Component<PropsWithChildren, { failed: boolean }> {
-    state = { failed: false };
+type PageProps = PropsWithChildren<{path:string}>;
+type BoundaryState = {path:string; failed:boolean};
+
+class PageBoundary extends Component<PageProps, BoundaryState> {
+    state = {path:this.props.path, failed:false};
+
+    static getDerivedStateFromProps(props:PageProps,state:BoundaryState) {
+        return props.path===state.path ? null : {path:props.path,failed:false};
+    }
     static getDerivedStateFromError() {
         return { failed: true };
     }
@@ -26,5 +33,5 @@ class PageBoundary extends Component<PropsWithChildren, { failed: boolean }> {
 
 export function RoutedPageBoundary({ children }: PropsWithChildren) {
     const { pathname } = useLocation();
-    return <PageBoundary key={pathname}>{children}</PageBoundary>;
+    return <PageBoundary path={pathname}>{children}</PageBoundary>;
 }

@@ -1,9 +1,9 @@
 // @vitest-environment jsdom
-import { lazy, Suspense } from 'react';
+import { lazy, Suspense, useEffect } from 'react';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
-import { MemoryRouter, Routes, Route, useNavigate } from 'react-router-dom';
+import { MemoryRouter, Routes, Route, useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
 import { SetupGuard } from '../../App';
 import { RoutedPageBoundary } from './RoutedPageBoundary';
@@ -92,4 +92,17 @@ it('contains a failed lazy chunk and resets on navigation', async () => {
     expect(screen.getByRole('button', { name: 'Reload' })).toBeVisible();
     fireEvent.click(screen.getByRole('link', { name: 'Agents' }));
     expect(await screen.findByRole('heading', { name: 'Agent fixture' })).toBeVisible();
+});
+
+it('keeps a healthy page boundary mounted when a different route is selected',async()=>{
+    const mounted=vi.fn();
+    function Marker() {useEffect(()=>{mounted();},[]);return null;}
+    render(<MemoryRouter><Link to="/agents">Go to agents</Link>
+        <RoutedPageBoundary><Marker/><Routes>
+            <Route path="/" element={<p>Home fixture</p>}/><Route path="/agents" element={<p>Agents fixture</p>}/>
+        </Routes></RoutedPageBoundary>
+    </MemoryRouter>);
+    fireEvent.click(screen.getByRole('link',{name:'Go to agents'}));
+    await screen.findByText('Agents fixture');
+    expect(mounted).toHaveBeenCalledTimes(1);
 });
