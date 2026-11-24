@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import savedPayload from '../__payloads__/ModelsPage.json';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { MemoryRouter } from 'react-router-dom';
@@ -297,6 +298,7 @@ describe('ModelsPage Local AI status', () => {
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/local-ai/switch', expect.objectContaining({
             sherpa_sense_voice_language: 'zh', sherpa_sense_voice_use_itn: false,
         })));
+        expect({ endpoint:'/api/local-ai/switch', body:vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/local-ai/switch')![1] }).toEqual(savedPayload);
     });
 
 });

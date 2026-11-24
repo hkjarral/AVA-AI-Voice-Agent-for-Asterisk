@@ -1,3 +1,4 @@
+import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
 import { useAsyncScope } from '../../hooks/useAsyncScope';
@@ -1103,8 +1104,8 @@ const ModelsPage = () => {
                                             {activeModels.stt.loaded ? 'Loaded' : 'Not Loaded'}
                                         </span>
                                     </div>
-                                    <select
-                                        className="w-full text-xs p-2 rounded border border-border bg-background"
+                                    <Select
+                                        className="text-xs border-border"
                                         value={pendingChanges.stt || `${activeModels.stt.backend}:${activeModels.stt.path}`}
                                         onChange={(e) => {
                                             const val = e.target.value;
@@ -1139,7 +1140,7 @@ const ModelsPage = () => {
                                             <option value="faster_whisper:small">Whisper Small</option>
                                             <option value="faster_whisper:medium">Whisper Medium</option>
                                         </optgroup>
-                                    </select>
+                                    </Select>
                                     <div className="mt-2 text-xs text-muted-foreground truncate" title={activeModels.stt.display || activeModels.stt.path}>
                                         {activeModels.stt.display || getModelName(activeModels.stt.path)}
                                     </div>
@@ -1155,32 +1156,31 @@ const ModelsPage = () => {
                                         if (selectedBackend === 'faster_whisper' || selectedBackend === 'whisper_cpp') {
                                             return (
                                                 <div className="mt-2 space-y-2">
-                                                    <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                        Language (ISO 639-1)
-                                                        <HelpTooltip
-                                                            content={
-                                                                <>
-                                                                    <strong>Language</strong> — ISO 639-1 code passed to Whisper to skip auto-detection.
-                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                        <li>Faster startup, more reliable transcription.</li>
-                                                                        <li>Examples: <code>en</code>, <code>es</code>, <code>fr</code>, <code>ru</code>.</li>
-                                                                    </ul>
-                                                                </>
-                                                            }
+                                                    <Field
+                                                        label="Language (ISO 639-1)"
+                                                        help={
+                                                            <>
+                                                                <strong>Language</strong> — ISO 639-1 code passed to Whisper to skip auto-detection.
+                                                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                    <li>Faster startup, more reliable transcription.</li>
+                                                                    <li>Examples: <code>en</code>, <code>es</code>, <code>fr</code>, <code>ru</code>.</li>
+                                                                </ul>
+                                                            </>
+                                                        }
+                                                    >
+                                                        <TextInput
+                                                            type="text"
+                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.language ? 'border-yellow-500' : 'border-border'}`}
+                                                            value={pendingSttExtra.language ?? (activeModels.stt.language || 'en')}
+                                                            onChange={(e) => {
+                                                                const lang = e.target.value.trim().toLowerCase();
+                                                                setPendingSttExtra(prev => ({ ...prev, language: lang }));
+                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                            }}
+                                                            placeholder="en"
+                                                            disabled={restarting}
                                                         />
-                                                    </label>
-                                                    <input
-                                                        type="text"
-                                                        className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.language ? 'border-yellow-500' : 'border-border'}`}
-                                                        value={pendingSttExtra.language ?? (activeModels.stt.language || 'en')}
-                                                        onChange={(e) => {
-                                                            const lang = e.target.value.trim().toLowerCase();
-                                                            setPendingSttExtra(prev => ({ ...prev, language: lang }));
-                                                            if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                        }}
-                                                        placeholder="en"
-                                                        disabled={restarting}
-                                                    />
+                                                    </Field>
                                                     {selectedBackend === 'faster_whisper' && (
                                                         (() => {
                                                             const fwDevice = pendingSttExtra.device ?? activeModels.stt.device ?? envConfig.FASTER_WHISPER_DEVICE ?? 'cpu';
@@ -1189,72 +1189,70 @@ const ModelsPage = () => {
                                                             return (
                                                                 <div className="grid grid-cols-2 gap-2">
                                                                     <div>
-                                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                            Device
-                                                                            <HelpTooltip
-                                                                                content={
-                                                                                    <>
-                                                                                        <strong>Device</strong> — where Faster-Whisper runs inference.
-                                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                                            <li><code>cpu</code> — works everywhere; slowest.</li>
-                                                                                            <li><code>cuda</code> — NVIDIA GPU; needs CUDA libs in image.</li>
-                                                                                            <li><code>auto</code> — pick GPU if available.</li>
-                                                                                        </ul>
-                                                                                    </>
-                                                                                }
-                                                                            />
-                                                                        </label>
-                                                                        <select
-                                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.device ? 'border-yellow-500' : 'border-border'}`}
-                                                                            value={fwDevice}
-                                                                            onChange={(e) => {
-                                                                                const device = e.target.value;
-                                                                                setPendingSttExtra(prev => {
-                                                                                    const currentCompute = prev.compute_type ?? activeModels.stt.compute_type ?? envConfig.FASTER_WHISPER_COMPUTE_TYPE ?? 'int8';
-                                                                                    return {
-                                                                                        ...prev,
-                                                                                        device,
-                                                                                        compute_type: device === 'cpu' && currentCompute === 'float16' ? 'int8' : prev.compute_type,
-                                                                                    };
-                                                                                });
-                                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                            }}
-                                                                            disabled={restarting}
+                                                                        <Field
+                                                                            label="Device"
+                                                                            help={
+                                                                                <>
+                                                                                    <strong>Device</strong> — where Faster-Whisper runs inference.
+                                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                                        <li><code>cpu</code> — works everywhere; slowest.</li>
+                                                                                        <li><code>cuda</code> — NVIDIA GPU; needs CUDA libs in image.</li>
+                                                                                        <li><code>auto</code> — pick GPU if available.</li>
+                                                                                    </ul>
+                                                                                </>
+                                                                            }
                                                                         >
-                                                                            <option value="cpu">CPU</option>
-                                                                            <option value="auto">Auto</option>
-                                                                            <option value="cuda">CUDA</option>
-                                                                        </select>
+                                                                            <Select
+                                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.device ? 'border-yellow-500' : 'border-border'}`}
+                                                                                value={fwDevice}
+                                                                                onChange={(e) => {
+                                                                                    const device = e.target.value;
+                                                                                    setPendingSttExtra(prev => {
+                                                                                        const currentCompute = prev.compute_type ?? activeModels.stt.compute_type ?? envConfig.FASTER_WHISPER_COMPUTE_TYPE ?? 'int8';
+                                                                                        return {
+                                                                                            ...prev,
+                                                                                            device,
+                                                                                            compute_type: device === 'cpu' && currentCompute === 'float16' ? 'int8' : prev.compute_type,
+                                                                                        };
+                                                                                    });
+                                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                                }}
+                                                                                disabled={restarting}
+                                                                            >
+                                                                                <option value="cpu">CPU</option>
+                                                                                <option value="auto">Auto</option>
+                                                                                <option value="cuda">CUDA</option>
+                                                                            </Select>
+                                                                        </Field>
                                                                     </div>
                                                                     <div>
-                                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                            Compute
-                                                                            <HelpTooltip
-                                                                                content={
-                                                                                    <>
-                                                                                        <strong>Compute Type</strong> — numeric precision Faster-Whisper uses for inference.
-                                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                                            <li><code>int8</code> — fastest on CPU, smallest memory.</li>
-                                                                                            <li><code>float16</code> — best speed on CUDA; CPU not supported.</li>
-                                                                                            <li><code>float32</code> — highest accuracy, slowest.</li>
-                                                                                        </ul>
-                                                                                    </>
-                                                                                }
-                                                                            />
-                                                                        </label>
-                                                                        <select
-                                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.compute_type ? 'border-yellow-500' : 'border-border'}`}
-                                                                            value={cpuDevice && fwCompute === 'float16' ? 'int8' : fwCompute}
-                                                                            onChange={(e) => {
-                                                                                setPendingSttExtra(prev => ({ ...prev, compute_type: e.target.value }));
-                                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                            }}
-                                                                            disabled={restarting}
+                                                                        <Field
+                                                                            label="Compute"
+                                                                            help={
+                                                                                <>
+                                                                                    <strong>Compute Type</strong> — numeric precision Faster-Whisper uses for inference.
+                                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                                        <li><code>int8</code> — fastest on CPU, smallest memory.</li>
+                                                                                        <li><code>float16</code> — best speed on CUDA; CPU not supported.</li>
+                                                                                        <li><code>float32</code> — highest accuracy, slowest.</li>
+                                                                                    </ul>
+                                                                                </>
+                                                                            }
                                                                         >
-                                                                            <option value="int8">INT8</option>
-                                                                            <option value="float16" disabled={cpuDevice}>Float16 {cpuDevice ? '(CUDA only)' : ''}</option>
-                                                                            <option value="float32">Float32</option>
-                                                                        </select>
+                                                                            <Select
+                                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.compute_type ? 'border-yellow-500' : 'border-border'}`}
+                                                                                value={cpuDevice && fwCompute === 'float16' ? 'int8' : fwCompute}
+                                                                                onChange={(e) => {
+                                                                                    setPendingSttExtra(prev => ({ ...prev, compute_type: e.target.value }));
+                                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                                }}
+                                                                                disabled={restarting}
+                                                                            >
+                                                                                <option value="int8">INT8</option>
+                                                                                <option value="float16" disabled={cpuDevice}>Float16 {cpuDevice ? '(CUDA only)' : ''}</option>
+                                                                                <option value="float32">Float32</option>
+                                                                            </Select>
+                                                                        </Field>
                                                                     </div>
                                                                 </div>
                                                             );
@@ -1267,89 +1265,85 @@ const ModelsPage = () => {
                                             return (
                                                 <div className="mt-2 space-y-1.5">
                                                     <div>
-                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                            Model Type
-                                                            <HelpTooltip
-                                                                content={
-                                                                    <>
-                                                                        <strong>Sherpa Model Type</strong> — streaming vs. batched inference mode.
-                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                            <li><code>online</code> — true streaming; lowest latency, partial transcripts.</li>
-                                                                            <li><code>offline</code> — VAD-gated batched chunks; better accuracy.</li>
-                                                                        </ul>
-                                                                    </>
-                                                                }
-                                                            />
-                                                        </label>
-                                                        <select
-                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_model_type ? 'border-yellow-500' : 'border-border'}`}
-                                                            value={pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type ?? 'online'}
-                                                            onChange={(e) => {
-                                                                setPendingSttExtra(prev => ({ ...prev, sherpa_model_type: e.target.value }));
-                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                            }}
-                                                            disabled={restarting}
+                                                        <Field
+                                                            label="Model Type"
+                                                            help={
+                                                                <>
+                                                                    <strong>Sherpa Model Type</strong> — streaming vs. batched inference mode.
+                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                        <li><code>online</code> — true streaming; lowest latency, partial transcripts.</li>
+                                                                        <li><code>offline</code> — VAD-gated batched chunks; better accuracy.</li>
+                                                                    </ul>
+                                                                </>
+                                                            }
                                                         >
-                                                            <option value="online">Online (Streaming)</option>
-                                                            <option value="offline">Offline (VAD-gated)</option>
-                                                        </select>
+                                                            <Select
+                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_model_type ? 'border-yellow-500' : 'border-border'}`}
+                                                                value={pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type ?? 'online'}
+                                                                onChange={(e) => {
+                                                                    setPendingSttExtra(prev => ({ ...prev, sherpa_model_type: e.target.value }));
+                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                }}
+                                                                disabled={restarting}
+                                                            >
+                                                                <option value="online">Online (Streaming)</option>
+                                                                <option value="offline">Offline (VAD-gated)</option>
+                                                            </Select>
+                                                        </Field>
                                                     </div>
                                                     {((pendingSttExtra.sherpa_model_type ?? (activeModels.stt as any).sherpa_model_type) === 'offline') && (
                                                         <div>
-                                                            <label className="text-[10px] text-muted-foreground">Silero VAD Path</label>
-                                                            <input
-                                                                type="text"
-                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_vad_model_path ? 'border-yellow-500' : 'border-border'}`}
-                                                                value={pendingSttExtra.sherpa_vad_model_path || ''}
-                                                                onChange={(e) => {
-                                                                    setPendingSttExtra(prev => ({ ...prev, sherpa_vad_model_path: e.target.value }));
-                                                                }}
-                                                                placeholder="/app/models/vad/silero_vad.onnx"
-                                                                disabled={restarting}
-                                                            />
+                                                            <Field label="Silero VAD Path">
+                                                                <TextInput
+                                                                    type="text"
+                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_vad_model_path ? 'border-yellow-500' : 'border-border'}`}
+                                                                    value={pendingSttExtra.sherpa_vad_model_path || ''}
+                                                                    onChange={(e) => {
+                                                                        setPendingSttExtra(prev => ({ ...prev, sherpa_vad_model_path: e.target.value }));
+                                                                    }}
+                                                                    placeholder="/app/models/vad/silero_vad.onnx"
+                                                                    disabled={restarting}
+                                                                />
+                                                            </Field>
                                                         </div>
                                                     )}
                                                     {(activeModels.stt.sherpa_model_family === 'sense_voice' || isSenseVoicePath(selectedStt)) && (
                                                         <div className="grid grid-cols-2 gap-1.5">
                                                             <div>
-                                                                <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                    <label htmlFor="models-sensevoice-language">SenseVoice Language</label>
-                                                                    <HelpTooltip content={<><strong>SenseVoice language hint</strong> — <code>auto</code> detects zh/en/ja/ko/yue per utterance; pin a language to avoid misdetection on short replies.</>} />
-                                                                </div>
-                                                                <select id="models-sensevoice-language"
-                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_language ? 'border-yellow-500' : 'border-border'}`}
-                                                                    value={senseVoiceLanguage}
-                                                                    onChange={(e) => {
-                                                                        setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_language: e.target.value }));
-                                                                        if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                    }}
-                                                                    disabled={restarting}
-                                                                >
-                                                                    <option value="auto">Auto-detect</option>
-                                                                    <option value="zh">Mandarin (zh)</option>
-                                                                    <option value="en">English (en)</option>
-                                                                    <option value="ja">Japanese (ja)</option>
-                                                                    <option value="ko">Korean (ko)</option>
-                                                                    <option value="yue">Cantonese (yue)</option>
-                                                                </select>
+                                                                <Field label="SenseVoice Language" htmlFor="models-sensevoice-language" help={<><strong>SenseVoice language hint</strong> — <code>auto</code> detects zh/en/ja/ko/yue per utterance; pin a language to avoid misdetection on short replies.</>}>
+                                                                    <Select id="models-sensevoice-language"
+                                                                        className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_language ? 'border-yellow-500' : 'border-border'}`}
+                                                                        value={senseVoiceLanguage}
+                                                                        onChange={(e) => {
+                                                                            setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_language: e.target.value }));
+                                                                            if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                        }}
+                                                                        disabled={restarting}
+                                                                    >
+                                                                        <option value="auto">Auto-detect</option>
+                                                                        <option value="zh">Mandarin (zh)</option>
+                                                                        <option value="en">English (en)</option>
+                                                                        <option value="ja">Japanese (ja)</option>
+                                                                        <option value="ko">Korean (ko)</option>
+                                                                        <option value="yue">Cantonese (yue)</option>
+                                                                    </Select>
+                                                                </Field>
                                                             </div>
                                                             <div>
-                                                                <div className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                                    <label htmlFor="models-sensevoice-itn">Punctuation (ITN)</label>
-                                                                    <HelpTooltip content={<><strong>Inverse text normalization</strong> — adds punctuation and writes numbers as digits.</>} />
-                                                                </div>
-                                                                <select id="models-sensevoice-itn"
-                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_use_itn !== undefined ? 'border-yellow-500' : 'border-border'}`}
-                                                                    value={String(senseVoiceItn)}
-                                                                    onChange={(e) => {
-                                                                        setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_use_itn: e.target.value === 'true' }));
-                                                                        if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                                    }}
-                                                                    disabled={restarting}
-                                                                >
-                                                                    <option value="true">On</option>
-                                                                    <option value="false">Off</option>
-                                                                </select>
+                                                                <Field label="Punctuation (ITN)" htmlFor="models-sensevoice-itn" help={<><strong>Inverse text normalization</strong> — adds punctuation and writes numbers as digits.</>}>
+                                                                    <Select id="models-sensevoice-itn"
+                                                                        className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.sherpa_sense_voice_use_itn !== undefined ? 'border-yellow-500' : 'border-border'}`}
+                                                                        value={String(senseVoiceItn)}
+                                                                        onChange={(e) => {
+                                                                            setPendingSttExtra(prev => ({ ...prev, sherpa_sense_voice_use_itn: e.target.value === 'true' }));
+                                                                            if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                        }}
+                                                                        disabled={restarting}
+                                                                    >
+                                                                        <option value="true">On</option>
+                                                                        <option value="false">Off</option>
+                                                                    </Select>
+                                                                </Field>
                                                             </div>
                                                         </div>
                                                     )}
@@ -1360,46 +1354,46 @@ const ModelsPage = () => {
                                             return (
                                                 <div className="mt-2 space-y-1.5">
                                                     <div>
-                                                        <label className="text-[10px] text-muted-foreground flex items-center gap-1">
-                                                            Decoder
-                                                            <HelpTooltip
-                                                                content={
-                                                                    <>
-                                                                        <strong>T-one Decoder</strong> — decoding strategy.
-                                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                            <li><code>beam_search</code> — explores multiple hypotheses with KenLM rescoring; more accurate.</li>
-                                                                            <li><code>greedy</code> — takes the top token each step; faster, lower accuracy.</li>
-                                                                        </ul>
-                                                                    </>
-                                                                }
-                                                            />
-                                                        </label>
-                                                        <select
-                                                            className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_decoder_type ? 'border-yellow-500' : 'border-border'}`}
-                                                            value={pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search'}
-                                                            onChange={(e) => {
-                                                                setPendingSttExtra(prev => ({ ...prev, tone_decoder_type: e.target.value }));
-                                                                if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
-                                                            }}
-                                                            disabled={restarting}
+                                                        <Field
+                                                            label="Decoder"
+                                                            help={
+                                                                <>
+                                                                    <strong>T-one Decoder</strong> — decoding strategy.
+                                                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                                        <li><code>beam_search</code> — explores multiple hypotheses with KenLM rescoring; more accurate.</li>
+                                                                        <li><code>greedy</code> — takes the top token each step; faster, lower accuracy.</li>
+                                                                    </ul>
+                                                                </>
+                                                            }
                                                         >
-                                                            <option value="beam_search">Beam Search</option>
-                                                            <option value="greedy">Greedy</option>
-                                                        </select>
+                                                            <Select
+                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_decoder_type ? 'border-yellow-500' : 'border-border'}`}
+                                                                value={pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search'}
+                                                                onChange={(e) => {
+                                                                    setPendingSttExtra(prev => ({ ...prev, tone_decoder_type: e.target.value }));
+                                                                    if (!pendingChanges.stt) setPendingChanges(prev => ({ ...prev, stt: selectedStt }));
+                                                                }}
+                                                                disabled={restarting}
+                                                            >
+                                                                <option value="beam_search">Beam Search</option>
+                                                                <option value="greedy">Greedy</option>
+                                                            </Select>
+                                                        </Field>
                                                     </div>
                                                     {(pendingSttExtra.tone_decoder_type ?? (activeModels.stt as any).tone_decoder_type ?? 'beam_search') === 'beam_search' && (
                                                         <div>
-                                                            <label className="text-[10px] text-muted-foreground">KenLM Path</label>
-                                                            <input
-                                                                type="text"
-                                                                className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_kenlm_path ? 'border-yellow-500' : 'border-border'}`}
-                                                                value={pendingSttExtra.tone_kenlm_path || ''}
-                                                                onChange={(e) => {
-                                                                    setPendingSttExtra(prev => ({ ...prev, tone_kenlm_path: e.target.value }));
-                                                                }}
-                                                                placeholder="/app/models/stt/t-one/kenlm.bin"
-                                                                disabled={restarting}
-                                                            />
+                                                            <Field label="KenLM Path">
+                                                                <TextInput
+                                                                    type="text"
+                                                                    className={`w-full text-xs p-1.5 rounded border bg-background ${pendingSttExtra.tone_kenlm_path ? 'border-yellow-500' : 'border-border'}`}
+                                                                    value={pendingSttExtra.tone_kenlm_path || ''}
+                                                                    onChange={(e) => {
+                                                                        setPendingSttExtra(prev => ({ ...prev, tone_kenlm_path: e.target.value }));
+                                                                    }}
+                                                                    placeholder="/app/models/stt/t-one/kenlm.bin"
+                                                                    disabled={restarting}
+                                                                />
+                                                            </Field>
                                                         </div>
                                                     )}
                                                 </div>
@@ -1442,8 +1436,8 @@ const ModelsPage = () => {
                                             <span>Minimal mode — no LLM loaded; tuning changes (context, max tokens, filler) have no effect. Set <code>LOCAL_AI_MODE=full</code> with an LLM model, or add a GPU.</span>
                                         </div>
                                     )}
-                                    <select
-                                        className="w-full text-xs p-2 rounded border border-border bg-background"
+                                    <Select
+                                        className="text-xs border-border"
                                         value={pendingChanges.llm || activeModels.llm.path}
                                         onChange={(e) => {
                                             setPendingChanges(prev => ({ ...prev, llm: e.target.value }));
@@ -1453,69 +1447,67 @@ const ModelsPage = () => {
                                         {availableModels?.llm?.map((m: any) => (
                                             <option key={m.path} value={m.path}>{m.name}</option>
                                         ))}
-                                    </select>
+                                    </Select>
 
                                     {/* Tuning Controls */}
                                     <div className="mt-3 flex gap-2">
                                         <div className="flex-1 min-w-0">
-                                            <label className="block text-[10px] uppercase tracking-wide text-muted-foreground mb-1 flex items-center gap-1">
-                                                Context
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Context</strong> — context-window size (<code>n_ctx</code>) passed to llama.cpp.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Larger = more memory of conversation, slower & more RAM.</li>
-                                                                <li>Must be {`≤`} the model's trained context length.</li>
-                                                                <li>Change requires LLM reload.</li>
-                                                            </ul>
-                                                        </>
-                                                    }
-                                                />
-                                            </label>
-                                            <select
-                                                value={pendingLlmConfig.context ?? activeModels.llm.config?.context ?? ''}
-                                                onChange={(e) => {
-                                                    const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
-                                                    setPendingLlmConfig(prev => ({ ...prev, context: v }));
-                                                }}
-                                                className="w-full px-2 py-1.5 text-xs rounded-md border border-border bg-background"
-                                                disabled={restarting}
-                                                title="Change requires LLM reload. Leave blank to keep current value."
+                                            <Field
+                                                label="Context"
+                                                help={
+                                                    <>
+                                                        <strong>Context</strong> — context-window size (<code>n_ctx</code>) passed to llama.cpp.
+                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                            <li>Larger = more memory of conversation, slower & more RAM.</li>
+                                                            <li>Must be {`≤`} the model's trained context length.</li>
+                                                            <li>Change requires LLM reload.</li>
+                                                        </ul>
+                                                    </>
+                                                }
                                             >
-                                                <option value="">(unchanged)</option>
-                                                {[768, 1024, 1536, 2048, 3072, 4096].map(v => (
-                                                    <option key={v} value={v}>{v}</option>
-                                                ))}
-                                            </select>
+                                                <Select
+                                                    value={pendingLlmConfig.context ?? activeModels.llm.config?.context ?? ''}
+                                                    onChange={(e) => {
+                                                        const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
+                                                        setPendingLlmConfig(prev => ({ ...prev, context: v }));
+                                                    }}
+                                                    className="px-2 py-1.5 text-xs border-border"
+                                                    disabled={restarting}
+                                                    title="Change requires LLM reload. Leave blank to keep current value."
+                                                >
+                                                    <option value="">(unchanged)</option>
+                                                    {[768, 1024, 1536, 2048, 3072, 4096].map(v => (
+                                                        <option key={v} value={v}>{v}</option>
+                                                    ))}
+                                                </Select>
+                                            </Field>
                                         </div>
                                         <div className="flex-1 min-w-0">
-                                            <label className="block text-[10px] uppercase tracking-wide text-muted-foreground mb-1 flex items-center gap-1">
-                                                Max Tokens
-                                                <HelpTooltip
-                                                    content={
-                                                        <>
-                                                            <strong>Max Tokens</strong> — upper bound on tokens generated per local LLM response.
-                                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                                <li>Caps response length and worst-case TTS latency.</li>
-                                                                <li>For voice, 80–200 is usually enough.</li>
-                                                            </ul>
-                                                        </>
-                                                    }
+                                            <Field
+                                                label="Max Tokens"
+                                                help={
+                                                    <>
+                                                        <strong>Max Tokens</strong> — upper bound on tokens generated per local LLM response.
+                                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                                            <li>Caps response length and worst-case TTS latency.</li>
+                                                            <li>For voice, 80–200 is usually enough.</li>
+                                                        </ul>
+                                                    </>
+                                                }
+                                            >
+                                                <TextInput
+                                                    type="number"
+                                                    min={1}
+                                                    value={pendingLlmConfig.max_tokens ?? activeModels.llm.config?.max_tokens ?? ''}
+                                                    onChange={(e) => {
+                                                        const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
+                                                        setPendingLlmConfig(prev => ({ ...prev, max_tokens: v }));
+                                                    }}
+                                                    className="px-2 py-1.5 text-xs border-border"
+                                                    disabled={restarting}
+                                                    title="Upper bound for each local LLM response."
                                                 />
-                                            </label>
-                                            <input
-                                                type="number"
-                                                min={1}
-                                                value={pendingLlmConfig.max_tokens ?? activeModels.llm.config?.max_tokens ?? ''}
-                                                onChange={(e) => {
-                                                    const v = e.target.value ? parseInt(e.target.value, 10) : undefined;
-                                                    setPendingLlmConfig(prev => ({ ...prev, max_tokens: v }));
-                                                }}
-                                                className="w-full px-2 py-1.5 text-xs rounded-md border border-border bg-background"
-                                                disabled={restarting}
-                                                title="Upper bound for each local LLM response."
-                                            />
+                                            </Field>
                                         </div>
                                     </div>
 
@@ -1535,8 +1527,8 @@ const ModelsPage = () => {
                                                     }
                                                 />
                                             </span>
-                                            <input
-                                                type="checkbox"
+                                            <Toggle
+                                                role="checkbox"
                                                 className="rounded border-border"
                                                 checked={pendingRuntimeConfig.enable_filler_audio ?? currentFillerAudio}
                                                 onChange={(e) => setPendingRuntimeConfig(prev => ({ ...prev, enable_filler_audio: e.target.checked }))}
@@ -1558,8 +1550,8 @@ const ModelsPage = () => {
                                                     }
                                                 />
                                             </span>
-                                            <input
-                                                type="checkbox"
+                                            <Toggle
+                                                role="checkbox"
                                                 className="rounded border-border"
                                                 checked={pendingRuntimeConfig.llm_streaming_tts_overlap ?? currentStreamingOverlap}
                                                 onChange={(e) => setPendingRuntimeConfig(prev => ({ ...prev, llm_streaming_tts_overlap: e.target.checked }))}
@@ -1622,8 +1614,8 @@ const ModelsPage = () => {
                                             {activeModels.tts.loaded ? 'Loaded' : 'Not Loaded'}
                                         </span>
                                     </div>
-                                    <select
-                                        className="w-full text-xs p-2 rounded border border-border bg-background"
+                                    <Select
+                                        className="text-xs border-border"
                                         value={pendingChanges.tts || `${activeModels.tts.backend}:${activeModels.tts.path}`}
                                         onChange={(e) => {
                                             const val = e.target.value;
@@ -1647,7 +1639,7 @@ const ModelsPage = () => {
                                             <option value="melotts:EN-BR">MeloTTS UK</option>
                                             <option value="melotts:EN-AU">MeloTTS AU</option>
                                         </optgroup>
-                                    </select>
+                                    </Select>
                                     <div className="mt-2 text-xs text-muted-foreground truncate" title={activeModels.tts.display || activeModels.tts.path}>
                                         {activeModels.tts.display || getModelName(activeModels.tts.path)}
                                     </div>
@@ -1735,8 +1727,8 @@ const ModelsPage = () => {
                                         </div>
                                     )}
                                     <label className="mt-2 flex items-center gap-2 text-xs text-amber-800 dark:text-amber-200">
-                                        <input
-                                            type="checkbox"
+                                        <Toggle
+                                            role="checkbox"
                                             className="rounded border-amber-500/50"
                                             checked={forceIncompatibleApply}
                                             onChange={(e) => setForceIncompatibleApply(e.target.checked)}
@@ -1838,10 +1830,10 @@ const ModelsPage = () => {
                             <Brain className="w-3.5 h-3.5" /> LLM ({catalog.llm.length})
                         </button>
                         {selectedTab !== 'installed' && selectedTab !== 'llm' && (
-                            <select
+                            <Select
                                 value={selectedRegion}
                                 onChange={e => setSelectedRegion(e.target.value)}
-                                className="ml-auto px-3 py-1.5 rounded-md border border-input bg-background text-sm"
+                                className="ml-auto py-1.5"
                             >
                                 <option value="all">All Regions</option>
                                 {getUniqueRegions().map(region => (
@@ -1849,7 +1841,7 @@ const ModelsPage = () => {
                                         {regionNames[region] || region}
                                     </option>
                                 ))}
-                            </select>
+                            </Select>
                         )}
                     </div>
 
