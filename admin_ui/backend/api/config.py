@@ -25,6 +25,7 @@ from copy import deepcopy
 from email.message import EmailMessage
 from contextlib import contextmanager
 from pathlib import Path
+from urllib.parse import quote
 from pydantic import BaseModel, StrictBool, SecretStr
 from typing import Dict, Any, Optional, Union
 import settings
@@ -2203,7 +2204,7 @@ async def test_provider_connection(request: ProviderTestRequest):
             try:
                 resolved = restore_config(draft, current)["providers"][request.name]
             except CredentialDestinationError as exc:
-                return {"success": False, "message": str(exc)}
+                return {"success": False, "message": exc.public_message}
             except ValueError:
                 return {"success": False, "message": "Reload the provider's saved configuration and retry."}
             # Untrusted form changes may alter both the destination and the
@@ -2783,7 +2784,8 @@ async def export_configuration(
         from services.config_actor import actor_from_user
         from services.config_writers import record_export
         await asyncio.to_thread(record_export, actor_from_user(current_user))
-        logger.info("config_export actor=%s", current_user.username)
+        actor = quote(current_user.username, safe="@")
+        logger.info("config_export actor=%s", actor)
         return StreamingResponse(
             zip_buffer, 
             media_type="application/zip",
