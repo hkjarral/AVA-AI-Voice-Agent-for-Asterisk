@@ -2453,7 +2453,7 @@ async def test_provider_connection(request: ProviderTestRequest):
                     headers={"xi-api-key": api_key, "Accept": "application/json"},
                     timeout=10.0
                 )
-                await note_http_verification("elevenlabs",api_key,response.status_code)
+                await note_http_verification("elevenlabs", api_key, response.status_code, authenticated=False)
                 if response.status_code == 200:
                     data = response.json()
                     voice_count = len(data.get('voices', []))
@@ -4041,6 +4041,7 @@ async def delete_provider_credential(provider_key: str, credential_name: str):
 @router.post("/providers/{provider_key}/credentials/verify")
 async def verify_provider_credentials(provider_key: str):
     import httpx
+    from services.checklist import note_http_verification
 
     _merged, provider_cfg, kind = _get_provider_block(provider_key)
     helpers = _provider_instances_module()
@@ -4098,6 +4099,7 @@ async def verify_provider_credentials(provider_key: str):
                 raise HTTPException(status_code=400, detail="OpenAI API key is not configured")
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {api_key}"})
+            await note_http_verification("openai", api_key, resp.status_code)
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="OpenAI API key verification failed")
             return {"status": "success", "message": "OpenAI API key verified"}
@@ -4106,6 +4108,7 @@ async def verify_provider_credentials(provider_key: str):
                 raise HTTPException(status_code=400, detail="Deepgram API key is not configured")
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.deepgram.com/v1/projects", headers={"Authorization": f"Token {api_key}"})
+            await note_http_verification("deepgram", api_key, resp.status_code)
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="Deepgram API key verification failed")
             return {"status": "success", "message": "Deepgram API key verified"}
@@ -4123,6 +4126,7 @@ async def verify_provider_credentials(provider_key: str):
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     headers={"x-goog-api-key": api_key},
                 )
+            await note_http_verification("google", api_key, resp.status_code)
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
             return {"status": "success", "message": "Google Developer API key verified"}
@@ -4138,6 +4142,7 @@ async def verify_provider_credentials(provider_key: str):
                 raise HTTPException(status_code=400, detail="ElevenLabs API key and agent_id are required")
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": api_key})
+            await note_http_verification("elevenlabs", api_key, resp.status_code, authenticated=False)
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="ElevenLabs API key verification failed")
             return {"status": "success", "message": "ElevenLabs credentials verified"}
@@ -4147,6 +4152,7 @@ async def verify_provider_credentials(provider_key: str):
             # xAI exposes an OpenAI-compatible /v1/models endpoint for credential check.
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.x.ai/v1/models", headers={"Authorization": f"Bearer {api_key}"})
+            await note_http_verification("grok", api_key, resp.status_code)
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="xAI API key verification failed")
             return {"status": "success", "message": "xAI API key verified"}
@@ -4166,6 +4172,7 @@ async def verify_provider_credentials(provider_key: str):
                     params={"page_size": 1},
                     headers={"Authorization": f"Bearer {api_key}"},
                 )
+            await note_http_verification("fish", api_key, resp.status_code, authenticated=False)
             if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Fish Audio API key verification failed")
             return {"status": "success", "message": "Fish Audio API key verified"}
@@ -4177,6 +4184,7 @@ async def verify_provider_credentials(provider_key: str):
                     "https://generativelanguage.googleapis.com/v1beta/models",
                     headers={"x-goog-api-key": api_key},
                 )
+            await note_http_verification("google", api_key, resp.status_code)
             if resp.status_code >= 400:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
             return {"status": "success", "message": "Google API key verified"}

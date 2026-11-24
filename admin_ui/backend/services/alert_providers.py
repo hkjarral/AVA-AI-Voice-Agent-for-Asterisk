@@ -24,16 +24,8 @@ class ProviderScope:
         return self.direct | {key for parts in self.pipelines.values() for key in parts.values()}
 
 
-def configured_scope():
-    # A missing base or unreadable override cannot prove a provider was removed.
-    if not Path(settings.CONFIG_PATH).is_file():
-        return None
-    config = effective_config()
-    targets = set()
-    pipeline_targets = set()
-    active_pipeline = display_id(config.get("active_pipeline"), None)
-    if active_pipeline:
-        pipeline_targets.add(active_pipeline)
+def active_agent_routes():
+    targets, pipeline_targets = set(), set()
     roster_known = False
     try:
         with _agent_reader() as db:
@@ -49,6 +41,22 @@ def configured_scope():
                 roster_known = True
     except (OSError, sqlite3.Error):
         pass  # Explicit default routes can still be evaluated.
+    return targets, pipeline_targets, roster_known
+
+
+def configured_scope():
+    # A missing base or unreadable override cannot prove a provider was removed.
+    if not Path(settings.CONFIG_PATH).is_file():
+        return None
+    config = effective_config()
+    targets = set()
+    pipeline_targets = set()
+    active_pipeline = display_id(config.get("active_pipeline"), None)
+    if active_pipeline:
+        pipeline_targets.add(active_pipeline)
+    agent_targets, agent_pipelines, roster_known = active_agent_routes()
+    targets.update(agent_targets)
+    pipeline_targets.update(agent_pipelines)
     normalize_pipelines(config)
     default = display_id(config["default_provider"], None)
     if default:

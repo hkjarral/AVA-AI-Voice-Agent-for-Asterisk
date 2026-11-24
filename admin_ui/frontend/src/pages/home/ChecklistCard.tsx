@@ -1,4 +1,4 @@
-import { CheckCircle2, Circle, CircleHelp } from 'lucide-react';
+import { CheckCircle2, Circle } from 'lucide-react';
 import { Link } from 'react-router-dom';
 import { Button, Card } from '../../components/ui';
 import type { Checklist } from './types';
@@ -14,7 +14,7 @@ export function ChecklistCard({
     dismiss: () => void;
     busy: boolean;
 }) {
-    if (value.dismissed || value.items.filter(i => i.id !== 'chat').every(i => i.state === 'done'))
+    if (value.dismissed || !value.items.some(i => i.id !== 'chat' && i.state === 'todo'))
         return null;
     return (
         <Card
@@ -28,24 +28,13 @@ export function ChecklistCard({
             }
         >
             <ul className="divide-y">
-                {value.items.map(item => {
-                    const Icon =
-                        item.state === 'done'
-                            ? CheckCircle2
-                            : item.state === 'unknown'
-                              ? CircleHelp
-                              : Circle;
+                {value.items.filter(item => item.state !== 'unknown').map(item => {
+                    const Icon = item.state === 'done' ? CheckCircle2 : Circle;
                     return (
                         <li key={item.id} className="flex items-center gap-3 py-2">
                             <Icon
                                 size={17}
-                                aria-label={
-                                    item.state === 'done'
-                                        ? 'Complete'
-                                        : item.state === 'todo'
-                                          ? 'To do'
-                                          : 'Unknown'
-                                }
+                                aria-label={item.state === 'done' ? 'Complete' : 'To do'}
                                 className={
                                     item.state === 'done' ? 'text-success' : 'text-muted-foreground'
                                 }
@@ -53,9 +42,7 @@ export function ChecklistCard({
                             <div>
                                 <span className="text-sm font-medium">{item.label}</span>
                                 <p className="text-xs text-muted-foreground">
-                                    {item.state === 'unknown'
-                                        ? 'Available after setup'
-                                        : item.detail}
+                                    {item.detail}
                                 </p>
                             </div>
                             {canEdit && item.state === 'todo' && (
