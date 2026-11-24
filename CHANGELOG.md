@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Begin loading the Providers page when its sidebar link receives pointer or keyboard focus.
+
 - Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
 - The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.
 - `GET /api/config/env` returns `{"set": true}` for a stored credential and `{"set": false}` for an empty one. Omit untouched credentials on save. See the [Admin API migration notes](docs/MIGRATION.md#upcoming-admin-api-changes).
