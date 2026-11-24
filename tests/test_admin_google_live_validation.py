@@ -4,6 +4,7 @@ import sys
 import types
 from importlib import util
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -86,6 +87,10 @@ def _install_wizard_import_stubs(monkeypatch):
         "services.google_live_validation",
         google_live_validation,
     )
+
+    checklist = types.ModuleType("services.checklist")
+    checklist.note_verification = AsyncMock()
+    monkeypatch.setitem(sys.modules, "services.checklist", checklist)
 
     fs = types.ModuleType("services.fs")
     env_writes = types.ModuleType("services.env_writes")
@@ -291,6 +296,9 @@ async def test_google_validate_key_route_accepts_200_without_live_models(monkeyp
         wizard.ApiKeyValidation(provider="google", api_key="AIza-test-key")
     )
 
+    sys.modules["services.checklist"].note_verification.assert_awaited_once_with(
+        "google", "AIza-test-key", True
+    )
     assert result["valid"] is True
     assert result["selected_model"] == GOOGLE_LIVE_DEFAULT_MODEL
     assert result["available_models"] == []
@@ -308,6 +316,9 @@ async def test_google_validate_key_route_treats_429_as_advisory(monkeypatch):
         wizard.ApiKeyValidation(provider="google", api_key="AIza-test-key")
     )
 
+    sys.modules["services.checklist"].note_verification.assert_awaited_once_with(
+        "google", "AIza-test-key", None
+    )
     assert result["valid"] is True
     assert result["selected_model"] == GOOGLE_LIVE_DEFAULT_MODEL
     assert result["available_models"] == []
@@ -329,6 +340,9 @@ async def test_google_validate_key_route_rejects_401_invalid_key(monkeypatch):
         wizard.ApiKeyValidation(provider="google", api_key="AIza-test-key")
     )
 
+    sys.modules["services.checklist"].note_verification.assert_awaited_once_with(
+        "google", "AIza-test-key", False
+    )
     assert result["valid"] is False
     assert result["error"] == "Invalid API key"
     assert "selected_model" not in result
@@ -349,5 +363,8 @@ async def test_google_validate_key_route_separates_403_access_denied(monkeypatch
         wizard.ApiKeyValidation(provider="google", api_key="AIza-test-key")
     )
 
+    sys.modules["services.checklist"].note_verification.assert_awaited_once_with(
+        "google", "AIza-test-key", False
+    )
     assert result["valid"] is False
     assert result["error"] == "API key not authorized for this project"
