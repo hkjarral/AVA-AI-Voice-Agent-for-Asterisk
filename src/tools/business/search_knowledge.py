@@ -60,6 +60,7 @@ def without_knowledge(registry, *, hosted_prompt_unavailable=False):
 def provider_registry(registry, kind, local_prompt):
     """A dashboard-owned ElevenLabs persona cannot receive an additive instruction."""
     from src.knowledge.grants import needs_hosted_prompt
+
     if not needs_hosted_prompt(kind, local_prompt):
         return registry
     tool = knowledge_tool_for(registry)
@@ -99,7 +100,20 @@ class SearchKnowledgeTool(Tool):
         folders = existing_folders(self.folders, data_dir=self.data_dir)
         if not folders:
             return dict(NO_MATCH)
-        found = search(query, folders, include_considered=False)
+        if self.data_dir is None:
+            found = search(query, folders, include_considered=False)
+        else:
+            from src.knowledge.fts import FTSBackend
+            from src.knowledge.vault import layout
+
+            paths = layout(data_dir=self.data_dir)
+            found = search(
+                query,
+                folders,
+                include_considered=False,
+                backend=FTSBackend(paths.index),
+                folder_order_path=paths.folder_order,
+            )
         if found.status == "unavailable":
             reason = (
                 found.reason

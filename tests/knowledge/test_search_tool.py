@@ -43,7 +43,10 @@ def test_saved_agent_grant_and_descriptor_checked_folder_access(vault, tmp_path)
     fake.symlink_to(tmp_path, target_is_directory=True)
     assert grants.existing_folders(
         ["Desk", "General", "Link", "Deleted"], data_dir=vault
-    ) == ["Desk", "General"]
+    ) == [
+        "Desk",
+        "General",
+    ]
     assert grants.agent_folders({}) == []
     with pytest.raises(ToolConfigPolicyError):
         dump_agent_tool_configs({"search_knowledge": {"folders": ["../other"]}})
@@ -64,7 +67,11 @@ async def test_scoped_worker_result_exact_and_history_value_free(
     monkeypatch.setattr(tools, "search", search)
     tool = tools.SearchKnowledgeTool(["Desk", "Missing"], data_dir=vault)
     result = await tool.execute({"query": "hours"}, None)
-    assert calls == [("hours", ["Desk"], {"include_considered": False})]
+    assert len(calls) == 1
+    query, folders, options = calls[0]
+    assert (query, folders, options["include_considered"]) == ("hours", ["Desk"], False)
+    assert options["folder_order_path"] == vault / "knowledge" / "folders.json"
+    assert options["backend"].path == vault / "knowledge" / "index.db"
     assert result == {
         "status": "ok",
         "passages": [
@@ -252,3 +259,20 @@ def test_engine_binds_only_current_folders_from_saved_agent_policy():
     assert first.tool_runtime_registry.get("search_knowledge").folders == ("Desk",)
     assert not second.tool_runtime_registry.get("search_knowledge").is_enabled
     assert not gen.registry.get("search_knowledge").is_enabled
+
+
+@pytest.mark.asyncio
+async def test_explicit_data_directory_scopes_both_the_grant_and_search_index(tmp_path):
+    from src.knowledge import vault
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.passages import split
+
+    layout = vault.layout(data_dir=tmp_path)
+    (layout.vault / "Desk").mkdir(parents=True)
+    (layout.vault / "Desk" / "Local.md").write_text("# Widget\nQuartz widget pickup.")
+    note = vault.read_note("Desk/Local.md", data_dir=tmp_path)
+    FTSBackend(layout.index).index_note(note, split(note))
+    tool = tools.SearchKnowledgeTool(["Desk"], data_dir=tmp_path)
+    got = await tool.execute({"query": "quartz widget"}, None)
+    assert got["status"] == "ok"
+    assert [p["note"] for p in got["passages"]] == ["Desk/Local.md"]

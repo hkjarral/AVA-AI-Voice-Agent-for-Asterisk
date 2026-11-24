@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add an offline-tested Knowledge release evaluation harness with two native model transports, private per-turn receipts, explicit human grading and concurrent retrieval timing. Isolated Knowledge tools use the same data root for folder grants, precedence and search.
+
 - The backend contributor guide now gives the exact switches for comparing fast search and inspector passage selection.
 
 - The knowledge editor now discards reads if a restore or adoption replaces the vault generation during the request.
