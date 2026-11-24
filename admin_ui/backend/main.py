@@ -136,6 +136,10 @@ async def _lifespan(_app):
     if directory is not None:
         from services.admin_state_migration import migrate_admin_state
         await asyncio.to_thread(migrate_admin_state, directory)
+    from services.engine_pairing import ensure_pairing
+    pairing = await asyncio.to_thread(ensure_pairing)
+    if pairing != "paired":
+        logging.getLogger(__name__).warning("Admin-to-engine request signing is unavailable")
     await asyncio.to_thread(_upgrade_existing_agent_store)
     from services.config_writers import refresh_history
     await asyncio.to_thread(refresh_history, startup=True)
