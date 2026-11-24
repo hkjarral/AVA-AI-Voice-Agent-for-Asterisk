@@ -201,3 +201,95 @@ async def test_remote_backoff_is_capped_and_never_stores_driver_text():
     assert delays == [5, 10, 20, 40, 80, 160, 300, 300, 300]
     assert "synthetic-private-text" not in str(store.set_export_state.call_args_list)
     store.ack_export.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_one_hour_reporting_outage_drains_latest_sanitized_calls(tmp_path, monkeypatch):
+    import json
+    import sqlite3
+
+    from src.core.call_export_worker import _deliver
+
+    monkeypatch.setenv("AAVA_EXPORT_ENABLED", "true")
+    local = tmp_path / "calls.db"
+    reporting = tmp_path / "reporting"
+    offline = tmp_path / "offline"
+    reporting.mkdir()
+    target = reporting / "report.db"
+    store = CallHistoryStore(str(local))
+    env = {"AAVA_EXPORT_ENABLED": "true", "AAVA_EXPORT_DB_URL": "postgresql://fixture.invalid/report",
+           "CALL_HISTORY_DB_PATH": str(local)}
+    number = "+1-202-555-0148"
+    phrase = "Synthetic private utterance"
+    tool_payload = "Synthetic private payload"
+
+    def call(call_id):
+        row = record(call_id)
+        row.caller_number = number
+        row.conversation_history = [{"role": "user", "content": phrase}]
+        return row
+
+    assert await store.save(call("existing"))
+    elapsed = None
+    failures = []
+
+    def deliver(settings, install_path, *batch):
+        # The worker always uses its real delivery path. Removing the parent
+        # directory makes SQLite reject connections to the reporting database.
+        try:
+            _deliver(dict(settings, url=f"sqlite:///{target}"), install_path, *batch)
+        except Exception:
+            failures.append(elapsed)
+            raise
+
+    async def tick(seconds):
+        nonlocal elapsed
+        if elapsed is None:
+            with sqlite3.connect(target) as db:
+                assert db.execute("SELECT call_id,record_version FROM ava_calls").fetchall() == [("existing", 1)]
+            reporting.rename(offline)
+            assert await store.save(call("early"))
+            elapsed = 0
+            return
+
+        if not offline.exists():
+            assert (await store.get_export_status())["backlog"] == 0
+            raise asyncio.CancelledError()
+
+        status = await store.get_export_status()
+        assert status["last_error_at"] and status["backlog"] > 0
+        end = elapsed + seconds
+        if elapsed < 1800 <= end:
+            assert await store.append_phase_tool("existing", "post_call", {
+                "name": "synthetic_followup", "status": "completed", "payload": tool_payload,
+            })
+        if elapsed < 3500 <= end:
+            assert await store.save(call("late"))
+        if end >= 3600:
+            # Restore at precisely one hour, during this backoff interval.
+            elapsed = 3600
+            pending = dict(await store.claim_export_batch())
+            assert pending == {"existing": 2, "early": 1, "late": 1}
+            offline.rename(reporting)
+        elapsed = end
+
+    with pytest.raises(asyncio.CancelledError):
+        await run_export_loop(store, env, deliver=deliver, sleep=tick)
+
+    assert elapsed >= 3600 and failures[0] == 0 and failures[-1] >= 3300
+    assert await store.claim_export_batch() == []
+    status = await store.get_export_status()
+    assert status["last_success_at"] and not status["last_error"]
+    with sqlite3.connect(target) as db:
+        db.row_factory = sqlite3.Row
+        rows = db.execute("SELECT * FROM ava_calls ORDER BY call_id").fetchall()
+    assert [row["call_id"] for row in rows] == ["early", "existing", "late"]
+    for row in rows:
+        original, _, version = await store.read_export_record(row["call_id"])
+        assert original["caller_number"] == number and original["conversation_history"][0]["content"] == phrase
+        assert row["record_version"] == version
+        assert row["caller_number"] == "***0148"
+        assert json.loads(row["conversation_history"]) == [{"role": "user", "content": "[redacted]"}]
+        assert all(value not in str(dict(row)) for value in (number, phrase, tool_payload))
+    assert rows[1]["record_version"] == 2
+    assert json.loads(rows[1]["post_call_tool_calls"]) == [{"name": "synthetic_followup", "status": "completed"}]
