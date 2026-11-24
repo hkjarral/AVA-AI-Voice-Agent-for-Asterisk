@@ -320,22 +320,38 @@ class CredentialDestinationError(ValueError):
     """A public refusal identifying only the affected configuration fields."""
 
 
-def _credential_reference(document, path, value):
+def _credential_sources(document, path, value):
+    """Identify the saved source independently of the syntax used to select it."""
     if not _owner(path) or not isinstance(value, str) or not value:
-        return False
+        return ()
     private = _secret_field(path)
     if not private and path[-1] in _CREDENTIAL_SOURCES:
-        return True
-    return is_reference(value) and (private or _flag_value(document, path))
+        return (("env" if path[-1].endswith("_env") else "file", value),)
+    if not private and not _flag_value(document, path):
+        return ()
+    if "${" in value:
+        from src.config.loaders import substitute_braced_env_vars
+        names = set()
+
+        def collect(name, operator, default, original):
+            names.add(("env", name))
+            return original
+
+        substitute_braced_env_vars(value, collect)
+        return names
+    if is_reference(value):
+        return (("env", value.rsplit("$", 1)[1]),)
+    return ()
 
 
 def credential_references(document):
-    """Find explicit credential selectors without opening a file or resolving an environment variable."""
+    """Find explicit credential sources without reading their contents."""
     references = {}
 
     def collect(path, value):
-        if _credential_reference(document, path, value):
-            references[path] = value
+        sources = _credential_sources(document, path, value)
+        if sources:
+            references[path] = sources
         return _MISSING
 
     _walk(document, collect)
@@ -366,22 +382,23 @@ def restore_config(edited, current):
             source_destinations[owner] = _fingerprint(_destination(current, owner))
         return source_destinations[owner]
 
-    reference_origins = {}
-    for path, ref in references.items():
-        reference_origins.setdefault((_field_shape(_name(path)), ref), set()).add(saved_destination(_owner(path)))
+    source_owners = {}
+    for path, sources in references.items():
+        owner = _owner(path)
+        for source in sources:
+            source_owners.setdefault(source, set()).add(owner)
 
     def bind(path, destinations):
         bindings.append((_owner(path), _retained_field(path), destinations))
 
     def restore(path, value):
         owner = _owner(path)
-        if _credential_reference(edited, path, value):
-            # A visible selector can be kept, renamed or replaced. Reusing its
-            # saved source in a clone carries its original recipient binding.
-            if references.get(path) == value:
+        for source in _credential_sources(edited, path, value):
+            owners = source_owners.get(source, ())
+            if owner in owners:
                 bind(path, {saved_destination(owner)})
-            elif allowed := reference_origins.get((_field_shape(_name(path)), value)):
-                bind(path, allowed)
+            elif owners:
+                bind(path, {saved_destination(previous) for previous in owners})
         if isinstance(value, dict) and set(value) == {"origin", "set"}:
             if (not _is_tool_url(path) or path not in whole or type(value["set"]) is not bool
                     or value["origin"] != url_origin(whole[path]) or value["set"] != bool(whole[path])):

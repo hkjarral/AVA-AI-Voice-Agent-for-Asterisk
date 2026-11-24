@@ -2391,6 +2391,8 @@ async def test_provider_connection(request: ProviderTestRequest):
         marker_input = has_markers(request.config)
         draft = {"providers": {request.name: request.config}}
         if marker_input or credential_references(draft):
+            if not os.path.isfile(settings.CONFIG_PATH):
+                return {"success": False, "message": "Restore the saved configuration before verifying its credential sources."}
             current = _read_merged_config_dict()
             saved = (current.get("providers") or {}).get(request.name)
             try:

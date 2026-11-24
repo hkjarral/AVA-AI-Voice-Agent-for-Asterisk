@@ -534,3 +534,24 @@ def test_equivalent_http_origin_and_public_mcp_settings_keep_headers():
         entry["url"] = replacement
         with pytest.raises(ValueError, match="headers"):
             restore_config(draft, saved)
+
+
+def test_provider_verification_requires_readable_configuration_for_stored_source(api, monkeypatch, tmp_path):
+    client, _, _, _ = api
+    monkeypatch.setattr(config.settings, "CONFIG_PATH", str(tmp_path / "missing.yaml"))
+    verify = AsyncMock(return_value={"success": True})
+    monkeypatch.setattr(config, "test_modular_provider", verify)
+    source = {"name": "fixture_llm", "config": {"type": "openai", "api_key_env": "FIXTURE_AUTH"}}
+    response = client.post("/config/providers/test", json=source)
+    assert response.status_code == 200 and response.json()["success"] is False
+    verify.assert_not_awaited()
+
+
+@pytest.mark.parametrize("draft_field,reference", [("api_key", "${FIXTURE_AUTH:=}"), ("api_key_env", "FIXTURE_AUTH")])
+def test_equivalent_environment_sources_keep_the_saved_provider_origin(draft_field, reference):
+    from services.yaml_secrets import restore_config
+
+    saved = {"providers": {"fixture": {"api_key": "${FIXTURE_AUTH:-}", "base_url": "https://fixture.invalid"}}}
+    draft = {"providers": {"fixture": {draft_field: reference, "base_url": "https://replacement.invalid"}}}
+    with pytest.raises(ValueError, match=draft_field):
+        restore_config(draft, saved)
