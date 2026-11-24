@@ -4,6 +4,9 @@ import { Modal } from '../ui/Modal';
 
 type Answer = {
     text: string;
+    stages?: { name: string; status: string }[];
+    commentary?: string | null;
+    disclosure?: string;
     evidence: string[];
     not_observed: string[];
     model: { provider: string; model: string } | null;
@@ -14,12 +17,14 @@ export function openAskAva(callId?: string) {
 }
 
 export default function AskAvaDrawer() {
+    const [enabled, setEnabled] = useState<boolean | 'error' | null>(null);
+    const [statusRequest, setStatusRequest] = useState(0);
     const [open, setOpen] = useState(false);
     const [callId, setCallId] = useState<string>();
     const [question, setQuestion] = useState('');
     const [answer, setAnswer] = useState<Answer | null>(null);
     const [busy, setBusy] = useState(false);
-    const [error, setError] = useState(false);
+    const [error, setError] = useState<string | null>(null);
     const request = useRef<AbortController | null>(null);
 
     const submit = useCallback(async (prompt: string, id?: string) => {
@@ -27,7 +32,7 @@ export default function AskAvaDrawer() {
         const controller = new AbortController();
         request.current = controller;
         setBusy(true);
-        setError(false);
+        setError(null);
         setAnswer(null);
         try {
             const { data } = await axios.post<Answer>(
@@ -39,8 +44,9 @@ export default function AskAvaDrawer() {
                 { signal: controller.signal }
             );
             if (!controller.signal.aborted) setAnswer(data);
-        } catch {
-            if (!controller.signal.aborted) setError(true);
+        } catch (failure) {
+            if (!controller.signal.aborted) setError(axios.isAxiosError(failure) && failure.response?.status === 429
+                ? 'Ask AVA is at its request limit. Try again later.' : 'Could not get an answer. Try again.');
         } finally {
             if (!controller.signal.aborted) setBusy(false);
         }
@@ -53,8 +59,10 @@ export default function AskAvaDrawer() {
             setCallId(id);
             setQuestion('');
             setAnswer(null);
-            setError(false);
+            setError(null);
             setBusy(false);
+            setStatusRequest(n => n + 1);
+            setEnabled(null);
             setOpen(true);
             if (id) void submit('Explain this call', id);
         }
@@ -65,12 +73,22 @@ export default function AskAvaDrawer() {
         };
     }, [submit]);
 
+    useEffect(() => {
+        if (!open) return;
+        const controller = new AbortController();
+        setEnabled(null);
+        axios.get<{enabled:boolean}>('/api/assistant/status', {signal:controller.signal}).then(({data}) => {
+            if (!controller.signal.aborted) setEnabled(data.enabled === true);
+        }).catch(() => { if (!controller.signal.aborted) setEnabled('error'); });
+        return () => controller.abort();
+    }, [open, statusRequest]);
+
     const composer = (
         <form
             className="w-full space-y-2"
             onSubmit={event => {
                 event.preventDefault();
-                if (question.trim() && !busy) void submit(question, callId);
+                if (question.trim() && !busy && enabled === true) void submit(question, callId);
             }}
         >
             <label htmlFor="ask-ava-question" className="block text-sm font-medium">
@@ -86,7 +104,7 @@ export default function AskAvaDrawer() {
                 onChange={event => setQuestion(event.target.value)}
             />
             <button
-                disabled={busy || !question.trim()}
+                disabled={enabled !== true || busy || !question.trim()}
                 className="rounded bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50"
             >
                 Send
@@ -106,7 +124,10 @@ export default function AskAvaDrawer() {
         >
             {callId && <p className="mb-4 break-all font-mono text-sm text-muted-foreground">Call {callId}</p>}
 
-            {!callId && !answer && !busy && !error && (
+            {enabled === false && <p className="my-4">Ask AVA is off. An administrator can enable it and choose a text provider on the Providers page.</p>}
+            {enabled === 'error' && <div role="status">Assistant settings are unavailable. <button type="button"
+                onClick={() => setStatusRequest(n => n + 1)}>Retry status</button></div>}
+            {enabled === true && !callId && !answer && !busy && !error && (
                 <div className="flex flex-wrap gap-2">
                     {['Why did the last call fail?', 'Which provider was slowest?'].map(prompt => (
                         <button
@@ -127,16 +148,22 @@ export default function AskAvaDrawer() {
             )}
             {error && (
                 <p role="alert" className="my-4">
-                    Could not get an answer. Try again.
+                    {error}
                 </p>
             )}
             {answer && (
                 <section aria-label="Answer" aria-live="polite" className="mt-6 space-y-4 border-t pt-4">
+                    {callId && <h3 className="font-semibold">Recorded finding</h3>}
                     <p className="whitespace-pre-wrap">{answer.text}</p>
+                    {callId && !!answer.stages?.length && <ol className="list-inside list-decimal text-sm">
+                        {answer.stages.map(stage => <li key={stage.name}>{stage.name.replace(/_/g, ' ')} — {stage.status.replace(/_/g, ' ')}</li>)}
+                    </ol>}
+                    {answer.commentary && <section><h3 className="font-semibold">Model commentary</h3>
+                        <p className="whitespace-pre-wrap">{answer.commentary}</p></section>}
                     <p className="text-sm text-muted-foreground">
-                        {answer.model
+                        {answer.disclosure || (answer.model
                             ? answer.model.provider + ' · ' + answer.model.model
-                            : 'Explained without a model'}
+                            : 'Explained without a model')}
                     </p>
                     {[
                         ['Evidence', answer.evidence],

@@ -6,6 +6,7 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel
 
 from api import changes as history_api
+from assistant.bounds import BoundedResult
 from assistant.registry import direct_admin, tool
 from services.config_diff import redact
 from services.viewer_projection import viewer_target
@@ -44,12 +45,12 @@ class RevisionDetail(Header):
     changes: list[FieldChange]
 
 
-class Page(BaseModel):
+class Page(BoundedResult):
     revisions: list[Header]
     next_before: int | None
 
 
-class Result(BaseModel):
+class Result(BoundedResult):
     found: bool
     revision: RevisionDetail | None = None
 

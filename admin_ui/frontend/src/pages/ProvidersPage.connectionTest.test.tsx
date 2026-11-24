@@ -33,6 +33,18 @@ describe('provider connection results', () => {
         vi.mocked(axios.post).mockResolvedValue({ data: { success: true, message: 'Connected at http://127.0.0.1:8088; inference was not tested' } });
     });
 
+    it('saves the chosen assistant provider through the existing YAML configuration boundary', async () => {
+        mocks.config.providers.custom_llm.enabled = true;
+        vi.mocked(axios.get).mockImplementation(async url => ({ data: url === '/api/assistant/status'
+            ? {enabled:false,provider:null,providers:['custom_llm']} : {} }));
+        render(<MemoryRouter><ProvidersPage /></MemoryRouter>);
+        fireEvent.click(await screen.findByRole('checkbox', {name:'Enable Ask AVA'}));
+        fireEvent.click(screen.getByRole('button', {name:'Save assistant settings'}));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/config/yaml', expect.anything()));
+        const body = vi.mocked(axios.post).mock.calls.find(([url]) => url === '/api/config/yaml')![1] as {content:string};
+        expect(yaml.load(body.content)).toEqual({...mocks.config, operator_assistant:{enabled:true,provider:'custom_llm'}});
+    });
+
     it('tests unsaved URL edits, displays details, and clears them after another edit', async () => {
         const dialog = await openEditor();
         fireEvent.change(within(dialog).getByDisplayValue(originalUrl), { target: { value: editedUrl } });

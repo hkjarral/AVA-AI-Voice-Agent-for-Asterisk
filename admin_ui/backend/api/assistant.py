@@ -7,6 +7,9 @@ from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from assistant.dispatcher import ToolError, call_tool, tool_schemas
 from assistant.runtime import Answer, ask
+from assistant.settings import settings
+from assistant.limits import Limited
+from assistant.registry import direct_admin
 from services.principal import get_principal
 from services.route_policy import cap, policy, service
 
@@ -17,6 +20,15 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     call_id: str | None = Field(default=None, min_length=1, max_length=160)
+
+
+@ask_router.get("/status")
+@policy(cap("calls.read"))
+async def assistant_status(principal=Depends(get_principal)):
+    result = await asyncio.to_thread(settings)
+    if not direct_admin(principal):
+        return {"enabled": result["enabled"]}
+    return result
 
 
 @ask_router.post("/ask", response_model=Answer)
@@ -34,7 +46,10 @@ async def ask_question(body: Question, request: Request, principal=Depends(get_p
         done, _ = await asyncio.wait((operation, closed), return_when=asyncio.FIRST_COMPLETED)
         if closed in done:
             raise HTTPException(499, "Client disconnected")
-        return operation.result()
+        try:
+            return operation.result()
+        except Limited:
+            raise HTTPException(429, "Ask AVA is at its request limit. Try again later.") from None
     finally:
         for task in (operation, closed):
             task.cancel()

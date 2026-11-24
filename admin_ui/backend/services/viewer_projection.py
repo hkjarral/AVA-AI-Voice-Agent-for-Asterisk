@@ -8,18 +8,25 @@ _PHONE_LIKE = re.compile(r"(?:\d[.\-]*){7}")
 _KEY_LIKE = re.compile(r"(?i)(?:^|[-_.])(?:sk|key|token|secret|password)[_.-]|^[a-f0-9]{32,}$")
 
 
-def display_id(value, fallback="unknown"):
+def routing_id(value, fallback="unknown"):
+    """A typed identifier may contain numeric groups. Reject prose and credential shapes."""
     if (not isinstance(value, str) or not _IDENTIFIER.fullmatch(value)
-            or _PHONE_LIKE.search(value) or _KEY_LIKE.search(value) or credential_spans(value, template=True)):
+            or _KEY_LIKE.search(value) or credential_spans(value, template=True)):
         return fallback
     return value
+
+
+def display_id(value, fallback="unknown"):
+    if isinstance(value, str) and _PHONE_LIKE.search(value):
+        return fallback
+    return routing_id(value, fallback)
 
 
 def call_reference(value):
     """Keep local UUIDs and conventional Asterisk uniqueids routable."""
     if isinstance(value, str) and re.fullmatch(r"(?:[a-fA-F0-9]{8}-(?:[a-fA-F0-9]{4}-){3}[a-fA-F0-9]{12}|\d{9,12}\.\d{1,12})", value):
         return value
-    return display_id(value)
+    return routing_id(value)
 
 
 def viewer_target(value):

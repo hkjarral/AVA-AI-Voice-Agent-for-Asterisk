@@ -31,6 +31,7 @@ def request(payload=BODY, peer="127.0.0.1", token=None):
 def engine(providers=None):
     result = Engine.__new__(Engine)
     result.config = SimpleNamespace(providers=providers or {}, pipelines={}, llm=SimpleNamespace(prompt="private call persona"))
+    result.config.operator_assistant = {"enabled": True, "provider": next(iter(providers or {"native_llm":None}))}
     result._assistant_model = AssistantModel()
     result.pipeline_orchestrator = Mock()
     return result
@@ -146,7 +147,7 @@ async def test_real_health_route_uses_isolated_text_adapter_and_keeps_credential
             assert payloads[0]['max_tokens'] == 42
             for mode in ('echo','error'):
                 async with client.post(endpoint, json=BODY) as response:
-                    assert response.status == 502
+                    assert response.status == 502 and response.headers['X-AVA-Delivery'] == 'confirmed'
                     assert 'fixture-secret-key' not in await response.text()
             assert 'fixture-secret-key' not in caplog.text
     finally:
@@ -156,7 +157,7 @@ async def test_real_health_route_uses_isolated_text_adapter_and_keeps_credential
 
 
 @pytest.mark.asyncio
-async def test_ollama_skips_missing_native_model_and_replays_assistant_tool_history(monkeypatch):
+async def test_chosen_ollama_replays_assistant_tool_history_without_probing_other_models(monkeypatch):
     from src.pipelines.ollama import OllamaLLMAdapter
     app = engine({'native_llm': provider('http://127.0.0.1:8080/v1'),
                   'ollama_llm': {'type':'ollama','base_url':'http://localhost:11434','model':'llama3.2'}})
@@ -171,7 +172,8 @@ async def test_ollama_skips_missing_native_model_and_replays_assistant_tool_hist
     remote = Mock()
     remote.closed = False
     remote.close = AsyncMock()
-    remote.get.side_effect = [Response({'data':[{'id':'different'}]}), Response({'models':[{'name':'llama3.2:latest'}]})]
+    app.config.operator_assistant['provider'] = 'ollama_llm'
+    remote.get.side_effect = [Response({'models':[{'name':'llama3.2:latest'}]})]
     remote.post.return_value = Response({'message':{'content':'Observed.'}})
     monkeypatch.setattr('aiohttp.ClientSession', lambda: remote)
     def build(key, options):
@@ -184,7 +186,7 @@ async def test_ollama_skips_missing_native_model_and_replays_assistant_tool_hist
         {'role':'tool','tool_call_id':'call-1','content':'Result'}])
     result = await app._assistant_complete_handler(request(body))
     assert result.status == 200 and json.loads(result.text)['provider'] == 'ollama_llm'
-    assert remote.post.call_count == 1 and remote.close.await_count == 2
+    assert remote.post.call_count == 1 and remote.close.await_count == 1
     payload = remote.post.call_args.kwargs['json']
     assert payload['messages'][-1] == {'role':'tool','tool_name':'get_call','content':'Result'}
     assert payload['messages'][-2]['tool_calls'][0]['function']['arguments'] == {'call_id':'A'}
@@ -307,7 +309,7 @@ async def test_peer_disconnect_releases_engine_capacity_and_cancels_provider():
 
 @pytest.mark.asyncio
 async def test_real_loopback_disconnect_cancels_only_its_request(monkeypatch):
-    from src.core.assistant_model import ProviderChoice
+    from src.core.assistant_providers import ProviderChoice
     from src.pipelines.base import LLMResponse
 
     app = engine()
@@ -349,3 +351,25 @@ async def test_real_loopback_disconnect_cancels_only_its_request(monkeypatch):
             job.cancel()
         await asyncio.gather(*jobs,return_exceptions=True)
         await app._health_runner.cleanup()
+
+
+def test_health_bearer_check_uses_constant_time_comparison(monkeypatch):
+    import hmac
+    compare = Mock(wraps=hmac.compare_digest)
+    monkeypatch.setattr(hmac, "compare_digest", compare)
+    monkeypatch.setenv("HEALTH_API_TOKEN", "synthetic-token")
+    assert engine()._is_request_authorized(request(peer="192.0.2.4", token="synthetic-token"))
+    assert not engine()._is_request_authorized(request(peer="192.0.2.4", token="other"))
+    assert compare.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_assistant_requires_opt_in_and_only_the_named_provider(monkeypatch):
+    raw = provider("https://fixture.invalid/v1", "fixture")
+    app = engine({"first_llm":raw, "second_llm":raw})
+    for policy, requested in ((None,"first_llm"), ({"enabled":False,"provider":"first_llm"},"first_llm"),
+                              ({"enabled":True,"provider":"second_llm"}, "first_llm")):
+        app.config.operator_assistant = policy
+        reply = await app._assistant_complete_handler(request({**BODY,"provider":requested}))
+        assert reply.status == 503
+        app.pipeline_orchestrator._build_component.assert_not_called()

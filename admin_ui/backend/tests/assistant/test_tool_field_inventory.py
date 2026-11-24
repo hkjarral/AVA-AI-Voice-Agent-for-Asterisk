@@ -1,0 +1,66 @@
+"""Review gate: each registered result leaf has an explicit privacy class."""
+from assistant.registry import REGISTRY, load_tools
+from assistant.redaction import field_kind
+
+
+def _leaves(schema, defs, path=()):
+    if "$ref" in schema:
+        name = schema["$ref"].rsplit("/", 1)[-1]
+        return {path} if name == "JsonValue" else _leaves(defs[name], defs, path)
+    if "anyOf" in schema:
+        return set().union(*(_leaves(choice, defs, path) for choice in schema["anyOf"] if choice.get("type") != "null"))
+    if "properties" in schema:
+        return set().union(*(_leaves(v, defs, (*path, k)) for k, v in schema["properties"].items()))
+    if "items" in schema:
+        return _leaves(schema["items"], defs, path)
+    return {path}
+
+
+def paths(prefix, labels):
+    return " ".join(prefix + "." + label for label in labels.split())
+
+
+CALL = "avg_turn_latency_ms call_id called_number caller_number context_name duration_seconds end_time outcome pipeline_name provider_name start_time total_turns"
+AGENT = "audio_profile display_name is_active is_default provider slug voice"
+REV = "actor_type has_secret_change rev state summary target ts"
+BOUND = "omitted truncated"
+
+INVENTORY = {
+    "list_calls": paths("calls", CALL) + " " + BOUND,
+    "call_stats": "avg_duration_seconds completed failed total transferred window_hours",
+    "list_active_calls": "active_calls available " + paths("sessions","call_id context conversation_state pipeline provider status"),
+    "get_call": "found " + BOUND + " " + paths("call",CALL+" conversation_history.content conversation_history.role next_turn turns_from turns_total"),
+    "get_call_stages": "found " + BOUND + " " + paths("stages","at_ms detail name source status") + " " +
+                       paths("explain","evidence failing_stage legacy next_step not_observed"),
+    "compare_calls": "basis differences.field differences.other differences.this found other_call_id revisions_available revisions_between.rev revisions_between.ts",
+    "get_call_logs": "available events.category events.level events.message events.ts found",
+    "latency_by_stack": "stacks.median_ms stacks.p95_ms stacks.samples stacks.stack window_hours",
+    "system_health": "components.name components.state state " + BOUND,
+    "provider_health": "available providers.name providers.ready",
+    "effective_settings": "available section settings",
+    "list_agents": paths("agents",AGENT) + " next_after " + BOUND,
+    "get_agent": paths("agent",AGENT) + " found",
+    "list_changes": "available next_before reason " + BOUND + " " + paths("revisions",REV),
+    "get_change": "available found reason " + BOUND + " " + paths("revision",REV+" changes.after changes.before changes.path"),
+}
+
+# Timestamp strings and dynamic, previously authorized change values remain text.
+# Counts/durations/flags are typed values rather than telephone numbers.
+CLASSES = {
+    "phone": "called_number caller_number",
+    "identifier": "call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
+    "value": "avg_duration_seconds completed failed total transferred window_hours omitted truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
+    "text": "end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path",
+}
+
+
+def test_all_registered_scalar_and_dynamic_result_fields_have_reviewed_privacy_semantics():
+    load_tools()
+    assert REGISTRY.keys() == INVENTORY.keys()
+    classes = {field: category for category, fields in CLASSES.items() for field in fields.split()}
+    for name, fields in INVENTORY.items():
+        schema = REGISTRY[name].returns.model_json_schema()
+        actual = _leaves(schema, schema.get("$defs", {}))
+        assert {".".join(path) for path in actual} == set(fields.split()), name
+        for path in actual:
+            assert field_kind(path) == classes[path[-1]], (name, path)

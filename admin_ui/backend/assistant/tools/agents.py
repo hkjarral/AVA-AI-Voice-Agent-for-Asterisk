@@ -4,8 +4,9 @@ import asyncio
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from assistant.bounds import BoundedResult
 from assistant.registry import direct_admin, tool
-from services.viewer_projection import display_id
+from services.viewer_projection import display_id, routing_id
 from services.agent_writes import _agent_reader
 
 
@@ -30,7 +31,7 @@ class AgentInfo(BaseModel):
     audio_profile: str | None
 
 
-class AgentPage(BaseModel):
+class AgentPage(BoundedResult):
     agents: list[AgentInfo]
     next_after: str | None = None
 
@@ -55,7 +56,7 @@ def _rows(*, slug=None, after=None, limit=1, public=False):
         if public:
             # Invalid legacy identifiers cannot serve as public cursors. Filter
             # in the query so each returned page can advance to the next.
-            db.create_function("public_slug", 1, lambda value: display_id(value, None), deterministic=True)
+            db.create_function("public_slug", 1, lambda value: routing_id(value, None), deterministic=True)
             where += " AND public_slug(slug) IS NOT NULL"
         params.append(limit)
         cursor = db.execute(f"SELECT {projection} FROM agents WHERE {where} ORDER BY slug LIMIT ?", params)

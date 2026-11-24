@@ -16,6 +16,7 @@
     "POST /api/support/call-bundle"
   ],
   "cap(calls.read)": [
+    "GET /api/assistant/status",
     "GET /api/calls",
     "GET /api/calls/filters",
     "GET /api/calls/latency",

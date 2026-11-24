@@ -1,3 +1,4 @@
+import AssistantSettings from '../components/assistant/AssistantSettings';
 import { providerDefault } from '../config/providerCatalog';
 import { connectionRecoveryError } from '../utils/connectionRecovery';
 import React, { useState, useEffect, useRef } from 'react';
@@ -1026,7 +1027,8 @@ const ProvidersPage: React.FC = () => {
             </div>
 
             <ConfigSection title="Full Agents" description="End-to-end agents (STT+LLM+TTS) that bypass pipelines.">
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <AssistantSettings onSave={selection => saveConfig({ ...config, operator_assistant: selection })} />
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                     {Object.entries(config.providers || {}).filter(([name, p]) => isFullAgentProvider(p, name)).map(([name, providerData]: [string, any]) => (
                         <ConfigCard key={name} className="group relative hover:border-primary/50 transition-colors">
                             {/* Row 1: Provider info */}

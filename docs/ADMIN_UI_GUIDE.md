@@ -374,3 +374,11 @@ in effect; rollback retains its separate active-call safety choice.
 If the private revision key is missing, Admin records **Digests re-keyed** in Change History. The first observation of each configuration file and the Agent directory establishes a new baseline. Pending writes from before recovery have an unknown outcome. Older revisions stay readable, and their Undo action is unavailable because Admin can no longer verify their original state.
 
 The engine records the time, version, operation and affected row count when it upgrades legacy Agents. Admin attributes a change to the migration when the retained configuration or the exact policy transition explains it. Ambiguous changes appear as external edits. Admin can verify older signed migration receipts with the original private journal key.
+
+## Ask AVA and call explanations
+
+Ask AVA starts disabled. In **Providers → Ask AVA**, an administrator can enable it, select one eligible text provider and save the setting. Apply the saved configuration to the AI Engine. Disabling Ask AVA stops further model rounds immediately. If the chosen provider becomes unavailable, call explanations use the recorded stages.
+
+The chosen provider receives questions and the tool results allowed by the signed-in user's grants. These can include call identifiers, recorded stages, transcript excerpts, phone numbers, logs or redacted configuration changes. Each account can make twenty requests per ten minutes and run two concurrently. Four requests can run across all accounts at once.
+
+**Explain this call** shows the finding from the recorded stages, even with Ask AVA off. The drawer labels model commentary separately and reports when a provider received call data before an interrupted answer.

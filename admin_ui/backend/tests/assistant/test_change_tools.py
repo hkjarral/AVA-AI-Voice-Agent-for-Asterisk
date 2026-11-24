@@ -125,3 +125,30 @@ async def test_read_tools_use_the_current_wal_snapshot_and_wait_for_its_privacy_
         assert await call_tool(READ, "get_change", {"rev": rev}) == {"available": False, "reason": "journal_not_ready"}
         assert await call_tool(READ, "list_changes", {}) == {"available": False, "reason": "journal_not_ready"}
         assert writer.execute("SELECT version FROM revision_privacy_cleanup").fetchone() == (6,)
+
+
+def test_v1_large_change_preserves_other_edits_and_truncation_metadata():
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from api import v1
+    from services.principal import get_principal
+
+    store = RevisionStore()
+    previous = "Earlier fictional prompt. " * 1600
+    updated = "Updated fictional prompt. " * 1600
+    values = [{"path":"llm.prompt","before":previous,"after":updated},
+              {"path":"voice","before":"voice-one","after":"voice-two"}]
+    rev = store.begin(target="yaml", actor=SYSTEM, summary="Synthetic settings", changes=values, inverse=[],
+                      base_hash="previous", new_hash="updated", has_secret_change=False)
+    store.commit(rev)
+    app = FastAPI()
+    app.include_router(v1.router, prefix="/api/v1")
+    app.dependency_overrides[get_principal] = lambda: ADMIN
+    with TestClient(app) as client:
+        response = client.get(f"/api/v1/changes/{rev}")
+    assert response.status_code == 200
+    result = response.json()
+    assert result["truncated"] is True and result["revision"]["changes"][1] == values[1]
+    field = result["revision"]["changes"][0]
+    assert field["before"]["original_length"] == len(previous)
+    assert field["after"]["original_length"] == len(updated)
