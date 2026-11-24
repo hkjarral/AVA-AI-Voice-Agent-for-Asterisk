@@ -1,8 +1,10 @@
 """Private bot settings, public status and fixed commands for the paired service."""
 from contextlib import closing
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
+import os
 import secrets
 import sqlite3
 import time
@@ -10,7 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 from services import chat_links
-from services.admin_state import AdminStateError, configured_state_dir
+from services.admin_state import AdminStateError, configured_state_dir, validate_admin_state
 from services.accounts import account_db_path
 from services.account_audit import deliver_after_write, enqueue
 from src import __version__
@@ -25,6 +27,10 @@ class Stale(ValueError):
     pass
 
 
+class PackageUnavailable(Exception):
+    pass
+
+
 class Strict(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -32,6 +38,7 @@ class Strict(BaseModel):
 class Settings(Strict):
     expected: Count
     enabled: bool | None = None
+    reconnect: bool = False
     telegram_token: str | None = Field(None, pattern=r"^[0-9]{5,16}:[A-Za-z0-9_-]{20,128}$")
     license_key: str | None = Field(None, min_length=1, max_length=4096, pattern=r"^[!-~]+$")
 
@@ -139,6 +146,10 @@ def configure(payload, *, actor, account_id=None):
         if enabled and not token:
             raise ValueError("A Telegram token is required.")
         changes = []
+        if body.reconnect:
+            if not enabled or not row["enabled"] or body.model_fields_set != {"expected","reconnect"}:
+                raise ValueError("Reconnect an enabled channel separately.")
+            changes.append({"path":"connection","before":"configured","after":"reconnect requested"})
         if bool(row["enabled"]) != enabled:
             changes.append({"path":"enabled","before":bool(row["enabled"]),"after":enabled})
         for field, value in [("telegram_token",token),("license_key",key)]:
@@ -213,3 +224,32 @@ def telegram_start_link(code):
     with closing(chat_links._store()._connect()) as db:
         row = db.execute("SELECT telegram_username FROM bot_install WHERE id=1 AND enabled=1").fetchone()
     return "https://t.me/" + row[0] + "?start=" + code if row and row[0] else None
+
+def retry_install():
+    """Run the existing fixed optional installer only after an explicit administrator retry."""
+    from api import system
+    directory = validate_admin_state()
+    if directory is None:
+        raise AdminStateError("Bot setup requires private Admin storage.")
+    fd = os.open(directory / "optional-bot-retry.lock", os.O_CREAT | os.O_NOFOLLOW | os.O_WRONLY, 0o600)
+    try:
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Stale from None
+        with closing(chat_links._store()._connect()) as db:
+            seen = db.execute("SELECT last_seen_at FROM bot_install WHERE id=1").fetchone()[0]
+        if seen is not None and _now() - seen <= 60:
+            raise Stale
+        try:
+            host = system._project_host_root_from_admin_ui_container()
+            code, output = system._run_updater_ephemeral(
+                host, env={"PROJECT_ROOT":host}, command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"',
+                timeout_sec=300)
+        except Exception:
+            raise PackageUnavailable from None
+        if code:
+            raise PackageUnavailable
+        return {"status":"disabled" if "AVA Bot disabled." in (output or "").splitlines() else "started"}
+    finally:
+        os.close(fd)

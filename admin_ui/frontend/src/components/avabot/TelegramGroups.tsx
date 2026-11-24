@@ -1,0 +1,52 @@
+import axios from 'axios';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { Button, Field, Select, TextInput } from '../ui';
+
+type Group = {group_id:string; channel:string; audience:'counts'|'call_content'};
+
+export default function TelegramGroups() {
+    const [groups,setGroups]=useState<Group[] | null>(null);
+    const [id,setId]=useState('');
+    const [audience,setAudience]=useState<Group['audience']>('counts');
+    const [removal,setRemoval]=useState<string | null>(null);
+    const [busy,setBusy]=useState(false);
+    const [error,setError]=useState('');
+    const request=useRef(0);
+    const reload=useCallback(async()=>{
+        const version=++request.current;
+        try {
+            const {data}=await axios.get<Group[]>('/api/chat/groups');
+            if (version===request.current) {setGroups(data.filter(row=>row.channel==='telegram'));setError('');}
+        } catch {if(version===request.current) setError('Could not load Telegram groups.');}
+    },[]);
+    useEffect(()=>{void reload();return ()=>{request.current++;};},[reload]);
+    async function change(remove?:string) {
+        setBusy(true);setError('');
+        try {
+            if (remove) {await axios.delete('/api/chat/groups/telegram/'+encodeURIComponent(remove)); setRemoval(null);}
+            else {await axios.put('/api/chat/groups',{channel:'telegram',group_id:id,audience});setId('');setAudience('counts');}
+            await reload();
+        } catch {setError('Could not update this Telegram group.');}
+        finally {setBusy(false);}
+    }
+    return <section aria-label="Allowed Telegram groups" className="space-y-3 rounded-lg border bg-card p-4">
+        <h2 className="text-lg font-semibold">Allowed groups</h2>
+        <p className="text-sm text-muted-foreground">Group members can see replies sent there. Counts-only groups receive aggregate call and health information.</p>
+        {error && <p role="alert">{error}</p>}
+        {groups?.length === 0 && <p>No Telegram groups allowed.</p>}
+        <ul>{groups?.map(g=><li key={g.group_id} className="flex flex-wrap items-center gap-3">
+            <span>{g.group_id} · {g.audience==='counts'?'Counts only':'Call content'}</span>
+            <Button variant="ghost" onClick={()=>{setId(g.group_id);setAudience(g.audience);}}>Edit {g.group_id}</Button>
+            {removal===g.group_id ? <><Button variant="secondary" disabled={busy} onClick={()=>void change(g.group_id)}>Confirm removal</Button>
+                <Button variant="ghost" disabled={busy} onClick={()=>setRemoval(null)}>Cancel</Button></> :
+                <Button variant="secondary" onClick={()=>setRemoval(g.group_id)}>Remove {g.group_id}</Button>}
+        </li>)}</ul>
+        <Field label="Telegram group ID" help="Enter the numeric chat ID, including its initial minus sign.">
+            <TextInput value={id} onChange={e=>setId(e.target.value.trim())}/></Field>
+        <Field label="Group audience" help="Call content can be shared with everyone in this group, subject to the linked account's permissions.">
+            <Select value={audience} onChange={e=>setAudience(e.target.value as Group['audience'])}>
+                <option value="counts">Counts only</option><option value="call_content">Call content</option>
+            </Select></Field>
+        <Button disabled={busy || !/^-[1-9][0-9]{0,18}$/.test(id)} onClick={()=>void change()}>Save group</Button>
+    </section>;
+}

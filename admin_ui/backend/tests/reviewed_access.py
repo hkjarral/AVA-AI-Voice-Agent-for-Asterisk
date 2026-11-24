@@ -8,6 +8,7 @@ NON_READ_CAPABILITIES = {
     ("DELETE", "/api/chat/links/{link_id}"): "Administrator removes one external chat association.",
     ("DELETE", "/api/chat/groups/{channel}/{group_id}"): "Administrator removes a chat group audience.",
     ("PUT", "/api/chat/groups"): "Administrator registers a chat group audience.",
+    ("POST", "/api/chat/bot/retry"): "Retry the optional bot package from a named administrator session.",
     ("PUT", "/api/chat/bot"): "Save optional bot settings from a named administrator session.",
     ("POST", "/internal/chat/control"): "Provide fixed installation control operations to the paired local bot.",
     ("POST", "/internal/chat/redeem"): "Redeem a link code from a signed chat identity.",

@@ -91,6 +91,7 @@
     "POST /internal/chat/message"
   ],
   "session(config.approve)": [
+    "POST /api/chat/bot/retry",
     "GET /api/chat/bot",
     "PUT /api/chat/bot",
     "GET /api/chat/activity",

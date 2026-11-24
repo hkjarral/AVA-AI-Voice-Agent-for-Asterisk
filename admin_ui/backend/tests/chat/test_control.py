@@ -155,3 +155,28 @@ def test_bot_configuration_and_activity_setting_publish_value_free_revisions(sit
     bot = revisions.list(target='ava_bot')
     assert len(bot) == 1 and bot[0].has_secret_change and tok not in repr(bot[0])
     assert len(revisions.list(target='chat_activity')) == 1
+
+
+def test_explicit_reconnect_rotates_configuration_once_without_compose(site):
+    cfg=bot_control.configure({'expected':0,'enabled':True,'telegram_token':'123456789:synthetic_telegram_token_for_testing'},actor='fixture')
+    updated=bot_control.configure({'expected':cfg['generation'],'reconnect':True},actor='fixture')
+    assert updated['generation']==cfg['generation']+1 and updated['telegram_token_set']
+    with pytest.raises(bot_control.Stale):
+        bot_control.configure({'expected':cfg['generation'],'reconnect':True},actor='fixture')
+
+
+def test_retry_uses_only_the_fixed_optional_installer_and_withholds_its_output(site, monkeypatch):
+    from api import system
+    from unittest.mock import Mock
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/installation')
+    run=Mock(return_value=(0,'private fixture output'))
+    monkeypatch.setattr(system,'_run_updater_ephemeral',run)
+    assert bot_control.retry_install() == {'status':'started'}
+    assert run.call_args.args == ('/synthetic/installation',)
+    assert run.call_args.kwargs['command'] == 'exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"'
+    run.return_value=(1,'private fixture output')
+    with pytest.raises(bot_control.PackageUnavailable):
+        bot_control.retry_install()
+    bot_control.control({'op':'handshake','api_version':1})
+    with pytest.raises(bot_control.Stale):
+        bot_control.retry_install()

@@ -128,3 +128,19 @@ def update_bot(body: bot_control.Settings, admin: str = Depends(own)):
             raise HTTPException(409, "Bot settings have changed.") from None
         except ValueError:
             raise HTTPException(422, "Invalid bot settings.") from None
+
+
+class RetryInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+@router.post("/bot/retry")
+@policy(SESSION_APPROVAL)
+def retry_bot(body: RetryInput):
+    with storage():
+        try:
+            return bot_control.retry_install()
+        except bot_control.Stale:
+            raise HTTPException(409,"Bot is running or an installation retry is in progress.") from None
+        except bot_control.PackageUnavailable:
+            raise HTTPException(503,"The optional bot package could not be started.") from None

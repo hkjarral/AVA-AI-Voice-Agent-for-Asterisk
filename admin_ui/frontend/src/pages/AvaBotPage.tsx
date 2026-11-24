@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useState } from 'react';
 import AssistantActivity from '../components/chat/AssistantActivity';
+import TelegramGroups from '../components/avabot/TelegramGroups';
 import BotPeople from '../components/avabot/BotPeople';
 import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
 import { Button, PageHeader, Tabs } from '../components/ui';
@@ -36,7 +37,19 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 
 export default function AvaBotPage({named}: {named:boolean}) {
     const [tab,setTab]=useState('Overview');
+    const [retrying,setRetrying]=useState(false);
+    const [installResult,setInstallResult]=useState('');
     const {status,error,saved,refresh}=useBotStatus();
+    async function retryPackage() {
+        setRetrying(true); setInstallResult('');
+        try {
+            const {data}=await axios.post('/api/chat/bot/retry',{});
+            setInstallResult(data.status === 'disabled' ? 'The optional service is disabled on this installation.' :
+                'Installation retry completed. Waiting for the bot to report its status.');
+            await refresh();
+        } catch {setInstallResult('The optional package could not be started. Check the installation and refresh.');}
+        finally {setRetrying(false);}
+    }
     return <main className="space-y-5">
         <PageHeader title="AVA Bot" description="Chat with AVA from a linked account. The separately licensed bot runs by default on this installation. Each chat service stores the messages you send to it."/>
         <Tabs tabs={tabs} value={tab} onChange={setTab} label="AVA Bot">
@@ -47,12 +60,14 @@ export default function AvaBotPage({named}: {named:boolean}) {
                         <h2 className="text-lg font-semibold">Connection</h2>
                         <p>Telegram · {status.channel_state.replace(/_/g,' ')}</p>
                         {status.last_error && <p>{status.last_error.replace(/_/g,' ')}</p>}
-                        {status.channel_state === 'offline' && <p>Check the optional AVA Bot service on this installation.</p>}
+                        {status.channel_state === 'offline' && <><p>The optional AVA Bot service has not reported recently.</p>
+                            <Button disabled={retrying} variant="secondary" onClick={()=>void retryPackage()}>Retry optional installation</Button></>}
+                        {installResult && <p role="status">{installResult}</p>}
                         {status.channel_state === 'version_mismatch' && <p>Update Core and the bot to compatible versions.</p>}
                         <p>Chat requests today · {status.activity_today}</p><p>Delivered replies · {status.exchange_count}</p><TestChat status={status}/>
                     </section><License key={status.generation} status={status} saved={saved}/></>}
                     <Button variant="secondary" onClick={()=>void refresh()}>Refresh bot status</Button></>}
-                {tab === 'Channels' && status && <TelegramSettings key={status.generation} status={status} saved={saved}/>}
+                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/><TelegramGroups/></>}
                 {tab === 'People' && <BotPeople named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
                 {tab === 'Reports' && <p>No scheduled chat reports.</p>}

@@ -40,10 +40,11 @@ export function TelegramSettings({status, saved}: {status: BotStatus; saved: (v:
     const [enabled,setEnabled] = useState(status.enabled);
     const [busy,setBusy] = useState(false);
     const [error,setError] = useState('');
-    async function submit() {
+    async function submit(reconnect = false) {
         setBusy(true); setError('');
         try {
-            const payload = {expected:status.generation, enabled, ...(token ? {telegram_token:token} : {})};
+            const payload = reconnect ? {expected:status.generation,reconnect:true} :
+                {expected:status.generation, enabled, ...(token ? {telegram_token:token} : {})};
             const {data} = await axios.put<BotStatus>('/api/chat/bot',payload);
             setToken(''); saved(data);
         } catch { setError('Could not save Telegram settings. Refresh and check the token.'); }
@@ -59,6 +60,7 @@ export function TelegramSettings({status, saved}: {status: BotStatus; saved: (v:
         </Field>
         {error && <p role="alert">{error}</p>}
         <Button disabled={busy || (enabled && !token && !status.telegram_token_set)} onClick={() => void submit()}>Save Telegram settings</Button>
+        {status.enabled && <Button variant="secondary" className="ml-2" disabled={busy || !!token || !enabled} onClick={()=>void submit(true)}>Reconnect Telegram</Button>}
     </section>;
 }
 

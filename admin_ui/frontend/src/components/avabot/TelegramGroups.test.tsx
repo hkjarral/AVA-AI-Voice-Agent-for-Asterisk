@@ -1,0 +1,26 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import axios from 'axios';
+import { afterEach, expect, it, vi } from 'vitest';
+import TelegramGroups from './TelegramGroups';
+
+vi.mock('axios');
+afterEach(cleanup);
+
+it('defaults new Telegram groups to counts and requires a separate explicit removal', async()=>{
+    let rows: {group_id:string;channel:string;audience:string}[] = [];
+    vi.mocked(axios.get).mockImplementation(async()=>({data:rows}));
+    vi.mocked(axios.put).mockImplementation(async(_url, body)=>{rows=[body as typeof rows[number]];return {data:null};});
+    vi.mocked(axios.delete).mockImplementation(async()=>{rows=[];return {data:null};});
+    render(<TelegramGroups/>);
+    await screen.findByText('No Telegram groups allowed.');
+    fireEvent.change(screen.getByLabelText('Telegram group ID'),{target:{value:'-100123'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save group'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'telegram',group_id:'-100123',audience:'counts'}));
+    fireEvent.click(await screen.findByRole('button',{name:'Remove -100123'}));
+    expect(axios.delete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Confirm removal'}));
+    await screen.findByText('No Telegram groups allowed.');
+    expect(axios.delete).toHaveBeenCalledWith('/api/chat/groups/telegram/-100123');
+});
