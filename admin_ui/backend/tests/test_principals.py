@@ -127,3 +127,25 @@ def test_delegated_principal_requires_grants_on_both_parties():
     user=Principal("user","one","operator",frozenset({"calls.read","config.read"}),False)
     service=Principal("service","chat","gateway",frozenset({"calls.read","outbound.call"}),False,on_behalf_of=user)
     assert service.has("calls.read") and not service.has("config.read") and not service.has("outbound.call")
+
+
+@pytest.mark.asyncio
+async def test_open_stream_rechecks_grants_then_closes_after_disablement(site, monkeypatch):
+    from starlette.requests import Request
+    from services import principal as identities
+    client, store = site
+    account = store.create("stream-viewer", "fixture", "viewer")
+    token = login(client, "stream-viewer", "fixture")
+    request = Request({"type":"http","method":"GET","path":"/api/system/live-status/stream",
+                       "headers":[(b"authorization",("Bearer "+token).encode())]})
+    before = await identities.get_principal(request)
+    now = [200.]
+    monkeypatch.setattr(identities, "_clock", lambda: now[0])
+    assert await identities.stream_principal(request,before) == before
+    store.update(account.id, extra_capabilities={"calls.content"})
+    now[0] += 31
+    changed = await identities.stream_principal(request,before)
+    assert changed.has("calls.content")
+    store.set_disabled(account.id,True)
+    now[0] += 31
+    assert await identities.stream_principal(request,changed) is None

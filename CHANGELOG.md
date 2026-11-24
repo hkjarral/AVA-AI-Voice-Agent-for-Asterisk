@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Give the assistant and gateway separate, rotatable local credentials. Gateway tools recheck the delegated account; live status streams recheck session grants.
+
 - Add a versioned, read-only API with scoped call and configuration endpoints, capability-filtered OpenAPI and a generated integration guide.
 
 - Administrators can issue, rotate by replacement, and revoke scoped API credentials in Users. Retrying a password reset preserves subsequent password changes.

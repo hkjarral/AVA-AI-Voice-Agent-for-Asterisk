@@ -137,3 +137,11 @@ databases separately so a later forward upgrade can recover them.
 - [Configuration Reference](Configuration-Reference.md)
 - [Tools Setup Guide](../admin_ui/Tools_Setup_Guide.md)
 - [v7.4 migration notes](MIGRATION.md#v73x-to-v740)
+
+## Named accounts and service credentials
+
+The existing administrator continues to sign in from the host's users.json, and existing recovery sessions continue to work. Use **System → Users & Roles** for named administrators and viewers. A password reset or disabling an account invalidates its existing sessions. Changes to capability grants take effect on the next request. The recovery login cannot be linked to chat. Calling from chat requires an explicit grant to a named account.
+
+Admin stores named accounts in `accounts.db` beside `users.json`. On startup it provisions a separate file for each local service under `service-credentials/` in the same directory. Each token file has mode 0600. Mount each service’s own credential directory read-only so rotation by atomic replacement is visible to that service. Read the token from the directory’s credential.token file. The assistant credential admits only read-tool requests. A gateway request must identify an enabled named account. Host backups containing these files need the same protection as other deployment credentials.
+
+The local speech API continues to use its existing speech credential. Engine status publications continue to use the configured push credential. The release adds scoped API tokens for the documented reads under `/api/v1/`.

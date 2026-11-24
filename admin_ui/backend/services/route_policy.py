@@ -1,4 +1,5 @@
 """Declare the policy on each endpoint and enforce it before its handler runs."""
+import asyncio
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request
@@ -69,7 +70,8 @@ def permits(rule, principal, path):
         return principal.kind == "user" and principal.is_admin
     if rule.kind == "cap":
         return principal.has(rule.names[0])
-    return rule == AUTHENTICATED and principal.kind == "user"
+    return rule == AUTHENTICATED and (principal.kind == "user" or
+                                      principal.kind == "token" and path == "/api/v1/openapi.json")
 
 
 async def enforce(request: Request, principal: Principal | None = Depends(get_principal)):
@@ -87,6 +89,11 @@ async def enforce(request: Request, principal: Principal | None = Depends(get_pr
         else:
             from api.live_status import _require_push_auth
             _require_push_auth(request.headers.get("authorization"))
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        if scheme.casefold() == "bearer" and value.startswith(("ava_", "avs_")):
+            from services.service_identities import is_issued_bearer
+            if await asyncio.to_thread(is_issued_bearer, value):
+                raise HTTPException(403, "Credential not allowed here")
         return
     if principal is None:
         raise HTTPException(401, "Authentication required")

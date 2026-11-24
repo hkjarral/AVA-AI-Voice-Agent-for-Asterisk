@@ -127,6 +127,7 @@ _DESTINATIONS = {
         'writer_lock': {'path'},
         '_persist_yaml': {'backup_path', 'path', 'temp_path'},
     },
+    'services/service_identities.py': {'_finish': {'staged', 'path'}, '_provision': {'staged', 'fd'}},
     'services/accounts.py': {'__init__': {'self.path'}},
     'services/env_writes.py': {
         '_persist_env': {'path'},

@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
+from time import monotonic as _clock
 from dataclasses import dataclass
 from typing import Literal
 
@@ -76,15 +78,71 @@ async def session(request: Request, token: str):
     return cached
 
 
+def _service(token, behalf):
+    from services.service_identities import verify_service_token
+
+    name = verify_service_token(token)
+    if name is None:
+        raise _unauthorized()
+    if name == "assistant":
+        if behalf is not None:
+            raise HTTPException(403, "This service cannot delegate")
+        return Principal("service", name, name, frozenset({"calls.read", "config.read"}), False)
+    if not behalf:
+        raise HTTPException(400, "A named account is required")
+    store = AccountStore()
+    account = store.get(behalf)
+    import auth
+    if (account is None or account.is_recovery or account.disabled
+            or any(n.casefold() == account.username.casefold() for n in auth.load_users())):
+        raise HTTPException(403, "Delegated account unavailable")
+    delegated = Principal("user", account.id, account.username, account.capabilities, account.role == "admin")
+    return Principal("service", name, name, delegated.capabilities, False, on_behalf_of=delegated)
+
+
 async def get_principal(request: Request) -> Principal | None:
     from auth import oauth2_scheme
     from services.route_policy import PUBLIC, request_policy
 
     rule = request_policy(request)
-    if rule == PUBLIC or rule.kind == "credential":
+    if rule.kind == "credential":
+        return None  # This route authenticates its configured credential in enforce().
+    if rule == PUBLIC:
         header = request.headers.get("authorization", "").partition(" ")
         if header[0].casefold() == "bearer" and header[2].startswith(("avs_", "ava_")):
             raise HTTPException(403, "Credential not allowed here")
         return None
-    principal, _ = await session(request, await oauth2_scheme(request))
+    token = await oauth2_scheme(request)
+    if token.startswith("avs_"):
+        if rule.kind != "service":
+            raise HTTPException(403, "Credential not allowed here")
+        return await asyncio.to_thread(_service, token, request.headers.get("x-ava-on-behalf-of"))
+    if token.startswith("ava_"):
+        if not request.url.path.startswith("/api/v1/"):
+            raise HTTPException(403, "Credential not allowed here")
+        from services.api_tokens import verify_token
+        identity = await asyncio.to_thread(verify_token, token)
+        if identity is None:
+            raise _unauthorized()
+        return Principal("token", identity.id, identity.name, identity.scopes, False)
+    principal, _ = await session(request, token)
+    return principal
+
+
+async def stream_principal(request: Request, previous: Principal) -> Principal | None:
+    """A status stream rechecks its session on events and on its 20-second idle heartbeat."""
+    now = _clock()
+    deadline = getattr(request.state, "ava_stream_recheck", None)
+    if deadline is None or now < deadline:
+        if deadline is None:
+            request.state.ava_stream_recheck = now + 30
+        return previous
+    from auth import oauth2_scheme
+    try:
+        principal, user = await asyncio.to_thread(_resolve_session, await oauth2_scheme(request))
+        if user.must_change_password or principal.id != previous.id:
+            return None
+    except (HTTPException, OSError, sqlite3.Error):
+        return None
+    request.state.ava_stream_recheck = now + 30
     return principal
