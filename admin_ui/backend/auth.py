@@ -1,3 +1,4 @@
+from services.route_policy import AUTHENTICATED, PUBLIC, policy
 import os
 import asyncio
 import logging
@@ -275,6 +276,7 @@ async def verify_export_password(request: Request, user: UserInDB, password: str
 
 
 @router.post("/login", response_model=Token)
+@policy(PUBLIC)
 async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
     username = form_data.username.casefold()
     address = client_address(raw_http_peer(request), ", ".join(request.headers.getlist("x-forwarded-for")),
@@ -328,6 +330,7 @@ async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequ
     return {"access_token": access_token, "token_type": "bearer", "must_change_password": must_change}
 
 @router.post("/change-password")
+@policy(AUTHENTICATED)
 async def change_password(
     request: ChangePasswordRequest,
     http_request: Request,
@@ -337,7 +340,8 @@ async def change_password(
     if not current_user.is_recovery:
         try:
             await asyncio.to_thread(lambda: AccountStore().set_password(current_user.account_id, request.new_password,
-                                                                        expected_hash=current_user.hashed_password))
+                                                                        expected_hash=current_user.hashed_password,
+                                                                        actor=current_user.username))
         except KeyError:
             raise HTTPException(404, "User not found") from None
         except ValueError as exc:
@@ -359,5 +363,6 @@ async def change_password(
     return {"status": "success", "message": "Password updated successfully"}
 
 @router.get("/me", response_model=User)
+@policy(AUTHENTICATED)
 async def read_users_me(current_user: User = Depends(get_current_user)):
     return current_user

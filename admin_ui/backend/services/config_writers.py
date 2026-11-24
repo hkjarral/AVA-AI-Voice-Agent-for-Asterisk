@@ -479,6 +479,8 @@ def refresh_history(*, startup=False):
             store = RevisionStore()
             from services.backup_import import recover
             recover(store.path, sweep_orphans=True)
+            from services.account_audit import flush_pending
+            flush_pending(history=store)
             for target in ("yaml:base", "yaml", "env", "agents"):
                 try:
                     if target == "agents":

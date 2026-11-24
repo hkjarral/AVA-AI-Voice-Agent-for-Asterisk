@@ -59,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add administrator management of named operators and explicit grants, with durable audit records for account and password changes.
+
 - Add explicit route policies for administrators, capabilities, service identities and dedicated integration credentials.
 
 - Named users can sign in, see their current capabilities and change their own passwords. Disabled accounts and old sessions after a password reset are refused on the next request. Existing recovery sessions remain compatible.

@@ -10,6 +10,8 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
+from services.account_audit import enqueue
+
 
 CAPABILITIES = ("calls.read", "calls.content", "config.read", "config.approve", "outbound.call")
 ROLE_CAPABILITIES = {
@@ -69,7 +71,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 1:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -80,7 +82,11 @@ class AccountStore:
                 disabled INTEGER NOT NULL DEFAULT 0, token_version INTEGER NOT NULL DEFAULT 1,
                 created_at TEXT NOT NULL, updated_at TEXT NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(1,?)", (self._now(),))
-            db.execute("PRAGMA user_version=1")
+            db.execute("""CREATE TABLE IF NOT EXISTS account_audit(
+                seq INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, ts TEXT NOT NULL, actor TEXT,
+                target TEXT NOT NULL, summary TEXT NOT NULL, changes TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,?)", (self._now(),))
+            db.execute("PRAGMA user_version=2")
 
     @staticmethod
     def _now():
@@ -97,7 +103,7 @@ class AccountStore:
             db.execute("BEGIN IMMEDIATE")
             yield db
 
-    def create(self, username, password, role, extra_capabilities=()):
+    def create(self, username, password, role, extra_capabilities=(), *, actor=None):
         import auth
         if not isinstance(username, str) or not username.strip() or username.strip() != username:
             raise ValueError("Invalid username")
@@ -118,6 +124,9 @@ class AccountStore:
                     (account_id, username, user_key, digest, role, json.dumps(sorted(grants)), stamp, stamp))
             except sqlite3.IntegrityError:
                 raise ValueError("Username is already in use") from None
+            enqueue(db, actor=actor, target="user:"+account_id, summary="User created",
+                    changes=[{"path":"role","before":{"missing":True},"after":role},
+                             {"path":"extra_capabilities","before":{"missing":True},"after":sorted(grants)}])
             return _account(self._named(db, account_id))
 
     @staticmethod
@@ -173,18 +182,26 @@ class AccountStore:
                           (row["id"],)).fetchone():
             raise ValueError("Keep at least one enabled administrator")
 
-    def update(self, account_id, *, role=None, extra_capabilities=None):
+    def update(self, account_id, *, role=None, extra_capabilities=None, actor=None):
         with self.transaction() as db:
             row = self._editable(db, account_id)
             desired_role = row["role"] if role is None else role
             grants = _grants(desired_role, json.loads(row["extra_capabilities"]) if extra_capabilities is None else extra_capabilities)
+            changes = []
+            for path, old, new in (("role", row["role"], desired_role),
+                                   ("extra_capabilities", json.loads(row["extra_capabilities"]), sorted(grants))):
+                if old != new:
+                    changes.append({"path":path,"before":old,"after":new})
+            if not changes:
+                return _account(row)
             if desired_role != "admin":
                 self._guard_last_admin(db, row)
             db.execute("UPDATE accounts SET role=?,extra_capabilities=?,updated_at=? WHERE id=?",
                        (desired_role, json.dumps(sorted(grants)), self._now(), account_id))
+            enqueue(db, actor=actor, target="user:"+account_id, summary="User access changed", changes=changes)
             return _account(self._named(db, account_id))
 
-    def set_password(self, account_id, password, *, expected_hash=None):
+    def set_password(self, account_id, password, *, expected_hash=None, actor=None):
         import auth
         if not isinstance(password, str) or not password:
             raise ValueError("A password is required")
@@ -193,11 +210,15 @@ class AccountStore:
             row = self._editable(db, account_id)
             if expected_hash is not None and row["password_hash"] != expected_hash:
                 raise ValueError("Password changed during this request")
+            if auth.verify_password(password, row["password_hash"]):
+                return _account(row)
+            enqueue(db, actor=actor, target="user:"+account_id, summary="User password changed",
+                    changes=[{"path":"password","before":{"secret":True},"after":{"secret":True}}])
             db.execute("UPDATE accounts SET password_hash=?,token_version=token_version+1,updated_at=? WHERE id=?",
                        (digest, self._now(), account_id))
             return _account(self._named(db, account_id))
 
-    def set_disabled(self, account_id, disabled):
+    def set_disabled(self, account_id, disabled, *, actor=None):
         if type(disabled) is not bool:
             raise ValueError("Expected a disabled flag")
         with self.transaction() as db:
@@ -205,11 +226,15 @@ class AccountStore:
             if bool(row["disabled"]) != disabled:
                 if disabled:
                     self._guard_last_admin(db, row)
+                enqueue(db, actor=actor, target="user:"+account_id, summary="User disabled" if disabled else "User enabled",
+                        changes=[{"path":"disabled","before":bool(row["disabled"]),"after":disabled}])
                 db.execute("UPDATE accounts SET disabled=?,token_version=token_version+1,updated_at=? WHERE id=?",
                            (disabled, self._now(), account_id))
             return _account(self._named(db, account_id))
 
-    def delete(self, account_id):
+    def delete(self, account_id, *, actor=None):
         with self.transaction() as db:
             self._guard_last_admin(db, self._editable(db, account_id))
             db.execute("DELETE FROM accounts WHERE id=?", (account_id,))
+            enqueue(db, actor=actor, target="user:"+account_id, summary="User deleted",
+                    changes=[{"path":"exists","before":True,"after":False}])

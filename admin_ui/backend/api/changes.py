@@ -1,4 +1,5 @@
 """Authenticated access to the public portion of the revision journal."""
+from services.route_policy import cap, policy
 import json
 from typing import Literal
 
@@ -65,6 +66,8 @@ def _group_member(row):
 
 def _blocked(rows, aliases):
     for row in rows:
+        if row.target.startswith(("user:", "api_token:")):
+            return "Manage access in Users & Roles."
         if row.summary == "Backup imported":
             return "Restore an earlier backup to reverse an import."
         if row.state == 'pending':
@@ -87,6 +90,7 @@ def _blocked(rows, aliases):
 
 
 @router.get('')
+@policy(cap("config.read"))
 def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Query(None, ge=1, le=_MAX_REV),
                  target: str | None = Query(None, max_length=512),
                  state: Literal['pending', 'committed', 'failed'] | None = None):
@@ -102,6 +106,7 @@ def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Quer
 
 
 @router.get('/{rev}')
+@policy(cap("config.read"))
 def change_detail(rev: int = Path(ge=1, le=_MAX_REV)):
     store = RevisionStore()
     row = _require(store, rev)

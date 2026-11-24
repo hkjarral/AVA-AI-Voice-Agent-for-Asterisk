@@ -205,6 +205,24 @@ class RevisionStore:
             _require_public_schema(db)
             yield db
 
+    def append_access_event(self, event):
+        """Publish one committed, non-reversible account administration event."""
+        target = event["target"]
+        if not target.startswith(("user:", "api_token:")):
+            raise ValueError("Invalid access revision target")
+        changes = json.loads(event["changes"])
+        forward = _serialized_changes(changes, target, ())
+        secret = any(side == {"secret": True} for item in changes for side in (item["before"], item["after"]))
+        group = "access:" + event["event_id"]
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            if db.execute("SELECT 1 FROM config_revisions WHERE group_id=?", (group,)).fetchone():
+                return
+            db.execute("""INSERT INTO config_revisions(ts,actor_id,actor_type,target,summary,changes,inverse,
+                base_hash,new_hash,has_secret_change,state,group_id) VALUES(?,?,?,?,?,?,'[]','','',?,'committed',?)""",
+                (event["ts"], event["actor"] or "system", "user" if event["actor"] else "system", target,
+                 event["summary"], forward, secret, group))
+
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
               approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None, group_id=None, list_guards=None) -> int:
