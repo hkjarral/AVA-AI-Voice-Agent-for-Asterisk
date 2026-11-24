@@ -1,0 +1,46 @@
+# Give an Agent business knowledge
+
+Use **Core Configuration → Knowledge** to maintain hours, prices, policies and other material an Agent can quote to callers. Open **Agents**, edit an Agent, then select its **Knowledge folders** in the tool picker. Selecting no folders leaves knowledge search off for that Agent. Start a new call after changing a grant. A viewer with configuration-read access can inspect notes and test questions. An administrator can change the vault and Agent grants.
+
+## Write and organize notes
+
+The default Compose installation stores Markdown in `./data/knowledge/vault/` on the host. Open that folder directly in a Markdown editor such as Obsidian. Root-level notes belong to **General**. One named subfolder is supported. Use visible file and folder names with letters, decimal digits, spaces, dots, dashes and underscores. Each filename component can contain up to 80 characters. Write UTF-8 Markdown notes up to 512 KiB, including front matter.
+
+Use short headings and state the subject with its value. Keep column headers on tables, particularly price lists. AVA splits long notes into passages and carries the headings and table labels along. The following note would live at `Desk/Opening hours.md`:
+
+```markdown
+---
+source: Front desk handbook
+effective: 2026-11-01
+---
+# Opening hours
+The collection desk opens at nine on weekdays.
+```
+
+`source` is the human-readable source label. `effective` is an optional ISO calendar date. A note without a source label uses its title. The editor displays parsing and table warnings. Custom or malformed front matter can be edited in the Markdown field. The scanner checks for outside edits every five seconds. An hourly full hash or an administrator-triggered rebuild also detects edits that kept the same file size and modification time. If a save conflicts, compare your draft with the disk version. Inspect any recovered copies before acknowledging one.
+
+Use the folder arrows to set precedence. Lexical search selects up to five passages from the Agent's grant. A top score of at least 0.55 opens a match. Other lexical passages need at least 0.38. An explicit, in-scope Markdown or wiki link may supply one related note, with its referring source shown. Results are presented in folder precedence order, followed by effective date and relevance. If two sources disagree, the Agent is instructed to prefer the first returned source and identify it.
+
+## Import a document
+
+Choose **Upload a file**, review the converted Markdown and its page, sheet or row attribution, then use **Accept note** or **Discard upload**. You can change the title, destination folder, source label, date and text before acceptance. Only accepted notes enter search. Pending uploads expire after seven days. The source file of an accepted upload is retained in a hidden originals directory.
+
+| Input | What to check in the preview |
+| --- | --- |
+| UTF-8 text or Markdown | Headings and paragraphs. |
+| CSV | Named, unique column headers and consistent row widths. The preview shows row numbers and column labels. |
+| Text PDF | Page attribution and table extraction. Image-only scans require transcription or a text PDF. |
+| DOCX | Converted paragraphs and table structure. Save older binary Word files as DOCX first. |
+| XLSX | Sheet and row attribution, merged headings and saved formula values. Missing cached values appear blank. |
+
+The upload limit is 20 MiB. Office archives may contain up to 5,000 entries and 200 MiB of declared uncompressed data. The converted note must fit within 512 KiB. A spreadsheet may contain up to 100 worksheets, 50,000 rows per sheet and 1,024 columns per row. Conversion runs in a bounded Linux subprocess. If isolation is unavailable, Admin explains the refusal. AVA does not perform OCR, recalculate spreadsheet formulas or fetch linked material during conversion.
+
+## Verify a caller's sources
+
+Under **Test a question**, choose a specific Agent to use its granted folders, or select folders directly. Results show the passage, source label, note, section, effective date, score and linked source when applicable. Expand **Skipped passages** to see why other candidates did not enter the result. A no-match result means the call should offer a transfer or a message instead of supplying an unsupported business fact. The inspector retrieves evidence locally and makes no model call. The live Agent uses the returned evidence to compose its spoken answer.
+
+Hosted ElevenLabs Agents require an explicit local prompt on the AVA Agent and a predeclared client tool in the ElevenLabs dashboard. Follow the [provider setup guide](Provider-ElevenLabs-Setup.md#knowledge-search).
+
+## Back up or restore the vault
+
+Configuration export displays the eligible Markdown file count and uncompressed size. A confidential ZIP normally includes the notes and folder order. A large vault can be left out explicitly. History, original uploads, pending files and identity keys stay on the installation. Configuration import preserves the installed vault. To recover notes separately, follow the [host extraction and adoption procedure](knowledge-restore.md). The administrator reviews the mounted folder's note count and approves it before AVA indexes the replacement.

@@ -81,3 +81,22 @@ def test_registry_addition_is_explicit(monkeypatch, tmp_path):
     monkeypatch.setitem(registry.BACKENDS, "fake", FakeBackend)
     assert isinstance(registry.get("fake"), FakeBackend)
     assert isinstance(registry.get("fts", path=tmp_path / "index.db"), FTSBackend)
+
+
+def test_explicit_links_use_only_indexed_notes_inside_the_grant(backend):
+    from src.knowledge.links import NoteLink
+
+    desk = note("Desk", "Terms", "# Terms\nReturn within seven days.")
+    private = note("Staff", "Terms", "# Internal\nReplacement rules.")
+    empty = note("Desk", "Draft", "")
+    for item in (desk, private, empty):
+        backend.index_note(item, split(item))
+    assert backend.stats() == {"notes": 3, "passages": 2}
+
+    local = NoteLink("Desk/Terms.md", "Terms.md", True)
+    restricted = NoteLink("Staff/Terms.md", "Terms.md", False)
+    # An author-linked note can supply its first passage even without lexical overlap.
+    partners = backend.linked_passages("opening hours", ["Desk"], [local, restricted])
+    assert set(partners) == {local}
+    assert (partners[local].note_path, partners[local].ordinal, partners[local].score) == (desk.path, 0, 0)
+    assert backend.linked_passages("return", [], [local]) == {}

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Document Knowledge authoring, conversion limits, source precedence and backup recovery, plus the tested interface and registration steps for search backends.
+
 - Explain the local prompt and dashboard client tool required for hosted ElevenLabs Knowledge in the Agent editor and provider guide. The editor asks before replacing unsupported saved Knowledge settings.
 
 - The knowledge inspector now respects the same folder grants and hosted prompt requirement as live calls. Connection Check identifies active ElevenLabs Agents missing a local prompt.
