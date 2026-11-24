@@ -55,7 +55,7 @@ class StageRecorder:
     seen_greeting_audio = False
 
     _event_names = frozenset({
-        "session_registered", "greeting_audio_first_sent", "caller_frame_first_received",
+        "session_registered", "caller_answered", "greeting_audio_first_sent", "caller_frame_first_received",
         "user_transcript_first_final", "model_output_first", "reply_audio_first_sent",
     })
 

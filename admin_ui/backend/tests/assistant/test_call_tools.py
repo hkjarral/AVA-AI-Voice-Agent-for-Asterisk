@@ -106,9 +106,13 @@ async def test_caller_search_requires_content_before_touching_store(history, mon
 
 @pytest.mark.asyncio
 async def test_stats_and_latency_use_actual_window(history):
+    import sqlite3
+    with sqlite3.connect(history._db_path) as db:
+        db.execute("UPDATE call_records SET diagnostics_snapshot=? WHERE call_id='good'", (
+            json.dumps({"stage_events":{"v":1,"events":{"caller_answered":{"source":"asterisk","at_ms":0}}}}),))
     by_agent = await call_tool(READ, "call_stats", {"agent": "desk", "window_hours": 6})
     assert by_agent == {"window_hours": 6, "total": 3, "completed": 1, "transferred": 1,
-                        "failed": 1, "avg_duration_seconds": 20.0}
+                        "failed": 1, "avg_duration_seconds": 20.0, "answered": 1, "answer_unknown": 2}
     assert (await call_tool(READ, "call_stats", {"agent": "missing"}))["total"] == 0
     latency = await call_tool(READ, "latency_by_stack", {"window_hours": 4})
     assert latency["window_hours"] == 4

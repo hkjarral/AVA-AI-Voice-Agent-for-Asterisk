@@ -903,10 +903,12 @@ class ARIClient:
             return False
         return None
 
-    async def answer_channel(self, channel_id: str):
-        """Answer a channel."""
+    async def answer_channel(self, channel_id: str) -> bool:
+        """Answer a channel and report whether ARI confirmed the command."""
         logger.info("Answering channel", channel_id=channel_id)
-        await self.send_command("POST", f"channels/{channel_id}/answer")
+        response = await self.send_command("POST", f"channels/{channel_id}/answer")
+        status = response.get("status") if isinstance(response, dict) else None
+        return type(status) is int and 200 <= status < 300
 
     async def _note_hangup_signal(self, channel_id, signal):
         """Return the owning session when AVA issued the first release signal."""

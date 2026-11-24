@@ -10,6 +10,7 @@ from typing import Annotated, Literal
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validator
 
+from api.calls import _get_server_timezone
 from api.log_events import parse_log_line
 from api.logs import _extract_ids_from_kv, _read_container_logs_sync
 from api.system import _fetch_ai_engine_sessions_stats
@@ -54,6 +55,14 @@ class WindowArgs(Arguments):
 
 
 class StatsArgs(WindowArgs):
+    period: Literal["today"] | None = None
+
+    @model_validator(mode="after")
+    def one_window(self):
+        if self.period and "window_hours" in self.model_fields_set:
+            raise ValueError("Choose a calendar period or a sliding window")
+        return self
+
     agent: Identifier | None = None
 
 
@@ -137,7 +146,10 @@ class CallResult(BoundedResult):
 
 
 class StatsResult(BaseModel):
-    window_hours: int
+    answered: int = Field(description="Calls with an observed answer on the caller channel, including subsequently failed calls.")
+    answer_unknown: int = Field(description="Calls without a recorded caller-answer observation.")
+    window_hours: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    period: Literal["today"] | None = Field(default=None, exclude_if=lambda v: v is None)
     total: int
     completed: int
     failed: int
@@ -257,10 +269,20 @@ async def call_stats(principal: Principal, args: StatsArgs):
     _require_public_lookup(principal, agent=args.agent)
     store = await get_call_history_store_async()
     until = datetime.now(timezone.utc)
-    stats = await store.get_stats(start_date=until - timedelta(hours=args.window_hours), end_date=until,
+    if args.period == "today":
+        local = until.astimezone(_get_server_timezone())
+        start = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0).astimezone(timezone.utc)
+        window = {"period": "today"}
+    else:
+        start = until - timedelta(hours=args.window_hours)
+        window = {"window_hours": args.window_hours}
+    stats = await store.get_stats(start_date=start, end_date=until,
                                   context_name=args.agent, normalize_time=True, summary_only=True)
     outcomes = stats.get("outcomes", {})
-    return {"window_hours": args.window_hours, "total": stats.get("total_calls", 0),
+    if args.period and "total_calls" not in stats:
+        raise ToolError("unavailable")
+    return {**window, "total": stats.get("total_calls", 0),
+            "answered": stats.get("answered", 0), "answer_unknown": stats.get("answer_unknown", stats.get("total_calls", 0)),
             "completed": outcomes.get("completed", 0), "transferred": outcomes.get("transferred", 0),
             "failed": sum(outcomes.get(name, 0) for name in ("error", "abandoned", "failed")),
             "avg_duration_seconds": stats.get("avg_duration_seconds", 0)}

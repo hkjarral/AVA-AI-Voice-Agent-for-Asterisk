@@ -1702,6 +1702,17 @@ class CallHistoryStore:
                     stats["outcomes"] = {row[0]: row[1] for row in cursor.fetchall()}
                     
                     if summary_only:
+                        # Historic completed/transferred outcomes do not establish whether
+                        # Asterisk confirmed an answer on the original caller channel.
+                        cursor.execute(f"""SELECT COUNT(*) FROM call_records WHERE {where_clause} AND
+                            CASE WHEN json_valid(diagnostics_snapshot) THEN
+                                json_extract(diagnostics_snapshot, '$.stage_events.v') = 1 AND
+                                json_extract(diagnostics_snapshot, '$.stage_events.events.caller_answered.source') = 'asterisk' AND
+                                json_type(diagnostics_snapshot, '$.stage_events.events.caller_answered.at_ms') = 'integer' AND
+                                json_extract(diagnostics_snapshot, '$.stage_events.events.caller_answered.at_ms') >= 0
+                            ELSE 0 END""", params)
+                        stats["answered"] = cursor.fetchone()[0]
+                        stats["answer_unknown"] = stats["total_calls"] - stats["answered"]
                         return stats
 
                     # Provider usage
