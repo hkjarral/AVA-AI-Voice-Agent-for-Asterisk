@@ -8,6 +8,7 @@ export interface FormOptions<T> {
     load: () => Promise<T>;
     initial?: () => T | undefined;
     canSave?: (value: T) => boolean;
+    preparing?: boolean;
     save: (value: T) => Promise<SaveResult | void>;
     equals?: (left: T, right: T) => boolean;
     invalidate?: readonly string[];
@@ -41,7 +42,7 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
     latestValue.current=value;
     const dirty = baseline !== undefined && value !== undefined && !(options.equals ?? equalSettings)(baseline, value);
     const pending = useRef(false);
-    pending.current = dirty || saving;
+    pending.current = dirty || saving || !!options.preparing;
     const reload = useCallback(async () => {
         const attempt = ++epoch.current;
         setLoading(true);
@@ -68,7 +69,7 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
     const reset = useCallback(() => { update(baseline); setError(null); setLastResult(undefined); }, [baseline]);
     const save = useCallback(async () => {
         const submitted=latestValue.current;
-        if (writing.current || submitted === undefined || handlers.current.canSave?.(submitted) === false) return;
+        if (writing.current || handlers.current.preparing || submitted === undefined || handlers.current.canSave?.(submitted) === false) return;
         writing.current=true; setSaving(true); setError(null);
         try {
             const response=await handlers.current.save(submitted);
@@ -96,5 +97,5 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
         window.addEventListener('keydown',shortcut);
         return () => {window.removeEventListener('beforeunload',warn);window.removeEventListener('keydown',shortcut);};
     }, [save]);
-    return {value, setValue, dirty, saving, loading, error, save, reset, reload, lastResult};
+    return {value, savedValue:baseline, setValue, dirty, saving, loading, error, save, reset, reload, lastResult};
 }

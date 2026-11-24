@@ -2,14 +2,14 @@ import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
-import yaml from 'js-yaml';
-import { Save, AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
-import { YamlErrorBanner, YamlErrorInfo } from '../../components/ui/YamlErrorBanner';
+import {PageHeader} from '../../components/ui/PageHeader';
+import {SaveBar} from '../../components/ui/SaveBar';
+import {useYamlSettings} from '../../hooks/useYamlSettings';
+import { AlertCircle, RefreshCw, Loader2 } from 'lucide-react';
+import { YamlErrorBanner } from '../../components/ui/YamlErrorBanner';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
-import { sanitizeConfigForSave } from '../../utils/configSanitizers';
-import { getCachedConfig, loadConfigYaml } from '../../utils/configCache';
 import { useRestartRequired } from '../../hooks/useRestartRequired';
 
 const normalizeAriPingSeconds = (rawValue: string): number => {
@@ -180,14 +180,6 @@ const pacingLabel = (mode: string | undefined): string =>
 
 const TransportPage = () => {
     const { confirm } = useConfirmDialog();
-    const [config, setConfig] = useState<TransportConfig>(
-        () => (getCachedConfig()?.config ?? {}) as TransportConfig
-    );
-    const [loading, setLoading] = useState(() => getCachedConfig() == null);
-    const [yamlError, setYamlError] = useState<YamlErrorInfo | null>(
-        () => getCachedConfig()?.yamlError ?? null
-    );
-    const [saving, setSaving] = useState(false);
     const { restartRequired, refetch } = useRestartRequired();
     const [restartingEngine, setRestartingEngine] = useState(false);
     const [applyProgress, setApplyProgress] = useState<string | null>(null);
@@ -196,16 +188,15 @@ const TransportPage = () => {
     const [websocketStatus, setWebsocketStatus] = useState<WebSocketMediaStatus | null>(null);
     const [asteriskStatus, setAsteriskStatus] = useState<AsteriskStatus | null>(null);
     const [systemHealth, setSystemHealth] = useState<SystemHealth | null>(null);
-    const [savedPacing, setSavedPacing] = useState<string>(
-        () =>
-            (getCachedConfig()?.config as TransportConfig | undefined)?.websocket_media
-                ?.output_pacing || 'legacy'
-    );
-    const [savedTransport, setSavedTransport] = useState<string>(
-        () =>
-            (getCachedConfig()?.config as TransportConfig | undefined)?.audio_transport ||
-            'audiosocket'
-    );
+    const validateConfig = (value: TransportConfig) => value.audio_transport !== 'websocket' ||
+        !Object.keys(validateWebSocketSnippet(value.websocket_media || websocketStatus?.config || {})).length;
+    const {form, config: draft, yamlError, setConfig} = useYamlSettings(async response => {
+        setApplyMethod(response.recommended_apply_method || 'restart');
+        await Promise.allSettled([refetch(), fetchWebSocketStatus()]);
+    }, validateConfig);
+    const config = draft as TransportConfig;
+    const savedPacing = form.savedValue?.config.websocket_media?.output_pacing || 'legacy';
+    const savedTransport = form.savedValue?.config.audio_transport || 'audiosocket';
 
     useEffect(() => {
         // A WebSocket recreate runs through the updater image, which may be
@@ -238,29 +229,8 @@ const TransportPage = () => {
     }, [restartingEngine, savedTransport]);
 
     useEffect(() => {
-        // Cache-first: seed from the shared cache (no flash on revisit). The write
-        // interceptor invalidates the cache on every save, so a background
-        // revalidate is unnecessary and could clobber in-progress form edits.
-        fetchConfig();
         void fetchWebSocketStatus();
     }, []);
-
-    const fetchConfig = async (force = false) => {
-        try {
-            const r = await loadConfigYaml(force);
-            setConfig(r.config as TransportConfig);
-            setSavedTransport((r.config as TransportConfig).audio_transport || 'audiosocket');
-            setSavedPacing(
-                (r.config as TransportConfig).websocket_media?.output_pacing || 'legacy'
-            );
-            setYamlError(r.yamlError);
-        } catch (err) {
-            console.error('Failed to load config', err);
-            setYamlError(null);
-        } finally {
-            setLoading(false);
-        }
-    };
 
     const fetchWebSocketStatus = async () => {
         const [websocket, asterisk, health] = await Promise.allSettled([
@@ -275,56 +245,6 @@ const TransportPage = () => {
             // Keep each successful source visible; diagnostics are advisory and
             // must not make the configuration editor unusable.
             console.warn('Some WebSocket transport diagnostics are unavailable');
-        }
-    };
-
-    const handleSave = async () => {
-        if (config.audio_transport === 'websocket') {
-            const errors = validateWebSocketSnippet(
-                config.websocket_media || websocketStatus?.config || {}
-            );
-            if (Object.keys(errors).length > 0) {
-                toast.error('Fix the invalid WebSocket fields before saving.');
-                return;
-            }
-        }
-        setSaving(true);
-        try {
-            const sanitized = sanitizeConfigForSave(config);
-            const response = await axios.post('/api/config/yaml', {
-                content: yaml.dump(sanitized),
-            });
-            const method = response.data?.recommended_apply_method || 'restart';
-            setApplyMethod(method);
-            setSavedTransport((sanitized as TransportConfig).audio_transport || 'audiosocket');
-            setSavedPacing(
-                (sanitized as TransportConfig).websocket_media?.output_pacing || 'legacy'
-            );
-            await refetch();
-            await fetchWebSocketStatus();
-
-            // Show appropriate message based on recommended apply method
-            if (method === 'hot_reload') {
-                toast.success('Configuration saved. Changes can be applied via hot-reload.');
-            } else if (method === 'none') {
-                toast.success('Configuration saved. No runtime changes detected.');
-            } else {
-                toast.success(
-                    config.audio_transport === 'websocket'
-                        ? 'Transport configuration saved. Recreate AI Engine to load the listener and its environment.'
-                        : 'Transport configuration saved. Restart AI Engine to apply changes.'
-                );
-            }
-        } catch (err) {
-            console.error('Failed to save config', err);
-            const description = axios.isAxiosError(err)
-                ? err.response?.data?.detail || err.message
-                : err instanceof Error
-                  ? err.message
-                  : String(err);
-            toast.error('Failed to save configuration', { description });
-        } finally {
-            setSaving(false);
         }
     };
 
@@ -464,11 +384,12 @@ const TransportPage = () => {
         }
     }, [config?.external_media?.lock_remote_endpoint]);
 
-    if (loading)
+    if (form.loading)
         return (
             <div className="p-8 text-center text-muted-foreground">Loading configuration...</div>
         );
 
+    if (!form.value && form.error != null) return <div role="alert">Could not load configuration. <button onClick={form.reload}>Retry</button></div>;
     if (yamlError)
         return (
             <div className="space-y-6">
@@ -580,22 +501,10 @@ const TransportPage = () => {
                 </div>
             )}
 
-            <div className="flex flex-col items-start gap-3 sm:flex-row sm:justify-between sm:items-center">
-                <div>
-                    <h1 className="text-3xl font-bold tracking-tight">Audio Transport</h1>
-                    <p className="text-muted-foreground mt-1">
-                        Configure how audio is transported between Asterisk and the AI Agent.
-                    </p>
-                </div>
-                <button
-                    onClick={handleSave}
-                    disabled={saving}
-                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 bg-primary text-primary-foreground shadow hover:bg-primary/90 h-9 px-4 py-2"
-                >
-                    <Save className="w-4 h-4 mr-2" />
-                    {saving ? 'Saving...' : 'Save Changes'}
-                </button>
-            </div>
+            <PageHeader title="Audio Transport" description="Configure how audio is transported between Asterisk and the AI Agent." actions={
+                <SaveBar dirty={form.dirty} saving={form.saving} disabled={!validateConfig(config)} error={form.error}
+                    lastResult={form.lastResult} onSave={form.save} onReset={form.reset}/>
+            }/>
 
             <ConfigSection
                 title="Asterisk Configuration"
