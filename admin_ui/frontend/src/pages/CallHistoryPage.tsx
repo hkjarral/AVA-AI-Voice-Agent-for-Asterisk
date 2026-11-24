@@ -1,3 +1,5 @@
+import {useQuery, useQueryStore} from '../lib/query';
+import {Skeleton} from '../components/ui/Skeleton';
 import { useAuth } from '../auth/AuthContext';
 import { openAskAva } from '../components/assistant/AskAvaDrawer';
 import { useState, useEffect, useCallback, useMemo, useRef, startTransition } from 'react';
@@ -248,14 +250,8 @@ const CallHistoryPage = () => {
     const { pendingAction, isPending, runAction } = usePendingAction();
     const location = useLocation();
     const navigate = useNavigate();
-    const [calls, setCalls] = useState<CallRecordSummary[]>([]);
-    const [stats, setStats] = useState<CallStats | null>(null);
-    const [filterOptions, setFilterOptions] = useState<FilterOptions | null>(null);
-    const [redactionPolicy, setRedactionPolicy] = useState<ToolRedactionPolicy | null>(null);
-    // slug -> display_name, so the call's context_name (== agent slug) shows the friendly name.
-    const [agentNames, setAgentNames] = useState<Record<string, string>>({});
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
+    const cache = useQueryStore();
+    const [detailError, setError] = useState<string | null>(null);
     const [selectedCallSummary, setSelectedCallSummary] = useState<CallRecordSummary | null>(null);
     const [selectedCall, setSelectedCall] = useState<CallRecordDetail | null>(null);
     const [selectedCallLoading, setSelectedCallLoading] = useState(false);
@@ -269,8 +265,6 @@ const CallHistoryPage = () => {
     // Pagination
     const [page, setPage] = useState(1);
     const [pageSize] = useState(20);
-    const [total, setTotal] = useState(0);
-    const [totalPages, setTotalPages] = useState(1);
 
     // Filters
     const [filters, setFilters] = useState<CallHistoryFilters>(EMPTY_FILTERS);
@@ -335,105 +329,30 @@ const CallHistoryPage = () => {
         setPage(1);
     }, []);
 
-    const callsRequestId = useRef(0);
+    const filterKey = JSON.stringify(filterParams);
+    const list = useQuery(`calls/list/${page}/${pageSize}/${filterKey}`, async () => {
+        const params = {page, page_size: pageSize, ...filterParams};
+        return (await axios.get<{calls: CallRecordSummary[]; total: number; total_pages: number}>('/api/calls', {params})).data;
+    });
+    const statistics = useQuery('calls/stats/' + filterKey,
+        async () => (await axios.get<CallStats>('/api/calls/stats', {params: filterParams})).data);
+    const filterOptions = useQuery('calls/filters', async () => (await axios.get<FilterOptions>('/api/calls/filters')).data).data;
+    const agentNames = useQuery('agents/call-labels', async () => {
+        const response = await axios.get<{slug: string; display_name: string}[]>('/api/agents');
+        return Object.fromEntries(response.data.map(agent => [agent.slug, agent.display_name]));
+    }, {enabled: canConfig}).data ?? {};
+    const redactionPolicy = useQuery('calls/redaction-policy',
+        async () => (await axios.get<ToolRedactionPolicy>('/api/calls/redaction-policy')).data, {enabled: isAdmin}).data;
+    const calls = list.data?.calls ?? [];
+    const total = list.data?.total ?? 0;
+    const totalPages = list.data?.total_pages ?? 1;
+    const stats = statistics.data;
+    const loading = list.loading;
+    const serverMessage = (list.error as {response?: {data?: {detail?: unknown}}} | undefined)?.response?.data?.detail;
+    const error = detailError ?? (list.error ? (typeof serverMessage === 'string' ? serverMessage : 'Failed to load call history') : null);
+    const fetchCalls = () => {setError(null); return list.refetch();};
+    const fetchStats = statistics.refetch;
 
-    const fetchCalls = useCallback(async () => {
-        const requestId = ++callsRequestId.current;
-        try {
-            setLoading(true);
-            setError(null);
-
-            const params: Record<string, any> = {
-                page,
-                page_size: pageSize,
-                ...filterParams,
-            };
-
-            const res = await axios.get('/api/calls', { params });
-            if (requestId !== callsRequestId.current) return;
-            setCalls(res.data.calls);
-            setTotal(res.data.total);
-            setTotalPages(res.data.total_pages);
-        } catch (err: any) {
-            if (requestId !== callsRequestId.current) return;
-            console.error('Failed to fetch calls:', err);
-            setError(err?.response?.data?.detail || 'Failed to load call history');
-        } finally {
-            if (requestId === callsRequestId.current) setLoading(false);
-        }
-    }, [page, pageSize, filterParams]);
-
-    // Filter edits fire overlapping stats requests; only the latest one may update the cards.
-    const statsRequestId = useRef(0);
-
-    const fetchStats = useCallback(async () => {
-        const requestId = ++statsRequestId.current;
-        try {
-            // Stats follow every active filter so the cards describe the listed calls.
-            const res = await axios.get('/api/calls/stats', { params: filterParams });
-            if (requestId === statsRequestId.current) setStats(res.data);
-        } catch (err) {
-            if (requestId === statsRequestId.current) console.error('Failed to fetch stats:', err);
-        }
-    }, [filterParams]);
-
-    const fetchFilterOptions = useCallback(async () => {
-        try {
-            const res = await axios.get('/api/calls/filters');
-            setFilterOptions(res.data);
-        } catch (err) {
-            console.error('Failed to fetch filter options:', err);
-        }
-    }, []);
-
-    const fetchAgentNames = useCallback(async () => {
-        try {
-            const res = await axios.get('/api/agents');
-            const map: Record<string, string> = {};
-            for (const a of res.data || []) map[a.slug] = a.display_name;
-            setAgentNames(map);
-        } catch (err) {
-            // Non-fatal: rows fall back to the raw context slug if agents can't load.
-            console.error('Failed to fetch agent names:', err);
-        }
-    }, []);
-
-    const fetchRedactionPolicy = useCallback(async () => {
-        try {
-            const res = await axios.get('/api/calls/redaction-policy');
-            setRedactionPolicy(res.data);
-        } catch (err) {
-            // Best-effort for compatibility with older Admin API versions.
-            console.error('Failed to fetch Call History redaction policy:', err);
-        }
-    }, []);
-
-    useEffect(() => {
-        fetchCalls();
-        return () => {
-            callsRequestId.current += 1;
-        };
-    }, [fetchCalls]);
-
-    useEffect(() => {
-        fetchStats();
-        return () => {
-            // Invalidate the pending request when the filters change or the page unmounts.
-            statsRequestId.current += 1;
-        };
-    }, [fetchStats]);
-
-    useEffect(() => {
-        fetchFilterOptions();
-    }, [fetchFilterOptions]);
-
-    useEffect(() => {
-        if (canConfig) fetchAgentNames();
-    }, [canConfig,fetchAgentNames]);
-
-    useEffect(() => {
-        if (isAdmin) fetchRedactionPolicy();
-    }, [isAdmin,fetchRedactionPolicy]);
 
     const closeCallDetails = useCallback(() => {
         detailRequest.current?.abort();
@@ -597,6 +516,7 @@ const CallHistoryPage = () => {
             if (selectedCall?.id === id || selectedCallSummary?.id === id) {
                 closeCallDetails();
             }
+            cache.invalidate(['calls', 'home']);
             await Promise.all([fetchCalls(), fetchStats()]);
         } catch (err) {
             console.error('Failed to delete:', err);
@@ -1029,16 +949,13 @@ return (
             {/* Error State */}
             {error && (
                 <div className="bg-destructive/10 border border-destructive/20 rounded-lg p-4 text-destructive">
-                    {error}
+                    {error} <button type="button" className="underline" onClick={fetchCalls}>Retry</button>
                 </div>
             )}
 
             {/* Loading State */}
-            {loading && (
-                <div className="flex items-center justify-center py-12">
-                    <RefreshCw className="w-8 h-8 animate-spin text-muted-foreground" />
-                </div>
-            )}
+            {loading && <Skeleton label="Loading call history…"/>}
+            {statistics.error != null && <div role="alert">Could not refresh call statistics. <button className="underline" onClick={fetchStats}>Retry</button></div>}
 
             {/* Empty State */}
             {!loading && !error && calls.length === 0 && (
@@ -1052,7 +969,7 @@ return (
             )}
 
             {/* Call List */}
-            {!loading && !error && calls.length > 0 && (
+            {!loading && calls.length > 0 && (
                 <FullscreenPanel title="Call History">
                     <div className="bg-card border rounded-lg overflow-x-auto">
                         <table className="w-full min-w-[1000px]">

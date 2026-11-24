@@ -1,4 +1,6 @@
-import { useState, useEffect } from 'react';
+import {useQuery} from '../lib/query';
+import {Skeleton} from '../components/ui/Skeleton';
+import { useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Link } from 'react-router-dom';
@@ -111,17 +113,7 @@ const BarPanel = ({ title, rows }: BarPanelProps) => {
 
 const AgentsPage = () => {
     const { confirm } = useConfirmDialog();
-    const [agents, setAgents] = useState<Agent[]>([]);
-    const [statsMap, setStatsMap] = useState<Record<string, AgentStat>>({});
-    const [summary, setSummary] = useState<Summary | null>(null);
-    const [distribution, setDistribution] = useState<DistributionEntry[]>([]);
-    const [routingMethods, setRoutingMethods] = useState<RoutingMethods | null>(null);
-    const [systemOk, setSystemOk] = useState<boolean | null>(null);
-    const [loading, setLoading] = useState(true);
-    const [error, setError] = useState<string | null>(null);
     const [creatingStarters, setCreatingStarters] = useState(false);
-    const [catalog, setCatalog] = useState<ToolDef[]>([]);
-    const [catalogAvailable, setCatalogAvailable] = useState(false);
     const [query, setQuery] = useState('');
     const [status, setStatus] = useState('all');
     const [engine, setEngine] = useState('all');
@@ -133,14 +125,7 @@ const AgentsPage = () => {
     };
     const [manualDialplan, setManualDialplan] = useState<{ slug: string; dialplan: string } | null>(null);
 
-    useEffect(() => {
-        loadAll();
-    }, []);
-
-    const loadAll = async () => {
-        setLoading(true);
-        setError(null);
-        try {
+    const directory = useQuery('agents/directory', async () => {
             const [
                 agentsRes,
                 migRes,
@@ -159,58 +144,27 @@ const AgentsPage = () => {
                 axios.get<{ tools: ToolDef[] }>('/api/tools/catalog').catch(() => null),
             ]);
 
-            const agentList = Array.isArray(agentsRes.data) ? agentsRes.data : [];
-            setAgents(agentList);
-            setCatalog(Array.isArray(catalogRes?.data?.tools) ? catalogRes.data.tools : []);
-            setCatalogAvailable(!!catalogRes);
-
             if (migRes) {
                 if (migRes.data.last_default_promotion) {
                     toast.info(`Default agent was auto-promoted: ${migRes.data.last_default_promotion}`);
                 }
             }
 
-            // stats-batch: map by slug; reset to {} on failure to avoid stale values
-            if (statsBatchRes && Array.isArray(statsBatchRes.data)) {
-                const map: Record<string, AgentStat> = {};
-                for (const s of statsBatchRes.data) {
-                    map[s.slug] = s;
-                }
-                setStatsMap(map);
-            } else {
-                setStatsMap({});
-            }
-
-            if (summaryRes) {
-                setSummary(summaryRes.data);
-                setSystemOk(true);
-            } else {
-                setSummary(null);
-                setSystemOk(false);
-            }
-
-            if (distributionRes && Array.isArray(distributionRes.data)) {
-                setDistribution(distributionRes.data);
-            } else {
-                setDistribution([]);
-            }
-
-            if (routingRes) {
-                setRoutingMethods(routingRes.data);
-            } else {
-                setRoutingMethods(null);
-            }
-        } catch (e: unknown) {
-            const status = (e as { response?: { status?: number } })?.response?.status;
-            if (status === 401) {
-                setError('Not authenticated. Please refresh and log in again.');
-            } else {
-                setError('Failed to load agents. Check backend logs and try again.');
-            }
-        } finally {
-            setLoading(false);
-        }
-    };
+            const statsMap: Record<string, AgentStat> = {};
+            for (const stat of Array.isArray(statsBatchRes?.data) ? statsBatchRes.data : []) statsMap[stat.slug] = stat;
+            return {
+                agents: Array.isArray(agentsRes.data) ? agentsRes.data : [],
+                catalog: Array.isArray(catalogRes?.data?.tools) ? catalogRes.data.tools : [],
+                catalogAvailable: !!catalogRes, statsMap, summary: summaryRes?.data ?? null, systemOk: !!summaryRes,
+                distribution: Array.isArray(distributionRes?.data) ? distributionRes.data : [],
+                routingMethods: routingRes?.data ?? null,
+            };
+    });
+    const {agents = [], catalog = [], catalogAvailable = false, statsMap = {}, summary = null, systemOk = null,
+        distribution = [], routingMethods = null} = directory.data ?? {};
+    const error = directory.error ? (axios.isAxiosError(directory.error) && directory.error.response?.status === 401
+        ? 'Not authenticated. Please refresh and log in again.' : 'Failed to load agents. Check backend logs and try again.') : null;
+    const loadAll = directory.refetch;
 
     const handleCopyDialplan = async (slug: string) => {
         try {
@@ -308,7 +262,7 @@ const AgentsPage = () => {
         count: d.count,
     }));
 
-    if (loading) return <div role="status" className="p-8 text-center text-muted-foreground">Loading agents…</div>;
+    if (directory.loading) return <Skeleton label="Loading agents…"/>;
 
     return (
         <div className="mx-auto max-w-screen-2xl space-y-6 pb-6">

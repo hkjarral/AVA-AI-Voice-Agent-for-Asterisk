@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import axios from 'axios';
 import { MemoryRouter } from 'react-router-dom';
@@ -76,6 +76,7 @@ describe('Change History', () => {
             .mockResolvedValueOnce(page([]));
         open();
         expect(screen.getByRole('status')).toHaveTextContent('Loading revisions');
+        await waitFor(() => expect(fail).toBeDefined());
         fail();
         expect(await screen.findByRole('alert')).toHaveTextContent('Could not load change history');
         await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
@@ -152,4 +153,20 @@ it('shows the save-time recommendation without querying current service state', 
     expect(within(recommendation).getByRole('listitem')).toHaveTextContent('ai_engine (hot_reload)');
     expect(get.mock.calls.map(([url]) => url).every(url => url.startsWith('/api/changes'))).toBe(true);
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('keeps recent revisions visible while a background refresh fails and retries in place', async()=>{
+    const {QueryContext, QueryStore} = await import('../../lib/query');
+    const store = new QueryStore();
+    get.mockResolvedValueOnce(page([row])).mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce(page([row]));
+    const mount=()=>render(<QueryContext.Provider value={store}><MemoryRouter><ChangeHistoryPage/></MemoryRouter></QueryContext.Provider>);
+    const first=mount();
+    await screen.findByRole('link',{name:`View revision ${row.rev}`});
+    first.unmount();
+    mount();
+    expect(screen.getByRole('link',{name:`View revision ${row.rev}`})).toBeVisible();
+    const retry=await screen.findByRole('button',{name:'Retry'});
+    expect(screen.getByRole('link',{name:`View revision ${row.rev}`})).toBeVisible();
+    await userEvent.click(retry);
+    await waitFor(()=>expect(screen.queryByRole('alert')).toBeNull());
 });

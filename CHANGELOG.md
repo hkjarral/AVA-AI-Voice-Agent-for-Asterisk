@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Cached Agents, Call History and Change History reads retain the last successful result during a refresh failure. Settings saves can require confirmation and replace the local draft with its persisted representation.
+
 - The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
 
 - Audio Transport keeps the saved and edited transport settings distinct and blocks invalid WebSocket edits before saving.

@@ -10,7 +10,8 @@ export interface SettingsResponse {
 
 export function settingsSaveResult(data: SettingsResponse): SaveResult {
     const receipt = data.save_receipt;
-    const steps = data.apply_plan ?? receipt?.revisions?.flatMap(row => row.apply_plan?.steps ?? []);
+    const plans = receipt?.revisions?.filter(row => Array.isArray(row.apply_plan?.steps));
+    const steps = data.apply_plan ?? (plans?.length ? plans.flatMap(row => row.apply_plan!.steps) : undefined);
     return {
         revisions: receipt?.revisions,
         history: receipt?.history,

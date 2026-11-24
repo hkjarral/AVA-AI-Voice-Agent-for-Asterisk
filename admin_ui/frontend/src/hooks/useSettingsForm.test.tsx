@@ -51,3 +51,19 @@ it('preserves a cached draft on mount and checks validation before keyboard subm
     expect(save).not.toHaveBeenCalled();
     expect(form.result.current.dirty).toBe(true);
 });
+
+it('retains edits after declined confirmation and uses the accepted representation after success', async()=>{
+    const initial={entry:'masked'};
+    const beforeSave=vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+    const save=vi.fn(async()=>({revision:5}));
+    const form=renderHook(()=>useSettingsForm({load:async()=>initial,save,beforeSave,acceptedValue:()=>initial}));
+    await waitFor(()=>expect(form.result.current.value).toEqual(initial));
+    act(()=>form.result.current.setValue({entry:'fixture replacement'}));
+    await act(async()=>{await form.result.current.save();});
+    expect(form.result.current.dirty).toBe(true);
+    expect(save).not.toHaveBeenCalled();
+    await act(async()=>{await form.result.current.save();});
+    expect(form.result.current.value).toEqual(initial);
+    expect(form.result.current.dirty).toBe(false);
+    expect(form.result.current.lastResult?.revision).toBe(5);
+});

@@ -8,6 +8,8 @@ export interface FormOptions<T> {
     load: () => Promise<T>;
     initial?: () => T | undefined;
     canSave?: (value: T) => boolean;
+    beforeSave?: (value: T) => Promise<boolean>;
+    acceptedValue?: (submitted:T, result:SaveResult | void) => T;
     preparing?: boolean;
     save: (value: T) => Promise<SaveResult | void>;
     equals?: (left: T, right: T) => boolean;
@@ -72,9 +74,17 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
         if (writing.current || handlers.current.preparing || submitted === undefined || handlers.current.canSave?.(submitted) === false) return;
         writing.current=true; setSaving(true); setError(null);
         try {
-            const response=await handlers.current.save(submitted);
-            store.invalidate(handlers.current.invalidate ?? []);
-            if (mounted.current) { remember(submitted); setLastResult(response ?? {}); }
+            const handler = handlers.current;
+            if (handler.beforeSave && !(await handler.beforeSave(submitted))) return;
+            if (!mounted.current) return;
+            const response = await handler.save(submitted);
+            const accepted = handler.acceptedValue?.(submitted, response) ?? submitted;
+            store.invalidate(handler.invalidate ?? []);
+            if (mounted.current) {
+                remember(accepted);
+                if (latestValue.current === submitted) update(accepted);
+                setLastResult(response ?? {});
+            }
             return response;
         } catch (reason) {
             if (mounted.current) setError(reason);
