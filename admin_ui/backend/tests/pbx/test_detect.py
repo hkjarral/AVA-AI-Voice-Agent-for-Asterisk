@@ -553,3 +553,14 @@ async def test_another_unverified_target_invalidates_the_previous_observation(
     site[0]["detect"]["targets"][1].update(mutation)
     assert (await detect.detect()).mode == "guided_same_host"
     assert (await read())["dialplan_present"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_custom_file_ownership_refusal_explains_guided_mode(site):
+    facts, _ = site
+    del facts["detect"]["targets"][1]
+    facts["detect"]["errors"]["ari"] = "custom_file_owner_mismatch"
+    report = await detect.detect()
+    assert report.mode == "guided_same_host"
+    assert report.reason == "custom_file_owner_mismatch"
+    assert "the custom files are not owned by the asterisk user" in report.guidance.lower()

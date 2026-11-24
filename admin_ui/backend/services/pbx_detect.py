@@ -111,6 +111,7 @@ _GUIDANCE = {
     "config_directory_unverified": "Asterisk did not report a usable configuration directory.",
     "config_directory_unavailable": "The helper could not read Asterisk’s reported configuration directory.",
     "socket_identity_changed": "Asterisk's reported version changed during detection. Run detection again.",
+    "custom_file_owner_mismatch": "The custom files are not owned by the Asterisk user. Use guided setup on the PBX.",
     "target_unverified": "The helper could not verify both managed files through Asterisk's include chains.",
     "target_not_writable": "Check the socket owner's permissions on the managed files and their directories.",
     "block_damaged": "Repair the damaged AVA block in the affected file before continuing.",
@@ -255,6 +256,9 @@ def _classify(report, facts):
         t.target == "dialplan" and t.block_state == "absent" for t in report.targets
     ):
         report.missing.append("dialplan")
+    errors = facts.get("errors")
+    if isinstance(errors, dict) and any(errors.get(kind) == "custom_file_owner_mismatch" for kind in _FILES):
+        return _result(report, "custom_file_owner_mismatch")
     if {t.target for t in report.targets} != set(_FILES):
         return _result(report, "target_unverified")
     if report.flavour != "freepbx":

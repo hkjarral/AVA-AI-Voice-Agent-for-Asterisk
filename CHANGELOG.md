@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
+
 - PBX setup uses the shared accessible form controls for choosing an Agent and assigning a test extension.
 
 - Asterisk setup recognizes FreePBX 17 module template links and explains when it must verify custom files through Asterisk after applying them.

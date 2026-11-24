@@ -540,3 +540,17 @@ def test_vendor_root_requires_exact_module_and_regular_confined_custom_file(site
     ari.unlink()
     ari.symlink_to(root/"layer.conf")
     assert dispatch({"op":"detect"})["targets"][1]["include_evidence"] == "unverified"
+
+
+@pytest.mark.parametrize("id_reader", ["geteuid", "getegid"])
+def test_managed_template_reports_owner_mismatch_without_disclosing_file(site, monkeypatch, id_reader):
+    root, _, _, ari, _ = site
+    main = root / "ari.conf"
+    main.unlink()
+    main.symlink_to("/var/www/html/admin/modules/arimanager/etc/ari.conf")
+    ari.chmod(0o664)
+    monkeypatch.setattr(ops.os, id_reader, lambda value=getattr(os, id_reader)() + 1: value)
+    report = dispatch({"op": "detect"})
+    assert report["errors"]["ari"] == "custom_file_owner_mismatch"
+    target = next(t for t in report["targets"] if t["target"] == "ari")
+    assert target["path"] is None and target["uid"] is None and not target["writable"]
