@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Asterisk setup undo removes unchanged setup credentials, preserves later operator edits and reports when previous values were replaced.
+
 - A failed engine recreation can roll back on an idle PBX when Docker confirms the engine has exited. Recovery reports live calls and unverifiable activity separately.
 
 - The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.

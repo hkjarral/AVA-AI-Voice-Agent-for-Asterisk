@@ -78,6 +78,15 @@ async def test_env_checks_presence_and_bytes_and_restores_without_backup(env):
     await rt.persist_env(await rt.read_env(), None, ACTOR)
     assert not env.exists()
     assert not list(env.parent.glob(".env.bak*"))
+    from services.revisions import RevisionStore
+    history = RevisionStore()
+    revisions = [r for r in history.list(target="env") if r.has_secret_change]
+    assert len(revisions) == 2
+    for revision in revisions:
+        for changes in (revision.changes, revision.inverse):
+            assert any({"secret": True} in (change["before"], change["after"]) for change in changes)
+    assert all(b"synthetic-value" not in path.read_bytes() for path in env.parent.rglob("*")
+               if path.is_file())
 
 
 async def test_env_refuses_link_and_large_file(env):

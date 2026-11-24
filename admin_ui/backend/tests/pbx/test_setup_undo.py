@@ -7,7 +7,7 @@ ADMIN = Principal("user", "operator-id", "fixture-admin", frozenset({"config.rea
 
 
 @pytest.mark.asyncio
-async def test_undo_preserves_preexisting_or_subsequently_changed_credential_bindings(setup_runtime):
+async def test_undo_removes_replaced_bindings_and_names_only_later_operator_edits(setup_runtime):
     r = setup_runtime
     r.env = b"ASTERISK_ARI_USERNAME=operator\nOTHER=initial\n"
     p = await setup.preview(ADMIN, runtime=r)
@@ -18,9 +18,23 @@ async def test_undo_preserves_preexisting_or_subsequently_changed_credential_bin
     )
     result = await setup.undo(ADMIN, runtime=r)
     assert result.outcome == "applied"
-    assert b"ASTERISK_ARI_USERNAME=" in r.env and b"ASTERISK_ARI_PASSWORD=operator-later" in r.env
-    assert "ASTERISK_ARI_USERNAME" in result.message and "ASTERISK_ARI_PASSWORD" in result.message
+    assert b"ASTERISK_ARI_USERNAME=" not in r.env
+    assert b"ASTERISK_ARI_PASSWORD=operator-later" in r.env
+    assert "ASTERISK_ARI_USERNAME" not in result.message and "ASTERISK_ARI_PASSWORD" in result.message
+    assert "not kept" in result.message
     assert "operator-later" not in result.message
+
+
+@pytest.mark.asyncio
+async def test_undo_removes_both_owned_values_without_reinstating_old_credentials(setup_runtime):
+    r = setup_runtime
+    unrelated = b"# leave alone\nOTHER='preserved'\n"
+    r.env = unrelated + b"ASTERISK_ARI_USERNAME=previous\nASTERISK_ARI_PASSWORD=previous-secret\n"
+    plan = await setup.preview(ADMIN, runtime=r)
+    assert (await setup.apply(plan.plan_id, ADMIN, consent=True, runtime=r)).outcome == "applied"
+    result = await setup.undo(ADMIN, runtime=r)
+    assert result.outcome == "applied" and r.env == unrelated
+    assert "not kept" in result.message and "previous-secret" not in result.message
 
 
 @pytest.mark.asyncio

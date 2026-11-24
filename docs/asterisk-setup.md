@@ -22,7 +22,7 @@ The short-lived helper uses the running Admin image, a fixed set of operations a
 
 ## Undo and interrupted runs
 
-In **System → Asterisk**, review the listed managed targets before confirming Undo. AVA removes its managed blocks and the environment bindings it owns. The routine preserves other users and dialplan text, reloads the PBX and checks the loaded state. If an operator changes ownership or edits a managed block in the meantime, review the new state.
+In **System → Asterisk**, review the listed managed targets before confirming Undo. AVA removes its managed blocks and each ARI environment binding that still matches the value setup wrote. Undo names any later operator-edited bindings it preserves. Previous values that setup replaced are not kept for undo. The routine preserves other users and dialplan text, reloads the PBX and checks the loaded state. If an operator changes ownership or edits a managed block in the meantime, review the new state.
 
 After a restart, an interrupted setup stays open. Choose **Finish cleaning up**. An unverified rollback keeps the recovery record open and displays the affected files, their states, private pre-image locations, hashes and recovery commands. An administrator can copy the listed pre-images into a directory accessible only to that administrator. Verify each pre-image hash and the currently installed file against the recorded hashes before restoring it. Preserve newer edits outside the marked block. Restore environment bindings through the protected configuration writer. Finish cleanup to reload and verify the prior state. Pre-images may contain working credentials. Cleanly completed operations retain ownership receipts and remove the private rollback copies.
 

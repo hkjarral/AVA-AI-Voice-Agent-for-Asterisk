@@ -969,16 +969,15 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
                 ):
                     raise Refused("removal_unverified")
                 left = []
+                replaced_at_setup = False
                 if "env" in owned:
                     _step(row, "env", "running")
                     source, old = owned["env"]
                     values = _env_values(env)
                     remove = {}
-                    for key in _KEYS:
-                        if (
-                            key in old["created"]
-                            and _private_digest(source, key, values[key]) == old["values"][key]
-                        ):
+                    replaced_at_setup = bool(old["values"].keys() - old["created"])
+                    for key, expected in old["values"].items():
+                        if _private_digest(source, key, values[key]) == expected:
                             remove[key] = None
                         elif values[key] is not None:
                             left.append(key)
@@ -1014,6 +1013,8 @@ async def undo(principal, *, expected_ownership=None, runtime=None):
                     raise Refused("history_unverified")
                 _step(row, "history", "pass")
                 row["message"] = "Managed PBX setup was removed and verified."
+                if replaced_at_setup:
+                    row["message"] += " Previous values replaced at setup were not kept for undo."
                 if left:
                     row["message"] += (
                         " Preserved operator environment bindings: " + ", ".join(left) + "."
