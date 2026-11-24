@@ -1,0 +1,2 @@
+# SPDX-License-Identifier: Elastic-2.0
+cryptography==50.0.2

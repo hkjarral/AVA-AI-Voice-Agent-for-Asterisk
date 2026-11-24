@@ -38,7 +38,7 @@ jobs:
       - name: Check AVA Bot's license boundary and channel contract
         run: |
           python scripts/check_bot_boundary.py
-          python -m pytest -q ava_bot/tests/test_channel_contract.py tests/test_bot_license_boundary.py
+          python -m pytest -q ava_bot/tests tests/test_bot_license_boundary.py
 
       - name: Compile sources
         run: |

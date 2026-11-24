@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AVA Bot signs requests to Core with its own Ed25519 identity, with shared wire examples for independent verification.
+
 - AVA Bot has a separately licensed channel interface, an offline development adapter and shared delivery and reconnect tests.
 
 - System → Asterisk now shows Call AVA reachability, voice route, PIN, allowed extensions, pairing and lockout controls, including the restriction on hosted Agents that run their own tools.
