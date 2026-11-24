@@ -12,7 +12,10 @@ from services.principal import Principal
 from services.revisions import RevisionStore
 from services.route_policy import SESSION_APPROVAL, cap, get_principal, policy
 
-router = APIRouter()
+from services.agent_writes import ProposalTargetChanged
+from services.private_inputs import PrivateInputRoute
+
+router = APIRouter(route_class=PrivateInputRoute)
 
 
 class Proof(BaseModel):
@@ -71,7 +74,7 @@ def _settle(store, id):
         if rows:
             approved = states == {"committed"}
             db.execute(
-                """UPDATE proposals SET state=?, decided_by=?, decided_at=?, applied_revs=?,fail_reason=? WHERE id=?""",
+                """UPDATE proposals SET state=?, decided_by=?, decided_at=?, applied_revs=?,fail_reason=? WHERE id=? AND state='pending'""",
                 (
                     "approved" if approved else "failed",
                     intent["actor"],
@@ -171,6 +174,11 @@ def approve(id: str, body: Proof, principal: Principal = Depends(get_principal))
             )
         try:
             apply_bound(item, principal)
+        except ProposalTargetChanged:
+            with store._connect() as db:
+                db.execute("UPDATE proposals SET state='superseded' WHERE id=? AND state='pending'", (id,))
+            _settle(store, id)
+            raise HTTPException(409, "superseded") from None
         except Exception:
             _settle(store, id)
             item = _item(id)
@@ -179,7 +187,7 @@ def approve(id: str, body: Proof, principal: Principal = Depends(get_principal))
             if item["state"] == "pending":
                 with store._connect() as db:
                     db.execute(
-                        "UPDATE proposals SET state='failed', decided_by=?,decided_at=?,fail_reason='write_failed' WHERE id=?",
+                        "UPDATE proposals SET state='failed', decided_by=?,decided_at=?,fail_reason='write_failed' WHERE id=? AND state='pending'",
                         (principal.id, store._now(), id),
                     )
             raise HTTPException(409, "write_failed") from None

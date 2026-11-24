@@ -60,6 +60,9 @@ def test_no_secret_in_get_responses(tmp_path):
     assert receipt.is_file(), f"Scan worker exited with code {result.returncode}"
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
+    assert set(report.get("proposal_checks", [])) == {
+        "admin detail", "safe revision refusal", "safe proof refusal", "viewer detail", "viewer list",
+    }
     assert set(report.get("agent_file_checks", [])) == {
         "administrator export", "viewer export", "refused inspect", "refused import",
         "safe preview", "inactive import", "read-only model gate", "viewer model gate refusal",
@@ -593,6 +596,42 @@ async def _scan_agent_files(app, token, report):
     checked.append("inactive import")
 
 
+async def _scan_proposal(app, token, report):
+    from assistant import proposals
+    from services.principal import Principal
+
+    owner = Principal("user", "release-fixture", "Release fixture", frozenset({"config.approve"}), True)
+    change = {"path": "greeting", "before": PUBLIC, "after": "A reviewed welcome"}
+    item = proposals.create("agent_update", "agent:row_fixture", [change],
+                            {"greeting": "Use the reviewed welcome."}, "Change welcome",
+                            requested_by=owner, requested_via="web")
+    path = "/api/assistant/proposals/" + item["id"]
+    report["proposal_id"] = item["id"]
+    report["proposal_checks"] = []
+    status, body = await _request(app, path, token)
+    if PREFIX in body:
+        raise AssertionError("administrator proposal detail reflected a private marker")
+    _assert_clean(bytes(body))
+    assert status == 200 and json.loads(body)["changes"] == [change]
+    report["proposal_checks"].append("admin detail")
+    proof = {key: item[key] for key in ("version", "content_hash")}
+    private_change = {**change, "after": "CANARY-INLINE"}
+    status, body = await _request(app, path, token, method="PATCH",
+        payload={**proof, "changes": [private_change], "reasons":{"greeting": "Use new welcome."}})
+    if PREFIX in body:
+        raise AssertionError("refused proposal edit reflected a private marker")
+    _assert_clean(bytes(body))
+    assert status == 422 and proposals.get(item["id"])["version"] == 1
+    report["proposal_checks"].append("safe revision refusal")
+    status, body = await _request(app, path+"/approve", token, method="POST",
+                                  payload={**proof, "content_hash": "CANARY-INLINE"})
+    if PREFIX in body:
+        raise AssertionError("malformed approval proof reflected a private marker")
+    _assert_clean(bytes(body))
+    assert status == 422 and proposals.get(item["id"])["state"] == "pending"
+    report["proposal_checks"].append("safe proof refusal")
+
+
 async def _scan_business_data(app, token, report, record_id):
     import csv
     from api.outbound import _get_outbound_store
@@ -636,6 +675,15 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     status, body = await _request(app, "/api/auth/login", form=form)
     assert status == 200, "Synthetic viewer login failed"
     credential = json.loads(body)["access_token"]
+    for label, route in (("detail", "/api/assistant/proposals/" + report["proposal_id"]),
+                         ("list", "/api/assistant/proposals")):
+        status, body = await _request(app, route, credential)
+        _assert_clean(body)
+        view = json.loads(body)
+        rows = [view] if label == "detail" else view["proposals"]
+        assert status == 200 and any(row["id"] == report["proposal_id"] for row in rows)
+        assert all(not {"changes", "reasons", "summary", "requested_by"}.intersection(row) for row in rows)
+        report["proposal_checks"].append("viewer " + label)
     for label, path in (("inspect", "/api/agents/import/inspect"), ("import", "/api/agents/import")):
         status, body = await _request(app, path, credential, method="POST", payload={"api_key": "CANARY-INLINE"})
         _assert_clean(body)
@@ -806,6 +854,7 @@ async def _scan(root, report):
     await _scan_business_data(app, token, report, record.id)
     agent_requests = await _scan_agent_rows(app, token, report)
     await _scan_agent_files(app, token, report)
+    await _scan_proposal(app, token, report)
     from services.service_identities import issue_service_token
     assistant_token = issue_service_token("assistant")
     paths = {route.path for route in iter_route_contexts(app.routes)

@@ -304,7 +304,12 @@ def _affected_slugs(store, slug):
     return affected
 
 
-def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None, require_history=False, group_id=None, affected_slugs=None):
+class ProposalTargetChanged(ValueError):
+    """The agent observed under its write lock differs from the approved draft."""
+
+
+def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None, require_history=False, group_id=None, affected_slugs=None,
+                   expected_rev=None, precondition=None):
     """Commit the Agent transaction once, including when audit storage is unavailable."""
     from services.config_writers import _confirmed_unrecorded, _history_gap, record_writes, writer_lock
     from services.config_state import observe
@@ -345,6 +350,15 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                 if require_history or undo_of is not None:
                     raise
                 history = None
+
+            if expected_rev is not None:
+                if history is None:
+                    raise RuntimeError("Proposal requires change history")
+                latest = history.last_committed(f"agent:{slug}")
+                if (latest.rev if latest else 0) != expected_rev:
+                    raise ProposalTargetChanged()
+            if precondition is not None and not precondition():
+                raise ProposalTargetChanged()
 
             result = mutate()
             def persist():
@@ -421,7 +435,7 @@ _SUMMARIES = {"create": "Agent created", "update": "Agent updated", "delete": "A
 
 
 def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False, preserve_default=False,
-                    group_id=None, require_history=False):
+                    group_id=None, require_history=False, expected_rev=None, precondition=None):
     if op not in _SUMMARIES:
         raise ValueError("unknown agent operation")
     if op == "create":
@@ -451,7 +465,8 @@ def store_operation(store, op, slug, fields, *, actor=None, summary=None, approv
 
     result, revisions = audit_mutation(store, mutate, slug=slug, actor=actor or current_actor(),
                                        summary=summary or _SUMMARIES[op], approved_by=approved_by,
-                                       group_id=group_id, require_history=require_history)
+                                       group_id=group_id, require_history=require_history,
+                                       expected_rev=expected_rev, precondition=precondition)
     return result, revisions.get(f"agent:{slug}", 0)
 
 

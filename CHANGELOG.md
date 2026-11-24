@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Check the reviewed revision inside the agent write transaction, recheck administrator authority before applying, and omit rejected input values from proposal errors.
+
 - Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.
 
 - Show the field-level diff and apply advice in Ask, with revision-bound decisions and links to Undo after approval.

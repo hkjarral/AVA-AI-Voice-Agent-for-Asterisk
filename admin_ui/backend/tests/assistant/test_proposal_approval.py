@@ -265,3 +265,58 @@ def test_revise_preserves_proof_binding_and_rejects_unreviewed_fields(site):
     }
     assert client.patch(url, json=bad).status_code == 422
     assert client.post(url + "/approve", json=current).status_code == 200
+
+
+def test_second_sqlite_writer_between_approval_and_agent_transaction_supersedes(site, monkeypatch):
+    import os
+    import sqlite3
+    from threading import Event
+    from assistant import proposal_apply
+    from agents_store import AgentsStore
+
+    client, _, url, proof = site
+    validation_done, sql_committed = Event(), Event()
+    validate = proposal_apply._validated
+
+    def pause_after_validating(*args, **kwargs):
+        result = validate(*args, **kwargs)
+        validation_done.set()
+        assert sql_committed.wait(10)
+        return result
+
+    monkeypatch.setattr(proposal_apply, "_validated", pause_after_validating)
+    with ThreadPoolExecutor(1) as pool:
+        pending = pool.submit(client.post, url + "/approve", json=proof)
+        assert validation_done.wait(10)
+        try:
+            with sqlite3.connect(os.environ["AGENTS_DB_PATH"]) as independent:
+                independent.execute("UPDATE agents SET greeting='Operator change' WHERE slug='desk'")
+        finally:
+            sql_committed.set()
+        response = pending.result(10)
+    assert response.status_code == 409 and response.json()["detail"] == "superseded"
+    assert client.get(url).json()["state"] == "superseded"
+    with AgentsStore() as store:
+        assert store.get_by_slug("desk")["greeting"] == "Operator change"
+
+
+@pytest.mark.parametrize("principal", [
+    Principal("service","assistant","assistant",ADMIN.capabilities,True),
+    Principal("service","gateway","gateway",ADMIN.capabilities,True,on_behalf_of=ADMIN),
+    Principal("token","token","token",ADMIN.capabilities,True),
+    Principal("user","limited","limited",frozenset({"config.read"}),True),
+    Principal("user","viewer","viewer",ADMIN.capabilities,False),
+    Principal("user","delegated","delegated",ADMIN.capabilities,True,on_behalf_of=ADMIN),
+])
+def test_resource_writer_rejects_non_session_approval_without_http(site, principal):
+    from fastapi import HTTPException
+    from assistant import proposals
+    from assistant.proposal_apply import apply_bound
+    from agents_store import AgentsStore
+    _, _, url, _ = site
+    item = proposals.get(url.rsplit("/",1)[1])
+    with pytest.raises(HTTPException) as denied:
+        apply_bound(item,principal)
+    assert denied.value.status_code == 403
+    with AgentsStore() as store:
+        assert store.get_by_slug("desk")["greeting"] == "Welcome"

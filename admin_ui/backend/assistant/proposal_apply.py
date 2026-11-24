@@ -190,6 +190,11 @@ def _validated(kind, target, changes, document, cfg):
 
 
 def apply_bound(item, principal):
+    from fastapi import HTTPException
+    from services.route_policy import SESSION_APPROVAL, permits
+
+    if principal is None or not permits(SESSION_APPROVAL, principal, ""):
+        raise HTTPException(403, "Access denied")
     from api import config
     from api.agents import _store_for_agent_write
     from migrations.m4_agent_text import mark_editor_fields
@@ -240,4 +245,4 @@ def apply_bound(item, principal):
         }
         mark_editor_fields(fields, submitted, existing, modes=modes)
         operation = "create" if kind == "agent_create" else "update"
-        return store_operation(store, operation, slug, fields, **options)[1]
+        return store_operation(store, operation, slug, fields, expected_rev=item["base_rev"], **options)[1]
