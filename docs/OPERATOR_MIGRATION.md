@@ -173,6 +173,8 @@ If an empty writable trust volume replaces a lost one, restart Admin to republis
 
 Run `agent check` or open **System → Docker** for pairing status. If the engine is unpaired, check the volume mounts and permissions, then choose **Re-pair engine**. Re-pairing replaces the key and invalidates requests signed with the old key immediately. The Admin configuration ZIP excludes the private signing key. Fresh paired installations generate their own key. When Docker inspection is unavailable, the check reports that it could not verify mount permissions.
 
+Call AVA also requires the engine and Admin to share the host loopback interface. The updater brings both services forward when the phone pairing volumes are introduced. The engine creates its own signing key on its private volume and publishes the public key to the phone trust volume. Admin mounts that trust volume read-only. If **Asterisk → Call AVA** shows **not paired**, check the permissions and mounts and then use the phone re-pair action from an administrator session. Repair requires verified mounts and a working Admin-to-engine pairing. Split-host installations can continue to use other features.
+
 
 ### Agent file import clients
 

@@ -48,6 +48,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 ENV AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin
 RUN useradd --create-home -u 1000 appuser \
     && install -d -m 0700 -o appuser -g appuser /var/lib/ava-admin \
+    && install -d -m 0755 -o appuser -g appuser /var/lib/ava-phone-trust \
     && install -d -m 0755 -o appuser -g appuser /var/lib/ava-engine-trust
 
 # Install Python dependencies (bcrypt has manylinux wheels, no gcc needed)

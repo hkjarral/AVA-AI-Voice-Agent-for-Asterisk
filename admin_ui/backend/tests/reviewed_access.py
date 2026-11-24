@@ -4,6 +4,7 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("POST", "/api/system/phone-pairing/repair"): "Rotate the engine-owned phone signing identity from an administrator session.",
     ("PUT", "/api/call-ava"): "Update versioned phone settings from an administrator session.",
     ("POST", "/api/call-ava/regenerate-pin"): "Rotate the phone PIN from an administrator session.",
     ("WS", "/api/agents/test/audio"): "Test a draft using an administrator microphone session.",

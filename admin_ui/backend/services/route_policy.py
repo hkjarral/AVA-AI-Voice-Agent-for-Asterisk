@@ -34,7 +34,7 @@ def service(*names: str) -> Policy:
 
 
 def credential(name: str) -> Policy:
-    if name not in {"speech", "engine_push"}:
+    if name not in {"speech", "engine_push", "engine-phone"}:
         raise ValueError("Unknown dedicated credential")
     return Policy("credential", (name,))
 
@@ -84,6 +84,11 @@ async def enforce(request: Request, principal: Principal | None = Depends(get_pr
     if rule == PUBLIC:
         if principal and principal.kind != "user":
             raise HTTPException(403, "Credential not allowed here")
+        return
+    if rule == credential("engine-phone"):
+        from api.phone_boundary import has_phone_identity
+        if not has_phone_identity(request.scope):
+            raise HTTPException(401, "Engine phone signature required")
         return
     if rule.kind == "credential":
         if principal:

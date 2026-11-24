@@ -18,48 +18,53 @@ var readComposeForPairingUpdate = func(root, rev string) (string, error) {
 
 // Check the versioned Compose manifests, not the operator's arbitrary host paths.
 // A paired upgrade is needed exactly once when the two trust mounts first appear.
-func requiresEngineTrust(contents string) (bool, error) {
+func pairingFeatures(contents string) (uint8, error) {
 	var compose struct {
 		Services map[string]struct{ Volumes []any }
 	}
 	if err := yaml.Unmarshal([]byte(contents), &compose); err != nil {
-		return false, fmt.Errorf("cannot inspect engine pairing in the update's Compose file")
+		return 0, fmt.Errorf("cannot inspect pairing volumes in the update's Compose file")
 	}
-	for _, svc := range []string{"admin_ui", "ai_engine"} {
-		found := false
+	mounted := func(svc, source, target string) bool {
 		for _, entry := range compose.Services[svc].Volumes {
 			switch v := entry.(type) {
 			case string:
 				parts := strings.Split(v, ":")
-				found = len(parts) >= 2 && parts[0] == "engine_trust" && parts[1] == engineTrustTarget
+				if len(parts) >= 2 && parts[0] == source && parts[1] == target {
+					return true
+				}
 			case map[string]any:
-				found = v["source"] == "engine_trust" && v["target"] == engineTrustTarget
-			}
-			if found {
-				break
+				if v["source"] == source && v["target"] == target {
+					return true
+				}
 			}
 		}
-		if !found {
-			return false, nil
-		}
+		return false
 	}
-	return true, nil
+	var result uint8
+	if mounted("admin_ui", "engine_trust", engineTrustTarget) && mounted("ai_engine", "engine_trust", engineTrustTarget) {
+		result |= 1
+	}
+	if mounted("admin_ui", "phone_trust", "/var/lib/ava-phone-trust") && mounted("ai_engine", "phone_trust", "/var/lib/ava-phone-trust") && mounted("ai_engine", "engine_phone_private", "/var/lib/ava-engine-private") {
+		result |= 2
+	}
+	return result, nil
 }
 
 func detectPairingTransition(root, base, target string) (bool, error) {
-	required := func(revision string) (bool, error) {
+	features := func(revision string) (uint8, error) {
 		text, err := readComposeForPairingUpdate(root, revision)
 		if err != nil {
-			return false, fmt.Errorf("could not inspect engine trust mounts at the selected revision")
+			return 0, fmt.Errorf("could not inspect pairing mounts at the selected revision")
 		}
-		return requiresEngineTrust(text)
+		return pairingFeatures(text)
 	}
-	after, err := required(target)
-	if err != nil || !after {
+	after, err := features(target)
+	if after == 0 || err != nil {
 		return false, err
 	}
-	before, err := required(base)
-	return !before, err
+	before, err := features(base)
+	return after&^before != 0, err
 }
 
 func (ctx *updateContext) includesAdmin() bool {

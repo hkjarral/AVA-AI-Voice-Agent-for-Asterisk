@@ -1008,6 +1008,13 @@ class Engine:
 
     async def start(self):
         """Start the engine and ARI reconnect supervisor."""
+        from .core.phone_pairing import ensure_phone_pairing
+        try:
+            phone_state = await asyncio.wait_for(asyncio.to_thread(ensure_phone_pairing), timeout=3)
+        except (TimeoutError, OSError):
+            phone_state = "unavailable"
+        if phone_state != "paired":
+            logger.warning("Call AVA phone signing identity is unavailable", status=phone_state)
         for key, replacement in getattr(self.config, "deprecated_settings", ()):
             logger.warning("Deprecated configuration key", key=key, replacement=replacement)
         # v7.4 removes Contexts as a runtime persona source. Import them before
@@ -22767,6 +22774,8 @@ class Engine:
             app.router.add_get('/ready', self._ready_handler)
             app.router.add_get('/health', self._health_handler)
             app.router.add_get('/metrics', self._metrics_handler)
+            from .core.phone_pairing_control import register as register_phone_pairing
+            register_phone_pairing(app, self)
             app.router.add_post('/reload', self._reload_handler)
             app.router.add_post('/assistant/complete', self._assistant_complete_handler)
             app.router.add_post('/agents/test/turn', self._agent_test_turn_handler)

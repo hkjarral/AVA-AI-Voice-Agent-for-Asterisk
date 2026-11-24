@@ -33,6 +33,8 @@ services:
     network_mode: host
     volumes:
       - engine_trust:/var/lib/ava-engine-trust:ro
+      - engine_phone_private:/var/lib/ava-engine-private:rw
+      - phone_trust:/var/lib/ava-phone-trust:rw
       - ./src:/app/src
       - ./main.py:/app/main.py
       - ./config:/app/config
@@ -169,6 +171,7 @@ services:
       - ./:/app/project
       - admin_state:/var/lib/ava-admin
       - engine_trust:/var/lib/ava-engine-trust:rw
+      - phone_trust:/var/lib/ava-phone-trust:ro
       # SECURITY: mounting the project root + Docker socket grants this container
       # root-equivalent access to the host. See SECURITY.md "2.1 Admin UI Security".
       - ${DOCKER_SOCK:-/var/run/docker.sock}:/var/run/docker.sock
@@ -193,3 +196,5 @@ services:
 volumes:
   admin_state:
   engine_trust:
+  engine_phone_private:
+  phone_trust:

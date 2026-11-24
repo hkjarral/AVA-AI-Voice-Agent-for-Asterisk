@@ -17,10 +17,12 @@ import threading
 import time
 
 from cryptography.exceptions import InvalidSignature
+from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
 
 PUBLIC_KEY = Path("/var/lib/ava-engine-trust/admin.pub")
+PHONE_PUBLIC_KEY = Path("/var/lib/ava-phone-trust/engine-phone.pub")
 _MOUNTINFO = Path("/proc/self/mountinfo")
 NANOSECOND = 1_000_000_000
 WINDOW = 30
@@ -28,7 +30,7 @@ MAX_BODY = 128 * 1024
 
 
 def _packaged(path):
-    return path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists())
+    return path == PHONE_PUBLIC_KEY or (path == PUBLIC_KEY and (Path("/.dockerenv").exists() or Path("/run/.containerenv").exists()))
 
 
 def has_trust_mount(directory, mode, mountinfo):
@@ -98,6 +100,11 @@ class AdminRequestVerifier:
                 os.close(fd)
         except (OSError, ValueError):
             raise Refused(503, "not_paired") from None
+
+    def public_fingerprint(self):
+        with self._lock:
+            raw = self._key().public_bytes(serialization.Encoding.Raw, serialization.PublicFormat.Raw)
+        return hashlib.sha256(raw).hexdigest()
 
     def _check_fresh(self, timestamp_ns, nonce):
         now = self._now_ns()

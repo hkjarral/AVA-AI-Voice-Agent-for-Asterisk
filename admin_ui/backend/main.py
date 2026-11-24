@@ -131,6 +131,8 @@ import asyncio
 
 @asynccontextmanager
 async def _lifespan(_app):
+    from src.core.admin_request_auth import AdminRequestVerifier, PHONE_PUBLIC_KEY
+    _app.state.phone_verifier = AdminRequestVerifier(PHONE_PUBLIC_KEY)
     from services.admin_state import validate_admin_state
     directory = await asyncio.to_thread(validate_admin_state)
     if directory is not None:
@@ -288,9 +290,10 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from api import agent_audio_test, mcp_server
+from api import agent_audio_test, mcp_server, phone_boundary, phone_pairing
 agent_audio_test.register(app)
 app.add_middleware(mcp_server.MCPBoundary)
+app.add_middleware(phone_boundary.PhoneBoundary)
 
 
 def include_admin_router(router, **kwargs):
@@ -333,6 +336,8 @@ include_admin_router(assistant.create_tool_router(get_principal), tags=["assista
 include_admin_router(assistant.ask_router, tags=["assistant"])
 include_admin_router(proposals.router, prefix="/api", tags=["assistant"])
 include_admin_router(mcp_server.router, tags=["mcp"])
+include_admin_router(phone_boundary.router, tags=["engine-phone"])
+include_admin_router(phone_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(call_ava.router, prefix="/api/call-ava", tags=["system"])
 include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
 include_admin_router(speech.router)

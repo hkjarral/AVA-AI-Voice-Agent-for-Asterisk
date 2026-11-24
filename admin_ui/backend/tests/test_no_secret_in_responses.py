@@ -731,7 +731,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
             status, body = await _request(app, path, credential, query=query)
             _assert_clean(body)
             assert PRIVATE_CALLER.encode() not in body and PRIVATE_TRANSCRIPT.encode() not in body
-            if rule.kind in ("admin","service") or rule.kind == "cap" and not viewer.capabilities.issuperset(rule.names):
+            if rule.kind in ("admin","service","session") or rule.kind == "cap" and not viewer.capabilities.issuperset(rule.names):
                 assert status == 403
             elif rule.kind == "credential":
                 assert status in (401,403)

@@ -14,7 +14,7 @@ from reviewed_access import differences, reviewed_routes
 from test_no_secret_in_responses import ASSET, BACKEND, REPO, _fixture, _isolate, _request
 
 
-def test_every_route_with_six_authentication_identities(tmp_path):
+def test_every_route_with_seven_authentication_identities(tmp_path):
     result = subprocess.run([sys.executable, __file__, str(tmp_path)], cwd=tmp_path,
         env={"PYTHONPATH":os.pathsep.join(map(str,(BACKEND,REPO))),"PYTHONDONTWRITEBYTECODE":"1",
              "TMPDIR":str(tmp_path),"PROJECT_ROOT":str(tmp_path),"PATH":os.defpath,"ENABLE_API_DOCS":"true"},
@@ -23,6 +23,7 @@ def test_every_route_with_six_authentication_identities(tmp_path):
     assert receipt.is_file(), f"Route matrix worker exited {result.returncode}"
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
+    assert report.get("engine_phone_routes") == ["POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
     assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
     print("Mounted route matrix", json.dumps(report["counts"], sort_keys=True))
@@ -138,6 +139,47 @@ async def exercise(root, report):
     assert any(path == "/api/v1/calls/{id}" for _,path,_ in matrix)
     reviewed = reviewed_routes()
     report["errors"].extend(differences({(m, p): r for m, p, r in matrix}, reviewed))
+    # Sign with a separate synthetic engine identity and exercise each mounted route.
+    from src.core import phone_pairing
+    from src.core.admin_request_auth import AdminRequestVerifier
+    private = root / "phone-private"
+    private.mkdir(mode=0o700)
+    trust = root / "phone-trust"
+    trust.mkdir()
+    with patch.object(phone_pairing, "PRIVATE_DIR", private), patch.object(phone_pairing, "PUBLIC_KEY", trust/"phone.pub"):
+        assert phone_pairing.ensure_phone_pairing() == "paired"
+        app.state.phone_verifier = AdminRequestVerifier(phone_pairing.PUBLIC_KEY)
+        accepted = []
+        for method, path, rule in matrix:
+            target = concrete(path).replace("/internal/call-ava/tools/17", "/internal/call-ava/tools/system_health")
+            is_phone = rule == "credential(engine-phone)"
+            signing_path = target if is_phone else "/internal/call-ava/verify"
+            payload = ({"call_id":"fixture", "grant":"a"*43, "arguments":{}} if "/tools/" in signing_path
+                       else {"call_id":"fixture", "caller_extension":"", "digits":""})
+            body, headers = phone_pairing.signed_phone_json("POST", "http://127.0.0.1"+signing_path, payload)
+            if method == "WS":
+                from starlette.testclient import TestClient
+                from starlette.websockets import WebSocketDisconnect
+                try:
+                    with TestClient(app).websocket_connect(target, headers=headers):
+                        raise AssertionError("Phone signer admitted to a browser WebSocket")
+                except WebSocketDisconnect as exc:
+                    assert exc.code == 1008
+                continue
+            async def loopback(scope, receive, send):
+                scope = {**scope, "ava.socket_peer":("127.0.0.1", 1234),
+                         "headers":[(k,v) for k,v in scope["headers"] if k not in (b"host",b"content-type")]
+                                   + [(b"host",b"127.0.0.1"),(b"content-type",b"application/json")]}
+                await app(scope, receive, send)
+            labels.clear()
+            status, _ = await _request(loopback, target, method="GET" if method=="MOUNT" else method,
+                                        form=body, extra_headers=headers)
+            if is_phone:
+                assert status == 418 and labels == [routes[path,method].endpoint]
+                accepted.append(method+" "+path)
+            else:
+                assert status == 403 and not labels, (method,path,status)
+        report["engine_phone_routes"] = sorted(accepted)
     for method, path, rule in matrix:
         route = routes[path, method]
         if method == "WS":

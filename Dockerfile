@@ -43,6 +43,8 @@ ARG ASTERISK_GID=995
 RUN groupadd -g ${ASTERISK_GID} asterisk || true \
     && useradd --create-home appuser \
     && usermod -aG ${ASTERISK_GID} appuser \
+    && install -d -m 0700 -o appuser -g appuser /var/lib/ava-engine-private \
+    && install -d -m 0755 -o appuser -g appuser /var/lib/ava-phone-trust \
     && install -d -m 0755 -o appuser -g appuser /var/lib/ava-engine-trust
 
 # Copy the virtual environment from builder
