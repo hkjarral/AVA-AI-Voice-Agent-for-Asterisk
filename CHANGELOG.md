@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Keep system metrics readable on narrow screens and let keyboard users scroll the complete topology diagram.
+
 - Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
 
 - The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.

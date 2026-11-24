@@ -446,7 +446,7 @@ const Dashboard = () => {
                 </div>
 
                 {/* Row 2: Resource Metrics */}
-                <div className="grid grid-cols-5 divide-x divide-border">
+                <div className="grid grid-cols-2 divide-border sm:grid-cols-3 xl:grid-cols-5 xl:divide-x">
                     <CompactMetric
                         title="CPU"
                         value={metrics?.cpu?.percent != null ? `${metrics.cpu.percent.toFixed(1)}%` : '--'}
