@@ -47,6 +47,9 @@ def journal_proof(token, canary):
             "WHERE actor_type='migration' AND summary LIKE '8.0 upgrade:%' ORDER BY rev")]
         external = [dict(row) for row in con.execute(
             "SELECT rev,target,state FROM config_revisions WHERE actor_type='external' ORDER BY rev")]
+    visible_external = {row["rev"] for row in changes["revisions"] if row["actor_type"] == "external"}
+    if visible_external != {row["rev"] for row in external}:
+        raise ValueError("External changes are missing from authenticated Change History")
     if shown != {row["rev"] for row in groups}:
         raise ValueError("Change History response differs from durable migration revisions")
     scanned = []

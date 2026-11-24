@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.
+
 - Keep local model chat formatting and the voice preamble editable on LLM Defaults while retaining existing custom values and masked credentials.
 
 - Point the Telnyx provider setup guide to the current official model catalog.
