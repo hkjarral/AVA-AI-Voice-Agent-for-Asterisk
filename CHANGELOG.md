@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
+
 - Resolve inherited text through an available standalone engine and apply editor email validation to portable agent imports.
 
 - Verify administrator and viewer responses for portable agent files, typed tests and model qualification in the release checks.

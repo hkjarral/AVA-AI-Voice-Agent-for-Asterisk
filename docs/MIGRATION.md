@@ -2,60 +2,7 @@
 
 This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
-## Upgrading from 7.x to 8.0
-
-### Agent greeting and prompt
-
-Open **Agents** and select the Agent to change its greeting or conversation instructions. The upgrade evaluates the greeting and prompt independently. It copies an inherited value onto the Agent only when it would produce the same text for every eligible provider, pipeline and caller, including under a 7.7.4 rollback. A provider can send braces literally while an Agent text template substitutes caller details. A dialplan `AI_PROVIDER` override can also select different text. Those fields continue to inherit at call time. Hosted persona text can remain managed in the provider’s own dashboard.
-
-If you maintain YAML by hand, open the affected Agent before editing its former default. Once that field is owned by the Agent, edit it there. Shared provider and LLM defaults still affect Agents shown as inheriting them. The editor shows the available route values and lets you choose one as that Agent’s text. Migration leaves operator YAML intact and records materialized fields in Change History. The engine still imports pre-Agent YAML Contexts when it starts with an empty store. With an existing Agents database, editing an old Context entry by hand does not update its Agent row.
-
-On a fresh wizard installation, the greeting and role are saved with the receptionist starter Agent. The standalone shell installer runs before that database exists and keeps its initial YAML settings. Those values continue to follow the routing and inheritance rules above. A configuration ZIP export can include `operator/agents.db`, which can contain private Agent prompts and other Agent data. Protect and store the archive accordingly. During ZIP import, AVA keeps the Agents database already installed on the target and checks that database for pending migration. Maintain a separate recovery procedure for the Agents database and private Admin state.
-
-When rolling back to 7.7.4, retain the same data and configuration volumes. In 8.0, a blank field saved explicitly stays owned by that Agent. On return to 8.0, a 7.x edit that cleared a previously populated owned field returns it to inheritance. A changed, nonempty 7.x value stays with the Agent. Change History records the observed change.
-
-### Retired configuration keys
-
-| Existing YAML | 8.0 behavior |
-| --- | --- |
-| Root or provider `farewell_hangup_delay_sec` | Accepted and ignored. Playback completion determines hangup timing. The obsolete delay has no editor. |
-| `vad.use_provider_vad` | Accepted. A true value with automatic VAD selects provider mode. An explicit local or provider mode takes precedence. Use `vad.vad_mode` for new edits. |
-| `telenyx_llm` | Compatibility spelling for the existing Telnyx LLM adapter. Use `telnyx_llm` in new configurations. |
-
-The engine reports configured deprecated keys at startup. The ignored delay and legacy VAD field remain loadable throughout 8.x, with schema removal planned for 9.0. The Telnyx spelling remains a working compatibility alias in 8.0. Direct upgrades from versions predating Agents retain their Context importer throughout 8.x.
-
-### Saving, recovery and MCP
-
-The Agent recovery YAML exporter redacts credential-bearing fields by default. `--redact` still works. Use `--include-secrets` only when you need the original unredacted configuration for a protected recovery copy. For MCP stdio servers, declare required credentials explicitly in the server’s `env` map. The subprocess inherits the limited runtime environment needed to launch. [MCP environment configuration](MCP_INTEGRATION.md)
-
-### Admin UI changes
-
-On **Pipelines**, selecting an active pipeline stages the change. Choose **Save Changes** or press Ctrl+S (Cmd+S on macOS) to apply the selection. **Reset** discards it.
-
-Settings editors enable **Save Changes** after an edit. Returning a field to its saved value clears that edit. To apply an earlier environment change to running services, use the pending apply action on the **Environment** page.
-
-## Upcoming Admin API changes
-
-- Environment clients reading `GET /api/config/env` receive `{"set": true}` for a populated credential and `{"set": false}` for an empty one. An absent variable can still be absent from the response. Read ordinary settings as strings. To preserve a credential, omit it from the patch or echo its presence object. To replace it, send the new string in `POST /api/config/env`. Send JSON `null` to delete a credential. The API rejects the legacy `__DELETE__` string for credentials. Credential file paths remain editable as ordinary strings.
-- Tool and webhook URLs show only their scheme, host and port. Leave a stored URL untouched to keep it, or replace the entire URL. A URL supplied by an environment variable can have no visible origin. Raw Configuration uses signed placeholders for saved values. Renaming, cloning or reordering can preserve a stored credential at its saved destination while the value remains current. Enter a new credential when changing the destination. Reload the editor after a signing-key change. AVA masks passwords in connection URLs. Prompts, greetings, descriptions, lead variables and call metadata otherwise contain operator-supplied text. AVA does not scan that text for arbitrary credentials. Store credentials in their designated fields. Environment settings are classified by name and by password userinfo in connection URLs.
-- To repair a damaged `config/ai-agent.local.yaml`, open **Raw Configuration → Repair override**. The editor retains simple settings it can mask safely. For an ambiguous document, enter a complete replacement override, or `{}` to use the shipped defaults. Saving requires confirmation, validates the resulting configuration and backs up the damaged bytes. Concurrent edits require a reload. For a damaged shipped `config/ai-agent.yaml`, repair that file on the server and reload.
-- Switch backup scripts from `GET /api/config/export` to `POST /api/config/export` with a valid bearer session and the current operator password in the JSON body. Read the password from a protected input. The optional `include_secrets=true` query parameter adds the environment file. Treat every downloaded ZIP as sensitive because operator YAML may also contain credentials. A rejected password returns HTTP 401 and repeated failures can return HTTP 429 with a retry time.
-
-### MCP subprocess environment
-
-After upgrading, check any stdio MCP server that relied on engine environment variables. AVA passes the executable search path, home directory, locale, temporary directory and operating-system launch settings to each server. It also passes `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` in either uppercase or lowercase, plus `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`. Set application credentials and any additional variables explicitly in that server's `mcp.servers.<server>.env` configuration. Per-server values override inherited settings. Restart the engine to relaunch the subprocesses.
-
-### Login origins and lockout recovery
-
-Behind a reverse proxy, set `AAVA_TRUSTED_PROXIES` to the IP addresses or CIDRs of the proxies that supply the client address. With it unset, login uses the socket peer. If a same-host proxy connects from `127.0.0.1`, every client shares that origin. Once the administrator signs in, strangers using that proxy can also attempt the account’s password during protected mode. Five failures lock the shared account and origin for 15 minutes.
-
-For that topology, configure the proxy to supply the correct `X-Forwarded-For` chain, set `AAVA_TRUSTED_PROXIES=127.0.0.1` and recreate the Admin UI container to load the setting. Uvicorn’s redirects and access logs use `AAVA_TRUSTED_PROXIES` when set, otherwise `FORWARDED_ALLOW_IPS` or its default `127.0.0.1`.
-
-Twenty failed logins to one account within 15 minutes put it in protected mode for 15 minutes. The account can still sign in from an address it used successfully in the past 30 days, subject to that account and address pair’s own five-failure limit. On first login, from a new address, or after 30 days without a successful login from that address, repeated batches of 20 failures every 15 minutes can keep the administrator locked out. Export password retries are counted separately for each signed-in session.
-
-1. Try a known origin, or use a separately configured recovery administrator.
-2. If neither is available, restrict access to the Admin UI to your management connection. Run `docker restart admin_ui` from the host to clear the in-memory limits and preserve the accounts. Sign in before reopening access.
-3. If you also lost the password, follow the host password recovery procedure. [Password Management](../admin_ui/UI_Setup_Guide.md#password-management)
+For changes currently under review, see [Upcoming Admin API changes](#upcoming-admin-api-changes) and [Upgrading from 7.x to 8.0](#upgrading-from-7x-to-80).
 
 ## v7.7.3 to v7.7.4
 
@@ -128,6 +75,61 @@ records the remaining findings, exposure controls and release-maintainer
 remediation review due 2026-11-29 or before the next stable tag, whichever comes
 first. This is not package remediation, and the historical v7.7.3 approval is not
 carried forward. The v7.7.4 tag remains held for separate authorization.
+
+## Upgrading from 7.x to 8.0
+
+### Agent greeting and prompt
+
+Open **Agents** and select the Agent to change its greeting or conversation instructions. The upgrade evaluates the greeting and prompt independently. It copies an inherited value onto the Agent only when it would produce the same text for every eligible provider, pipeline and caller, including under a 7.7.4 rollback. A provider can send braces literally while an Agent text template substitutes caller details. A dialplan `AI_PROVIDER` override can also select different text. Those fields continue to inherit at call time. Hosted persona text can remain managed in the provider’s own dashboard.
+
+If you maintain YAML by hand, open the affected Agent before editing its former default. Once that field is owned by the Agent, edit it there. Shared provider and LLM defaults still affect Agents shown as inheriting them. The editor shows the available route values and lets you choose one as that Agent’s text. Migration leaves operator YAML intact and records materialized fields in Change History. The engine still imports pre-Agent YAML Contexts when it starts with an empty store. With an existing Agents database, editing an old Context entry by hand does not update its Agent row.
+
+On a fresh wizard installation, the greeting and role are saved with the receptionist starter Agent. The standalone shell installer runs before that database exists and keeps its initial YAML settings. Those values continue to follow the routing and inheritance rules above. A configuration ZIP export can include `operator/agents.db`, which can contain private Agent prompts and other Agent data. Protect and store the archive accordingly. During ZIP import, AVA keeps the Agents database already installed on the target and checks that database for pending migration. Maintain a separate recovery procedure for the Agents database and private Admin state.
+
+When rolling back to 7.7.4, retain the same data and configuration volumes. In 8.0, a blank field saved explicitly stays owned by that Agent. On return to 8.0, a 7.x edit that cleared a previously populated owned field returns it to inheritance. A changed, nonempty 7.x value stays with the Agent. Change History records the observed change.
+
+### Retired configuration keys
+
+| Existing YAML | 8.0 behavior |
+| --- | --- |
+| Root or provider `farewell_hangup_delay_sec` | Accepted and ignored. Playback completion determines hangup timing. The obsolete delay has no editor. |
+| `vad.use_provider_vad` | Accepted. A true value with automatic VAD selects provider mode. An explicit local or provider mode takes precedence. Use `vad.vad_mode` for new edits. |
+| `telenyx_llm` | Compatibility spelling for the existing Telnyx LLM adapter. Use `telnyx_llm` in new configurations. |
+
+The engine reports configured deprecated keys at startup. The ignored delay and legacy VAD field remain loadable throughout 8.x, with schema removal planned for 9.0. The Telnyx spelling remains a working compatibility alias in 8.0. Direct upgrades from versions predating Agents retain their Context importer throughout 8.x.
+
+### Saving, recovery and MCP
+
+The Agent recovery YAML exporter redacts credential-bearing fields by default. `--redact` still works. Use `--include-secrets` only when you need the original unredacted configuration for a protected recovery copy. For MCP stdio servers, declare required credentials explicitly in the server’s `env` map. The subprocess inherits the limited runtime environment needed to launch. [MCP environment configuration](MCP_INTEGRATION.md)
+
+### Admin UI changes
+
+On **Pipelines**, selecting an active pipeline stages the change. Choose **Save Changes** or press Ctrl+S (Cmd+S on macOS) to apply the selection. **Reset** discards it.
+
+Settings editors enable **Save Changes** after an edit. Returning a field to its saved value clears that edit. To apply an earlier environment change to running services, use the pending apply action on the **Environment** page.
+
+## Upcoming Admin API changes
+
+- Environment clients reading `GET /api/config/env` receive `{"set": true}` for a populated credential and `{"set": false}` for an empty one. An absent variable can still be absent from the response. Read ordinary settings as strings. To preserve a credential, omit it from the patch or echo its presence object. To replace it, send the new string in `POST /api/config/env`. Send JSON `null` to delete a credential. The API rejects the legacy `__DELETE__` string for credentials. Credential file paths remain editable as ordinary strings.
+- Tool and webhook URLs show only their scheme, host and port. Leave a stored URL untouched to keep it, or replace the entire URL. A URL supplied by an environment variable can have no visible origin. Raw Configuration uses signed placeholders for saved values. Renaming, cloning or reordering can preserve a stored credential at its saved destination while the value remains current. Enter a new credential when changing the destination. Reload the editor after a signing-key change. AVA masks passwords in connection URLs. Prompts, greetings, descriptions, lead variables and call metadata otherwise contain operator-supplied text. AVA does not scan that text for arbitrary credentials. Store credentials in their designated fields. Environment settings are classified by name and by password userinfo in connection URLs.
+- To repair a damaged `config/ai-agent.local.yaml`, open **Raw Configuration → Repair override**. The editor retains simple settings it can mask safely. For an ambiguous document, enter a complete replacement override, or `{}` to use the shipped defaults. Saving requires confirmation, validates the resulting configuration and backs up the damaged bytes. Concurrent edits require a reload. For a damaged shipped `config/ai-agent.yaml`, repair that file on the server and reload.
+- Switch backup scripts from `GET /api/config/export` to `POST /api/config/export` with a valid bearer session and the current operator password in the JSON body. Read the password from a protected input. The optional `include_secrets=true` query parameter adds the environment file. Treat every downloaded ZIP as sensitive because operator YAML may also contain credentials. A rejected password returns HTTP 401 and repeated failures can return HTTP 429 with a retry time.
+
+### MCP subprocess environment
+
+After upgrading, check any stdio MCP server that relied on engine environment variables. AVA passes the executable search path, home directory, locale, temporary directory and operating-system launch settings to each server. It also passes `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY` and `NO_PROXY` in either uppercase or lowercase, plus `SSL_CERT_FILE`, `SSL_CERT_DIR`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE` and `NODE_EXTRA_CA_CERTS`. Set application credentials and any additional variables explicitly in that server's `mcp.servers.<server>.env` configuration. Per-server values override inherited settings. Restart the engine to relaunch the subprocesses.
+
+### Login origins and lockout recovery
+
+Behind a reverse proxy, set `AAVA_TRUSTED_PROXIES` to the IP addresses or CIDRs of the proxies that supply the client address. With it unset, login uses the socket peer. If a same-host proxy connects from `127.0.0.1`, every client shares that origin. Once the administrator signs in, strangers using that proxy can also attempt the account’s password during protected mode. Five failures lock the shared account and origin for 15 minutes.
+
+For that topology, configure the proxy to supply the correct `X-Forwarded-For` chain, set `AAVA_TRUSTED_PROXIES=127.0.0.1` and recreate the Admin UI container to load the setting. Uvicorn’s redirects and access logs use `AAVA_TRUSTED_PROXIES` when set, otherwise `FORWARDED_ALLOW_IPS` or its default `127.0.0.1`.
+
+Twenty failed logins to one account within 15 minutes put it in protected mode for 15 minutes. The account can still sign in from an address it used successfully in the past 30 days, subject to that account and address pair’s own five-failure limit. On first login, from a new address, or after 30 days without a successful login from that address, repeated batches of 20 failures every 15 minutes can keep the administrator locked out. Export password retries are counted separately for each signed-in session.
+
+1. Try a known origin, or use a separately configured recovery administrator.
+2. If neither is available, restrict access to the Admin UI to your management connection. Run `docker restart admin_ui` from the host to clear the in-memory limits and preserve the accounts. Sign in before reopening access.
+3. If you also lost the password, follow the host password recovery procedure. [Password Management](../admin_ui/UI_Setup_Guide.md#password-management)
 
 ## v7.7.2 to v7.7.3
 
