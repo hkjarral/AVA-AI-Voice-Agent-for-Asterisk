@@ -108,3 +108,29 @@ def test_legacy_shadow_added_after_named_account_refuses_login(local):
     users["Staff"] = {"username":"Staff", "hashed_password":auth.get_password_hash("legacy-password")}
     auth.save_users(users)
     assert local.verify("staff", "fixture-password") is None
+
+
+@pytest.mark.parametrize("mutation", ["disable", "demote", "delete"])
+def test_shadowed_named_admin_cannot_keep_last_usable_admin_guard_open(local, mutation):
+    current = local.create("current", "fixture", "admin")
+    shadowed = local.create("backup", "fixture", "admin")
+    # The host disabled its recovery login and reserved the other named login.
+    users = auth.load_users()
+    users["admin"]["disabled"] = True
+    users["BACKUP"] = {"username":"BACKUP", "hashed_password":auth.get_password_hash("retired"), "disabled":True}
+    auth.save_users(users)
+    assert local.verify(shadowed.username, "fixture") is None
+    operation = {"disable":lambda: local.set_disabled(current.id, True),
+                 "demote":lambda: local.update(current.id, role="viewer"),
+                 "delete":lambda: local.delete(current.id)}[mutation]
+    with pytest.raises(ValueError, match="Keep at least one enabled administrator"):
+        operation()
+    assert local.verify(current.username, "fixture") == current
+
+
+@pytest.mark.parametrize("entry", [None, {"username":"admin", "hashed_password":""},
+    {"username":"admin", "disabled": True, "hashed_password":"existing-hash"}])
+def test_recovery_row_reports_unavailable_host_login(local, entry):
+    auth.save_users({"admin":entry} if entry else {})
+    assert local.get("recovery").disabled
+    assert local.list()[0].disabled

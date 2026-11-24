@@ -40,10 +40,14 @@ def _legacy():
     return auth.load_users()
 
 
+def _legacy_login_enabled(entry):
+    return isinstance(entry, dict) and bool(entry.get("hashed_password")) and not entry.get("disabled")
+
+
 def recovery_account(username: str | None = None) -> Account:
     users = _legacy()
     name = username if username is not None else ("admin" if "admin" in users else next(iter(users), "admin"))
-    return Account("recovery", name, "admin", frozenset(), False, 0, True)
+    return Account("recovery", name, "admin", frozenset(), not _legacy_login_enabled(users.get(name)), 0, True)
 
 
 def _grants(role, extras):
@@ -185,10 +189,15 @@ class AccountStore:
     def _guard_last_admin(db, row):
         if row["role"] != "admin" or row["disabled"]:
             return
-        if any(entry.get("hashed_password") and not entry.get("disabled") for entry in _legacy().values()):
+        legacy = _legacy()
+        if any(_legacy_login_enabled(entry) for entry in legacy.values()):
             return
-        if not db.execute("SELECT 1 FROM accounts WHERE role='admin' AND disabled=0 AND id!=?",
-                          (row["id"],)).fetchone():
+        # A name reserved by users.json cannot authenticate through a named
+        # account, even while that particular host login is disabled.
+        reserved = {name.casefold() for name in legacy}
+        remaining = db.execute("SELECT username_key FROM accounts WHERE role='admin' AND disabled=0 AND id!=?",
+                               (row["id"],))
+        if not any(candidate["username_key"] not in reserved for candidate in remaining):
             raise ValueError("Keep at least one enabled administrator")
 
     def update(self, account_id, *, role=None, extra_capabilities=None, actor=None):
