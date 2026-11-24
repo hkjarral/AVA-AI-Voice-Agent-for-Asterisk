@@ -70,6 +70,8 @@ def test_v1_real_reads_share_scoped_projection_and_direct_admin_keeps_metadata(m
 
 @pytest.mark.asyncio
 async def test_routing_labels_and_health_components_project_private_prose(monkeypatch):
+    from services import connection_check
+    monkeypatch.setattr(connection_check, "run_checks", AsyncMock(return_value=[]))
     now = datetime.now(timezone.utc)
     record = CallRecord(call_id="sample", start_time=now, provider_name=PROSE, pipeline_name=PROSE,
                         context_name=PROSE, outcome=PROSE, voice=PROSE, routing_method=PROSE,

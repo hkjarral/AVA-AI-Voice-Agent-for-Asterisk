@@ -25232,6 +25232,11 @@ class Engine:
 
     async def _health_handler(self, request):
         """Return JSON with engine/provider status."""
+        if getattr(request, "query", {}).get("section") == "connection":
+            if not self._is_request_authorized(request):
+                return web.json_response({"error": "forbidden"}, status=403)
+            from src.core.connection_sockets import engine_evidence
+            return web.json_response(engine_evidence(self))
         try:
             await self._refresh_websocket_modules()
             # Gather pipeline details

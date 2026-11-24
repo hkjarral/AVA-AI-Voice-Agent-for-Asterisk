@@ -41,6 +41,7 @@
     "GET /api/home/agents",
     "GET /api/home/checklist",
     "GET /api/providers/health",
+    "GET /api/system/connection-check",
     "GET /api/system/health",
     "GET /api/system/live-status",
     "GET /api/v1/agents",

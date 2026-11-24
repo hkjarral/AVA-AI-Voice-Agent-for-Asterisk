@@ -6507,3 +6507,10 @@ async def get_config_state():
     except Exception as exc:
         logger.debug("Engine /config/state unreachable (%s: %s); using safe fallback", type(exc).__name__, exc)
         return _CONFIG_STATE_SAFE_FALLBACK
+
+
+@router.get("/connection-check")
+@policy(cap("config.read"))
+async def connection_check_response(principal: Principal = Depends(get_principal)):
+    from services.connection_check import report
+    return await report()

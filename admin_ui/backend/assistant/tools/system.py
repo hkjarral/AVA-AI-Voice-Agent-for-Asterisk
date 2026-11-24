@@ -12,6 +12,7 @@ from src.core.assistant_settings import public_settings
 from assistant.bounds import BoundedResult
 from assistant.registry import direct_admin, tool
 from services.viewer_projection import display_id
+from services import connection_check
 
 
 class NoArgs(BaseModel):
@@ -43,6 +44,7 @@ class OpenAlert(BaseModel):
 class Health(BoundedResult):
     state: HealthState
     components: list[Component]
+    checks: list[connection_check.Check] | None = Field(None, exclude_if=lambda value: value is None)
     alerts: list[OpenAlert] = Field(default_factory=list)
 
 
@@ -71,10 +73,11 @@ class SettingsResult(BaseModel):
       summary="Read the status hub's overall state and component states.")
 async def system_health(principal, args):
     from services.alerts import list_alerts
-    snapshot = await live_status.get_live_status()
+    snapshot, checks = await asyncio.gather(live_status.get_live_status(), connection_check.run_checks())
     if not direct_admin(principal):
         snapshot = live_status._viewer_snapshot(snapshot)
     return {
+        "checks": [row.model_dump() for row in checks],
         "alerts": await list_alerts(state="open", limit=10, include_calls=principal.has("calls.read"), priority=True),
         "state": _health_state(snapshot.get("summary", {}).get("state")),
         "components": [

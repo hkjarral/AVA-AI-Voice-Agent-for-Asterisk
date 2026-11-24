@@ -1,0 +1,192 @@
+"""The connection report distinguishes observed state, unknown scope and inactive transports."""
+import asyncio
+from unittest.mock import AsyncMock
+
+import pytest
+
+
+@pytest.fixture
+def probes(monkeypatch):
+    from services import connection_check as svc
+
+    for name in ("host", "ports", "ari", "engine", "setup"):
+        monkeypatch.setattr(svc, "_" + name, AsyncMock(return_value={}))
+    return svc
+
+
+@pytest.mark.asyncio
+async def test_failures_and_timeouts_do_not_mask_independent_results(probes, monkeypatch):
+    svc = probes
+    stopped = asyncio.Event()
+
+    async def stalled():
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    monkeypatch.setattr(svc, "_timeout", .035)
+    monkeypatch.setattr(svc, "_engine", stalled)
+    svc._host.side_effect = PermissionError("private fixture")
+    svc._ari.return_value = {"ari_reachable": True, "ari_login": False}
+    report = await asyncio.wait_for(svc.report(), .5)
+    rows = {row.id: row for row in report.checks}
+    assert stopped.is_set()
+    assert rows["ari_reachable"].status == "pass" and rows["ari_login"].status == "fail"
+    for name in ("docker_socket_group", "audiosocket_listening", "app_registered", "setup_journal", "test_call"):
+        assert rows[name].status == "unknown"
+    assert all(row.fix for row in rows.values() if row.status in {"fail", "warn"})
+    assert "private fixture" not in report.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_idle_udp_requires_observed_socket_and_independent_path_proof(probes):
+    svc = probes
+    svc._engine.return_value = {"transport": "externalmedia", "bind_health": "all"}
+    svc._ports.return_value = {"rtp": (19000, 19005), "health": (15123, None)}
+    svc._setup.return_value = svc.SetupFacts(dialplan_loaded=True, journal="interrupted", test_call=True)
+    result = await svc.report()
+    rows = {r.id: r for r in result.checks}
+    assert rows["audiosocket_listening"].status == "not_applicable"
+    assert rows["rtp_listening"].status == rows["rtp_from_asterisk"].status == "unknown"
+    assert rows["dialplan_loaded"].status == rows["test_call"].status == "pass"
+    assert rows["setup_journal"].status == "warn"
+    assert rows["bind_health"].status == "warn" and rows["bind_health"].fix
+    assert [(p.id, p.port, p.end_port) for p in result.ports if p.id == "rtp"] == [("rtp", 19000, 19005)]
+    svc._engine.return_value["rtp_listening"] = True
+    rows = {r.id: r for r in await svc.run_checks()}
+    assert rows["rtp_listening"].status == "pass" and rows["rtp_from_asterisk"].status == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_project_only_recognized_evidence(probes):
+    svc = probes
+    svc._ari.return_value = {"ari_login": "private-value", "app_registered": 1}
+    svc._engine.return_value = {"transport": "private-name", "bind_admin": "private-value"}
+    svc._ports.return_value = {"admin": ("private-value", None), "private-name": (42, None)}
+    report = await svc.report()
+    assert {row.status for row in report.checks} == {"unknown"}
+    assert "private" not in report.model_dump_json()
+    assert not report.ports
+
+
+def test_mounted_report_and_tool_share_list(probes, monkeypatch):
+    from api import system
+    from assistant.tools.system import system_health, NoArgs
+    from services import alerts
+    from services.principal import Principal, get_principal
+    from fastapi import Depends, FastAPI
+    from services.route_policy import enforce
+    from fastapi.testclient import TestClient
+
+    svc = probes
+    actor = Principal("user", "synthetic", "viewer", frozenset({"config.read"}), False)
+    svc._ari.return_value = {"ari_login": True}
+    app = FastAPI()
+    app.include_router(system.router, prefix="/api/system", dependencies=[Depends(enforce)])
+    app.dependency_overrides[get_principal] = lambda: actor
+    from api import live_status
+    monkeypatch.setattr(live_status, "get_live_status", AsyncMock(return_value={}))
+    monkeypatch.setattr(alerts, "list_alerts", AsyncMock(return_value=[]))
+    response = TestClient(app).get("/api/system/connection-check")
+    assert response.status_code == 200
+    got = asyncio.run(system_health(actor, NoArgs()))
+    assert response.json()["checks"] == got["checks"]
+    actor = Principal("user", "synthetic", "limited", frozenset({"calls.read"}), False)
+    assert TestClient(app).get("/api/system/connection-check").status_code == 403
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("http_status", "info", "apps", "reach", "auth", "registered"), [
+    (401, {}, [], None, False, None),
+    (403, {}, [], None, None, None),
+    (200, {"system": {"version":"synthetic"}}, [], True, True, False),
+    (200, {"system": {"version":"synthetic"}}, [{"name":"echo"}], True, True, True),
+    (200, {"bad": "private"}, [{"bad":"private"}], None, None, None),
+    (302, {}, [], None, None, None),
+])
+async def test_real_ari_probe_distinguishes_http_auth_and_complete_app_list(monkeypatch, http_status, info, apps, reach, auth, registered):
+    from services import connection_check as svc
+    from api import system
+    import httpx
+    requests = []
+    def upstream(req):
+        requests.append((req.url.host, req.url.path))
+        return httpx.Response(http_status, json=(apps if req.url.path.endswith("/applications") else info),
+                              headers={"location": "https://unused.invalid"})
+    client = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(upstream), **kw))
+    monkeypatch.setattr(system, "_ari_env_settings", lambda: dict(host="fixture.invalid", scheme="https", port=443, username="synthetic", password="invented", ssl_verify=True))
+    monkeypatch.setattr(system, "_resolve_app_name", lambda:"echo")
+    got = await svc._ari()
+    assert (got.get("ari_reachable"), got.get("ari_login"), got.get("app_registered")) == (reach, auth, registered)
+    assert {host for host,path in requests} == {"fixture.invalid"}
+    assert "invented" not in str(got) and "echo" not in str(got)
+
+
+def test_malformed_or_backwards_rtp_range_is_unknown():
+    from services.connection_check import _range
+    assert _range("18080:invalid") == (None, None)
+    assert _range("19000:18000") == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_local_listener_requires_fresh_service_report(monkeypatch):
+    from services import connection_check as svc
+    from api import live_status
+    data={"components":{"local_ai_server":{"source":"push","publisher":"local_ai_server","freshness":"fresh",
+                "details":{"listener":{"scope":"specific","port":8777,"raw":"private"}}}}}
+    monkeypatch.setattr(live_status.status_hub, "snapshot", AsyncMock(return_value=data))
+    assert await svc._local_listener() == {"bind_local_ai":"specific","port":8777}
+    data["components"]["local_ai_server"]["freshness"] = "stale"
+    assert await svc._local_listener() == {}
+
+
+@pytest.mark.asyncio
+async def test_same_host_media_binding_on_a_non_loopback_interface_warns(probes):
+    svc = probes
+    svc._engine.return_value = {"transport":"audiosocket", "bind_audiosocket":"specific", "pbx_loopback": True}
+    rows = {r.id:r for r in await svc.run_checks()}
+    assert rows["bind_audiosocket"].status == "warn"
+    svc._engine.return_value["pbx_loopback"] = False
+    assert next(r for r in await svc.run_checks() if r.id == "bind_audiosocket").status == "pass"
+
+
+@pytest.mark.asyncio
+async def test_all_negative_observations_have_a_remedy(probes):
+    svc = probes
+    svc._setup.return_value = svc.SetupFacts(dialplan_present=False, dialplan_loaded=False, dialplan_current=False,
+                                            test_call=False, journal="open", audiosocket_from_asterisk=False,
+                                            rtp_from_asterisk=False, firewall=False, asterisk_group=False)
+    svc._host.return_value = {"docker_socket_group":False, "media_permissions":False, "selinux":"enforcing"}
+    svc._ari.return_value = {"ari_reachable":False, "ari_login":False, "app_registered":False}
+    svc._engine.return_value = {"asterisk_connected":False, "rtp_listening":False, "audiosocket_listening":False}
+    rows = [r for r in await svc.run_checks() if r.status in ("fail","warn")]
+    assert len(rows) >= 15 and all(r.fix.strip() for r in rows)
+
+
+def test_mount_probe_uses_socket_group_membership_and_setgid_directory_mode(monkeypatch, tmp_path):
+    from types import SimpleNamespace as NS
+    import stat
+    import psutil
+    from services import connection_check as svc
+
+    mounts = {"/var/run/docker.sock": NS(st_mode=stat.S_IFSOCK | 0o660, st_gid=425),
+              "/mnt/asterisk_media/ai-generated": NS(st_mode=stat.S_IFDIR | 0o2775, st_gid=811)}
+    env = {"ASTERISK_GID": "811", "UVICORN_PORT": "3003"}
+    groups = [425]
+    monkeypatch.setattr(svc, "os", NS(stat=mounts.__getitem__, getegid=lambda: 200,
+                                      getgroups=lambda: groups, access=lambda *args:True,
+                                      W_OK=2, environ=env, getenv=env.get))
+    enforce = tmp_path / "enforce"
+    enforce.write_bytes(b"0")
+    monkeypatch.setattr(svc, "Path", lambda name: enforce)
+    conn = NS(status=psutil.CONN_LISTEN, laddr=NS(ip="127.0.0.1",port=3003))
+    monkeypatch.setattr(psutil, "Process", lambda:NS(net_connections=lambda **kw:[conn]))
+    got = svc._read_host()
+    assert got == {"selinux":"permissive","bind_admin":"loopback","docker_socket_group":True,"media_permissions":True}
+    groups.clear()
+    mounts["/mnt/asterisk_media/ai-generated"].st_mode = stat.S_IFDIR | 0o775
+    enforce.unlink()
+    got = svc._read_host()
+    assert got["docker_socket_group"] is got["media_permissions"] is False and "selinux" not in got
