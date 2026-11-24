@@ -114,7 +114,7 @@ const BarPanel = ({ title, rows }: BarPanelProps) => {
 
 // ── Main page ─────────────────────────────────────────────────────────────────
 
-const AgentsPage = () => {
+const AgentsPage = ({canDescribe=false}:{canDescribe?:boolean}) => {
     const { confirm } = useConfirmDialog();
     const [importing, setImporting] = useState(false);
     const [creatingStarters, setCreatingStarters] = useState(false);
@@ -296,6 +296,7 @@ const AgentsPage = () => {
                 <div className="flex flex-wrap gap-2">
                     <Button variant="secondary" onClick={()=>setImporting(true)}>Import agent file</Button>
                     <button type="button" onClick={loadAll} aria-label="Refresh agents" className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"><RefreshCw className="h-4 w-4" /></button>
+                    {canDescribe && <Link to="/agents/new/describe" className="inline-flex min-h-11 items-center rounded-lg border border-border px-4 text-sm font-medium hover:bg-accent">Describe an agent</Link>}
                     <Link to="/agents/new" className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring"><Plus className="h-4 w-4" />New agent</Link>
                 </div>
             </div>

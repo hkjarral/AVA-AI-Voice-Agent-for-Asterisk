@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Review and edit a described agent before creation, or start from a manual template and test the draft.
+
 - List only confirmed pending proposal IDs and bound duplicate and distinct drafts within each Ask request.
 
 - Use bounded scans for credential-bearing tokens, keyed login-throttle indices and single-field export audit labels.
