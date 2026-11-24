@@ -112,8 +112,9 @@ describe('saved greeting controls', () => {
         view = await open();
         expect(minStart()).toHaveValue(settings.greeting_min_start_ms ?? null);
         expect(rtpWait()).toHaveValue(settings.greeting_rtp_wait_ms ?? null);
+        expect(save()).toBeDisabled();
         fireEvent.click(save());
-        await waitFor(() => expect(state.post).toHaveBeenCalledTimes(2));
+        expect(state.post).toHaveBeenCalledOnce();
         expect(state.disk.streaming).toEqual({ ...settings, chunk_size_ms: 40 });
         expect(state.post.mock.calls.every(([url]) => url === '/api/config/yaml')).toBe(true);
         view.unmount();
