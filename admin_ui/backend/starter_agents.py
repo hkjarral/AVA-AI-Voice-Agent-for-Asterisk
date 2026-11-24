@@ -6,6 +6,8 @@ import json
 from typing import Mapping, Optional
 
 from agents_store import AgentsStore
+from services.agent_writes import audit_mutation, store_operation
+from services.config_actor import SYSTEM
 
 
 def seed_starter_agents(
@@ -19,6 +21,14 @@ def seed_starter_agents(
     legacy_contexts: Optional[Mapping] = None,
 ) -> dict:
     """Create Receptionist, Sales, Support exactly once when the store is empty."""
+    result, _ = audit_mutation(store, lambda: _seed_starter_agents(
+        store, provider, pipeline, assistant_name, assistant_role, receptionist_greeting, legacy_contexts
+    ), actor=SYSTEM, summary="Create starter agents")
+    return result
+
+
+def _seed_starter_agents(store, provider, pipeline, assistant_name, assistant_role,
+                         receptionist_greeting, legacy_contexts):
     if store.list_all():
         return {"created": [], "already_configured": True}
     if legacy_contexts and not store.has_schema_migration(1):
@@ -82,25 +92,12 @@ def seed_starter_agents(
     ]
 
     created = []
-    try:
-        for definition in definitions:
-            row = store.create(
-                provider=effective_provider,
-                prompt=definition.pop("prompt"),
-                greeting=definition.pop("greeting"),
-                tools_json=tools_json,
-                extra_json=extra_json,
-                notes="Created by the v7.4 starter-agent setup",
-                **definition,
-            )
-            created.append(row["slug"])
-        # Default selection is part of the same compensating transaction as
-        # creation. A late database failure must not strand a partial starter
-        # set that future retries mistake for an intentional configuration.
-        store.set_default("receptionist")
-    except Exception:
-        for slug in reversed(created):
-            store.delete(slug)
-        raise
+    for definition in definitions:
+        slug = definition.pop("slug")
+        fields = dict(definition, provider=effective_provider, tools_json=tools_json, extra_json=extra_json,
+                      notes="Created by the v7.4 starter-agent setup")
+        row, _ = store_operation(store, "create", slug, fields)
+        created.append(row["slug"])
+    store_operation(store, "set_default", "receptionist", {})
 
     return {"created": created, "default_slug": "receptionist", "already_configured": False}

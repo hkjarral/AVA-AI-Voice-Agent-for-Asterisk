@@ -80,7 +80,7 @@ def file_hash(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def observe(store, target, document, digest, names=()):
+def observe(store, target, document, digest, names=(), *, actor=None, summary=None):
     """Caller holds the writer lock while inspecting the resource and recording it."""
     store.reconcile_pending(lambda _: digest, target=target)
     previous = store.baseline(target)
@@ -101,7 +101,7 @@ def observe(store, target, document, digest, names=()):
             right = SECRET if path in flat else MISSING
         changes.append({"path":path, "before":left, "after":right})
     changes = redact(changes, target=target, secret_names=names)
-    rev = store.begin(target=target, actor=Actor("external","external"), summary="Changed outside AVA",
+    rev = store.begin(target=target, actor=actor or Actor("external","external"), summary=summary or "Changed outside AVA",
                       changes=changes, inverse=invert(changes), base_hash=old_hash, new_hash=digest,
                       has_secret_change=has_secret_change(changes), checkpoint=flat, secret_names=names)
     store.commit(rev)

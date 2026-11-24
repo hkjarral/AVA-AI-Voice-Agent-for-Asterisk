@@ -212,7 +212,7 @@ def test_starter_set_rolls_back_when_default_selection_fails(tmp_path, monkeypat
         def fail_default(_slug):
             raise RuntimeError("default write failed")
 
-        monkeypatch.setattr(store, "set_default", fail_default)
+        monkeypatch.setattr(store, "_set_default", fail_default)
 
         with pytest.raises(RuntimeError, match="default write failed"):
             seed_starter_agents(store, provider="openai_realtime")

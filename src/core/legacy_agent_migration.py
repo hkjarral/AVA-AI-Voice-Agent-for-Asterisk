@@ -23,6 +23,7 @@ from typing import Any, Dict, Mapping, Optional
 
 import yaml
 
+from src.core import agent_revision_marker as marker
 from src.tools.runtime_config import (
     merge_legacy_tool_overrides,
     normalize_agent_tool_configs,
@@ -394,7 +395,7 @@ def _upgrade_existing_resource_policies(db_path: str) -> int:
         if not {"tool_configs_json", "extra_json"} <= columns:
             connection.close()
             return 0
-        changed = 0
+        updates = []
         with connection:
             rows = connection.execute(
                 "SELECT id, tool_configs_json, extra_json FROM agents"
@@ -415,13 +416,16 @@ def _upgrade_existing_resource_policies(db_path: str) -> int:
                     ) from exc
                 if merged != normalized_current:
                     serialized = json.dumps(merged, sort_keys=True) if merged else None
+                    prior = connection.execute("SELECT * FROM agents WHERE id=?", (row["id"],)).fetchone()
                     connection.execute(
                         "UPDATE agents SET tool_configs_json=? WHERE id=?",
                         (serialized, row["id"]),
                     )
-                    changed += 1
+                    if prior is not None:
+                        updates.append(marker.change_pair(prior, dict(prior, tool_configs_json=serialized)))
         connection.close()
-        return changed
+        marker.append_receipt(db_path, marker.POLICIES, updates)
+        return len(updates)
     except sqlite3.Error as exc:
         raise LegacyAgentMigrationError(
             f"existing agents.db resource policy upgrade failed: {exc}"
@@ -572,6 +576,9 @@ def ensure_legacy_contexts_imported(
                     (MIGRATION_VERSION, now, digest),
                 )
                 connection.commit()
+                connection.row_factory = sqlite3.Row
+                imported = [marker.change_pair(None, row)
+                            for row in connection.execute("SELECT * FROM agents")]
                 integrity = connection.execute("PRAGMA integrity_check").fetchone()[0]
                 if integrity != "ok":
                     raise LegacyAgentMigrationError(f"generated agents.db failed integrity check: {integrity}")
@@ -580,6 +587,7 @@ def ensure_legacy_contexts_imported(
             os.chmod(temp_path, 0o600)
             _prepare_existing_database_for_replace(target)
             os.replace(temp_path, target)
+            marker.append_receipt(target, marker.IMPORT, imported)
             return {"imported": len(rows), "default_slug": "default" if "default" in seen else rows[0][1]}
         except Exception as exc:
             if isinstance(exc, LegacyAgentMigrationError):

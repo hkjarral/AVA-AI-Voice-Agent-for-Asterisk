@@ -1,0 +1,312 @@
+"""Journal Agent changes at the same boundary as their SQLite transaction."""
+
+import json
+import os
+import sqlite3
+import time
+from contextlib import closing, contextmanager, nullcontext
+from pathlib import Path
+
+import agents_store
+from agents_store import AgentsStore, _now, has_agent_routing, slugify
+from services.config_actor import MIGRATION, current_actor
+from services.revisions import RevisionStore
+from src.core import agent_revision_marker as marker
+from src.core.agent_revision_marker import canonical as _canonical, digest as snapshot_hash, row_document as _document
+
+
+def _agent_path():
+    return Path(os.getenv("AGENTS_DB_PATH") or agents_store.DB_DEFAULT)
+
+
+@contextmanager
+def _agent_reader(path=None):
+    path = Path(path) if path is not None else _agent_path()
+    try:
+        path.stat()
+    except FileNotFoundError:
+        yield None
+        return
+    with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        yield db
+
+
+def agent_snapshot(slug, *, agent_store=None):
+    """Inspect an agent without creating or upgrading its database."""
+    if agent_store is not None:
+        return _document(agent_store.get_by_slug(slug))
+    with _agent_reader() as db:
+        row = db.execute("SELECT * FROM agents WHERE slug=?", (slug,)).fetchone() if db else None
+        return _document(dict(row)) if row else {}
+
+
+def _explained_changes(history, records, pending, previous):
+    """A receipt must match the exact before/after hashes of its candidate set."""
+    from services.config_state import snapshot
+    if not records:
+        return {}
+    candidates = {marker.IMPORT: [], marker.POLICIES: []}
+    empty = snapshot_hash({})
+    for target, (document, after) in pending.items():
+        before = previous.get(target, empty)
+        if before == empty and document.get("source_file") == "legacy YAML Context":
+            candidates[marker.IMPORT].append((target, before, after))
+        elif before and document:
+            baseline = history.baseline(target)
+            if baseline is None:
+                continue
+            old = baseline[1]
+            new = snapshot(history, target, document, ())
+            changes = [key for key in old.keys() | new.keys() if key not in old or key not in new
+                       or _canonical(old[key]) != _canonical(new[key])]
+            if changes and all(key == "tool_configs_json" or key.startswith("tool_configs_json.")
+                               for key in changes):
+                candidates[marker.POLICIES].append((target, before, after))
+    matched = {}
+    for receipt in records:
+        op = receipt["operation"]
+        batch = candidates[op]
+        if len(batch) == receipt["count"] and marker.batch_digest([(a, b) for _, a, b in batch]) == receipt["checksum"]:
+            matched.update((target, op) for target, _, _ in batch)
+    return matched
+
+
+def observe_agents(history, *, db_path=None):
+    """Refresh externally added, edited and deleted agents from one read-only scan."""
+    from services.config_state import observe
+    from services.config_writers import writer_lock
+    path = Path(db_path) if db_path is not None else _agent_path()
+    with writer_lock(history):
+        started = time.time()
+        scanned, previous = history.agent_observation_targets()
+        since = history.agent_observed_at()
+        records = marker.recent_receipts(path, since, started) if since is not None else []
+        seen = set()
+        pending = {}
+        empty_digest = snapshot_hash({})
+
+        def inspect(target, document, digest):
+            if previous.get(target) != digest:
+                pending[target] = (document, digest)
+
+        with _agent_reader(path) as db:
+            if db:
+                for row in db.execute("SELECT * FROM agents ORDER BY slug"):
+                    document = _document(row)
+                    target = f"agent:{row['slug']}"
+                    seen.add(target)
+                    inspect(target, document, snapshot_hash(document))
+        for target in sorted(previous.keys() - seen):
+            inspect(target, {}, empty_digest)
+        explained = _explained_changes(history, records, pending, previous)
+        revisions = []
+        for target, (document, digest) in pending.items():
+            if scanned and target not in previous:
+                observe(history, target, {}, empty_digest)
+            op = explained.get(target)
+            rev = observe(history, target, document, digest, actor=MIGRATION if op else None,
+                          summary=f"Engine upgrade: {op}" if op else None)
+            if rev is not None:
+                revisions.append(rev)
+        history.finish_agent_observation(started)
+        return revisions
+
+
+def agent_hash(slug, *, agent_store=None):
+    return snapshot_hash(agent_snapshot(slug, agent_store=agent_store))
+
+
+def _documents(store, slugs):
+    if slugs is None:
+        return {row["slug"]: _document(row) for row in store.list_all()}
+    return {slug: _document(store.get_by_slug(slug)) for slug in slugs}
+
+
+def _affected_slugs(store, slug):
+    # In addition to the requested row, the old default may lose its flag and
+    # the oldest remaining active row can become default.
+    affected = {slug}
+    for query, values in [
+        ("SELECT slug FROM agents WHERE is_default=1", ()),
+        ("SELECT slug FROM agents WHERE slug!=? AND is_active=1 ORDER BY created_at LIMIT 1", (slug,)),
+    ]:
+        affected.update(row[0] for row in store.conn.execute(query, values))
+    return affected
+
+
+def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None):
+    """Stage row changes locally. Expose them only after all history rows are pending."""
+    from services.config_writers import record_writes, writer_lock
+    from services.config_state import observe
+
+    if store._writing_agents:
+        return mutate(), {}
+    history = RevisionStore(Path(store.db_path).with_name("config_revisions.db"))
+    with writer_lock(history):
+        scanned_at = history.agent_observed_at()
+        if scanned_at is not None and marker.recent_receipts(store.db_path, scanned_at, time.time()):
+            observe_agents(history, db_path=store.db_path)
+        store.conn.execute("BEGIN IMMEDIATE")
+        store._writing_agents = True
+        committed = False
+        try:
+            slugs = _affected_slugs(store, slug) if slug else None
+            before = _documents(store, slugs)
+            for key, document in before.items():
+                target = f"agent:{key}"
+                if scanned_at is not None and document and history.baseline(target) is None:
+                    observe(history, target, {}, snapshot_hash({}))
+                observe(history, target, document, snapshot_hash(document))
+            result = mutate()
+            after = _documents(store, slugs)
+            for key in after.keys() - before.keys():
+                observe(history, f"agent:{key}", {}, snapshot_hash({}))
+            entries = []
+            for key in sorted(before.keys() | after.keys()):
+                previous, current = before.get(key, {}), after.get(key, {})
+                if _canonical(previous) == _canonical(current):
+                    continue
+                old, new = previous.copy(), current.copy()
+                # Normal edits describe configuration fields only. Creation
+                # and deletion retain the timestamps required to restore a row.
+                if old and new:
+                    old.pop("updated_at", None)
+                    new.pop("updated_at", None)
+                if _canonical(old) != _canonical(new):
+                    entries.append(dict(target=f"agent:{key}", before=old, after=new,
+                                        base_hash=snapshot_hash(previous), new_hash=snapshot_hash(current),
+                                        state_after=current))
+
+            def persist():
+                nonlocal committed
+                store.conn.commit()
+                committed = True
+                if publish is not None:
+                    publish(result)
+
+            if entries:
+                revisions = record_writes(store=history, entries=entries, persist=persist, actor=actor,
+                                          summary=summary, approved_by=approved_by, undo_of=undo_of)
+            else:
+                # An empty import can still have written its migration marker.
+                persist()
+                last = history.last_committed(f"agent:{slug}") if slug else None
+                revisions = {f"agent:{slug}": last.rev} if last else {}
+            return result, revisions
+        except BaseException:
+            if not committed and store.conn.in_transaction:
+                store.conn.rollback()
+            raise
+        finally:
+            store._writing_agents = False
+
+
+_SUMMARIES = {"create": "Agent created", "update": "Agent updated", "delete": "Agent deleted",
+              "set_default": "Default agent changed", "set_active": "Agent activation changed"}
+
+
+def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False):
+    if op not in _SUMMARIES:
+        raise ValueError("unknown agent operation")
+    if op == "create":
+        slug = slug or slugify(fields["display_name"])
+
+    def mutate():
+        if op == "create":
+            return store._create(slug=slug, **fields)
+        if op == "update":
+            current = store.get_by_slug(slug)
+            # Ignore JSON formatting-only edits; an ordinary no-op must not
+            # advance the timestamp or appear later as an external SQL edit.
+            submitted = _document(fields)
+            previous = _document(current)
+            changed = {key: value for key, value in fields.items()
+                       if not key.endswith("_json") or key not in previous
+                       or _canonical(previous[key]) != _canonical(submitted[key])}
+            return store._update(slug, **changed)
+        if op == "delete":
+            promoted = store._delete(slug)
+            return None if return_row else promoted
+        if op == "set_default":
+            result = store._set_default(slug)
+        else:
+            result = store._set_active(slug, fields["is_active"])
+        return store.get_by_slug(slug) if return_row else result
+
+    result, revisions = audit_mutation(store, mutate, slug=slug, actor=actor or current_actor(),
+                                       summary=summary or _SUMMARIES[op], approved_by=approved_by)
+    return result, revisions.get(f"agent:{slug}", 0)
+
+
+def write_agent(op, slug, fields, *, actor, summary, approved_by=None, agent_store=None):
+    with nullcontext(agent_store) if agent_store is not None else AgentsStore() as store:
+        return store_operation(store, op, slug, fields, actor=actor, summary=summary,
+                               approved_by=approved_by, return_row=True)
+
+
+def restore_agents(snapshots, *, actor, summary, undo_of, agent_store=None, expected_hashes=None):
+    """Apply a conflict-checked group in one DB transaction, preserving row identities."""
+    with nullcontext(agent_store) if agent_store is not None else AgentsStore() as store:
+        def restore():
+            current = {slug: store.get_by_slug(slug) for slug in snapshots}
+            if expected_hashes is not None and (
+                expected_hashes.keys() != snapshots.keys() or any(
+                    snapshot_hash(_document(row)) != expected_hashes[slug] for slug, row in current.items()
+                )
+            ):
+                raise ValueError("agent changed during undo")
+            default = store.get_default()
+            desired_defaults = [key for key, doc in snapshots.items() if doc.get("is_default")]
+            if len(desired_defaults) > 1 or (desired_defaults and default and default["slug"] not in snapshots):
+                raise ValueError("agent default selection changed")
+            for slug, desired in snapshots.items():
+                existing = current[slug]
+                if desired:
+                    if desired.get("slug") != slug or set(desired) != set(store.COLUMNS):
+                        raise ValueError("incomplete agent row")
+                    if existing and existing["id"] != desired["id"]:
+                        raise ValueError("agent identity changed")
+                    if (existing and has_agent_routing(existing["provider"], existing["extra_json"])
+                            and not has_agent_routing(desired["provider"], desired["extra_json"])):
+                        raise ValueError("agent requires a provider or pipeline")
+                if not existing:
+                    continue
+                if not desired:
+                    store.conn.execute("DELETE FROM agents WHERE slug=?", (slug,))
+                elif existing["is_default"] and not desired["is_default"]:
+                    # Release the unique default before another row takes it.
+                    store.conn.execute("UPDATE agents SET is_default=0 WHERE slug=?", (slug,))
+
+            for slug, desired in snapshots.items():
+                if not desired:
+                    continue
+                existing = current[slug]
+                previous = _document(existing)
+                values = {}
+                for key in store.COLUMNS:
+                    value = desired[key]
+                    if existing and _canonical(value) == _canonical(previous[key]):
+                        continue
+                    if key.endswith("_json") and isinstance(value, (dict, list)):
+                        value = json.dumps(value, ensure_ascii=False)
+                    values[key] = value
+                if not values:
+                    continue
+                if existing:
+                    if set(values) - {"is_default", "updated_at"} and "updated_at" not in values:
+                        values["updated_at"] = _now()
+                    assignments = ", ".join(f"{key}=?" for key in values)
+                    store.conn.execute(f"UPDATE agents SET {assignments} WHERE slug=?", (*values.values(), slug))
+                else:
+                    columns = ", ".join(values)
+                    placeholders = ", ".join("?" for _ in values)
+                    store.conn.execute(f"INSERT INTO agents ({columns}) VALUES ({placeholders})", list(values.values()))
+            active, defaults, inactive_defaults = store.conn.execute(
+                "SELECT count(*) FILTER (WHERE is_active=1), count(*) FILTER (WHERE is_default=1), "
+                "count(*) FILTER (WHERE is_default=1 AND is_active!=1) FROM agents"
+            ).fetchone()
+            if defaults != int(active > 0) or inactive_defaults:
+                raise ValueError("agent default selection changed")
+
+        return audit_mutation(store, restore, actor=actor, summary=summary, undo_of=undo_of)[1]

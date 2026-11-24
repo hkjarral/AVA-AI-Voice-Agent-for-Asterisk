@@ -4,7 +4,9 @@ from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, field_validator
 from typing import Literal
 from agent_appearance import normalize_avatar
-from agents_store import AgentsStore, slugify
+from agents_store import AgentsStore, has_agent_routing as _engine_ok, slugify
+from services.agent_writes import audit_mutation, store_operation
+from services.config_actor import current_actor
 from starter_agents import seed_starter_agents
 from agents_migration import current_drift, acknowledge_drift, run_migration, \
     merged_effective_contexts, disambiguate_slug
@@ -450,16 +452,6 @@ def routing_methods():
     return result
 
 
-def _engine_ok(provider, extra_json) -> bool:
-    """An agent must have either a monolithic provider or a pipeline (in extra_json)."""
-    if (provider or "").strip():
-        return True
-    try:
-        extra = json.loads(extra_json) if extra_json else {}
-    except (json.JSONDecodeError, TypeError):
-        extra = {}
-    return bool(isinstance(extra, dict) and str(extra.get("pipeline") or "").strip())
-
 @router.post("/agents", status_code=201, response_model=AgentOut)
 def create_agent(body: AgentIn, request: Request):
     data = body.model_dump()
@@ -467,13 +459,18 @@ def create_agent(body: AgentIn, request: Request):
         raise HTTPException(422, "agent must have a provider or a pipeline")
     data["provider"] = (data.get("provider") or "").strip()
     try:
-        return _store_for_agent_write().create(**data)
+        return store_operation(_store_for_agent_write(), "create", data.pop("slug", None), data)[0]
     except ValueError as e:
         raise HTTPException(422, str(e)) from e
 
 @router.patch("/agents/{slug}", response_model=AgentOut)
 def patch_agent(slug: str, body: AgentPatch):
     store = _store_for_agent_write()
+    return audit_mutation(store, lambda: _patch_agent(store, slug, body), slug=slug,
+                         actor=current_actor(), summary="Agent updated")[0]
+
+
+def _patch_agent(store, slug, body):
     existing = store.get_by_slug(slug)
     if not existing:
         raise HTTPException(404, "agent not found")
@@ -489,18 +486,15 @@ def patch_agent(slug: str, body: AgentPatch):
             raise HTTPException(422, "agent must have a provider or a pipeline")
     if "provider" in fields:
         fields["provider"] = (fields["provider"] or "").strip()
-    if "is_active" in fields:
-        promoted = store.set_active(slug, fields.pop("is_active"))
-        if promoted:                       # A4: surface promotion to the UI
-            store.update(promoted, notes=None)  # no-op write keeps updated_at honest
-    return store.update(slug, **fields) if fields else store.get_by_slug(slug)
+    return store_operation(store, "update", slug, fields)[0]
+
 
 @router.post("/agents/{slug}/default", response_model=AgentOut)
 def set_default(slug: str):
     store = _store_for_agent_write()
     if not store.get_by_slug(slug):
         raise HTTPException(404)
-    store.set_default(slug)
+    store_operation(store, "set_default", slug, {})
     return store.get_by_slug(slug)
 
 @router.delete("/agents/{slug}", status_code=204)
@@ -510,10 +504,10 @@ def delete_agent(slug: str, request: Request):
     if not row:
         raise HTTPException(404)
     if row["is_default"] and store.count_active() > 1:
-        promoted = store.delete(slug)
+        promoted, _ = store_operation(store, "delete", slug, {})
         request.app.state.last_default_promotion = promoted   # A4 banner source
     else:
-        store.delete(slug)
+        store_operation(store, "delete", slug, {})
 
 # NOTE: declared AFTER all literal /agents/... GET routes (templates, summary,
 # stats-batch, distribution, routing-methods) so the {slug} path param does not
@@ -642,6 +636,11 @@ def migration_reconcile():
     # the complete merged Context set; unlike ordinary CRUD it cannot shadow a
     # pending migration with an unrelated manual Agent.
     store = _store()
+    return audit_mutation(store, lambda: _reconcile_agents(store), actor=current_actor(),
+                         summary="Reconcile agents with legacy contexts")[0]
+
+
+def _reconcile_agents(store):
     merged = merged_effective_contexts(_yaml_path(), _contexts_dir())
     changed = []
     skipped = []
@@ -681,11 +680,11 @@ def migration_reconcile():
             continue
         if existing is None:
             new_slug = disambiguate_slug(key, seen_slugs)
-            store.create(display_name=key, slug=new_slug,
-                         is_operator_managed=0, source_file=src, **fields)
+            store_operation(store, "create", new_slug, dict(display_name=key, is_operator_managed=0,
+                                                            source_file=src, **fields))
             changed.append(("added", new_slug))
         elif any(existing.get(k) != v for k, v in fields.items()):
-            store.update(slug_key, **fields)
+            store_operation(store, "update", slug_key, fields)
             changed.append(("updated", slug_key))
     acknowledge_drift(store, _yaml_path(), _contexts_dir())
     return {"changed": changed, "skipped": skipped}

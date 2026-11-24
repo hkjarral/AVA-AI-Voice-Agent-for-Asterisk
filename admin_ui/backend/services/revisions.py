@@ -91,6 +91,7 @@ class RevisionStore:
             db.execute("CREATE INDEX IF NOT EXISTS revisions_by_target ON config_revisions(target,rev)")
             db.execute("CREATE INDEX IF NOT EXISTS revisions_pending ON config_revisions(rev) WHERE state='pending'")
             db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (1,?)", (self._now(),))
+            db.execute("CREATE TABLE IF NOT EXISTS observation_flags(name TEXT PRIMARY KEY, observed_at REAL NOT NULL)")
             db.execute("CREATE TABLE IF NOT EXISTS config_state(target TEXT PRIMARY KEY, hash TEXT NOT NULL, flat TEXT NOT NULL)")
             db.execute("""CREATE TABLE IF NOT EXISTS revision_checkpoints(
                 rev INTEGER PRIMARY KEY REFERENCES config_revisions(rev), flat TEXT NOT NULL)""")
@@ -153,6 +154,30 @@ class RevisionStore:
         with self._connect() as db:
             row = db.execute("SELECT hash,flat FROM config_state WHERE target=?", (target,)).fetchone()
             return (row["hash"], json.loads(row["flat"])) if row else None
+
+    def agent_observation_targets(self):
+        with self._connect() as db:
+            previous = dict(db.execute("SELECT target,hash FROM config_state WHERE target LIKE 'agent:%'"))
+            for row in db.execute("SELECT DISTINCT target FROM config_revisions WHERE target LIKE 'agent:%' AND state='pending'"):
+                previous[row[0]] = None
+            scanned = db.execute("SELECT 1 FROM observation_flags WHERE name='agents'").fetchone() is not None
+        return scanned, previous
+
+    def agent_observed_at(self):
+        with self._connect() as db:
+            row = db.execute("SELECT observed_at FROM observation_flags WHERE name='agents'").fetchone()
+            return row[0] if row else None
+
+    def finish_agent_observation(self, observed_at=None):
+        with self._connect() as db:
+            db.execute("INSERT OR REPLACE INTO observation_flags VALUES ('agents',?)",
+                       (time.time() if observed_at is None else observed_at,))
+
+    def later_committed(self, target, rev):
+        with self._connect() as db:
+            rows = db.execute("""SELECT * FROM config_revisions WHERE target=? AND rev>?
+                                 AND state='committed' ORDER BY rev DESC""", (target, rev))
+            return [Revision.from_row(row) for row in rows]
 
     def initialize_baseline(self, target, digest, flat):
         with self._connect() as db:
