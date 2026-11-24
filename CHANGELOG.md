@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
+
 - Keep Call History, scheduling, Docker, logs and models usable at narrow viewport widths.
 
 - An earlier rejected write no longer reports an error on a newly opened resource.

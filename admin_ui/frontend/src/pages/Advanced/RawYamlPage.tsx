@@ -1,5 +1,5 @@
 import React, { useState, useRef } from 'react';
-import Editor from '@monaco-editor/react';
+import { YamlEditor } from '../../components/ui/YamlEditor';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -253,20 +253,8 @@ const RawYamlPage = () => {
             )}
 
             {editable && draft && <div className="flex-1 border border-border rounded-lg overflow-hidden shadow-sm">
-                <Editor
-                    height="100%"
-                    defaultLanguage="yaml"
-                    theme="vs-dark"
-                    value={draft.content}
-                    onChange={(value) => form.setValue({...draft,content:value ?? ''})}
-                    options={{
-                        readOnly: saving,
-                        minimap: { enabled: false },
-                        fontSize: 14,
-                        scrollBeyondLastLine: false,
-                        wordWrap: 'on',
-                    }}
-                />
+                <YamlEditor value={draft.content} readOnly={saving}
+                    onChange={content => form.setValue({...draft,content})}/>
             </div>}
         </div>
     );
