@@ -27,6 +27,15 @@ logger = logging.getLogger(__name__)
 DEFAULT_EXTERNAL_ACTIVITY_MAX_ROWS = 5000
 
 
+def _utc_stamp(raw):
+    try:
+        parsed = datetime.fromisoformat(raw)
+        parsed = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+        return parsed.isoformat(timespec="microseconds")
+    except (TypeError, ValueError, OverflowError):
+        return None
+
+
 def _migrate_v1(conn: sqlite3.Connection) -> None:
     """Backfill the nullable call history columns on pre-versioning installations."""
     cur = conn.cursor()
@@ -306,6 +315,7 @@ class CallHistoryStore:
         transcript_search: Optional[str] = None,
         call_metadata_key: Optional[str] = None,
         call_metadata_value: Optional[str] = None,
+        normalize_time: bool = False,
     ) -> Tuple[List[str], List[Any]]:
         """Build the WHERE conditions shared by list(), count() and get_stats().
 
@@ -316,12 +326,26 @@ class CallHistoryStore:
         conditions: List[str] = []
         params: List[Any] = []
 
-        if start_date:
-            conditions.append("start_time >= ?")
-            params.append(start_date.isoformat())
-        if end_date:
-            conditions.append("start_time <= ?")
-            params.append(end_date.isoformat())
+        if normalize_time:
+            # Local-date fences can use the start-time index. Check the smaller
+            # candidate set at microsecond precision across historical UTC offsets.
+            for bound, comparison, padding in ((start_date, ">=", -1), (end_date, "<=", 2)):
+                if bound is None:
+                    continue
+                utc = bound.astimezone(timezone.utc) if bound.tzinfo else bound.replace(tzinfo=timezone.utc)
+                if 1 < utc.year < 9999:
+                    fence = (utc + timedelta(days=padding)).date().isoformat()
+                    conditions.append("start_time >= ?" if padding < 0 else "start_time < ?")
+                    params.append(fence)
+                conditions.append(f"call_utc(start_time) {comparison} ?")
+                params.append(utc.isoformat(timespec="microseconds"))
+        else:
+            if start_date:
+                conditions.append("start_time >= ?")
+                params.append(start_date.isoformat())
+            if end_date:
+                conditions.append("start_time <= ?")
+                params.append(end_date.isoformat())
         if caller_number:
             conditions.append("caller_number LIKE ?")
             params.append(f"%{caller_number}%")
@@ -923,7 +947,7 @@ class CallHistoryStore:
 
         return await asyncio.to_thread(read)
 
-    async def latency_by_stack(self, *, since_ts: float) -> List[Dict[str, Any]]:
+    async def latency_by_stack(self, *, since_ts: float, until_ts: float | None = None) -> List[Dict[str, Any]]:
         """Median and linearly interpolated 95th percentile of observed turn times."""
         if not self._enabled or not self._has_call_turns:
             return []
@@ -939,6 +963,7 @@ class CallHistoryStore:
                         WHERE EXISTS (
                             SELECT 1 FROM call_records c WHERE c.call_id = t.call_id
                               AND julianday(c.start_time) >= julianday(?, 'unixepoch')
+                              AND (? IS NULL OR julianday(c.start_time) <= julianday(?, 'unixepoch'))
                         )
                     )
                     SELECT stack, COUNT(*) AS samples,
@@ -946,7 +971,7 @@ class CallHistoryStore:
                            MAX(CASE WHEN i = ((n - 1) * 95) / 100 THEN total_ms END) AS p95_lo,
                            MAX(CASE WHEN i = ((n - 1) * 95 + 99) / 100 THEN total_ms END) AS p95_hi
                     FROM ranked GROUP BY stack ORDER BY stack
-                """, (since_ts,))
+                """, (since_ts, until_ts, until_ts))
                 result = []
                 for stack, samples, median, lo, hi in rows:
                     weight = (95 * (samples - 1) % 100) / 100
@@ -966,17 +991,9 @@ class CallHistoryStore:
         start = start.astimezone(timezone.utc) if start.tzinfo else start.replace(tzinfo=timezone.utc)
         lower = start - timedelta(days=30)
 
-        def utc_stamp(raw):
-            try:
-                parsed = datetime.fromisoformat(raw)
-                parsed = parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
-                return parsed.isoformat(timespec="microseconds")
-            except (TypeError, ValueError, OverflowError):
-                return None
-
         def read():
             with closing(self._get_connection()) as db:
-                db.create_function("call_utc", 1, utc_stamp, deterministic=True)
+                db.create_function("call_utc", 1, _utc_stamp, deterministic=True)
                 # The indexed local-date range includes historical UTC offsets.
                 # Normalize the smaller candidate set for exact ordering and bounds.
                 rows = db.execute("""SELECT * FROM call_records WHERE context_name=? AND outcome='completed'
@@ -1128,6 +1145,7 @@ class CallHistoryStore:
         order_by: str = "start_time",
         order_dir: str = "DESC",
         include_details: bool = True,
+        normalize_time: bool = False,
     ) -> List[CallRecord]:
         """
         List call records with filtering and pagination.
@@ -1162,7 +1180,10 @@ class CallHistoryStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    if normalize_time:
+                        conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
                     conditions, params = self._build_filter_conditions(
+                        normalize_time=normalize_time,
                         start_date=start_date,
                         end_date=end_date,
                         caller_number=caller_number,
@@ -1189,6 +1210,10 @@ class CallHistoryStore:
                     safe_order_by = order_by if order_by in valid_columns else 'start_time'
                     safe_order_dir = order_dir.upper() if order_dir.upper() in ['ASC', 'DESC'] else 'DESC'
                     
+                    ordering = f"{safe_order_by} {safe_order_dir}"
+                    if normalize_time and safe_order_by == "start_time":
+                        ordering = f"call_utc(start_time) {safe_order_dir}, id {safe_order_dir}"
+
                     where_clause = " AND ".join(conditions) if conditions else "1=1"
 
                     select_cols = "*"
@@ -1227,7 +1252,7 @@ class CallHistoryStore:
                     query = f"""
                         SELECT {select_cols} FROM call_records 
                         WHERE {where_clause}
-                        ORDER BY {safe_order_by} {safe_order_dir}
+                        ORDER BY {ordering}
                         LIMIT ? OFFSET ?
                     """
                     params.extend([limit, offset])
@@ -1483,6 +1508,9 @@ class CallHistoryStore:
         self,
         start_date: Optional[datetime] = None,
         end_date: Optional[datetime] = None,
+        *,
+        normalize_time: bool = False,
+        summary_only: bool = False,
         **filters: Any,
     ) -> Dict[str, Any]:
         """
@@ -1501,10 +1529,12 @@ class CallHistoryStore:
             with self._lock:
                 conn = self._get_connection()
                 try:
+                    if normalize_time:
+                        conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
                     cursor = conn.cursor()
                     
                     conditions, params = self._build_filter_conditions(
-                        start_date=start_date, end_date=end_date, **filters
+                        start_date=start_date, end_date=end_date, normalize_time=normalize_time, **filters
                     )
                     where_clause = " AND ".join(conditions) if conditions else "1=1"
                     
@@ -1541,6 +1571,9 @@ class CallHistoryStore:
                     """, params)
                     stats["outcomes"] = {row[0]: row[1] for row in cursor.fetchall()}
                     
+                    if summary_only:
+                        return stats
+
                     # Provider usage
                     cursor.execute(f"""
                         SELECT provider_name, COUNT(*) as count
