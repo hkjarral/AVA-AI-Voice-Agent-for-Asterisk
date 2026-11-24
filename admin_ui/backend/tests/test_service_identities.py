@@ -2,6 +2,7 @@ import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
+from retired_gateway import legacy_token
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 
@@ -18,7 +19,7 @@ def local(tmp_path,monkeypatch):
     auth.save_users({"admin":{"username":"admin","hashed_password":auth.get_password_hash("fixture")}})
     app=FastAPI(dependencies=[Depends(enforce)])
     @app.get("/probe")
-    @policy(service("assistant","gateway"))
+    @policy(service("assistant"))
     def probe(p=Depends(get_principal)):
         return {"id":p.id,"capabilities":sorted(p.capabilities),"on_behalf":p.on_behalf_of.id if p.on_behalf_of else None}
     @app.get("/me")
@@ -52,15 +53,14 @@ def test_assistant_identity_and_file_rotation(local):
     assert first.encode() not in store.path.read_bytes() and second.encode() not in store.path.read_bytes()
 
 
-def test_gateway_requires_enabled_named_delegate(local):
-    client,store=local
-    key=issue_service_token("gateway")
-    user=store.create("staff","fixture-password","viewer")
-    assert client.get("/probe",headers=headers(key)).status_code==400
-    assert client.get("/probe",headers=headers(key,"recovery")).status_code==403
-    assert client.get("/probe",headers=headers(key,user.id)).json()=={"id":"gateway","capabilities":["calls.read","config.read"],"on_behalf":user.id}
-    store.set_disabled(user.id,True)
-    assert client.get("/probe",headers=headers(key,user.id)).status_code==403
+def test_retired_gateway_never_delegates_to_a_named_account(local):
+    client, store = local
+    key = legacy_token()
+    user = store.create("staff", "fixture-password", "viewer")
+    for offered in (None, "recovery", user.id):
+        assert client.get("/probe", headers=headers(key, offered)).status_code in (401,403)
+    with pytest.raises(ValueError):
+        issue_service_token("gateway")
     assert client.get("/probe",headers=headers(auth.create_access_token({"sub":"admin"}),user.id)).status_code==403
 
 
@@ -79,8 +79,8 @@ def test_concurrent_first_provisioning_preserves_credential(local):
 def test_restart_finishes_interrupted_rotation_without_issuing_again(local, monkeypatch):
     from services import service_identities as identities
     client,_=local
-    old=issue_service_token("gateway")
-    path=service_token_path("gateway")
+    old=issue_service_token("assistant")
+    path=service_token_path("assistant")
     original=identities.os.replace
     def interrupted(source,destination):
         if destination==path:
@@ -89,20 +89,17 @@ def test_restart_finishes_interrupted_rotation_without_issuing_again(local, monk
     with monkeypatch.context() as m:
         m.setattr(identities.os,"replace",interrupted)
         with pytest.raises(OSError):
-            issue_service_token("gateway")
+            issue_service_token("assistant")
     pending=path.with_suffix(".next").read_text().strip()
-    ensure_service_token("gateway")
+    ensure_service_token("assistant")
     assert path.read_text().strip()==pending and pending!=old
     assert not path.with_suffix(".next").exists()
-    assert identities.verify_service_token(old) is None and identities.verify_service_token(pending)=="gateway"
+    assert identities.verify_service_token(old) is None and identities.verify_service_token(pending)=="assistant"
 
 
 def test_each_service_can_mount_its_own_directory_across_rotation(local):
     ensure_service_token("assistant")
-    ensure_service_token("gateway")
     assistant = service_token_path("assistant")
-    gateway = service_token_path("gateway")
-    assert assistant.parent != gateway.parent
     directory = assistant.parent.stat().st_ino
     first = assistant.read_text()
     issue_service_token("assistant")
@@ -153,5 +150,5 @@ def test_local_service_cannot_authenticate_as_external_speech_client(local, monk
     def speech_route():
         return True
 
-    key = issue_service_token("gateway")
+    key = legacy_token()
     assert TestClient(app).get("/speech", headers=headers(key)).status_code == 403

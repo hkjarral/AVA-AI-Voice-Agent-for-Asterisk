@@ -117,17 +117,17 @@ async def _while_connected(request: Request, work):
 
 
 def create_tool_router(authorize_service):
-    """The mounting app supplies service('assistant', 'gateway') and its effective principal."""
+    """The mounting app supplies service('assistant') and its effective principal."""
     router = APIRouter(prefix="/api/assistant/tools")
     principal = Depends(authorize_service)
 
     @router.get("")
-    @policy(service("assistant","gateway"))
+    @policy(service("assistant"))
     async def discover(caller=principal):
         return {"tools": tool_schemas(caller)}
 
     @router.post("/{name}")
-    @policy(service("assistant","gateway"))
+    @policy(service("assistant"))
     async def invoke(name: str, request: Request, caller=principal):
         try:
             args = await request.json()

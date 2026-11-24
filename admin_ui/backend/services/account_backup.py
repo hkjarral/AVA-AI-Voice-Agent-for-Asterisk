@@ -284,5 +284,4 @@ def committed(group):
 
 def ensure_services():
     from services.service_identities import ensure_service_token
-    for name in ("assistant", "gateway"):
-        ensure_service_token(name)
+    ensure_service_token("assistant")

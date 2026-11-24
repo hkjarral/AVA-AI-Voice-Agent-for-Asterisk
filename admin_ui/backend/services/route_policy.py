@@ -28,7 +28,7 @@ def cap(name: str) -> Policy:
 
 
 def service(*names: str) -> Policy:
-    if not names or not set(names) <= {"assistant", "gateway"}:
+    if not names or set(names) != {"assistant"}:
         raise ValueError("Unknown service identity")
     return Policy("service", names)
 

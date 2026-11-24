@@ -58,6 +58,7 @@ def site(tmp_path, monkeypatch):
     from services import api_tokens
     from services.accounts import AccountStore
     from services.principal import Principal
+    from retired_gateway import legacy_token
     from services.service_identities import issue_service_token
 
     monkeypatch.setenv("JWT_SECRET", secrets.token_hex(32))
@@ -114,7 +115,7 @@ def site(tmp_path, monkeypatch):
         "session": session,
         "service": issue_service_token("assistant"),
         "api": issued["token"],
-        "gateway": issue_service_token("gateway"),
+        "gateway": legacy_token(),
         "principal": principal,
         "item": item,
     }
@@ -413,7 +414,7 @@ def test_earlier_external_save_supersedes_reviewed_yaml_or_agent_creation(site, 
             assert agents.get_by_slug("new_desk")["prompt"] == "Operator text."
 
 
-def test_delegated_gateway_with_real_admin_identity_can_discover_tools_but_cannot_decide(
+def test_retired_gateway_with_named_admin_cannot_discover_tools_or_decide(
     site,
 ):
     headers = {
@@ -421,7 +422,7 @@ def test_delegated_gateway_with_real_admin_identity_can_discover_tools_but_canno
         "X-AVA-On-Behalf-Of": site["principal"].id,
     }
     discover = site["client"].get("/api/assistant/tools", headers=headers)
-    assert discover.status_code == 200 and discover.json()["tools"]
+    assert discover.status_code in (401, 403) and "tools" not in discover.json()
     for action in ("approve", "reject"):
         response = _request(
             site["client"],

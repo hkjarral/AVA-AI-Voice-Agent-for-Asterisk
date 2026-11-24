@@ -91,23 +91,11 @@ async def session(request: Request, token: str):
 def _service(token, behalf):
     from services.service_identities import verify_service_token
 
-    name = verify_service_token(token)
-    if name is None:
+    if verify_service_token(token) != "assistant":
         raise _unauthorized()
-    if name == "assistant":
-        if behalf is not None:
-            raise HTTPException(403, "This service cannot delegate")
-        return Principal("service", name, name, frozenset({"calls.read", "config.read"}), False)
-    if not behalf:
-        raise HTTPException(400, "A named account is required")
-    store = AccountStore()
-    account = store.get(behalf)
-    import auth
-    if (account is None or account.is_recovery or account.disabled
-            or any(n.casefold() == account.username.casefold() for n in auth.read_login_directory()[0])):
-        raise HTTPException(403, "Delegated account unavailable")
-    delegated = Principal("user", account.id, account.username, account.capabilities, account.role == "admin")
-    return Principal("service", name, name, delegated.capabilities, False, on_behalf_of=delegated)
+    if behalf is not None:
+        raise HTTPException(403, "This service cannot delegate")
+    return Principal("service", "assistant", "assistant", frozenset({"calls.read", "config.read"}), False)
 
 
 async def get_principal(request: Request) -> Principal | None:

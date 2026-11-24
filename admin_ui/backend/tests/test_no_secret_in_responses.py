@@ -759,7 +759,8 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
         except Exception as exc:
             report["errors"].append(f"Viewer GET {path}: HTTP {status}, {_case_failure(exc)}")
 
-    gateway = issue_service_token("gateway")
+    from retired_gateway import legacy_token
+    gateway = legacy_token()
     inputs = {"list_calls": {}, "call_stats": {}, "list_active_calls": {}, "get_call": {"call_id": record.call_id},
         "get_call_stages": {"call_id": record.call_id}, "compare_calls": {"call_id": record.call_id},
         "get_call_logs": {"call_id": record.call_id}, "latency_by_stack": {}, "system_health": {}, "provider_health": {},
@@ -793,26 +794,31 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),
                                ("gateway-admin", gateway, {"X-AVA-On-Behalf-Of": administrator.id})):
         status, discovery = await _request(app, "/api/assistant/tools", token, extra_headers=headers)
+        if mode.startswith("gateway-"):
+            assert status in (401, 403)
+            _assert_clean(discovery)
+            for name, args in inputs.items():
+                status, response = await _request(app, "/api/assistant/tools/" + name, token, payload=args, extra_headers=headers)
+                assert status in (401, 403)
+                _assert_clean(response)
+                checked += 1
+            continue
         assert status == 200
         _assert_clean(discovery)
         offered = {spec["function"]["name"] for spec in json.loads(discovery)["tools"]}
-        assert offered == (set(inputs) if mode == "gateway-admin" else set(inputs) - {"get_call_logs"})
+        assert offered == set(inputs) - {"get_call_logs"}
         for name, args in inputs.items():
             status = None
             try:
                 status, response = await _request(app, "/api/assistant/tools/" + name, token, payload=args, extra_headers=headers)
                 _assert_clean(response)
-                if mode != "gateway-admin":
-                    assert PRIVATE_CALLER.encode() not in response and PRIVATE_TRANSCRIPT.encode() not in response
+                assert PRIVATE_CALLER.encode() not in response and PRIVATE_TRANSCRIPT.encode() not in response
                 assert status == (200 if name in offered else 403)
                 if name == "get_call":
                     detail = json.loads(response)["call"]
                     assert detail["call_id"] == record.call_id
-                    assert ("conversation_history" in detail) == (mode == "gateway-admin")
-                    if mode == "gateway-admin":
-                        assert detail["caller_number"] == PRIVATE_CALLER and PRIVATE_TRANSCRIPT.encode() in response
-                    else:
-                        assert detail["caller_number"].endswith("0143")
+                    assert "conversation_history" not in detail
+                    assert detail["caller_number"].endswith("0143")
                 if name == "system_health":
                     public_alerts = json.loads(response)["alerts"]
                     assert {row["kind"] for row in public_alerts} == {"agent_failing", "history_gap"}

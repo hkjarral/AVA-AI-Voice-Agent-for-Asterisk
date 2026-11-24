@@ -9,7 +9,7 @@ import sqlite3
 
 from services.accounts import AccountStore, account_db_path
 
-_NAMES = {"assistant", "gateway"}
+_NAMES = {"assistant"}
 
 
 def service_token_path(name):
@@ -113,7 +113,7 @@ def verify_service_token(token):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='service_tokens'").fetchone():
             return None
         row = db.execute("SELECT name FROM service_tokens WHERE token_hash=?", (digest,)).fetchone()
-        return row[0] if row else None
+        return row[0] if row and row[0] in _NAMES else None
 
 
 def is_issued_bearer(token: str) -> bool:

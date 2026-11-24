@@ -40,9 +40,11 @@ def concrete(path):
 
 
 def expected(identity, path, rule):
-    service = rule == "service(assistant,gateway)"
+    if identity == "gateway":
+        return False
+    service = rule == "service(assistant)"
     if service or identity in ("assistant", "gateway"):
-        return service and identity in ("assistant", "gateway")
+        return service and identity == "assistant"
     if identity == "api_token":
         return path == "/api/v1/openapi.json" or (path.startswith("/api/v1/") and rule == "cap(calls.read)")
     if rule == "public":
@@ -104,10 +106,11 @@ async def exercise(root, report):
     issued = api_tokens.issue(store,name="matrix-read",scopes=["calls.read"],expires_at=None,
                               actor="matrix-admin",creator_id=viewer.id)
     from api.live_status import _push_token
+    from retired_gateway import legacy_token
     identities = {
         "viewer": (auth.create_access_token({"sub":"u:"+viewer.id,"tv":viewer.token_version}), {}),
         "assistant": (issue_service_token("assistant"), {}),
-        "gateway": (issue_service_token("gateway"), {"X-AVA-On-Behalf-Of":viewer.id}),
+        "gateway": (legacy_token(), {"X-AVA-On-Behalf-Of":viewer.id}),
         "api_token": (issued["token"], {}),
         "speech": (os.environ["AAVA_SPEECH_API_KEY"], {}),
         "engine_push": (_push_token(), {}),
@@ -204,7 +207,7 @@ async def exercise(root, report):
                 labels.clear()
                 status, _ = await _request(app, concrete(path), token, method=actual_method, extra_headers=headers)
                 allow = expected(identity, path, reviewed.get((method, path), "admin"))
-                denied_statuses = (403,) if identity in ("assistant", "gateway", "api_token") else (401, 403)
+                denied_statuses = (403,) if identity in ("assistant", "api_token") else (401, 403)
                 if method == "MOUNT":
                     correct = status == 200 if allow else status in denied_statuses
                 elif allow:

@@ -98,7 +98,7 @@ def test_backup_opt_in_exports_only_account_and_scoped_token_hashes(site):
 
 def test_restore_keeps_recovery_and_rotates_services_and_named_sessions(site):
     old_session = site.login()
-    old_services = {name: service_identities.issue_service_token(name) for name in ("assistant","gateway")}
+    old_services = {"assistant": service_identities.issue_service_token("assistant")}
     archive = site.archive()
     old_recovery = Path(auth.USERS_PATH).read_bytes()
     site.store.delete(site.account.id)
@@ -339,7 +339,8 @@ def test_named_viewer_cannot_export_or_install_operator_access(site):
 @pytest.mark.parametrize("category", ["service_bearer", "service_hash", "pending_hash", "scoped_bearer"])
 def test_zip_denies_an_internal_credential_copied_into_existing_configuration(site, category):
     import hashlib
-    token = service_identities.issue_service_token("gateway")
+    from retired_gateway import legacy_token
+    token = legacy_token()
     pending = hashlib.sha256(secrets.token_bytes(32)).hexdigest()
     with site.store.transaction() as db:
         db.execute("UPDATE service_tokens SET pending_hash=? WHERE name='gateway'",(pending,))

@@ -74,7 +74,7 @@
     "MOUNT /assets",
     "POST /api/auth/login"
   ],
-  "service(assistant,gateway)": [
+  "service(assistant)": [
     "GET /api/assistant/tools",
     "POST /api/assistant/tools/{name}"
   ],
