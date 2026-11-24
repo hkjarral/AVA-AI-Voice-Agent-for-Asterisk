@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Regression checks inventory the settings editors and their separate apply, create and account actions.
+
 - Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.
 
 - Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
