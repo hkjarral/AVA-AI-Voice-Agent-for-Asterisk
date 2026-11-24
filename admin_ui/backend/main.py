@@ -115,14 +115,27 @@ if _is_remote_bind and _raw_jwt_secret in _placeholder_secrets:
         _uvicorn_host,
     )
 
-from api import config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
+from api import changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
 import auth  # noqa: E402
 from agents_store import AgentsStore  # noqa: E402
+from src import __version__  # noqa: E402
 
 # Allow disabling API docs in production for security hardening
 _enable_api_docs = os.getenv("ENABLE_API_DOCS", "true").lower() in ("1", "true", "yes")
 
+from contextlib import asynccontextmanager
+import asyncio
+
+
+@asynccontextmanager
+async def _lifespan(_app):
+    from services.config_writers import refresh_history
+    await asyncio.to_thread(refresh_history, startup=True)
+    yield
+
+
 app = FastAPI(
+    lifespan=_lifespan,
     title="Asterisk AI Voice Agent Admin API",
     description="""
 REST API for managing the Asterisk AI Voice Agent system.
@@ -153,7 +166,7 @@ Most endpoints require JWT authentication. Obtain a token via `POST /api/auth/lo
 |---------|-----------|
 | **AI Engine Health Server** (port 15000) | `/health`, `/metrics`, `/live`, `/ready`, `/reload` |
 """,
-    version="7.7.4",
+    version=__version__,
     docs_url="/docs" if _enable_api_docs else None,
     redoc_url="/redoc" if _enable_api_docs else None,
     openapi_url="/openapi.json" if _enable_api_docs else None,
@@ -252,6 +265,7 @@ app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
 app.include_router(speech.router)
 
 # Protected routes
+app.include_router(changes.router, prefix="/api/changes", tags=["changes"])
 app.include_router(config.router, prefix="/api/config", tags=["config"], dependencies=[Depends(auth.config_actor_dependency)])
 app.include_router(system.router, prefix="/api/system", tags=["system"], dependencies=[Depends(auth.config_actor_dependency)])
 app.include_router(live_status.publish_router, prefix="/api/system", tags=["system"])

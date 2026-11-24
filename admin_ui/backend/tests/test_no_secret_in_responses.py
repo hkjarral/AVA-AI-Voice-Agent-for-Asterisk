@@ -497,6 +497,24 @@ async def _scan(root, report):
     assert status == 200, "synthetic user login failed"
     token = json.loads(result)["access_token"]
 
+    # Seed a real journal entry, then inspect its authenticated response and
+    # SQLite storage, including the WAL if it exists. The reporting DSN is
+    # kept valid while exercising a credential rotation with distinct values.
+    from services.config_actor import Actor
+    from services.config_writers import write_env
+    rotated = "postgresql://fixture:CANARY-ROTATED-REVISION@database.example.invalid/reporting"
+    revision = write_env({"AAVA_EXPORT_DB_URL": rotated}, actor=Actor("scanner", "user"), summary="Reporting settings")
+    status, body = await _request(app, f"/api/changes/{revision}", token)
+    assert status == 200
+    _assert_clean(body)
+    details = json.loads(body)
+    assert details["has_secret_change"] and details["changes"] == [
+        {"path": "AAVA_EXPORT_DB_URL", "before": {"secret": True}, "after": {"secret": True}}]
+    from services.revisions import RevisionStore
+    db = RevisionStore().path
+    for artifact in db.parent.glob(db.name + "*"):
+        _assert_clean(artifact.read_bytes())
+
     paths = {route.path for route in iter_route_contexts(app.routes)
              if "GET" in (route.methods or ()) and "{" not in route.path}
     schema = app.openapi()["paths"]

@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Restore individual configuration fields through authenticated Change History endpoints. Conflicts identify later edits, grouped agent updates reverse together, and secret changes explain why undo is unavailable.
+
 - Preserve the distinction between an absent environment variable, a bare name, and an empty or quoted value when undoing a change.
 
 - Check new Admin write paths in CI so direct YAML, environment and agent writes cannot silently bypass revision history.

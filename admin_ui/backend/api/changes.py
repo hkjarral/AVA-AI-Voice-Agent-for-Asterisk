@@ -1,0 +1,126 @@
+"""Authenticated access to the public portion of the revision journal."""
+import json
+from typing import Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi.responses import JSONResponse
+
+import auth
+from services.config_actor import current_actor
+from services.config_diff import has_secret_change, redact
+from services.revisions import RevisionStore
+
+router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
+_MAX_REV = 2**63 - 1
+_PUBLIC_REFUSALS = {
+    'Only committed revisions can be undone.',
+    'This change was made outside AVA.',
+    'The previous secret value was never stored.',
+    'This revision has no field changes to undo.',
+    'The agent identity changed after this revision.',
+    'This environment binding cannot be restored exactly. Edit it manually.',
+    'The current configuration no longer supports this change.',
+}
+_PUBLIC_FIELDS = ('rev', 'ts', 'actor_id', 'actor_type', 'approved_by', 'target', 'summary', 'state',
+                  'has_secret_change', 'undo_of')
+
+
+def _refresh():
+    from services.config_writers import refresh_history
+    refresh_history()
+
+
+def _undo(rev, *, actor):
+    from services.config_writers import undo
+    return undo(rev, actor=actor)
+
+
+def _summary(revision):
+    return {key: getattr(revision, key) for key in _PUBLIC_FIELDS}
+
+
+def _require(store, rev):
+    row = store.get(rev)
+    if row is None:
+        raise HTTPException(404, 'Revision not found')
+    return row
+
+
+def _env_aliases(targets):
+    if 'env' in targets:
+        from api.config import _credential_env_references
+        return _credential_env_references()
+    return ()
+
+
+def _blocked(rows, aliases):
+    for row in rows:
+        if row.state == 'pending':
+            return 'Undo is unavailable while this revision is still pending.'
+        if row.state == 'failed':
+            return 'This revision failed before it was committed.'
+        if row.actor_type == 'external':
+            return 'This configuration was changed outside AVA and cannot be undone here.'
+        if row.has_secret_change or any(
+            has_secret_change(redact(entries, target=row.target, secret_names=aliases))
+            for entries in (row.changes, row.inverse)
+        ):
+            return 'Undo is unavailable because the previous secret value was never stored.'
+        if not row.changes or not any(json.dumps(change['before'], sort_keys=True) != json.dumps(change['after'], sort_keys=True)
+                                      for change in row.inverse):
+            return 'No field changes are available to undo.'
+    return None
+
+
+@router.get('')
+def list_changes(limit: int = Query(50, ge=1, le=500), before: int | None = Query(None, ge=1, le=_MAX_REV),
+                 target: str | None = Query(None, max_length=512),
+                 state: Literal['pending', 'committed', 'failed'] | None = None):
+    _refresh()
+    store = RevisionStore()
+    rows = store.list(limit=limit, before=before, target=target, state=state)
+    cursor = None
+    if len(rows) == limit and store.list(limit=1, before=rows[-1].rev, target=target, state=state):
+        cursor = rows[-1].rev
+    return {'revisions': [_summary(row) for row in rows], 'next_before': cursor}
+
+
+@router.get('/{rev}')
+def change_detail(rev: int = Path(ge=1, le=_MAX_REV)):
+    store = RevisionStore()
+    row = _require(store, rev)
+    members = store.group(rev) or [row]
+    aliases = _env_aliases(member.target for member in members)
+    return {**_summary(row), 'changes': redact(row.changes, target=row.target, secret_names=aliases),
+            'group': [{'rev': member.rev, 'target': member.target} for member in members],
+            'undo_blocked_reason': _blocked(members, aliases)}
+
+
+def _public_conflict(conflict, default_target, aliases):
+    target = conflict.get('target') or default_target
+    safe = redact([{'path': conflict['path'], 'before': conflict.get('expected'),
+                    'after': conflict.get('current')}], target=target, secret_names=aliases)[0]
+    return {'path': safe['path'], 'target': target, 'expected': safe['before'], 'current': safe['after'],
+            'actor_id': conflict.get('actor_id'), 'ts': conflict.get('ts'), 'rev': conflict.get('rev')}
+
+
+@router.post('/{rev}/undo')
+def undo_change(rev: int = Path(ge=1, le=_MAX_REV)):
+    store = RevisionStore()
+    row = _require(store, rev)
+    members = store.group(rev) or [row]
+    aliases = _env_aliases(member.target for member in members)
+    reason = _blocked(members, aliases)
+    conflicts = []
+    if reason is None:
+        result = _undo(rev, actor=current_actor())
+        if result.ok:
+            return {'ok': True, 'new_rev': result.new_rev, 'conflicts': [], 'reason': None}
+        conflicts = [_public_conflict(conflict, row.target, aliases) for conflict in result.conflicts]
+        if conflicts:
+            reason = 'One or more fields changed after this revision.'
+        elif result.reason in _PUBLIC_REFUSALS:
+            reason = result.reason
+        else:
+            reason = 'The revision could not be undone. Refresh Change History to see the current state.'
+    return JSONResponse(status_code=409, content={'ok': False, 'new_rev': None, 'conflicts': conflicts, 'reason': reason})

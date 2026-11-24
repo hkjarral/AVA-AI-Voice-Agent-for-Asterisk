@@ -110,7 +110,7 @@ def detect_external(target):
         return observe(store, target, doc, file_hash(raw), names)
 
 
-def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None):
+def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None):
     store = RevisionStore()
     with writer_lock(store):
         raw = read_file(path)
@@ -119,12 +119,20 @@ def record_file_text(target, text, *, path, persist, actor, summary, approved_by
         names = set(old_names) | set(new_names)
         base_hash = file_hash(raw)
         observe(store, target, before, base_hash, names)
+        if expected_hash is not None and base_hash != expected_hash:
+            raise ValueError("Configuration changed during the edit")
+
+        def persist_if_current():
+            if file_hash(read_file(path)) != base_hash:
+                raise ValueError("Configuration changed during the edit")
+            persist()
+
         return record_write(store=store, target=target, before=before, after=after, base_hash=base_hash,
-                            new_hash=file_hash(text.encode()), persist=persist, actor=actor,
+                            new_hash=file_hash(text.encode()), persist=persist_if_current, actor=actor,
                             summary=summary, approved_by=approved_by, undo_of=undo_of, secret_names=names)
 
 
-def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep_comments=True, path=None):
+def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep_comments=True, path=None, expected_hash=None):
     import settings
     from api.config import _keep_local_comments
 
@@ -134,7 +142,7 @@ def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep
         if keep_comments and previous:
             new_text = _keep_local_comments(previous, new_text)
         return record_file_text("yaml", new_text, path=path,
-                                persist=lambda: _persist_yaml(path, settings.CONFIG_PATH, new_text),
+                                persist=lambda: _persist_yaml(path, settings.CONFIG_PATH, new_text), expected_hash=expected_hash,
                                 actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
 
 
@@ -281,3 +289,58 @@ def import_backup(yaml_text, env_text, *, actor):
         if env_text is not None:
             from services.env_writes import write_env_text
             write_env_text(env_text, actor=actor, summary="Backup imported")
+
+
+def write_env(updates, **options):
+    from services.env_writes import write_env as write
+    return write(updates, **options)
+
+
+def write_agent(op, slug, fields, **options):
+    from services.agent_writes import write_agent as write
+    return write(op, slug, fields, **options)
+
+
+def refresh_history(*, startup=False):
+    import logging
+    from fastapi import HTTPException
+    from services.agent_writes import observe_agents
+
+    # A damaged override must leave the repair editor accessible. Never
+    # initialize a public environment baseline with unknown credential aliases.
+    unavailable = []
+    try:
+        store = RevisionStore()
+        with writer_lock(store):
+            for target in ("yaml", "env", "agents"):
+                try:
+                    if target == "agents":
+                        observe_agents(store)
+                    else:
+                        detect_external(target)
+                except Exception:
+                    unavailable.append(target)
+    except Exception:
+        unavailable = ["revision store"]
+    if unavailable:
+        if not startup:
+            raise HTTPException(503, "Change History could not read " + ", ".join(unavailable))
+        logging.getLogger(__name__).warning("Change History could not read %s during startup", ", ".join(unavailable))
+    return unavailable
+
+
+def current_rev(target):
+    store = RevisionStore()
+    with writer_lock(store):
+        if target.startswith("agent:"):
+            from services.agent_writes import observe_agents
+            observe_agents(store)
+        else:
+            detect_external(target)
+        latest = store.last_committed(target)
+        return latest.rev if latest else 0
+
+
+def undo(rev, *, actor):
+    from services.config_undo import undo_revision
+    return undo_revision(rev, actor)

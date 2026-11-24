@@ -41,3 +41,49 @@ def test_external_secret_rotation_is_detected_without_persisting_values(paths):
     for file in paths.glob("config_revisions.db*"):
         assert b"fixture-value-" not in file.read_bytes()
     assert detect_external("env") is None
+
+
+def test_interrupted_post_write_commit_recovers_without_duplicate_external(paths, monkeypatch):
+    from services.config_actor import SYSTEM
+    from services.config_writers import write_yaml
+    path = Path(settings.LOCAL_CONFIG_PATH)
+    path.write_text("voice: old\n")
+    def crash(*args, **kwargs):
+        raise OSError("fixture journal unavailable")
+    with monkeypatch.context() as mp:
+        mp.setattr(RevisionStore,"finish_many",crash)
+        with pytest.raises(OSError):
+            write_yaml("voice: new\n", actor=SYSTEM, summary="Voice")
+    assert path.read_text() == "voice: new\n"
+    assert RevisionStore().list()[0].state == "pending"
+    assert detect_external("yaml") is None
+    row, = RevisionStore().list()
+    assert row.state == "committed" and row.actor_type == "system"
+
+
+def test_external_file_edit_after_undo_read_aborts_without_overwriting(paths, monkeypatch):
+    from services.config_actor import SYSTEM
+    from services import config_writers, config_undo
+    path = Path(settings.LOCAL_CONFIG_PATH)
+    path.write_text("voice: old\n")
+    rev = config_writers.write_yaml("voice: new\n", actor=SYSTEM, summary="Voice")
+    def concurrent_edit(*args):
+        path.write_text("voice: new\nkeep: touch\n")
+    monkeypatch.setattr(config_undo,"_validate_yaml",concurrent_edit)
+    assert not config_writers.undo(rev, actor=SYSTEM).ok
+    assert path.read_text() == "voice: new\nkeep: touch\n"
+
+
+def test_malformed_local_override_keeps_startup_repair_available(paths):
+    from fastapi import HTTPException
+    from services.config_writers import refresh_history
+    Path(settings.CONFIG_PATH).write_text("voice: old\n")
+    Path(settings.LOCAL_CONFIG_PATH).write_text("bad: [\n")
+    Path(settings.ENV_PATH).write_text("ORDINARY_ALIAS=fixture-is-private\n")
+    assert refresh_history(startup=True) == ["env"]
+    assert RevisionStore().baseline("env") is None
+    with pytest.raises(HTTPException) as exc:
+        refresh_history()
+    assert exc.value.status_code == 503
+    Path(settings.LOCAL_CONFIG_PATH).write_text("{}\n")
+    assert refresh_history() == []
