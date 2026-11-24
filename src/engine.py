@@ -17556,6 +17556,11 @@ class Engine:
                     tools_count=len(allowed_tools),
                 )
             except Exception:
+                # A legacy pipeline tools list cannot grant vault access if Agent lookup failed.
+                if "search_knowledge" in (llm_options.get("tools") or []):
+                    llm_options = {**llm_options, "tools": [
+                        name for name in llm_options["tools"] if name != "search_knowledge"
+                    ]}
                 logger.debug("Pipeline tool injection failed", call_id=call_id, exc_info=True)
 
             # Use the same immutable configuration/allowlist as schema and execution.
@@ -17563,15 +17568,21 @@ class Engine:
             from src.tools.runtime_guidance import build_in_call_tool_runtime_guidance
             runtime_guidance = build_in_call_tool_runtime_guidance(
                 self._tool_config_for_session(session),
-                ["microsoft_calendar"]
-                if "microsoft_calendar" in (llm_options.get("tools") or [])
-                else [],
+                [name for name in (llm_options.get("tools") or [])
+                 if name in {"microsoft_calendar", "search_knowledge"}],
             )
             if runtime_guidance:
                 llm_options = dict(llm_options)
                 base_prompt = str(llm_options.get("system_prompt") or "").strip()
-                if runtime_guidance not in base_prompt:
+                knowledge_enabled = "search_knowledge" in (llm_options.get("tools") or [])
+                if runtime_guidance not in base_prompt or (knowledge_enabled and not base_prompt.endswith(runtime_guidance)):
                     llm_options["system_prompt"] = f"{base_prompt}\n\n{runtime_guidance}".strip()
+                if knowledge_enabled:
+                    # Some pipeline adapters prefer these provider-native aliases.
+                    for field in ("system_instruction", "instructions"):
+                        current = llm_options.get(field)
+                        if isinstance(current, str) and not current.rstrip().endswith(runtime_guidance):
+                            llm_options[field] = f"{current.rstrip()}\n\n{runtime_guidance}".strip()
 
             # Outbound lead context injection (structured JSON, not template substitution).
             try:
@@ -19071,7 +19082,7 @@ class Engine:
                                         from src.tools.adapters.sanitize import prepare_pipeline_tool_result
                                         tool_result_msg, continuation_context, continuation_options = prepare_pipeline_tool_result(
                                             name, result,
-                                            llm_options if result.get("internal_notification") else pipeline.llm_options,
+                                            llm_options if result.get("internal_notification") or "search_knowledge" in (llm_options.get("tools") or []) else pipeline.llm_options,
                                         )
                                         # Tool protocol messages are LLM context only. Keep
                                         # persisted conversation_history transcript-only.
@@ -20027,7 +20038,16 @@ class Engine:
         # entered Stasis. A reload racing with routing cannot move this call to
         # the newly published generation.
         try:
-            Engine._resolve_session_tool_runtime(self, session, no_input_context)
+            knowledge_folders = []
+            if no_input_context and getattr(no_input_context, "tool_configs", None):
+                from src.knowledge.grants import agent_folders
+                from src.tools.business.search_knowledge import folders_for_call
+                try:
+                    requested = agent_folders(no_input_context.tool_configs)
+                except ValueError as exc:
+                    raise ToolConfigPolicyError("Invalid knowledge folder grant") from exc
+                knowledge_folders = await folders_for_call(requested)
+            Engine._resolve_session_tool_runtime(self, session, no_input_context, knowledge_folders=knowledge_folders)
         except ToolConfigPolicyError as exc:
             message = (
                 f"context_resolution_failed: {resolved_context}: invalid Agent tool policy: "
@@ -20676,6 +20696,7 @@ class Engine:
         self,
         session: CallSession,
         context_config: Optional[Any] = None,
+        *, knowledge_folders=(),
     ) -> None:
         """Bind one generation + one agent policy to a call exactly once."""
         generation = getattr(session, "tool_runtime_generation", None)
@@ -20721,6 +20742,14 @@ class Engine:
                 raise ToolConfigPolicyError(
                     "Invalid Agent in-call tool configuration"
                 ) from None
+        if knowledge_folders:
+            from src.knowledge.grants import agent_folders
+            from src.tools.business.search_knowledge import SearchKnowledgeTool
+            granted = set(agent_folders(agent_policy))
+            knowledge_folders = [name for name in knowledge_folders if name in granted]
+            if registry is generation.registry:
+                registry = registry.clone()
+            registry.register_instance(SearchKnowledgeTool(knowledge_folders))
         from src.tools.pushover import NotificationState
         if getattr(session, "notification_state", None) is None:
             session.notification_state = NotificationState()
@@ -22227,6 +22256,19 @@ class Engine:
                 if session.context_name:
                     context_config = self.transport_orchestrator.get_context_config(
                         session.context_name, getattr(session, "routing_method", None))
+                    from src.tools.business.search_knowledge import knowledge_tool_for, provider_registry
+                    current_registry = getattr(session, "tool_runtime_registry", None)
+                    knowledge_tool = knowledge_tool_for(current_registry)
+                    allow_knowledge = knowledge_tool and knowledge_tool.is_enabled
+                    preserve_hosted_prompt = knowledge_tool and knowledge_tool.hosted_prompt_unavailable
+                    if allow_knowledge:
+                        active_registry = provider_registry(
+                            current_registry, self._get_provider_kind(provider_name), getattr(context_config, "prompt", None)
+                        )
+                        if active_registry is not current_registry:
+                            session.tool_runtime_registry = active_registry
+                            preserve_hosted_prompt = True
+                            allow_knowledge = False
                     logger.debug(
                         "Building provider context",
                         call_id=call_id,
@@ -22252,6 +22294,8 @@ class Engine:
                         explicit_context_tools = list(getattr(context_config, "tools", None) or [])
                         if allowed_in_call_http_tool_names:
                             explicit_context_tools.extend(allowed_in_call_http_tool_names)
+                        if not allow_knowledge:
+                            explicit_context_tools = [name for name in explicit_context_tools if name != "search_knowledge"]
                         allowed = list(explicit_context_tools)
                         try:
                             from src.tools.base import ToolPhase
@@ -22271,6 +22315,8 @@ class Engine:
                         )
                         # Local provider can choose strict context-only tools while other providers
                         # keep effective (global+context) tools in provider_context["tools"].
+                        if "search_knowledge" in provider_context["tools"] and "search_knowledge" not in explicit_context_tools:
+                            explicit_context_tools.append("search_knowledge")
                         provider_context["context_tools"] = list(explicit_context_tools)
                         try:
                             # Persist tool allowlist on session so provider-agnostic tools (e.g., hangup_call)
@@ -22301,7 +22347,7 @@ class Engine:
                         # file already substitute (engine.py:10093 for llm_options
                         # system_prompt, e.g.); this provider_context path was
                         # missed.
-                        if isinstance(prompt_override, str) and prompt_override.strip():
+                        if not preserve_hosted_prompt and isinstance(prompt_override, str) and prompt_override.strip():
                             substituted = self._apply_prompt_template_substitution(prompt_override, session)
                             provider_context["prompt"] = substituted
                             provider_context["instructions"] = substituted  # Alias for ElevenLabs
@@ -22317,16 +22363,21 @@ class Engine:
                                 self._tool_config_for_session(session),
                                 provider_context.get("tools") or [],
                             )
-                            if runtime_tool_guidance:
+                            if runtime_tool_guidance and not preserve_hosted_prompt:
                                 runtime_tool_guidance = str(runtime_tool_guidance).strip()
                                 base_prompt = str(
                                     provider_context.get("prompt")
                                     or provider_context.get("instructions")
                                     or ""
                                 ).strip()
-                                existing_guidance = str(provider_context.get("tool_runtime_guidance") or "").strip()
-                                if existing_guidance == runtime_tool_guidance or (
-                                    base_prompt and runtime_tool_guidance and runtime_tool_guidance in base_prompt
+                                if not base_prompt and "search_knowledge" in (provider_context.get("tools") or []):
+                                    from src.core.route_persona import resolve_persona
+                                    persona = resolve_persona(self.config, context_config, provider_name, None)
+                                    if persona.prompt:
+                                        base_prompt = self._apply_prompt_template_substitution(persona.prompt, session)
+                                if base_prompt.endswith(runtime_tool_guidance) or (
+                                    "search_knowledge" not in (provider_context.get("tools") or [])
+                                    and runtime_tool_guidance in base_prompt
                                 ):
                                     combined_prompt = base_prompt
                                 else:
@@ -22337,6 +22388,11 @@ class Engine:
                                     )
                                 provider_context["prompt"] = combined_prompt
                                 provider_context["instructions"] = combined_prompt
+                                if "search_knowledge" in (provider_context.get("tools") or []):
+                                    from src.tools.runtime_guidance import bind_knowledge_instructions
+                                    bind_knowledge_instructions(
+                                        provider, self._get_provider_kind(provider_name), combined_prompt
+                                    )
                                 provider_context["tool_runtime_guidance"] = runtime_tool_guidance
                                 logger.debug(
                                     "Injected runtime tool guidance into provider prompt",
@@ -22374,6 +22430,21 @@ class Engine:
             # Always pass these with defaults - ElevenLabs requires them if used in first message
             provider_context["caller_name"] = session.caller_name or "there"
             provider_context["caller_id"] = session.caller_number or ""
+            # Context resolution or template rendering can fail above. A provider must
+            # never execute knowledge without receiving the boundary on this request.
+            from src.tools.business.search_knowledge import knowledge_tool_for, without_knowledge
+            from src.tools.runtime_guidance import KNOWLEDGE_GUIDANCE
+            context_registry = getattr(session, "tool_runtime_registry", None)
+            knowledge_tool = knowledge_tool_for(context_registry)
+            if knowledge_tool and knowledge_tool.is_enabled and (
+                "search_knowledge" not in (provider_context.get("tools") or [])
+                or KNOWLEDGE_GUIDANCE not in str(provider_context.get("tool_runtime_guidance") or "")
+            ):
+                session.tool_runtime_registry = without_knowledge(context_registry)
+                for key in ("tools", "context_tools"):
+                    if key in provider_context:
+                        provider_context[key] = [name for name in provider_context[key] if name != "search_knowledge"]
+                session.allowed_tools = [name for name in (session.allowed_tools or []) if name != "search_knowledge"]
             # Keep the per-call registry on the provider object, not in the context
             # payload. Some providers serialize context values as remote dynamic
             # variables, and a Python registry object must never cross that boundary.
@@ -23173,7 +23244,7 @@ class Engine:
             )
         if provider and hasattr(provider, 'send_tool_result') and send_provider_result:
             try:
-                is_error = normalize_tool_terminal_status(result) == "failure"
+                is_error = normalize_tool_terminal_status(result, function_name) == "failure"
                 # Local needs both the immutable originating call id and the
                 # real tool name; its correlation id is intentionally opaque.
                 # Other full-agent providers only need the native call id.
