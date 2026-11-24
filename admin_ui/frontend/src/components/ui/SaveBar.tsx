@@ -12,14 +12,14 @@ function applyAdvice(plan: SaveResult['applyPlan']): ApplyHint | undefined {
 }
 
 type Props = {
-    dirty: boolean; saving: boolean; disabled?: boolean; error?: unknown; lastResult?: SaveResult;
+    dirty: boolean; saving: boolean; receiptOnly?: boolean; disabled?: boolean; error?: unknown; lastResult?: SaveResult;
     applyHint?: ApplyHint; onSave: () => void; onReset: () => void;
 };
 
-export function SaveBar({dirty, saving, disabled, error, lastResult, applyHint, onSave, onReset}: Props) {
+export function SaveBar({dirty, saving, disabled, error, lastResult, receiptOnly, applyHint, onSave, onReset}: Props) {
     const hint = applyAdvice(lastResult?.applyPlan) ?? applyHint;
     const revision = lastResult?.revision ?? lastResult?.revisions?.[0]?.rev;
-    return <div className="flex max-w-full flex-wrap items-center gap-3" data-settings-save>
+    return <div className="flex max-w-full flex-wrap items-center gap-3" data-settings-save={receiptOnly ? undefined : true}>
         <div className="min-w-0 text-sm">
             {error != null && <p role="alert" className="text-danger">{error instanceof Error ? error.message : 'Could not save settings.'}</p>}
             <div role="status" aria-live="polite">
@@ -28,7 +28,7 @@ export function SaveBar({dirty, saving, disabled, error, lastResult, applyHint, 
                 {hint && <p className="text-muted-foreground">{hint}</p>}
             </div>
         </div>
-        {dirty && <Button variant="secondary" disabled={saving} onClick={onReset}>Reset</Button>}
-        <Button loading={saving} disabled={!dirty || disabled} onClick={onSave}>Save Changes</Button>
+        {!receiptOnly && dirty && <Button variant="secondary" disabled={saving} onClick={onReset}>Reset</Button>}
+        {!receiptOnly && <Button loading={saving} disabled={!dirty || disabled} onClick={onSave}>Save Changes</Button>}
     </div>;
 }

@@ -8,6 +8,7 @@ interface ModalProps {
     title: string;
     children: React.ReactNode;
     footer?: React.ReactNode;
+    headerActions?: React.ReactNode;
     size?: 'sm' | 'md' | 'lg' | 'xl' | 'full';
     allowFullscreen?: boolean;
     busy?: boolean;
@@ -23,6 +24,7 @@ export const Modal = ({
     title,
     children,
     footer,
+    headerActions,
     size = 'md',
     allowFullscreen = false,
     busy = false,
@@ -117,11 +119,12 @@ export const Modal = ({
                 aria-labelledby={titleId}
                 aria-busy={busy}
             >
-                <div className="flex items-center justify-between p-6 border-b border-border">
+                <div className="flex flex-wrap items-center justify-between gap-2 p-6 border-b border-border">
                     <h2 id={titleId} className="text-lg font-semibold tracking-tight">
                         {title}
                     </h2>
-                    <div className="flex items-center gap-2">
+                    <div className="flex max-w-full flex-wrap items-center gap-2">
+                        {headerActions}
                         {allowFullscreen && (
                             <button
                                 type="button"

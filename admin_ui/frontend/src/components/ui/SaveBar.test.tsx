@@ -17,6 +17,11 @@ describe('settings actions', () => {
         expect(screen.getByText(message)).toBeInTheDocument();
         expect(screen.getByRole('button', {name:'Save Changes'})).toBeDisabled();
     });
+    it('shows the confirmed receipt on the resource list after its editor closes', () => {
+        render(<MemoryRouter><SaveBar {...actions} receiptOnly dirty={false} saving={false} lastResult={{revision:9}} /></MemoryRouter>);
+        expect(screen.getByRole('link')).toHaveAttribute('href', '/changes?rev=9');
+        expect(screen.queryByRole('button')).toBeNull();
+    });
     it('keeps failed edits actionable and links only a confirmed revision', () => {
         const bar = (props: Partial<React.ComponentProps<typeof SaveBar>>) =>
             <MemoryRouter><SaveBar {...actions} dirty saving={false} {...props}/></MemoryRouter>;
