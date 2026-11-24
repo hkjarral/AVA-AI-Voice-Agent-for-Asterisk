@@ -12,6 +12,8 @@ function yamlLocation(detail: unknown): string {
     return match ? ` at line ${match[1]}, column ${match[2]}` : '';
 }
 
+type OverrideRepair = {revision: string, content: string, partial: boolean};
+
 const RawYamlPage = () => {
     const { confirm } = useConfirmDialog();
     const [yamlContent, setYamlContent] = useState('');
@@ -19,8 +21,11 @@ const RawYamlPage = () => {
     const [loading, setLoading] = useState(true);
     const [saving, setSaving] = useState(false);
     const [error, setError] = useState<string | null>(null);
+    const [repair, setRepair] = useState<OverrideRepair | null>(null);
+    const [repairing, setRepairing] = useState(false);
+    const [conflict, setConflict] = useState(false);
     const dirty = loadedContent !== null && yamlContent !== loadedContent;
-    const canSave = dirty && !loading && !saving && !!yamlContent.trim();
+    const canSave = (dirty || repairing) && !conflict && !loading && !saving && !!yamlContent.trim();
     const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
     const [exportOpen, setExportOpen] = useState(false);
     const [exportPassword, setExportPassword] = useState('');
@@ -68,22 +73,35 @@ const RawYamlPage = () => {
     const fetchConfig = async () => {
         setLoading(true);
         setLoadedContent(null);
+        setRepair(null);
+        setRepairing(false);
+        setConflict(false);
         setError(null);
-        const repair = 'Repair ai-agent.yaml or ai-agent.local.yaml on the server, then reload.';
+        const guidance = 'Repair the configuration file on the server, then reload.';
         try {
             const result = await loadConfigYaml(true);
             if (result.yamlError) {
                 const { line, column } = result.yamlError;
                 const location = Number.isInteger(line) && Number.isInteger(column) ? ` at line ${line}, column ${column}` : '';
-                setError(`Invalid YAML${location}. ${repair}`);
+                setError(`Invalid YAML${location}. ${guidance}`);
                 return;
             }
             setYamlContent(result.content);
             setLoadedContent(result.content);
         } catch (err) {
             const response = (err as {response?: {status?: number; data?: {detail?: unknown}}})?.response;
+            const detail = response?.data?.detail;
+            if (response?.status === 400 && detail && typeof detail === 'object' && 'repair' in detail) {
+                const offer = detail.repair as Partial<OverrideRepair> | null;
+                if (offer && typeof offer.revision === 'string' && typeof offer.content === 'string' && typeof offer.partial === 'boolean') {
+                    setRepair({revision: offer.revision, content: offer.content, partial: offer.partial});
+                    setError(`Invalid YAML${yamlLocation('message' in detail ? detail.message : null)} in ai-agent.local.yaml.`);
+                    return;
+                }
+            }
             setError(response?.status === 400
-                ? `Invalid YAML${yamlLocation(response.data?.detail)}. ${repair}`
+                ? `Invalid YAML${yamlLocation(detail)}. ${typeof detail === 'string' && detail.includes('shipped config/ai-agent.yaml')
+                    ? 'Repair config/ai-agent.yaml on the server, then reload.' : guidance}`
                 : 'Failed to load configuration. Reload to try again.');
         } finally {
             setLoading(false);
@@ -94,15 +112,24 @@ const RawYamlPage = () => {
 
     const handleSave = async () => {
         if (!canSave) return;
+        if (repairing && !await confirm({
+            title: 'Replace the damaged override?',
+            description: 'This saves the displayed settings as ai-agent.local.yaml. Omitted overrides revert to the base configuration. A copy of the damaged file is kept on the server.',
+            confirmText: 'Replace override',
+            variant: 'destructive',
+        })) return;
         setSaving(true);
         setError(null);
         try {
-            await axios.post('/api/config/yaml', { content: yamlContent });
+            await axios.post('/api/config/yaml', repairing && repair
+                ? {content: yamlContent, repair_revision: repair.revision} : {content: yamlContent});
             setLoadedContent(yamlContent);
             toast.success('Configuration saved successfully');
             window.location.reload();
         } catch (err) {
-            const detail = (err as {response?: {data?: {detail?: unknown}}})?.response?.data?.detail;
+            const response = (err as {response?: {status?: number, data?: {detail?: unknown}}})?.response;
+            if (repairing && response?.status === 409) setConflict(true);
+            const detail = response?.data?.detail;
             const msg = typeof detail === 'string' && detail ? detail : 'Failed to save configuration';
             setError(msg);
             toast.error(msg);
@@ -226,8 +253,23 @@ const RawYamlPage = () => {
             )}
 
             {loading && <p className="p-8 text-center text-muted-foreground">Loading configuration...</p>}
-            {!loading && loadedContent === null && (
-                <button className="self-start rounded-md border border-input px-4 py-2 text-sm" onClick={fetchConfig}>
+            {repair && !repairing && <button className="self-start rounded-md border border-input px-4 py-2 text-sm"
+                onClick={() => {
+                    setLoadedContent(repair.content);
+                    setYamlContent(repair.content);
+                    setRepairing(true);
+                    setError(null);
+                }}>Repair override</button>}
+            {repairing && <p className="text-sm text-muted-foreground">
+                {repair?.partial
+                    ? 'The editor recovered independent settings and omitted the malformed entry. Complete the override before saving.'
+                    : 'The damaged file could not be safely displayed. Enter a complete local override, or enter {} to use the base configuration.'}
+            </p>}
+            {!loading && (loadedContent === null || conflict) && (
+                <button className="self-start rounded-md border border-input px-4 py-2 text-sm" onClick={async () => {
+                    if (dirty && !await confirm({title: 'Discard this repair draft?', description: 'Reload reads the current configuration from disk.', confirmText: 'Reload', variant: 'destructive'})) return;
+                    await fetchConfig();
+                }}>
                     Reload configuration
                 </button>
             )}

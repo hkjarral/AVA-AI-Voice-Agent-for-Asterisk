@@ -290,3 +290,50 @@ def restore_yaml_secrets(new_text: str, current_text: str) -> str:
     edited = editor.load(new_text)
     restored = restore_config(edited, editor.load(current_text))
     return new_text if edited == restored else _render(editor, restored)
+
+
+def repair_revision(base: bytes, local: bytes) -> str:
+    """A repair applies to precisely the two files that produced its preview."""
+    digest = hmac.new(_SIGNING_KEY, b"yaml-override-repair-v1", hashlib.sha256)
+    for document in (base, local):
+        digest.update(len(document).to_bytes(8, "big"))
+        digest.update(document)
+    return digest.hexdigest()
+
+
+def recover_flat_override(text, parse, allowed_keys):
+    """Keep independent scalar lines only when exactly one flat entry is broken.
+
+    Nested/multiline constructs, unknown keys, aliases and duplicate keys can
+    change scope across lines. In those cases the editor starts a fresh override.
+    Original comments and the malformed line are never included in the preview.
+    """
+    recovered = {}
+    seen = set()
+    broken = 0
+    for line in text.splitlines():
+        if not line.strip() or line.lstrip().startswith("#"):
+            continue
+        field = re.match(r"^([a-z][a-z0-9_]*):(?: |$)", line)
+        if not field or field[1] not in allowed_keys or field[1] in seen:
+            return {}
+        key = field[1]
+        seen.add(key)
+        try:
+            entry = parse(line)
+        except ValueError:
+            broken += 1
+            continue
+        if not isinstance(entry, dict) or set(entry) != {key}:
+            return {}
+        value = entry[key]
+        if isinstance(value, (dict, list)) or re.match(r"[|>!&*]", line[field.end():].lstrip()):
+            return {}
+        # Malformed text can make ordinary strings look like private material.
+        # Limit recoverable display to credentials, booleans/numbers and fixed
+        # public log levels. Fully ambiguous documents can still be replaced.
+        if isinstance(value, str) and not _secret_field((key,)) and value not in {
+                "debug", "info", "warning", "error", "critical"}:
+            return {}
+        recovered[key] = value
+    return recovered if broken == 1 else {}
