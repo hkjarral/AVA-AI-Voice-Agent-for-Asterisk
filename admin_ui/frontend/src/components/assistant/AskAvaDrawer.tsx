@@ -23,6 +23,10 @@ export default function AskAvaDrawer() {
     const [busy, setBusy] = useState(false);
     const [error, setError] = useState(false);
     const request = useRef<AbortController | null>(null);
+    const composerInput = useRef<HTMLTextAreaElement>(null);
+    useEffect(() => {
+        if (open && !callId) composerInput.current?.focus();
+    }, [open,callId]);
 
     const submit = useCallback(async (prompt: string, id?: string) => {
         request.current?.abort();
@@ -50,9 +54,9 @@ export default function AskAvaDrawer() {
 
     useEffect(() => {
         function show(event: Event) {
-            const detail = (event as CustomEvent<AskRequest | undefined>).detail;
+            const detail = (event as CustomEvent<AskRequest | null>).detail;
             const id = typeof detail === 'string' ? detail : undefined;
-            const prompt = typeof detail === 'object' ? detail.question.trim().slice(0, 4000) : '';
+            const prompt = detail && typeof detail === 'object' ? detail.question.trim().slice(0, 4000) : '';
             request.current?.abort();
             setCallId(id);
             setQuestion(prompt);
@@ -61,7 +65,7 @@ export default function AskAvaDrawer() {
             setBusy(false);
             setOpen(true);
             if (id) void submit('Explain this call', id);
-            else if (prompt && typeof detail === 'object' && detail.submit) void submit(prompt);
+            else if (prompt && detail && typeof detail === 'object' && detail.submit) void submit(prompt);
         }
         window.addEventListener(eventName, show);
         return () => {
@@ -82,6 +86,7 @@ export default function AskAvaDrawer() {
                 Question
             </label>
             <TextArea
+                ref={composerInput}
                 id="ask-ava-question"
                 className="w-full rounded border bg-background p-2"
                 value={question}

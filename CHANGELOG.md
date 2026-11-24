@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Ask AVA opens from the header and preserves questions entered through search. Viewer Home and topology tests cover the exact read-only requests.
+
 - Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
 
 - Frontend lint checks cover the settings action inventory and MCP status refresh.
