@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Recognize the OpenAI gpt-6-luna qualification after all 36 synthetic explanation cases passed.
+
 - Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
 
 - Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.

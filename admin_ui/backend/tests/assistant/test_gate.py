@@ -81,7 +81,7 @@ async def test_response_from_other_model_cannot_qualify_either(operator, monkeyp
 
 @pytest.mark.asyncio
 async def test_shipped_pass_is_pair_specific_and_survives_failing_local_run(operator, monkeypatch, tmp_path):
-    assert json.loads(gate.SHIPPED.read_text()) == []
+    assert not gate.is_open(PROVIDER, MODEL)
     catalog = tmp_path / 'shipped.json'
     catalog.write_text(json.dumps([{'provider': PROVIDER, 'model': MODEL, 'fixtures': 36, 'passed': 36,
                                     'date':'2026-11-24', 'ava_version':'8.0'}]))
@@ -198,3 +198,9 @@ async def test_changed_setting_mid_response_leaves_no_record(operator, monkeypat
     with pytest.raises(evaluation.ModelChanged):
         await evaluation.run(operator)
     assert len(original) == 1 and gate.last_run(PROVIDER, MODEL) is None
+
+
+def test_bundled_qualification_is_for_the_recorded_provider_and_model_only(operator):
+    assert gate.is_open("openai_llm", "gpt-6-luna")
+    assert not gate.is_open("other_llm", "gpt-6-luna")
+    assert not gate.is_open("openai_llm", "other-model")
