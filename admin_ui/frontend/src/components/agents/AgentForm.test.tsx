@@ -60,7 +60,7 @@ describe('Agent settings', () => {
         expect(screen.queryByText(/0 selected/)).not.toBeInTheDocument();
         await userEvent.click(screen.getByRole('button', { name: 'General' }));
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_preset: 'female' }));
     });
 
@@ -69,7 +69,7 @@ describe('Agent settings', () => {
         render(<StrictMode><AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} /></StrictMode>);
         await screen.findByDisplayValue('Sales');
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(saved).toHaveBeenCalledOnce());
         expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_preset: 'female' });
     });
@@ -80,7 +80,7 @@ describe('Agent settings', () => {
         const prompt = screen.getByLabelText('Prompt');
         await userEvent.clear(prompt); await userEvent.type(prompt, 'Updated instructions');
         await userEvent.click(screen.getByRole('button', { name: 'Advanced' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { prompt: 'Updated instructions' }));
     });
 
@@ -89,16 +89,16 @@ describe('Agent settings', () => {
         const saved = vi.fn();
         render(<AgentForm isOpen agent={agent} onClose={vi.fn()} onSaved={saved} />);
         await userEvent.click(screen.getByRole('button', { name: 'Female' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         expect(await screen.findByRole('alert')).toHaveTextContent('Image could not be saved');
         expect(saved).not.toHaveBeenCalled();
-        expect(screen.getByRole('button', { name: 'Save changes' })).toBeEnabled();
+        expect(screen.getByRole('button', { name: 'Save Changes' })).toBeEnabled();
     });
 
     it('can remove a custom image and explicitly clear it on save', async () => {
         render(<AgentForm isOpen agent={{ ...agent, avatar_preset: 'female', avatar_image: 'data:image/png;base64,aA==' }} onClose={vi.fn()} onSaved={vi.fn()} />);
         await userEvent.click(screen.getByRole('button', { name: 'Use default image' }));
-        await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+        await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { avatar_image: null }));
     });
 });
@@ -116,7 +116,7 @@ it('keeps all five opaque legacy settings on a normal save and reopening the for
     const name = screen.getByLabelText('Display Name');
     await userEvent.clear(name);
     await userEvent.type(name, 'Renamed agent');
-    await userEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
     await waitFor(() => expect(axios.patch).toHaveBeenCalledWith('/api/agents/sales', { display_name: 'Renamed agent' }));
     first.unmount();
     renderEditor();

@@ -1,36 +1,22 @@
-import { useEffect, useRef, useState } from 'react';
-import { Link, useBeforeUnload, useBlocker, useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { useEffect, useState } from 'react';
+import { Link, useLocation, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import axios from 'axios';
 import AgentForm, { type Agent } from '../components/agents/AgentForm';
-import { useConfirmDialog } from '../hooks/useConfirmDialog';
+import type { SaveResult } from '../hooks/useSettingsForm';
 
 export default function AgentEditorPage() {
     const { slug } = useParams();
     const [search] = useSearchParams();
     const navigate = useNavigate();
-    const { confirm } = useConfirmDialog();
+    const location = useLocation();
+    const [receipt,setReceipt] = useState<SaveResult | undefined>();
+    const [generation,setGeneration] = useState(0);
     const [agent, setAgent] = useState<Agent | null>(null);
     const [loading, setLoading] = useState(!!slug);
     const [error, setError] = useState('');
-    const [dirty, setDirty] = useState(false);
-    const [saving, setSaving] = useState(false);
-    const saved = useRef(false);
-    const asking = useRef(false);
-    const blocker = useBlocker(() => !saved.current && (dirty || saving));
-    useBeforeUnload(event => {
-        if (!saved.current && (dirty || saving)) { event.preventDefault(); event.returnValue = ''; }
-    });
-    useEffect(() => {
-        if (blocker.state !== 'blocked' || asking.current) return;
-        if (saving) { blocker.reset(); return; }
-        asking.current = true;
-        void confirm({ title: 'Discard unsaved changes?', description: 'Your agent settings and image have not been saved.',
-            confirmText: 'Discard changes', cancelText: 'Keep editing', variant: 'destructive' })
-            .then(discard => { asking.current = false; if (discard) blocker.proceed(); else blocker.reset(); });
-    }, [blocker, confirm, saving]);
     useEffect(() => {
         const controller = new AbortController();
-        setError(''); setLoading(!!slug); setAgent(null); setDirty(false); saved.current = false;
+        setError(''); setLoading(!!slug); setAgent(null); setReceipt(location.state?.agentSave);
         if (slug) axios.get<Agent>(`/api/agents/${encodeURIComponent(slug)}`, { signal: controller.signal })
             .then(result => setAgent(result.data))
             .catch(error => { if (!controller.signal.aborted) setError(error.response?.status === 404 ? 'This agent no longer exists.' : 'Could not load this agent. Please try again.'); })
@@ -41,7 +27,13 @@ export default function AgentEditorPage() {
     if (error) return <div role="alert" className="space-y-4 p-6"><p>{error}</p><Link to="/agents" className="text-primary underline">Back to agents</Link></div>;
     const requested = search.get('section');
     const section = requested && ['general', 'conversation', 'tools', 'advanced'].includes(requested) ? requested : 'general';
-    return <AgentForm key={slug || 'new'} isOpen agent={agent} initialSection={section}
-        onDirtyChange={setDirty} onSavingChange={setSaving} onClose={() => navigate('/agents')}
-        onSaved={() => { saved.current = true; setDirty(false); navigate('/agents'); }} />;
+    return <AgentForm key={`${slug || 'new'}-${generation}`} isOpen agent={agent} initialSection={section}
+        onClose={() => navigate('/agents')} savedResult={receipt}
+        onSaved={(updated,result)=>{
+            if (!slug && updated?.slug) {
+                navigate(`/agents/${encodeURIComponent(updated.slug)}/edit`, {replace:true,state:{agentSave:result}});
+            } else if (updated?.display_name) {
+                setAgent(updated);setReceipt(result);setGeneration(value=>value+1);
+            }
+        }} />;
 }

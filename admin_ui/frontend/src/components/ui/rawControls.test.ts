@@ -6,7 +6,6 @@ import ts from 'typescript';
 const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/SetupHandoff.tsx': 3,
     'components/agents/AgentAvatar.tsx': 1,
-    'components/agents/AgentForm.tsx': 9,
     'components/agents/AgentToolPicker.tsx': 1,
     'components/agents/ResourceAccessEditor.tsx': 2,
     'components/agents/TransferAccessEditor.tsx': 3,
