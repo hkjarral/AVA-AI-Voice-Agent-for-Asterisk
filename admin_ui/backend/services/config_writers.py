@@ -263,3 +263,21 @@ def _persist_yaml(path, base_path, content):
                     extra={"path": temp_path},
                     exc_info=True,
                 )
+
+
+def record_export(actor):
+    store = RevisionStore()
+    with writer_lock(store):
+        digest = file_hash(read_file(_file_path("yaml")))
+        rev = store.begin(target="yaml", actor=actor, summary="Backup exported", changes=[], inverse=[],
+                          base_hash=digest, new_hash=digest, has_secret_change=False)
+        store.commit(rev)
+
+
+def import_backup(yaml_text, env_text, *, actor):
+    with configuration_lock:
+        if yaml_text is not None:
+            write_yaml(yaml_text, keep_comments=False, actor=actor, summary="Backup imported")
+        if env_text is not None:
+            from services.env_writes import write_env_text
+            write_env_text(env_text, actor=actor, summary="Backup imported")

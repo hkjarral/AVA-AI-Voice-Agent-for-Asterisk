@@ -136,3 +136,24 @@ def test_export_sessions_have_independent_password_budgets(client, password):
     assert client.post("/api/config/export", json={"password": password}).status_code == 429
     response = client.post("/api/config/export", json={"password": password}, headers={"Authorization": "Bearer " + second})
     assert response.status_code == 200
+
+
+def test_backup_export_journals_only_actor_and_event(client, password):
+    from services.revisions import RevisionStore
+    assert client.post("/api/config/export", json={"password": password}).status_code == 200
+    row, = RevisionStore().list()
+    assert (row.state, row.summary, row.actor_id, row.changes) == ("committed", "Backup exported", "operator", [])
+
+
+def test_backup_import_routes_each_file_through_the_revision_writer(client):
+    from services.revisions import RevisionStore
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as archive:
+        archive.writestr("ai-agent.local.yaml", "voice: fresh\n")
+        archive.writestr(".env", "OPENAI_API_KEY=fixture-new-key\n")
+    response = client.post("/api/config/import", files={"file": ("backup.zip", data.getvalue(), "application/zip")})
+    assert response.status_code == 200
+    rows = RevisionStore().list()
+    assert [(r.target,r.summary,r.state) for r in rows] == [
+        ("env","Backup imported","committed"), ("yaml","Backup imported","committed")]
+    assert rows[0].has_secret_change

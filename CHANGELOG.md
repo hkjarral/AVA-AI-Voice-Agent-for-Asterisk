@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The configuration backup endpoints record imports and successful exports in Change History. Each imported file has its own revision.
+
 - Journal agent changes, including default reassignment, starter agents and legacy imports. Change History recognizes engine migrations from content-free receipts.
 
 - Record redacted environment revisions from setup, model management and settings. Failed rebuilds restore their settings while preserving concurrent edits.

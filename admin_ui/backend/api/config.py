@@ -2712,6 +2712,9 @@ async def export_configuration(
         
         # Return as downloadable file
         from fastapi.responses import StreamingResponse
+        from services.config_actor import actor_from_user
+        from services.config_writers import record_export
+        await asyncio.to_thread(record_export, actor_from_user(current_user))
         logger.info("config_export actor=%s", current_user.username)
         return StreamingResponse(
             zip_buffer, 
@@ -2848,45 +2851,24 @@ async def import_configuration(file: UploadFile = File(...)):
     try:
         import zipfile
         import io
-        import shutil
-        import datetime
-        
+        from services.config_actor import current_actor
+        from services.config_writers import import_backup
+
         content = await file.read()
         zip_buffer = io.BytesIO(content)
-        
         if not zipfile.is_zipfile(zip_buffer):
-             raise HTTPException(status_code=400, detail="Invalid file format. Must be a ZIP file.")
-        
-        # Create backups of current config
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
-        
-        if os.path.exists(settings.LOCAL_CONFIG_PATH):
-            backup_path = f"{settings.LOCAL_CONFIG_PATH}.bak.{timestamp}"
-            shutil.copy2(settings.LOCAL_CONFIG_PATH, backup_path)
-            
-        if os.path.exists(settings.ENV_PATH):
-            backup_path = f"{settings.ENV_PATH}.bak.{timestamp}"
-            shutil.copy2(settings.ENV_PATH, backup_path)
-        
-        with zipfile.ZipFile(zip_buffer, 'r') as zip_ref:
-            # Check contents
-            file_names = zip_ref.namelist()
-            if 'ai-agent.yaml' not in file_names and 'ai-agent.local.yaml' not in file_names and '.env' not in file_names:
-                raise HTTPException(status_code=400, detail="ZIP must contain ai-agent.yaml, ai-agent.local.yaml, or .env")
-            
-            # Extract: imported ai-agent.yaml content goes to the LOCAL override
-            # so the git-tracked base stays clean.
-            if 'ai-agent.local.yaml' in file_names:
-                with open(settings.LOCAL_CONFIG_PATH, 'wb') as f:
-                    f.write(zip_ref.read('ai-agent.local.yaml'))
-            elif 'ai-agent.yaml' in file_names:
-                with open(settings.LOCAL_CONFIG_PATH, 'wb') as f:
-                    f.write(zip_ref.read('ai-agent.yaml'))
-                    
-            if '.env' in file_names:
-                with open(settings.ENV_PATH, 'wb') as f:
-                    f.write(zip_ref.read('.env'))
-                    
+            raise HTTPException(status_code=400, detail="Invalid file format. Must be a ZIP file.")
+        with zipfile.ZipFile(zip_buffer) as archive:
+            names = set(archive.namelist())
+            yaml_name = next((n for n in ("ai-agent.local.yaml", "ai-agent.yaml") if n in names), None)
+            if not yaml_name and ".env" not in names:
+                raise HTTPException(400, "ZIP must contain ai-agent.yaml, ai-agent.local.yaml, or .env")
+            try:
+                yaml_text = archive.read(yaml_name).decode() if yaml_name else None
+                env_text = archive.read(".env").decode() if ".env" in names else None
+            except UnicodeDecodeError:
+                raise HTTPException(400, "Configuration files must be UTF-8 text") from None
+        await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor())
         return {"success": True, "message": "Configuration imported successfully."}
         
     except HTTPException:
