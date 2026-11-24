@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
+
 - Asterisk setup distinguishes verified stale or busy rejections from a failed connection after a write.
 
 - Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.

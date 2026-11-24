@@ -71,3 +71,14 @@ def test_recovery_finds_only_committed_pbx_run(history):
     assert pbx_history.revision_for("c"*32) is None
     with pytest.raises(ValueError):
         pbx_history.revision_for("invalid")
+
+
+def test_recovery_receipt_has_its_own_action_and_contains_only_hashes(history):
+    entries = [row("dialplan", "")]
+    rev = pbx_history.record_pbx_setup("a"*32, ADMIN, entries, recovered=True)
+    assert history.get(rev).summary == "Interrupted Asterisk setup recovered"
+    assert pbx_history.record_pbx_setup("a"*32, ADMIN, entries, recovered=True) == rev
+    with pytest.raises(ValueError):
+        pbx_history.record_pbx_setup("b"*32, ADMIN, entries, recovered=True, undo=True)
+    with pytest.raises(ValueError):
+        pbx_history.record_pbx_setup("b"*32, ADMIN, [row("dialplan","unexpected text")], recovered=True)

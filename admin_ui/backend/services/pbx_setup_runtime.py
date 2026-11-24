@@ -134,5 +134,5 @@ class Runtime:
         except Exception:
             return False
 
-    async def history(self, run_id, actor, entries, *, undo=False):
-        return await asyncio.to_thread(pbx_history.record_pbx_setup, run_id, actor, entries, undo=undo)
+    async def history(self, run_id, actor, entries, *, undo=False, recovered=False):
+        return await asyncio.to_thread(pbx_history.record_pbx_setup, run_id, actor, entries, undo=undo, recovered=recovered)

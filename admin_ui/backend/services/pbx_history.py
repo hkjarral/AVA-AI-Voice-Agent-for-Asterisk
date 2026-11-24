@@ -51,9 +51,10 @@ def _safe_body(kind, preview, undo):
     return text
 
 
-def record_pbx_setup(run_id, actor: Actor, entries, *, undo=False):
+def record_pbx_setup(run_id, actor: Actor, entries, *, undo=False, recovered=False):
     if (not isinstance(run_id,str) or not re.fullmatch("[a-f0-9]{32}", run_id)
             or actor.type not in {"user","system"} or not actor.id or type(undo) is not bool
+            or type(recovered) is not bool or (undo and recovered)
             or not isinstance(entries,(list,tuple)) or not 1 <= len(entries) <= 3):
         raise _invalid()
     changes = []
@@ -67,17 +68,21 @@ def record_pbx_setup(run_id, actor: Actor, entries, *, undo=False):
                 or any(p in (".","..","") for p in path[1:].split("/"))
                 or PurePosixPath(path).name != _FILES[kind]):
             raise _invalid()
+        if recovered and entry["masked_preview"] != "":
+            raise _invalid()
         before, after = entry["before_sha256"], entry["after_sha256"]
         if not all(isinstance(value,str) and _HEX.fullmatch(value) for value in (before,after)):
             raise _invalid()
         seen.add(kind)
         changes.append({"path":kind,"before":{"file":path,"sha256":before},
-                        "after":{"file":path,"sha256":after,"managed_block":_safe_body(kind,entry["masked_preview"],undo)}})
+                        "after":{"file":path,"sha256":after,"managed_block":_safe_body(kind,entry["masked_preview"],undo or recovered)}})
     changes.sort(key=lambda e:e["path"])
     store = RevisionStore()
     payload = json.dumps(changes, sort_keys=True, ensure_ascii=False)
     group = "pbx-setup:" + run_id
     summary = "Asterisk setup undone" if undo else "Asterisk setup applied"
+    if recovered:
+        summary = "Interrupted Asterisk setup recovered"
     fingerprint = store.document_digest(hashlib.sha256(payload.encode()).hexdigest())
     with store._connect() as db:
         db.execute("BEGIN IMMEDIATE")
