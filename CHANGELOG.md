@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Report how many calls have been queued during a privacy re-export, including progress after a restart.
+
 - Queue versioned call-history changes and deletions for opt-in database export, with resumable replay, gap reporting and re-export when privacy settings tighten.
 
 - Record bounded per-turn call timings and track revisions to call history as post-call results arrive.

@@ -864,7 +864,8 @@ class CallHistoryStore:
     async def get_export_status(self) -> dict:
         status = {"enabled": self._export_requested, "ready": self._export_ready, "backlog": 0,
                   "oldest_enqueued_at": None, "last_success_at": None, "last_error": None,
-                  "last_error_at": None, "last_gap_at": None, "gap_since_ts": None, "gap_until_ts": None}
+                  "last_error_at": None, "last_gap_at": None, "gap_since_ts": None, "gap_until_ts": None,
+                  "privacy_reexport": None}
         if not self._export_ready:
             return status
 

@@ -167,8 +167,13 @@ async def test_interrupted_range_and_policy_resume_from_committed_cursor(path, m
         await restored.prepare_export_policy("omit", "mask")
     monkeypatch.setattr(export_outbox, "reconcile_page", original)
     restarted = history.CallHistoryStore(path)
+    progress = (await restarted.get_export_status())["privacy_reexport"]
+    assert progress == {"enqueued": 2, "initial_count": 5, "scanning": True}
     assert await restarted.prepare_export_policy("omit", "mask") == 3
     assert set(await restarted.claim_export_batch()) == {(row.call_id, 2) for row in rows}
+    assert (await restarted.get_export_status())["privacy_reexport"] == {
+        "enqueued": 5, "initial_count": 5, "scanning": False,
+    }
 
 
 async def test_older_writer_cannot_resurrect_a_delivered_tombstone(path):

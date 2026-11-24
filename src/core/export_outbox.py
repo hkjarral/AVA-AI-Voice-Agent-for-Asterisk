@@ -173,6 +173,8 @@ def start_policy(db, transcripts, numbers):
         write_state(db, "policy", value)
         if previous:
             db.execute("INSERT OR REPLACE INTO export_reconcile(job) VALUES ('policy')")
+            initial_count = db.execute("SELECT COUNT(*) FROM export_keys WHERE deleted_at IS NULL").fetchone()[0]
+            write_state(db, "privacy_reexport", {"enqueued": 0, "initial_count": initial_count, "scanning": True})
     return "policy"
 
 
@@ -218,6 +220,12 @@ def reconcile_page(db, job=None):
             if since <= observed.timestamp() < until:
                 count += enqueue_export(db, call_id, version)
     done = len(rows) < PAGE_SIZE
+    if job == "policy":
+        previous = db.execute("SELECT value FROM export_state WHERE key='privacy_reexport'").fetchone()
+        progress = json.loads(previous[0]) if previous else {"enqueued": 0, "initial_count": None}
+        progress["enqueued"] += count
+        progress["scanning"] = not done
+        write_state(db, "privacy_reexport", progress)
     if done:
         db.execute("DELETE FROM export_reconcile WHERE job=?", (job,))
     else:
