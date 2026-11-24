@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestClientUsesAuthenticatedOriginAndSanitizesErrors(t *testing.T) {
@@ -75,5 +76,38 @@ func TestEnvironmentOnlyAcceptsSecureOriginsAndPrivateTokenFiles(t *testing.T) {
 	t.Setenv("AAVA_ADMIN_TOKEN_FILE", path)
 	if _, err := FromEnvironment(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+type captureDeadline func(req *http.Request) (*http.Response, error)
+
+func (fn captureDeadline) RoundTrip(req *http.Request) (*http.Response, error) { return fn(req) }
+
+func TestInteractiveAndBatchDeadlines(t *testing.T) {
+	t.Setenv("AAVA_ADMIN_URL", "")
+	t.Setenv("AAVA_ADMIN_TOKEN", "fixture")
+	t.Setenv("AAVA_ADMIN_TOKEN_FILE", "")
+	c, err := FromEnvironment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, budget := range []time.Duration{DefaultTimeout, 2 * time.Minute} {
+		c.http.Transport = captureDeadline(func(req *http.Request) (*http.Response, error) {
+			deadline, ok := req.Context().Deadline()
+			remaining := time.Until(deadline)
+			if !ok || remaining > budget || remaining < budget-time.Second {
+				t.Fatalf("unexpected request budget %s", remaining)
+			}
+			return &http.Response{StatusCode: 204, Body: http.NoBody}, nil
+		})
+		ctx := context.Background()
+		if budget != DefaultTimeout {
+			var cancel context.CancelFunc
+			ctx, cancel = context.WithTimeout(ctx, budget)
+			defer cancel()
+		}
+		if err := c.DoJSON(ctx, http.MethodPost, "/api/system/export/backfill", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 	}
 }

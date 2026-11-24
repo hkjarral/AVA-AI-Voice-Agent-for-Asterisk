@@ -19,6 +19,9 @@ import (
 
 const maxResponse = 1 << 20
 
+// DefaultTimeout bounds interactive lookups. Callers may supply their own deadline for batch operations.
+const DefaultTimeout = 3 * time.Second
+
 type Client struct {
 	origin string
 	token  string
@@ -54,7 +57,6 @@ func FromEnvironment() (*Client, error) {
 		return nil, errors.New("set AAVA_ADMIN_TOKEN or AAVA_ADMIN_TOKEN_FILE to a current Admin session token")
 	}
 	return &Client{origin: u.Scheme + "://" + u.Host, token: token, http: &http.Client{
-		Timeout:       3 * time.Second,
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}}, nil
 }
@@ -62,6 +64,11 @@ func FromEnvironment() (*Client, error) {
 // DoJSON sends a bounded request to one API path. Errors never contain response
 // bodies, headers or underlying URLs, which may include private operator data.
 func (c *Client) DoJSON(ctx context.Context, method, path string, input, output any) error {
+	if _, ok := ctx.Deadline(); !ok {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, DefaultTimeout)
+		defer cancel()
+	}
 	u, err := url.ParseRequestURI(path)
 	if err != nil || !strings.HasPrefix(path, "/api/") || u.IsAbs() || u.Host != "" || strings.ContainsAny(u.Path, "\\\r\n") {
 		return errors.New("invalid Admin API path")
@@ -90,6 +97,9 @@ func (c *Client) DoJSON(ctx context.Context, method, path string, input, output 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		return errors.New("Admin API unavailable")
 	}
 	defer resp.Body.Close()

@@ -35,6 +35,8 @@ func loadStages(ctx context.Context, client *adminapi.Client, callID string) *st
 	if client == nil {
 		return nil
 	}
+	ctx, cancel := context.WithTimeout(ctx, adminapi.DefaultTimeout)
+	defer cancel()
 	var report stageReport
 	if err := client.DoJSON(ctx, http.MethodGet, "/api/calls/"+url.PathEscape(callID)+"/stages", nil, &report); err != nil || len(report.Stages) == 0 {
 		return nil

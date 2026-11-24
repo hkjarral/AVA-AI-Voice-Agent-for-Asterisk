@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Queue an explicit time range of call history using the authenticated CLI command `agent export backfill`. The command reports how many records it enqueued.
+
 - Show authenticated call-stage observations above the CLI troubleshooting report and document how providers report stage events. Offline troubleshooting still works.
 
 - Report how many calls have been queued during a privacy re-export, including progress after a restart.

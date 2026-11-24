@@ -6,11 +6,12 @@ The operator-facing reference is [`docs/CLI_TOOLS_GUIDE.md`](../docs/CLI_TOOLS_G
 
 ## Commands
 
-Visible commands in v7.2.0:
+Primary commands:
 
 - `agent setup` — interactive configuration and dynamic provider/pipeline discovery
 - `agent check` — standard health report and Local AI Server round-trip tests
 - `agent rca` — deterministic call analysis with optional LLM interpretation
+- `agent export backfill` — enqueue a historical range for the configured call export
 - `agent config validate` — configuration validation
 - `agent dialplan` — `AI_AGENT` dialplan snippet generator
 - `agent update` — plan or apply a safe repository update
@@ -71,6 +72,16 @@ agent rca --call "$CALL_ID"
 ```
 
 The default Admin origin is `http://127.0.0.1:3003`. Set `AAVA_ADMIN_URL` to an HTTPS origin for a remote Admin UI. The optional JSON field `call_stages` contains the stage rows and the server's explanation. Without a current session or a reachable stages endpoint, the CLI continues with its existing log report.
+
+## Backfill exported call history
+
+With call export enabled and an authenticated Admin API session configured as above, enqueue a range by call start time. Both timestamps require a time zone. The start is inclusive and the end is exclusive.
+
+```sh
+agent export backfill --since 2026-03-01T00:00:00Z --until 2026-03-02T00:00:00Z
+```
+
+The count reports call versions newly added to the local queue. The exporter delivers them in the background. The command waits up to two minutes for the enqueue request. If the request times out, repeating the same range is safe.
 
 ## Structure
 
