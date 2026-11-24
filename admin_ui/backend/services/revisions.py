@@ -350,6 +350,23 @@ class RevisionStore:
             scanned = db.execute("SELECT 1 FROM observation_flags WHERE name='agents'").fetchone() is not None
         return scanned, previous
 
+    def knowledge_observation_targets(self):
+        """A pending target must be reconciled even if its old baseline still matches."""
+        with self._connect() as db:
+            tracked = dict(db.execute("SELECT target,hash FROM config_state WHERE target LIKE 'knowledge:%'"))
+            for row in db.execute("SELECT DISTINCT target FROM config_revisions WHERE target LIKE 'knowledge:%' AND state='pending'"):
+                tracked[row[0]] = None
+            scanned = db.execute("SELECT 1 FROM observation_flags WHERE name='knowledge'").fetchone() is not None
+        return scanned, tracked
+
+    def seed_knowledge_observations(self, baselines, *, complete=False):
+        """Batch first observations without assigning pre-existing files to an actor."""
+        with self._connect() as db:
+            db.executemany("INSERT OR IGNORE INTO config_state(target,hash,flat) VALUES (?,?,?)",
+                           ((target, digest, json.dumps(flat, allow_nan=False)) for target, digest, flat in baselines))
+            if complete:
+                db.execute("INSERT OR REPLACE INTO observation_flags VALUES ('knowledge',?)", (time.time(),))
+
     def agent_observed_at(self):
         with self._connect() as db:
             row = db.execute("SELECT observed_at FROM observation_flags WHERE name='agents'").fetchone()

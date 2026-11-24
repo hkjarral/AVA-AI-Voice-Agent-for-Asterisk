@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The knowledge scanner groups outside edits, reconciles on startup, and repairs an index after interrupted updates.
+
 - Knowledge edits record hash-only revisions, preserve prior versions, and refuse to overwrite a note changed outside the editor.
 
 - Knowledge search now filters low-confidence passages and retains source sections for answers.
