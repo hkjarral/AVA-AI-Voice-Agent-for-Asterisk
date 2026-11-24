@@ -1,0 +1,242 @@
+"""Read and edit the installation's Markdown knowledge vault."""
+from contextlib import contextmanager
+from dataclasses import asdict
+import os
+import re
+import stat
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
+from pydantic import BaseModel, ConfigDict, Field
+
+from services import knowledge_adoption as adoption
+from services import knowledge_identity as identity
+from services import knowledge_recovery as recovery
+from services import knowledge_scan, knowledge_writes as writes
+from services.agent_writes import agent_snapshot
+from services.config_actor import actor_from_principal
+from services.route_policy import ADMIN, cap, get_principal, policy
+from src.knowledge import vault
+from src.knowledge.fts import FTSBackend
+from src.knowledge.search import search
+
+router = APIRouter()
+
+
+class Document(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    text: str = Field(max_length=vault.MAX_NOTE_BYTES)
+
+
+class NewNote(Document):
+    path: str = Field(max_length=161)
+
+
+class NewFolder(BaseModel):
+    name: str = Field(max_length=vault.MAX_NAME)
+
+
+class FolderOrder(BaseModel):
+    folders: list[str] = Field(max_length=1024)
+
+
+class Adoption(BaseModel):
+    proof: str = Field(min_length=1, max_length=256)
+
+
+def fingerprint(value):
+    if value is None:
+        raise HTTPException(428, "Review the current version before making this change.")
+    match = re.fullmatch(r'"([a-f0-9]{64})"', value)
+    if not match:
+        raise HTTPException(400, "Supply the quoted ETag of the reviewed version.")
+    return match[1]
+
+
+@contextmanager
+def errors(path=None):
+    try:
+        yield
+    except writes.ChangedOnDisk as exc:
+        # Recovery metadata is available only on the same administrator edit endpoints.
+        detail = dict(code=exc.code, current_text=exc.current_text, current_sha256=exc.current_sha256)
+        if path:
+            try:
+                detail["recovered_copies"] = recovery.list_copies(path)
+            except (OSError, ValueError):
+                detail["recovered_copies"] = []
+            detail["recovered_copies"] = [asdict(copy) for copy in detail["recovered_copies"]]
+        raise HTTPException(409, detail) from None
+    except adoption.StaleVaultPreview:
+        raise HTTPException(409, "The folder changed. Review it again before adopting it.") from None
+    except (identity.VaultIdentityError, writes.KnowledgeWriteUnavailable):
+        raise HTTPException(503, "The knowledge vault is unavailable or needs administrator review.") from None
+    except FileNotFoundError:
+        raise HTTPException(404, "The requested knowledge item was not found.") from None
+    except FileExistsError:
+        raise HTTPException(409, "An item with this name already exists.") from None
+    except (OSError, RuntimeError):
+        raise HTTPException(503, "Knowledge storage is unavailable.") from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@contextmanager
+def verified_directory():
+    location = writes._layout()
+    with writes._area("vault") as directory:
+        current = os.fstat(directory)
+        knowledge_scan._verify_vault(current, location)
+        yield directory
+        knowledge_scan._verify_vault(current, location)
+
+
+@router.get("/tree")
+@policy(cap("config.read"))
+def tree():
+    with errors(), verified_directory() as directory:
+        available = {vault.GENERAL, *(name for name, info in vault._entries(directory, strict=True)
+                                     if stat.S_ISDIR(info.st_mode))}
+        order = [name for name in writes.folder_order() if name in available]
+        return {"folders": order + sorted(available.difference(order)),
+                "notes": vault.list_notes(root_fd=directory)}
+
+
+@router.get("/notes/{path:path}")
+@policy(cap("config.read"))
+def read_note(path: str, response: Response, principal=Depends(get_principal)):
+    with errors(), verified_directory() as directory:
+        note = vault.read_note(path, root_fd=directory)
+        response.headers["ETag"] = f'"{note.sha256}"'
+        response.headers["Cache-Control"] = "no-store"
+        return {"path": note.path, "title": note.title, "source": note.source_label, "effective": note.effective,
+                "sha256": note.sha256, "warnings": note.warnings, "text": note.front_matter + note.body,
+                "recovered_copies": recovery.list_copies(note.path) if principal.is_admin else []}
+
+
+@router.post("/notes", status_code=201)
+@policy(ADMIN)
+def create_note(document: NewNote, response: Response, principal=Depends(get_principal)):
+    with errors(document.path):
+        result = writes.create_note(document.path, document.text, actor=actor_from_principal(principal))
+        response.headers["ETag"] = f'"{result.sha256}"'
+        return result
+
+
+@router.put("/notes/{path:path}")
+@policy(ADMIN)
+def edit_note(path: str, document: Document, response: Response, if_match: str | None = Header(None),
+              principal=Depends(get_principal)):
+    with errors(path):
+        result = writes.save_note(path, document.text, expected_sha256=fingerprint(if_match),
+                                  actor=actor_from_principal(principal))
+        response.headers["ETag"] = f'"{result.sha256}"'
+        return result
+
+
+@router.delete("/notes/{path:path}")
+@policy(ADMIN)
+def delete_note(path: str, if_match: str | None = Header(None), principal=Depends(get_principal)):
+    with errors(path):
+        return writes.delete_note(path, expected_sha256=fingerprint(if_match), actor=actor_from_principal(principal))
+
+
+@router.post("/folders", status_code=201)
+@policy(ADMIN)
+def create_folder(folder: NewFolder, principal=Depends(get_principal)):
+    with errors():
+        return writes.create_folder(folder.name, actor=actor_from_principal(principal))
+
+
+@router.put("/folder-order")
+@policy(ADMIN)
+def order_folders(order: FolderOrder, principal=Depends(get_principal)):
+    with errors():
+        return writes.set_folder_order(order.folders, actor=actor_from_principal(principal))
+
+
+@router.get("/recovered")
+@policy(ADMIN)
+def copies(path: str, after: str | None = None, limit: int = Query(20, ge=1, le=50)):
+    with errors(), verified_directory():
+        return {"copies": recovery.list_copies(path, after=after, limit=limit)}
+
+
+@router.get("/recovered/{copy_id}")
+@policy(ADMIN)
+def inspect(copy_id: str, path: str, response: Response):
+    with errors(), verified_directory():
+        result = recovery.inspect_copy(path, copy_id)
+        response.headers["ETag"] = f'"{result.copy.sha256}"'
+        response.headers["Cache-Control"] = "no-store"
+        return result
+
+
+@router.delete("/recovered/{copy_id}", status_code=204)
+@policy(ADMIN)
+def acknowledge(copy_id: str, path: str, if_match: str | None = Header(None)):
+    with errors():
+        recovery.acknowledge_copy(path, copy_id, expected_sha256=fingerprint(if_match))
+        return Response(status_code=204)
+
+
+@router.get("/vault-adoption")
+@policy(ADMIN)
+def preview_adoption(response: Response, principal=Depends(get_principal)):
+    response.headers["Cache-Control"] = "no-store"
+    with errors():
+        return {"candidate": adoption.preview_adoption(principal)}
+
+
+@router.post("/vault-adoption")
+@policy(ADMIN)
+def adopt(document: Adoption, principal=Depends(get_principal)):
+    with errors():
+        return adoption.adopt_vault(principal, proof=document.proof)
+
+
+@router.post("/rebuild")
+@policy(ADMIN)
+def rebuild():
+    with errors():
+        return knowledge_scan.reconcile()
+
+
+class Question(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    question: str = Field(min_length=1, max_length=2000)
+    agent: str | None = Field(None, min_length=1, max_length=128)
+    folders: list[str] | None = Field(None, max_length=1024)
+
+
+def _inspector_hit(hit):
+    return {"text": hit.text, "source": hit.source_label, "note": hit.note_path, "section": hit.section,
+            "effective": hit.effective, "folder": hit.folder, "score": hit.score,
+            "ordinal": hit.ordinal, "warnings": hit.warnings, "linked_from": hit.linked_from}
+
+
+@router.post("/test-question")
+@policy(cap("config.read"))
+def test_question(request: Question):
+    if (request.agent is None) == (request.folders is None):
+        raise HTTPException(422, "Choose one Agent or a list of folders.")
+    with errors(), verified_directory() as directory:
+        folders = request.folders
+        if request.agent is not None:
+            agent = agent_snapshot(request.agent)
+            if not agent:
+                raise HTTPException(404, "The selected Agent was not found.")
+            settings = agent.get("tool_configs_json") or {}
+            grant = settings.get("search_knowledge") if isinstance(settings, dict) else None
+            folders = grant.get("folders") if isinstance(grant, dict) else []
+        if not isinstance(folders, list) or not all(isinstance(f, str) for f in folders):
+            folders = []
+        available = {vault.GENERAL, *(name for name, info in vault._entries(directory, strict=True)
+                                     if stat.S_ISDIR(info.st_mode))}
+        grant = [f for f in folders if vault.validate_name(f) in available]
+        location = writes._layout()
+        result = search(request.question, grant, backend=FTSBackend(location.index),
+                        folder_order_path=location.folder_order)
+        return {"status": result.status, "reason": result.reason,
+                "passages": [_inspector_hit(hit) for hit in result.passages],
+                "considered": [{"hit": _inspector_hit(row.hit), "passed": row.passed, "reason": row.reason}
+                               for row in result.considered]}

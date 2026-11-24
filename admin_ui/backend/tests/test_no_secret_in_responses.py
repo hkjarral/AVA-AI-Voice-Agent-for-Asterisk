@@ -213,6 +213,14 @@ def _fixture(root):
         os.environ[key] = str(root / relative)
     for directory in ("config", "media", "models", "src", "static/assets"):
         (root / directory).mkdir(parents=True)
+    from services import knowledge_writes
+    from src.knowledge import mount, vault
+    data = root / "data"
+    data.mkdir(exist_ok=True)
+    knowledge_writes._layout = lambda: vault.layout(data_dir=data)
+    mount.MOUNTINFO = root / "fixture-mountinfo"
+    mount.MOUNTINFO.write_text(f"21 1 8:1 /fixture {data} rw,relatime - ext4 /fixture rw\n")
+    knowledge_writes.ensure_layout()
     (root / "static" / ASSET.lstrip("/")).write_text(PUBLIC)
     (root / "static/index.html").write_text(PUBLIC)
     (root / "media/scan.ulaw").write_bytes(b"\xff" * 160)
@@ -871,7 +879,7 @@ async def _scan(root, report):
     assert OFFLINE_STATUS.keys() <= paths
     assert {"/docs", "/redoc", "/openapi.json", "/api/config/env", "/api/config/export", "/api/system/live-status/stream"} <= paths
     stats = Counter()
-    query_samples = {"section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
+    query_samples = {"path":"Fixture.md", "section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
     # Exercise container drift using a synthetic running container with divergent secrets.
     container = SimpleNamespace(
         id=PUBLIC, name="ai_engine", status="running", image=SimpleNamespace(tags=["fixture:1"]),

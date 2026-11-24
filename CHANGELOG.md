@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add permission-checked knowledge browsing, conflict-aware note editing, recovered-copy inspection, explicit vault adoption after restore, and a read-only question inspector.
+
 - Administrators can review the note count and explicitly adopt a restored knowledge vault. Change History records their approval before AVA rebuilds the index.
 
 - Preview knowledge uploads in an isolated, resource-limited Admin worker with page and row attribution, saved spreadsheet values, and clear refusals for unreadable formats.

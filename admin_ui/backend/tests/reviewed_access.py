@@ -4,6 +4,7 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("POST", "/api/knowledge/test-question"): "Inspect read-only passage selection over the selected knowledge folders.",
     ("PATCH", "/api/assistant/proposals/{id}"): "Revise the exact pending draft in an administrator session.",
     ("POST", "/api/assistant/proposals/{id}/approve"): "Apply the reviewed version once in an administrator session.",
     ("POST", "/api/assistant/proposals/{id}/reject"): "Dismiss the reviewed version in an administrator session.",

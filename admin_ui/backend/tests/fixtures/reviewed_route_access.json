@@ -47,6 +47,8 @@
     "GET /api/config/providers/meta",
     "GET /api/home/agents",
     "GET /api/home/checklist",
+    "GET /api/knowledge/notes/{path:path}",
+    "GET /api/knowledge/tree",
     "GET /api/providers/health",
     "GET /api/system/connection-check",
     "GET /api/system/health",
@@ -55,7 +57,8 @@
     "GET /api/v1/agents/{slug}",
     "GET /api/v1/changes",
     "GET /api/v1/changes/{rev}",
-    "GET /api/v1/health"
+    "GET /api/v1/health",
+    "POST /api/knowledge/test-question"
   ],
   "credential(engine_push)": [
     "POST /api/system/live-status/publish"
