@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Improve accessibility for campaign and tool labels.
+- Improve accessibility for campaign and tool labels and agent editor labels and creation.
 
 - Home exposes one main landmark when opened in the navigation shell.
 

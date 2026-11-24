@@ -18,7 +18,7 @@ it('preserves the full create request including defaults and the generated slug'
     fireEvent.change(await screen.findByLabelText('Display Name'),{target:{value:'Front desk'}});
     const provider=await screen.findByRole('option',{name:/\[Provider\] managed/});
     fireEvent.change(provider.parentElement!,{target:{value:'provider:managed'}});
-    fireEvent.click(screen.getByRole('button',{name:/create agent|save changes/i}));
+    fireEvent.click(screen.getByRole('button',{name:'Create agent'}));
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith(payloads.create.endpoint,payloads.create.body));
 });
 it('keeps untouched settings out of an appearance-only PATCH',async()=>{

@@ -1,7 +1,9 @@
+import { Field } from '@/components/ui/Field';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import axios from 'axios';
 import yaml from 'js-yaml';
 import { ArrowLeft } from 'lucide-react';
+import {Button} from '../ui/Button';
 import { PageHeader } from '../ui/PageHeader';
 import { SaveBar } from '../ui/SaveBar';
 import { useSettingsForm, type SaveResult } from '../../hooks/useSettingsForm';
@@ -463,7 +465,10 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
             </button>
             <PageHeader eyebrow="Agent settings" title={isNew ? 'Create an agent' : agent?.display_name}
                 description={isNew ? 'Set up the voice and capabilities for your next agent.' : 'Changes apply to new calls after saving.'}
-                actions={<SaveBar dirty={form.dirty} saving={saving || readingImage} error={form.error}
+                actions={isNew ? <div className="flex flex-wrap items-center gap-2">
+                    {form.error instanceof Error && <p role="alert">{form.error.message}</p>}
+                    <Button loading={saving || readingImage} onClick={()=>void form.save()}>Create agent</Button>
+                </div> : <SaveBar dirty={form.dirty} saving={saving || readingImage} error={form.error}
                     applyHint="Applies to new calls" lastResult={form.lastResult ?? savedResult}
                     onSave={()=>{void form.save();}} onReset={()=>{form.reset();setSlugManuallyEdited(false);setSelectedTemplate('');}}/>}/>
             <div className="flex flex-wrap gap-2 border-b border-border pb-3" aria-label="Settings sections">
@@ -536,7 +541,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                                     {toolState.provider && vc.control !== 'disabled'
                                         ? `Voice for ${toolState.provider}` : 'Voice'}
                                 </label>
-                                <HelpTooltip content="Choose a voice for the selected AI Engine. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default." />
+                                <HelpTooltip content="Choose a voice for the selected provider or pipeline. Leave empty to use its default. When a call is routed to Grok, a voice recognized as belonging to another provider falls back to the Grok instance’s default." />
                             </div>
                             {vc.control === 'select' && (
                                 <Select
@@ -631,17 +636,16 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                 </div>
 
                 <div className="mb-4">
-                    <FormLabel htmlFor="agent-notes" tooltip="Internal notes about this agent — not used at runtime.">
-                        Notes
-                    </FormLabel>
-                    <TextArea
-                        id="agent-notes"
-                        value={notes}
-                        onChange={(e) => setField('notes', e.target.value)}
-                        rows={3}
-                        placeholder="Internal notes about this agent…"
-                        className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
-                    />
+                    <Field label="Notes" htmlFor="agent-notes" help="Internal notes about this agent — not used at runtime.">
+                        <TextArea
+                            id="agent-notes"
+                            value={notes}
+                            onChange={(e) => setField('notes', e.target.value)}
+                            rows={3}
+                            placeholder="Internal notes about this agent…"
+                            className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                        />
+                    </Field>
                 </div>
 
                 {!isNew && (
@@ -864,7 +868,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         value={emailRecipient}
                         onChange={(e) => setField('emailRecipient', e.target.value)}
                         placeholder="e.g. ops@example.com"
-                        tooltip="Email address that receives this agent's call summaries. Overrides the global/per-context recipient. Leave blank to inherit."
+                        tooltip="Email address that receives this agent's call summaries. Overrides the inherited recipient. Leave blank to inherit."
                     />
                     <FormInput
                         id="agent-email-from"
@@ -872,7 +876,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         value={emailFrom}
                         onChange={(e) => setField('emailFrom', e.target.value)}
                         placeholder="e.g. ava@example.com"
-                        tooltip="From address for this agent's call-summary emails. Leave blank to inherit the global/per-context setting."
+                        tooltip="From address for this agent's call-summary emails. Leave blank to inherit the inherited setting."
                     />
                 </div>
 
@@ -886,7 +890,7 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     ]}
                     value={emailEnabled}
                     onChange={(e) => setField('emailEnabled', e.target.value)}
-                    tooltip="Whether this agent sends call-summary emails. 'Inherit' uses the global/per-context setting; 'Enabled'/'Disabled' override it for this agent."
+                    tooltip="Whether this agent sends call-summary emails. 'Inherit' uses the inherited setting; 'Enabled'/'Disabled' override it for this agent."
                 />
 
                 <details className="mt-4 border border-border rounded-lg bg-card/50">
@@ -917,23 +921,19 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         />
                         {toolState.hangupMarkerStrategy !== 'inherit' && (
                             <div>
-                                <FormLabel
-                                    htmlFor="agent-hangup-end-call-markers"
-                                    tooltip="One literal phrase per line. Matching is case-insensitive."
-                                >
-                                    End-Call Markers
-                                </FormLabel>
-                                <TextArea
-                                    id="agent-hangup-end-call-markers"
-                                    value={toolState.hangupEndCallMarkers.join('\n')}
-                                    onChange={(e) => setToolState((state) => ({
-                                        ...state,
-                                        hangupEndCallMarkers: e.target.value.split('\n'),
-                                    }))}
-                                    rows={6}
-                                    placeholder={'да\nнет\nдо свидания'}
-                                    className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
-                                />
+                                <Field label="End-Call Markers" htmlFor="agent-hangup-end-call-markers" help="One literal phrase per line. Matching is case-insensitive.">
+                                    <TextArea
+                                        id="agent-hangup-end-call-markers"
+                                        value={toolState.hangupEndCallMarkers.join('\n')}
+                                        onChange={(e) => setToolState((state) => ({
+                                            ...state,
+                                            hangupEndCallMarkers: e.target.value.split('\n'),
+                                        }))}
+                                        rows={6}
+                                        placeholder={'да\nнет\nдо свидания'}
+                                        className="flex w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring resize-y"
+                                    />
+                                </Field>
                                 {toolState.hangupEndCallMarkers.some((marker) =>
                                     marker.trim() && marker.trim().split(/\s+/).length === 1
                                 ) && (
