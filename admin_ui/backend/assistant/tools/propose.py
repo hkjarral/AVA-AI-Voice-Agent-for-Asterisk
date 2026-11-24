@@ -150,6 +150,12 @@ def _create(principal, kind, target, requested, reasons, summary):
     with writer_lock(journal_path()):
         require_qualified_model()
         try:
+            session = active_session.get()
+            review = session.review if session else None
+            if review and not review.permits(kind, target, requested):
+                raise ToolError("forbidden")
+            if review:
+                summary = "Review this setting"
             changes = prepare(kind, target, requested, validate_only=True)
             if not changes:
                 raise ToolError("no_changes")
@@ -166,7 +172,7 @@ def _create(principal, kind, target, requested, reasons, summary):
                 reason = reasons.get(_LOGICAL.get(path, path))
                 if not reason:
                     raise ToolError("missing_reason")
-                mapped[path] = reason
+                mapped[path] = review.evidence if review else reason
             # Refuse an oversized preview before creating its durable pending row.
             if len(json.dumps([changes, mapped, summary]).encode()) > 59000:
                 raise ToolError("too_large")
@@ -182,7 +188,12 @@ def _create(principal, kind, target, requested, reasons, summary):
                     requested_via="web",
                 )
 
-            session = active_session.get()
+            if session:
+                session.check_scope(kind, target, changes)
+            if session and kind != "agent_create":
+                from assistant.proposals import _validate
+                _validate(kind, target, changes, mapped, summary, source="web")
+                session.require_current(principal, kind, target, changes)
             stored = (
                 session.store(kind, target, changes, persist) if session else persist()
             )

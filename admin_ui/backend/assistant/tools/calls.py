@@ -13,6 +13,7 @@ from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, model_validato
 from api.log_events import parse_log_line
 from api.logs import _extract_ids_from_kv, _read_container_logs_sync
 from api.system import _fetch_ai_engine_sessions_stats
+from assistant.review_setting import ReviewSetting, review_setting
 from assistant.dispatcher import ToolError
 from assistant.redaction import redact_for
 from assistant.bounds import BoundedResult
@@ -169,6 +170,7 @@ class Explanation(BaseModel):
 
 
 class StagesResult(BoundedResult):
+    review_setting: ReviewSetting | None = None
     found: bool
     stages: list[Stage] = Field(default_factory=list)
     explain: Explanation | None = None
@@ -316,7 +318,11 @@ async def get_call_stages(principal: Principal, args: CallArgs):
     if record is None:
         return {"found": False}
     data = vars(record)
-    return {"found": True, "stages": [asdict(stage) for stage in compute_stages(data)], "explain": explain(data)}
+    stages = compute_stages(data)
+    eligible = direct_admin(principal) and not getattr(principal, "on_behalf_of", None) and principal.has("config.approve")
+    review = review_setting(data, stages) if eligible else None
+    return {"found": True, "stages": [asdict(stage) for stage in stages], "explain": explain(data),
+            "review_setting": review}
 
 
 @tool("compare_calls", capability="calls.read", args=CompareArgs, returns=CompareResult,

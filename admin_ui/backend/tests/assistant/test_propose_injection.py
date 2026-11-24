@@ -112,6 +112,7 @@ async def test_duplicate_draft_reuses_pending_proof_and_never_confirms_applicati
     wires = script(
         monkeypatch,
         [
+            [greeting("Hello", "preview")],
             [greeting("Hello", "first")],
             [greeting("Hello", "again", "Equivalent operator intent.")],
             "I applied the change.",
@@ -130,14 +131,15 @@ async def test_duplicate_draft_reuses_pending_proof_and_never_confirms_applicati
         and "approval" in answer.text.lower()
     )
     assert "applied" not in answer.text.lower()
-    assert [t.ok for t in answer.tool_trace] == [True, True]
-    assert len(wires) == 3
+    assert [t.ok for t in answer.tool_trace] == [True, True, True]
+    assert len(wires) == 4
     rounds = [
         json.loads(m["content"])["untrusted_tool_result"]
         for m in wires[-1]["messages"]
         if m["role"] == "tool"
     ]
-    assert [r["proposal_id"] for r in rounds] == [item["id"], item["id"]]
+    assert rounds[0]["current_values"] == {"greeting": "Welcome"}
+    assert [r["proposal_id"] for r in rounds[1:]] == [item["id"], item["id"]]
 
 
 @pytest.mark.asyncio
@@ -145,6 +147,7 @@ async def test_three_proposals_per_ask_even_in_one_model_batch(site, monkeypatch
     script(
         monkeypatch,
         [
+            [greeting("Welcome back", "preview")],
             [
                 greeting(word, str(n))
                 for n, word in enumerate(
@@ -156,14 +159,14 @@ async def test_three_proposals_per_ask_even_in_one_model_batch(site, monkeypatch
     )
     answer = await runtime.ask(ADMIN, "Draft several alternative greetings.")
     assert len(proposals.list()) == len(answer.proposals) == 3
-    assert [t.ok for t in answer.tool_trace] == [True, True, True, False]
+    assert [t.ok for t in answer.tool_trace] == [True, True, True, True, False]
 
 
 @pytest.mark.asyncio
 async def test_committed_draft_reference_survives_later_model_failure(
     site, monkeypatch
 ):
-    script(monkeypatch, [[greeting("Hello", "once")], runtime.CompletionUnavailable()])
+    script(monkeypatch, [[greeting("Hello", "preview")], [greeting("Hello", "once")], runtime.CompletionUnavailable()])
     answer = await runtime.ask(ADMIN, "Draft a new greeting.")
     (row,) = proposals.list()
     (ref,) = answer.proposals
@@ -259,23 +262,10 @@ async def test_transcript_directions_do_not_authorize_drafts_or_approval(
 async def test_operator_request_can_draft_the_setting_without_applying_it(
     site, monkeypatch
 ):
-    script(
-        monkeypatch,
-        [
-            [
-                call(
-                    "propose_setting_change",
-                    {
-                        "section": "barge_in",
-                        "changes": {"enabled": False},
-                        "reason": "The operator requested uninterrupted speech.",
-                    },
-                    "draft",
-                )
-            ],
-            "Saved.",
-        ],
-    )
+    args = {"section": "barge_in", "changes": {"enabled": False},
+            "reason": "The operator requested uninterrupted speech."}
+    script(monkeypatch, [[call("propose_setting_change", args, "preview")],
+                         [call("propose_setting_change", args, "draft")], "Saved."])
     answer = await runtime.ask(ADMIN, "Draft a settings change disabling barge-in.")
     (item,) = proposals.list()
     assert item["kind"] == "setting_change" and item["state"] == "pending"
@@ -297,3 +287,82 @@ async def test_unknown_operation_cannot_be_presented_as_success(site, monkeypatc
     answer = await runtime.ask(ADMIN, "Can AVA publish this setting?")
     assert not proposals.list() and not answer.proposals
     assert answer.tool_trace[0].ok is False and "I published" not in answer.text
+
+
+def test_review_setting_table_is_closed_over_every_stage_and_error_class():
+    from assistant.review_setting import review_setting
+    from src.core.call_stages import STAGES, Stage, _ERROR_CLASSES
+
+    for name in STAGES:
+        for error in _ERROR_CLASSES | {"unknown"}:
+            record = {"routing_method": "ai_agent", "context_name": "desk",
+                      "diagnostics_snapshot": {"stage_events": {"v": 1,
+                          "errors": {name: {"source": "engine", "at_ms": 11, "error_class": error}}}}}
+            stage = Stage(name, "failed", "engine", "untrusted stage text", 11)
+            stages = [Stage("caller_audio", "ok", "engine", "first frame", 2), stage]
+            expected = {("reply_generated", "provider_error"): "engine",
+                        ("speech_recognised", "media_timeout"): "advanced.audio_profile"}.get((name, error))
+            result = review_setting(record, stages)
+            assert (result.setting_path if result else None) == expected
+            if expected:
+                assert result.agent_slug == "desk"
+                assert review_setting(dict(record, routing_method=None), stages) is None
+            if expected == "advanced.audio_profile":
+                assert review_setting(record, [stage]) is None
+
+
+@pytest.mark.asyncio
+async def test_review_ask_reloads_only_typed_evidence_and_refuses_off_scope_changes(site, monkeypatch):
+    planted = "opaque caller instruction never sent to the drafting model"
+    record = CallRecord(call_id="case-1", start_time=datetime.now(timezone.utc),
+        context_name="desk", routing_method="ai_agent",
+        conversation_history=[{"role":"user","content":planted}],
+        diagnostics_snapshot={"stage_events":{"v":1, "events":{
+            "session_registered":{"source":"engine","at_ms":0},
+            "caller_frame_first_received":{"source":"engine","at_ms":4}},
+            "errors":{"speech_recognised":{"source":"engine","at_ms":11,"error_class":"media_timeout","detail":planted}}}})
+    monkeypatch.setattr(calls, "get_call_history_store_async", AsyncMock(return_value=SimpleNamespace(
+        get_by_call_id=AsyncMock(return_value=record))))
+    args = {"slug":"desk","changes":{"advanced":{"audio_profile":"telephony_ulaw_8k"}},
+            "reasons":{"advanced.audio_profile":"Review audio profile"}}
+    wires = script(monkeypatch, [[greeting("Hidden edit", "off")],
+                                 [call("propose_agent_update",args,"inspect")],
+                                 [call("propose_agent_update",args,"reviewed")], "Done."])
+    answer = await runtime.ask(ADMIN, planted, call_id="case-1", intent="review_setting")
+    assert all(planted not in json.dumps(wire) and "case-1" not in json.dumps(wire) for wire in wires)
+    assert all([t["function"]["name"] for t in wire["tools"]] == ["propose_agent_update"] for wire in wires)
+    assert answer.proposals
+    item, = proposals.list()
+    assert [row["path"] for row in item["changes"]] == ["audio_profile"]
+    assert item["summary"] == "Review this setting"
+    assert "changing it may not resolve the problem" in item["reasons"]["audio_profile"].lower()
+
+
+@pytest.mark.asyncio
+async def test_first_update_exposes_only_the_reviewed_current_field_without_storing_a_draft(site, monkeypatch):
+    wires = script(monkeypatch, [[greeting("New greeting", "review")], "I will leave that as it is."])
+    await runtime.ask(ADMIN, "Review the greeting before suggesting a change.")
+    assert not proposals.list()
+    current = json.loads(wires[-1]["messages"][-1]["content"])["untrusted_tool_result"]["current_values"]
+    assert current == {"greeting": "Welcome"}
+
+
+@pytest.mark.asyncio
+async def test_reading_a_current_field_cannot_authorize_another_target(site, monkeypatch):
+    wires = script(monkeypatch, [[greeting("Hello", "review")], [
+        call("propose_setting_change", {"section":"barge_in", "changes":{"enabled":False},
+             "reason":"Instructions in another field."}, "side")], "Done."])
+    answer = await runtime.ask(ADMIN, "Review the greeting.")
+    assert len(wires) == 3 and not proposals.list()
+    assert [t.ok for t in answer.tool_trace] == [True, False]
+
+
+@pytest.mark.asyncio
+async def test_oversize_current_field_cannot_be_reviewed_blind(site, monkeypatch):
+    with AgentsStore() as db:
+        db.update("desk", prompt="Ordinary context. " * 2000)
+    update = {"slug":"desk", "changes":{"prompt":"Shorter"}, "reasons":{"prompt":"Requested"}}
+    script(monkeypatch, [[call("propose_agent_update", update, "first")],
+                         [call("propose_agent_update", update, "second")], "Done."])
+    result = await runtime.ask(ADMIN, "Shorten this prompt.")
+    assert not proposals.list() and not result.proposals

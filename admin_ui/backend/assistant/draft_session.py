@@ -4,12 +4,46 @@ import json
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 
-from assistant.dispatcher import ToolError
+from assistant.dispatcher import CurrentValues, ToolError
+from assistant.review_setting import ReviewSetting
+from assistant.model_results import model_result
+from assistant.redaction import redact_for
 
 
 @dataclass
 class DraftSession:
     created: dict[str, str] = field(default_factory=dict)
+
+    review: ReviewSetting | None = None
+    seen: set[str] = field(default_factory=set)
+    pending: set[str] = field(default_factory=set)
+    scoped_fields: set[tuple] = field(default_factory=set)
+
+    # A parallel call in the same completion has not seen its sibling's result.
+    def next_turn(self):
+        self.seen.update(self.pending)
+        self.pending.clear()
+
+    def check_scope(self, kind, target, changes):
+        scope = (kind, target, tuple(sorted(change["path"] for change in changes)))
+        if self.seen and scope not in self.scoped_fields:
+            # Prose in a reviewed field cannot authorize editing a different field.
+            raise ToolError("forbidden")
+        self.scoped_fields.add(scope)
+
+    def require_current(self, principal, kind, target, changes):
+        current = {row["path"]: row["before"] for row in changes}
+        key = json.dumps([kind, target, current], sort_keys=True)
+        if key not in self.seen:
+            payload = {
+                "current_values": {path: redact_for(principal, value) for path, value in current.items()},
+                "instruction": "Review these values. To draft a change, request the same target and fields again.",
+            }
+            # A truncated model result cannot acknowledge the fields' actual current values.
+            if json.loads(model_result("", payload, {})).get("untrusted_tool_result") != payload:
+                raise ToolError("too_large")
+            self.pending.add(key)
+            raise CurrentValues(payload)
 
     def store(self, kind, target, changes, create):
         from assistant.proposals import current_revision, get

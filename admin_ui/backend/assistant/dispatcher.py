@@ -17,6 +17,14 @@ class ToolError(Exception):
         super().__init__(code)
 
 
+class CurrentValues(ToolError):
+    """Internal continuation after a validated, ask-scoped proposal field read."""
+
+    def __init__(self, values):
+        super().__init__("review_current_values")
+        self.values = values
+
+
 def _size(value):
     return len(json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False).encode())
 
@@ -127,6 +135,8 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
         result = spec.returns.model_validate(raw).model_dump(mode='json', by_alias=True)
         if isinstance(result, dict):
             return _bounded(redact_for(principal, result, source=raw))
+    except CurrentValues:
+        raise
     except ToolError as exc:
         if exc.code in {'forbidden', 'too_large', 'bad_args', 'proposals_disabled', 'not_proposable',
                         'secret_in_proposal', 'missing_reason', 'invalid_engine', 'invalid_tool',

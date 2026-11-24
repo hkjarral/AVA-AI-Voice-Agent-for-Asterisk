@@ -9,13 +9,14 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import BaseModel, Field
 
-from assistant.dispatcher import ToolError, call_tool, tool_schemas
+from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schemas
 from assistant.prompts import SYSTEM
 from assistant.model_results import model_result
 from assistant.settings import settings
 from assistant.limits import AskLimits, Limited
 from services.admin_state import AdminStateError
 from services.viewer_projection import display_id
+from assistant.review_setting import ReviewSetting
 from assistant.verdict import contradicts, refusal
 from src.core.call_stages import Stage
 from assistant.redaction import redact_for
@@ -59,6 +60,7 @@ class ProposalRef(BaseModel):
 
 
 class Answer(BaseModel):
+    review_available: bool = False
     proposals: list[ProposalRef] = Field(default_factory=list)
     text: str
     evidence: list[str] = Field(default_factory=list)
@@ -117,7 +119,7 @@ def _finding(stage_data, trace, disclosure, *, commentary=None, model=None):
         text = f"{verdict} {details['next_step']}"
     else:
         text = "The recorded stages for this call are unavailable."
-    return Answer(text=text, failing_stage=stage, stages=stage_data.get("stages", []),
+    return Answer(text=text, review_available=bool(stage_data.get("review_setting")), failing_stage=stage, stages=stage_data.get("stages", []),
                   evidence=details.get("evidence", []), not_observed=details.get("not_observed", []),
                   commentary=commentary, model=model, tool_trace=trace, disclosure=disclosure)
 
@@ -126,13 +128,21 @@ _OFF = "Ask AVA is off. An administrator can enable it and choose a text provide
 _CALL_TOOLS = {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}
 
 
-async def ask(principal: Principal, question: str, *, call_id: str | None = None) -> Answer:
+async def ask(principal: Principal, question: str, *, call_id: str | None = None, intent: Literal["ask", "review_setting"] = "ask") -> Answer:
     if not principal.has("calls.read"):
         raise ToolError("forbidden")
     if not isinstance(question, str) or not question.strip() or len(question) > 4000 or (
         call_id is not None and (not isinstance(call_id, str) or not 1 <= len(call_id) <= 160)
     ):
         raise ToolError("bad_args")
+    if intent not in ("ask", "review_setting"):
+        raise ToolError("bad_args")
+    if intent == "review_setting" and not (
+        call_id and principal.kind == "user" and principal.is_admin and
+        principal.on_behalf_of is None and principal.has("config.approve")
+    ):
+        raise ToolError("forbidden")
+    review = None
     trace = []
     stage_data = {}
     if call_id:
@@ -142,6 +152,12 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
         except (ToolError, TimeoutError):
             pass
         trace.append(ToolTrace(name="get_call_stages", ok=bool(stage_data.get("explain"))))
+    if intent == "review_setting":
+        descriptor = stage_data.get("review_setting")
+        if not descriptor:
+            return Answer(text="The recorded call has no setting available for review.")
+        review = ReviewSetting.model_validate(descriptor)
+        question, call_id, stage_data, trace = "Review this setting", None, {}, []
     try:
         async with asyncio.timeout(5):
             policy = await asyncio.to_thread(settings)
@@ -178,7 +194,7 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
             return _finding(stage_data, trace, reason + " Showing the built-in explanation. No model was used.")
         return Answer(text=reason, disclosure="No model was used.")
     try:
-        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"])
+        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"], review=review)
     finally:
         await _release(limits, slot)
 
@@ -191,14 +207,20 @@ async def _release(limits, slot):
         logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
-async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None):
+async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
     schemas = tool_schemas(principal)
     if call_id:
         names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
         schemas = [s for s in schemas if s["function"]["name"] in names]
+    if review:
+        schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
     allowed = {spec["function"]["name"] for spec in schemas}
     prompt = {"question": question}
     system = SYSTEM
+    if review:
+        prompt["review_setting"] = review.model_dump()
+        system += ("\nReview only this recorded setting. Its relationship to the failure is uncertain. "
+                   "Request its current value before suggesting a change. If no suitable alternative is known, explain why.")
     if call_id:
         prompt["call_id"] = call_id
         # Stage names, statuses and observed call-relative milliseconds come from the server.
@@ -215,7 +237,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
     label = display_id(provider, "the chosen provider")
     delivery = "none"
     dispatched = 0
-    drafts = DraftSession()
+    drafts = DraftSession(review=review)
     references = {}
     read_results_seen = False
     refused_action = None
@@ -246,6 +268,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
     try:
         async with asyncio.timeout(220):
             for _ in range(2 if evaluation_model is not None else 6):
+                drafts.next_turn()
                 current = (await asyncio.to_thread(settings, include_model=True) if evaluation_model is not None
                            else await asyncio.to_thread(settings))
                 if evaluation_model is not None and (not current["enabled"] or current["provider"] != provider
@@ -327,6 +350,9 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         else:
                             value = await call_tool(principal, call.name, call.arguments)
                             round_read = True
+                        ok = True
+                    except CurrentValues as preview:
+                        value = preview.values
                         ok = True
                     except ToolError as exc:
                         if call.name in PROPOSE_TOOLS:

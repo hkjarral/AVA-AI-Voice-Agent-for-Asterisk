@@ -132,3 +132,16 @@ it('prevents checking a provider selection that still needs saving', async () =>
     expect(screen.queryByRole('button',{name:'Check this model'})).toBeNull();
     expect(axios.post).not.toHaveBeenCalled();
 });
+
+it('opens a fresh setting review using only the call identifier and fixed intent', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{enabled:true}});
+    vi.mocked(axios.post).mockResolvedValueOnce({data:{text:'Explain result',review_available:true, evidence:[],not_observed:[]}})
+        .mockResolvedValueOnce({data:{text:'Review result',evidence:[],not_observed:[]}});
+    render(<AskAvaDrawer canApprove/>);
+    act(()=>openAskAva('record-one'));
+    fireEvent.click(await screen.findByRole('button', {name:'Review this setting'}));
+    expect(await screen.findByText('Review result')).toBeVisible();
+    expect(vi.mocked(axios.post).mock.calls[1][1]).toEqual({
+        question:'Review this setting',call_id:'record-one',intent:'review_setting',
+    });
+});

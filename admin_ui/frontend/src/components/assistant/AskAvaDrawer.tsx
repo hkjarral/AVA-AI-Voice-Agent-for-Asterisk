@@ -7,6 +7,7 @@ import {TextArea} from '../ui/TextArea';
 
 type Answer = {
     proposals?: ProposalRef[];
+    review_available?: boolean;
     text: string;
     stages?: { name: string; status: string }[];
     commentary?: string | null;
@@ -38,7 +39,7 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
         if (open && !callId) composerInput.current?.focus();
     }, [open,callId]);
 
-    const submit = useCallback(async (prompt: string, id?: string) => {
+    const submit = useCallback(async (prompt: string, id?: string, review = false) => {
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
@@ -51,6 +52,7 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
                 {
                     question: prompt.trim(),
                     ...(id ? { call_id: id } : {}),
+                    ...(review ? {intent: "review_setting"} : {}),
                 },
                 { signal: controller.signal }
             );
@@ -210,6 +212,11 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
                             )}
                         </section>
                     ))}
+                {canApprove && callId && enabled === true && answer.review_available && (
+                    <button className="rounded border px-3 py-2" onClick={() => void submit('Review this setting', callId, true)}>
+                        Review this setting
+                    </button>
+                )}
                 {canApprove && Array.isArray(answer.proposals) && answer.proposals.filter(validRef).slice(0,3).map(ref=>
                     <ProposalCard key={ref.id+':'+ref.version+':'+ref.content_hash} reference={ref}/>)}
                 </section>

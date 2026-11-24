@@ -1,7 +1,7 @@
 """Tool routes for callers authenticated by the application's service policy."""
 import asyncio
 import sqlite3
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Request
 
@@ -23,6 +23,7 @@ class Question(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=4000)]
     call_id: str | None = Field(default=None, min_length=1, max_length=160)
+    intent: Literal["ask", "review_setting"] = "ask"
 
 
 @ask_router.get("/status")
@@ -38,7 +39,10 @@ async def assistant_status(principal=Depends(get_principal)):
 @policy(cap("calls.read"))
 async def ask_question(body: Question, request: Request, principal=Depends(get_principal)):
     try:
-        return await _while_connected(request, ask(principal, body.question, call_id=body.call_id))
+        options = {"intent": body.intent} if body.intent == "review_setting" else {}
+        return await _while_connected(request, ask(principal, body.question, call_id=body.call_id, **options))
+    except ToolError as exc:
+        raise HTTPException(403 if exc.code == "forbidden" else 400, "Setting review unavailable") from None
     except Limited:
         raise HTTPException(429, "Ask AVA is at its request limit. Try again later.") from None
 

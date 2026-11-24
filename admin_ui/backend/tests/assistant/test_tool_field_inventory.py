@@ -36,7 +36,8 @@ INVENTORY = {
     "list_active_calls": "active_calls available " + paths("sessions","call_id context conversation_state pipeline provider status"),
     "get_call": "found " + BOUND + " " + paths("call",CALL+" conversation_history.at_ms conversation_history.content conversation_history.original_length conversation_history.role conversation_history.truncated next_turn turns_from turns_total"),
     "get_call_stages": "found " + BOUND + " " + paths("stages","at_ms detail name source status") + " " +
-                       paths("explain","evidence failing_stage legacy next_step not_observed"),
+                       paths("explain","evidence failing_stage legacy next_step not_observed") + " " +
+                       paths("review_setting", "advice_code agent_slug setting_path stage status"),
     "compare_calls": "basis differences.field differences.other differences.this found other_call_id revisions_available revisions_between.rev revisions_between.ts",
     "get_call_logs": "available events.category events.level events.message events.ts found",
     "latency_by_stack": "stacks.median_ms stacks.p95_ms stacks.samples stacks.stack window_hours",
@@ -53,9 +54,9 @@ INVENTORY = {
 # Counts/durations/flags are typed values rather than telephone numbers.
 CLASSES = {
     "phone": "called_number caller_number",
-    "identifier": "proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
+    "identifier": "agent_slug proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
     "value": "version avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
-    "text": "reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path",
+    "text": "advice_code stage setting_path reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path",
 }
 
 
