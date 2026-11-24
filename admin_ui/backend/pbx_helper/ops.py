@@ -334,13 +334,15 @@ def _mutate(rx, kind, req):
     written = _hash(new)
     try:
         answer = rx(ctl.Command.DIALPLAN_RELOAD if kind == "dialplan" else ctl.Command.ARI_RELOAD)
-        expected = "Dialplan reloaded." if kind == "dialplan" else "Module 'res_ari.so' reloaded successfully."
-        if answer.strip() != expected:
-            raise OperationError("reload_failed")
+    except (ctl.UnrecognisedOutput, OSError):
+        raise OperationError("reload_unavailable", written_sha256=written) from None
+    expected = "Dialplan reloaded." if kind == "dialplan" else "Module 'res_ari.so' reloaded successfully."
+    if answer.strip() != expected:
+        raise OperationError("reload_failed", written_sha256=written)
+    try:
         state = _state(rx, kind, req)
-    except (OperationError, ctl.UnrecognisedOutput, OSError) as exc:
-        code = str(exc) if isinstance(exc, OperationError) else "readback_unavailable"
-        raise OperationError(code, written_sha256=written) from None
+    except (ctl.UnrecognisedOutput, OSError):
+        raise OperationError("readback_unavailable", written_sha256=written) from None
     return {**({"mode": mode} if mode else {"written_sha256": written}), **state}
 
 
@@ -419,7 +421,7 @@ def dispatch(req):
     except OperationError:
         raise
     except blocks.BlockError as exc:
-        raise OperationError(str(exc)) from None
+        raise OperationError(str(exc), written_sha256=exc.written_sha256) from None
     except ctl.UnrecognisedOutput:
         raise OperationError("unrecognised_asterisk_output") from None
     except TimeoutError:

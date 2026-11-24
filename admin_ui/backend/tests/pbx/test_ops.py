@@ -365,3 +365,90 @@ def test_consented_effective_check_reports_both_targets_without_writing(site,mon
     assert (dial,os.R_OK) in seen and (ari,os.R_OK) in seen and (root,os.W_OK|os.X_OK) in seen
     assert state['calls']==['core show settings'] and not list(output.iterdir())
     assert before=={p:p.read_bytes() for p in root.iterdir() if p.is_file()}
+
+
+def _stdio(req, monkeypatch, capsys):
+    import io
+    from types import SimpleNamespace
+    from pbx_helper.__main__ import main
+    monkeypatch.setattr(sys, 'stdin', SimpleNamespace(buffer=io.BytesIO(json.dumps(req).encode())))
+    assert main() == 0
+    streams = capsys.readouterr()
+    assert not streams.err
+    return json.loads(streams.out)
+
+
+def test_directory_sync_failure_reports_published_bytes_for_reverse_order_recovery(site, monkeypatch, capsys):
+    import stat
+    from pbx_helper.blocks import apply_block
+    root, output, dial, ari, state = site
+    first = ops.dispatch({'op':'read_target','target':'dialplan'})
+    second = ops.dispatch({'op':'read_target','target':'ari'})
+    dial_result = ops.dispatch(write(dial))
+    expected_ari = apply_block(ari.read_bytes(), A_BODY.encode())
+    real_sync = os.fsync
+
+    def fail_directory(fd):
+        if stat.S_ISDIR(os.fstat(fd).st_mode):
+            raise OSError('fixture-private failure detail')
+        real_sync(fd)
+
+    monkeypatch.setattr(os, 'fsync', fail_directory)
+    failed = _stdio(dict(op='write_ari_user', expected_sha256=second['sha256'],
+                         body=A_BODY, username='fixture_user'), monkeypatch, capsys)
+    assert ari.read_bytes() == expected_ari
+    assert failed == {'ok': False, 'error': 'target_durability_unconfirmed',
+                      'written_sha256': digest(expected_ari)}
+    assert 'module reload res_ari.so' not in state['calls']
+
+    monkeypatch.setattr(os, 'fsync', real_sync)
+    for target, saved, written, body, selectors in (
+        ('ari', second, failed['written_sha256'], A_BODY, {'username':'fixture_user'}),
+        ('dialplan', first, dial_result['written_sha256'], BODY, {'contexts':['fixture'],'proof_key':KEY}),
+    ):
+        result = ops.dispatch(dict(op='restore', target=target, bytes_b64=saved['bytes_b64'],
+                                   preimage_sha256=saved['sha256'], written_sha256=written,
+                                   written_body_sha256=digest(body.encode()), **selectors))
+        assert result['mode'] == 'pre_image'
+        assert (result['user_listed'] is False if target == 'ari' else result['contexts'] == {'fixture':None})
+    assert digest(ari.read_bytes()) == second['sha256'] and digest(dial.read_bytes()) == first['sha256']
+
+
+def test_staging_sync_failure_before_rename_returns_no_written_digest(site, monkeypatch, capsys):
+    root, output, dial, ari, state = site
+    before = dial.read_bytes()
+    def fail_sync(fd):
+        raise OSError('fixture-private failure detail')
+    monkeypatch.setattr(os, 'fsync', fail_sync)
+    assert _stdio(write(dial), monkeypatch, capsys) == {'ok':False, 'error':'target_io_error'}
+    assert dial.read_bytes() == before and 'dialplan reload' not in state['calls']
+
+
+@pytest.mark.parametrize(('phase','error','code'),[
+    ('reload', TimeoutError, 'reload_unavailable'),
+    ('reload', ctl.UnrecognisedOutput, 'reload_unavailable'),
+    ('proof', TimeoutError, 'readback_unavailable'),
+    ('proof', ctl.UnrecognisedOutput, 'readback_unavailable'),
+])
+def test_postwrite_control_errors_identify_phase_and_written_bytes(site, monkeypatch, capsys, phase, error, code):
+    root, output, dial, ari, state = site
+    rx = ctl.run
+    def uncertain(command, *args, **kwargs):
+        if BODY.encode() in dial.read_bytes():
+            if command == (ctl.Command.DIALPLAN_RELOAD if phase == 'reload' else ctl.Command.DIALPLAN_SHOW):
+                raise error()
+        return rx(command,*args,**kwargs)
+    monkeypatch.setattr(ctl,'run',uncertain)
+    result = _stdio(write(dial), monkeypatch, capsys)
+    assert BODY.encode() in dial.read_bytes()
+    assert result == {'ok':False, 'error':code, 'written_sha256':digest(dial.read_bytes())}
+
+
+def test_aggregate_deadline_expires_between_replace_and_reload(site, monkeypatch, capsys):
+    from types import SimpleNamespace
+    root, output, dial, ari, state = site
+    clock = lambda: 50.0 if BODY.encode() in dial.read_bytes() else 0.0
+    monkeypatch.setattr(ops, 'time', SimpleNamespace(monotonic=clock))
+    result = _stdio(write(dial), monkeypatch, capsys)
+    assert result == {'ok':False, 'error':'reload_unavailable','written_sha256':digest(dial.read_bytes())}
+    assert 'dialplan reload' not in state['calls']

@@ -16,7 +16,11 @@ _MARKER = re.compile(rb"(?m)^[ \t]*;[ \t]*(?:BEGIN|END)[ \t]+AVA\b[^\n]*")
 
 
 class BlockError(ValueError):
-    """A stable error code safe to display for either kind of custom file."""
+    """A stable error code and, if replacement finished, its expected digest."""
+
+    def __init__(self, code, *, written_sha256=None):
+        super().__init__(code)
+        self.written_sha256 = written_sha256
 
 
 @dataclass(frozen=True)
@@ -123,6 +127,7 @@ def _open_parent(root_fd, parent_parts, stack):
 
 def write_target(path, expected_sha256: str, new_bytes: bytes) -> None:
     path = Path(path)
+    renamed = False
     try:
         with ExitStack() as stack:
             root = path.parent.resolve(strict=True)
@@ -142,7 +147,6 @@ def write_target(path, expected_sha256: str, new_bytes: bytes) -> None:
             stage_name = ".ava-" + secrets.token_hex(16) + ".tmp"
             stage_fd = os.open(stage_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW,
                                0o600, dir_fd=parent_fd)
-            renamed = False
             try:
                 with os.fdopen(stage_fd, "wb") as staged:
                     staged.write(new_bytes)
@@ -165,7 +169,11 @@ def write_target(path, expected_sha256: str, new_bytes: bytes) -> None:
             finally:
                 if not renamed:
                     os.unlink(stage_name, dir_fd=parent_fd)
-    except FileNotFoundError:
-        raise BlockError("target_missing") from None
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError) as exc:
+        if renamed:
+            # The name already references the replacement. The directory sync
+            # or cleanup failed, so the journal must reconcile this target too.
+            raise BlockError("target_durability_unconfirmed", written_sha256=_digest(new_bytes)) from None
+        if isinstance(exc, FileNotFoundError):
+            raise BlockError("target_missing") from None
         raise BlockError("target_io_error") from None
