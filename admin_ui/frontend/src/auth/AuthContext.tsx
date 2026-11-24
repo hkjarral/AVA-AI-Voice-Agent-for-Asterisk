@@ -107,6 +107,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         setMustChangePassword(false);
     };
 
+    useEffect(() => {
+        const syncSession = (event: StorageEvent) => {
+            if (event.storageArea && event.storageArea !== localStorage) return;
+            if (event.key !== null && event.key !== 'token') return;
+            const next = localStorage.getItem('token');
+            if (next === token) return;
+            setUser(null);
+            setMustChangePassword(false);
+            setLoading(Boolean(next));
+            setToken(next);
+        };
+        window.addEventListener('storage', syncSession);
+        return () => window.removeEventListener('storage', syncSession);
+    }, [token]);
+
     const changePassword = async (oldPassword: string, newPassword: string) => {
         await axios.post('/api/auth/change-password', {
             old_password: oldPassword,
@@ -172,7 +187,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
             response => response,
             error => {
                 // A rejected backup password leaves the authenticated editor session active.
-                if (error.response?.status === 401 && error.response.headers?.['x-ava-reauthentication'] !== 'required') {
+                const current = localStorage.getItem('token');
+                const authorization = error.config?.headers?.Authorization ?? error.config?.headers?.authorization;
+                if (current && authorization === `Bearer ${current}` && error.response?.status === 401 &&
+                    error.response.headers?.['x-ava-reauthentication'] !== 'required') {
                     logout();
                 }
                 return Promise.reject(error);
