@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Export a portable agent file and preview its configuration before importing it as a new inactive agent.
+
 - Open a keyboard-accessible typed agent test from the editor or agent list and inspect proposed tool actions.
 
 - Test agent replies and preview tool requests with a bounded text-only turn from the configured provider.

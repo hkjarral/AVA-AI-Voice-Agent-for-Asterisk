@@ -38,6 +38,7 @@
   "cap(config.read)": [
     "GET /api/agents",
     "GET /api/agents/{slug}",
+    "GET /api/agents/{slug}/export",
     "GET /api/alerts",
     "GET /api/changes",
     "GET /api/changes/{rev}",

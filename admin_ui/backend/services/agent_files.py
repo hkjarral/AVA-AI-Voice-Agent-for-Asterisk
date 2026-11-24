@@ -1,0 +1,611 @@
+"""Versioned, credential-free Agent files. Imports only create inactive rows."""
+
+import json
+import math
+import os
+import re
+import unicodedata
+from typing import Annotated, Literal
+
+from dotenv import dotenv_values
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationError
+
+import settings
+from agents_store import slugify
+from migrations.m4_agent_text import mark_editor_fields, read_agent_text_state
+from services.admin_state_migration import journal_path
+from services.agent_secrets import public_agent_row
+from services.agent_writes import _agent_reader, audit_mutation, write_agent
+from services.config_writers import writer_lock
+from services.credential_spans import credential_spans
+from services.secret_keys import is_secret_env_value
+from services.viewer_projection import display_id
+from services.yaml_secrets import (
+    credential_literals,
+    field_classification,
+    has_markers,
+    _AGENT_ROWS,
+)
+from src import __version__
+from src.core.agent_json import decode, INVALID
+from src.core.agent_text_markers import owns_text
+from src.tools.runtime_config import dump_agent_tool_configs
+from src.tools.telephony.hangup_policy import dump_agent_hangup_policy
+
+MAX_BYTES = 256 * 1024
+Name = Annotated[str, Field(min_length=1, max_length=160)]
+Text = Annotated[str, Field(max_length=65536)]
+Identifier = Annotated[
+    str, Field(min_length=1, max_length=128, pattern=r"^[a-zA-Z0-9_][a-zA-Z0-9_.-]*$")
+]
+Names = Annotated[list[Identifier], Field(max_length=50)]
+_URL = re.compile(r"""\b(?:https?|wss?|ftp)://[^\s<>"']+""", re.I)
+_BEARER = re.compile(r"(?<!\w)(?:ava|avs)_[A-Za-z0-9_-]{43}")
+_DROP = object()
+
+
+class FileError(ValueError):
+    def __init__(self, reason, status=422):
+        self.status = status
+        super().__init__(reason)
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+
+class Engine(Strict):
+    kind: Literal["provider", "pipeline"]
+    name: Identifier
+
+
+class Tool(Strict):
+    name: Identifier
+    settings: dict[str, JsonValue] = Field(default_factory=dict)
+
+
+class Advanced(Strict):
+    role_label: Name | None = None
+    extension: Name | None = None
+    audio_profile: Name | None = None
+    notes: Text | None = None
+    email_from: Name | None = None
+    email_recipient: Name | None = None
+    email_enabled: bool | None = None
+    avatar_preset: Literal["male", "female"] | None = None
+    background_music: Name | None = None
+    connection_audio: Name | None = None
+    pre_call_tools: Names | None = None
+    post_call_tools: Names | None = None
+    in_call_http_tools: Names | None = None
+    disable_global_pre_call_tools: bool | None = None
+    disable_global_post_call_tools: bool | None = None
+    disable_global_in_call_tools: bool | None = None
+    no_input: dict[str, JsonValue] | None = None
+    tool_configs: dict[str, JsonValue] | None = None
+    hangup_policy: dict[str, JsonValue] | None = None
+
+
+class PortableAgent(Strict):
+    display_name: Name
+    slug: Name | None = None
+    engine: Engine
+    voice: Name | None = None
+    greeting: Text | None
+    prompt: Text | None
+    tools: list[Tool] = Field(max_length=50)
+    advanced: Advanced
+    note: (
+        Literal[
+            "Greeting resolved from default route.",
+            "Prompt resolved from default route.",
+            "Greeting and prompt resolved from default route.",
+            "Restricted Agent projection.",
+        ]
+        | None
+    ) = None
+
+
+class Document(Strict):
+    format: Literal["ava-agent"]
+    format_version: Literal[1]
+    exported_from: Annotated[
+        str, Field(max_length=64, pattern=r"^[0-9]+\.[0-9]+\.[0-9]+[A-Za-z0-9.+-]*$")
+    ]
+    agent: PortableAgent
+
+
+class ImportPreview(Strict):
+    display_name: str
+    slug: str
+    engine: Engine
+    missing_engine: bool
+    missing_tools: list[str]
+    is_active: Literal[False] = False
+
+
+class Imported(ImportPreview):
+    revision: int
+
+
+_SCALARS = (
+    "extension",
+    "role_label",
+    "audio_profile",
+    "notes",
+    "email_recipient",
+    "email_from",
+    "email_enabled",
+    "avatar_preset",
+)
+_PHASES = ("pre_call_tools", "post_call_tools", "in_call_http_tools")
+_EXTRAS = (
+    "background_music",
+    "connection_audio",
+    "disable_global_pre_call_tools",
+    "disable_global_post_call_tools",
+    "disable_global_in_call_tools",
+    "no_input",
+    *_PHASES,
+)
+
+
+def _context():
+    from api.config import _credential_env_references, _read_merged_config_dict
+
+    cfg = _read_merged_config_dict()
+    aliases = _credential_env_references()
+    values = {**dotenv_values(settings.ENV_PATH, interpolate=False)}
+    hidden = credential_literals(cfg)
+    for mapping in (os.environ, values):
+        hidden.update(
+            value
+            for name, value in mapping.items()
+            if value and is_secret_env_value(name, value, aliases)
+        )
+    return cfg, hidden
+
+
+def _unsafe_string(value, hidden):
+    from urllib.parse import urlsplit
+
+    if (
+        has_markers(value)
+        or "«secret:" in value
+        or _BEARER.search(value)
+        or credential_spans(value, template=True)
+        or any(secret in value for secret in hidden)
+    ):
+        return True
+    # Only a bare origin is portable. Webhook paths, queries and userinfo can carry opaque credentials.
+    for match in _URL.finditer(value):
+        try:
+            url = urlsplit(match.group())
+            if (
+                url.username is not None
+                or url.path.strip("/")
+                or url.query
+                or url.fragment
+            ):
+                return True
+        except ValueError:
+            return True
+    return bool(re.search(r"\$\{[^}]+\}", value))
+
+
+def _clean(value, hidden, path=(), depth=0):
+    if depth > 16:
+        raise FileError("Agent file nesting exceeds the supported limit.")
+    if isinstance(value, dict):
+        if (
+            set(value) in ({"set"}, {"set", "origin"}, {"secret"}, {"missing"})
+            or len(value) > 200
+        ):
+            return _DROP
+        result = {}
+        for key, child in value.items():
+            sub = (*path, key)
+            if (
+                not isinstance(key, str)
+                or len(key) > 160
+                or _unsafe_string(key, hidden)
+                or key in {"__ava_stored_json__", "headers", "query_params"}
+                or field_classification(sub) in {"credential", "stored URL"}
+            ):
+                continue
+            item = _clean(child, hidden, sub, depth + 1)
+            if item is not _DROP:
+                result[key] = item
+        return result
+    if isinstance(value, list):
+        if len(value) > 250:
+            return _DROP
+        items = [_clean(v, hidden, (*path, i), depth + 1) for i, v in enumerate(value)]
+        return [item for item in items if item is not _DROP]
+    if isinstance(value, str) and _unsafe_string(value, hidden):
+        return _DROP
+    if isinstance(value, float) and not math.isfinite(value):
+        return _DROP
+    return value
+
+
+def _validate(doc):
+    try:
+        raw = json.dumps(
+            doc, ensure_ascii=False, separators=(",", ":"), allow_nan=False
+        ).encode()
+        if len(raw) > MAX_BYTES:
+            raise FileError("Agent file exceeds 256 KiB.", 413)
+        if type(doc.get("format_version")) is not int:
+            raise ValueError
+        result = Document.model_validate(doc)
+        agent = result.agent
+        if any(
+            len((value or "").encode()) > 65536
+            for value in (agent.prompt, agent.greeting)
+        ):
+            raise FileError("Agent text exceeds 64 KiB.")
+        if len({t.name for t in agent.tools}) != len(agent.tools):
+            raise FileError("Tool names must be unique.")
+        advanced = agent.advanced
+        tool_names = {tool.name for tool in agent.tools}
+        for choices in (getattr(advanced, key) or [] for key in _PHASES):
+            if len(set(choices)) != len(choices):
+                raise FileError("Tool names must be unique in each assignment.")
+            tool_names.update(choices)
+        if len(tool_names) > 50:
+            raise FileError("An Agent file may contain at most 50 tools.")
+        if advanced.tool_configs is not None:
+            for scope in advanced.tool_configs.values():
+                if not isinstance(scope, dict) or any(
+                    key.endswith("_policy") and not isinstance(value, str)
+                    for key, value in scope.items()
+                ):
+                    raise ValueError
+            dump_agent_tool_configs(advanced.tool_configs)
+        if advanced.hangup_policy is not None:
+            policy = advanced.hangup_policy
+            if "strategy" in policy and not isinstance(policy["strategy"], str):
+                raise ValueError
+            dump_agent_hangup_policy(policy)
+        if advanced.no_input is not None:
+            from src.config import NoInputConfig
+
+            if set(advanced.no_input) - NoInputConfig.model_fields.keys():
+                raise ValueError
+            NoInputConfig.model_validate(advanced.no_input, strict=True)
+        return result
+    except FileError:
+        raise
+    except (
+        ValidationError,
+        ValueError,
+        TypeError,
+        AttributeError,
+        RecursionError,
+        OverflowError,
+    ):
+        raise FileError("Invalid Agent file format, field type or value.") from None
+
+
+def parse_body(raw):
+    if len(raw) > MAX_BYTES:
+        raise FileError("Agent file exceeds 256 KiB.", 413)
+    try:
+        doc = decode(raw.decode("utf-8"))
+    except UnicodeDecodeError:
+        doc = INVALID
+    if not isinstance(doc, dict):
+        raise FileError("Expected a UTF-8 JSON object with unique fields.")
+    return doc
+
+
+def _read(slug):
+    with _agent_reader() as db:
+        row = (
+            db.execute("SELECT * FROM agents WHERE slug=?", (slug,)).fetchone()
+            if db
+            else None
+        )
+    if row is None:
+        raise FileError("Agent not found.", 404)
+    return dict(row)
+
+
+def _decoded(row, key, default):
+    value = decode(row[key]) if row.get(key) else default
+    return value if isinstance(value, type(default)) else default
+
+
+def _route(row, cfg, extra):
+    pipeline = extra.get("pipeline")
+    if pipeline:
+        return {"kind": "pipeline", "name": pipeline}
+    provider = row.get("provider") or cfg.get("default_provider")
+    pipelines = cfg.get("pipelines") or {}
+    if provider in pipelines and provider not in (cfg.get("providers") or {}):
+        return {"kind": "pipeline", "name": provider}
+    return {"kind": "provider", "name": provider}
+
+
+def export_agent(slug, *, administrator=True):
+    row = _read(slug)
+    cfg, private = _context()
+    slug_label = display_id(row["slug"])
+    if not administrator:
+        agent = dict(
+            display_name=slug_label,
+            slug=slug_label,
+            engine={"kind": "provider", "name": display_id(row["provider"])},
+            greeting=None,
+            prompt=None,
+            tools=[],
+            advanced={},
+            note="Restricted Agent projection.",
+        )
+    else:
+        raw_settings = {
+            key: decode(row[key])
+            for key in ("tools_json", "tool_configs_json", "extra_json", "mcp_json")
+            if row.get(key)
+        }
+        private.update(credential_literals({_AGENT_ROWS: {row["id"]: raw_settings}}))
+        public = public_agent_row(row)
+        extra = _decoded(public, "extra_json", {})
+        eng = _route(row, cfg, extra)
+        raw_tools = decode(public["tools_json"]) if public.get("tools_json") else []
+        tools = []
+        if isinstance(raw_tools, (list, dict)):
+            for name in raw_tools:
+                if not isinstance(name, str):
+                    continue
+                options = raw_tools[name] if isinstance(raw_tools, dict) else {}
+                if options is False:
+                    continue
+                cleaned = _clean(
+                    options, private, (_AGENT_ROWS, row["id"], "tools_json", name)
+                )
+                if isinstance(cleaned, dict) or options is True:
+                    tools.append(
+                        {
+                            "name": name,
+                            "settings": cleaned if isinstance(cleaned, dict) else {},
+                        }
+                    )
+        advanced = {key: public[key] for key in _SCALARS if public.get(key) is not None}
+        if "email_enabled" in advanced:
+            advanced["email_enabled"] = bool(advanced["email_enabled"])
+        advanced.update({key: extra[key] for key in _EXTRAS if key in extra})
+        for name, column in (
+            ("tool_configs", "tool_configs_json"),
+            ("hangup_policy", "hangup_policy_json"),
+        ):
+            value = _decoded(public, column, {})
+            if value:
+                advanced[name] = value
+        agent = dict(
+            display_name=public["display_name"],
+            slug=row["slug"],
+            engine=eng,
+            voice=public.get("voice"),
+            tools=tools,
+            advanced=advanced,
+        )
+        report = None
+        inherited = []
+        for field in ("greeting", "prompt"):
+            value = public.get(field)
+            if value is None and owns_text(row, field):
+                value = ""
+            if not row.get(field) and not owns_text(row, field):
+                if report is None:
+                    report = read_agent_text_state()
+                    if slug not in report.get("agent_text", {}):
+                        raise FileError(
+                            "Cannot resolve the Agent's inherited text.", 503
+                        )
+                routes = report["agent_text"][slug][field]["routes"]
+                route = next(
+                    (
+                        r
+                        for r in routes
+                        if (r["kind"], r["name"]) == (eng["kind"], eng["name"])
+                    ),
+                    None,
+                )
+                if route is None and cfg.get("active_pipeline"):
+                    route = next(
+                        (
+                            r
+                            for r in routes
+                            if r["kind"] == "pipeline"
+                            and r["name"] == cfg["active_pipeline"]
+                        ),
+                        None,
+                    )
+                if route:
+                    value = route["value"]
+                    inherited.append(field)
+                else:
+                    value = None
+            agent[field] = value
+        if inherited:
+            agent["note"] = (
+                " and ".join(inherited).capitalize() + " resolved from default route."
+            )
+    clean = _clean(agent, private)
+    if (
+        not isinstance(clean, dict)
+        or "engine" not in clean
+        or "name" not in clean["engine"]
+    ):
+        raise FileError("Cannot export private routing identifiers.")
+    for field in ("greeting", "prompt"):
+        clean.setdefault(field, None)
+    if not clean.get("display_name") or not clean.get("slug"):
+        raise FileError("Cannot export a private Agent identifier.")
+    doc = {
+        "format": "ava-agent",
+        "format_version": 1,
+        "exported_from": __version__,
+        "agent": clean,
+    }
+    _validate(doc)
+    return doc
+
+
+def _inventory(cfg):
+    from api.tools import _iter_managed_tools, _reserved_builtin_names
+
+    providers = cfg.get("providers") or {}
+    engines = {
+        ("provider", k)
+        for k, v in providers.items()
+        if isinstance(v, dict) and v.get("enabled", True)
+    }
+    engines.update(("pipeline", k) for k in (cfg.get("pipelines") or {}))
+    configured = cfg.get("tools") or {}
+    available = set()
+    for name in _reserved_builtin_names():
+        block = configured.get(name, {})
+        if isinstance(block, dict) and block.get("enabled", True):
+            available.add(name)
+    available.update(
+        name
+        for _, name, block in _iter_managed_tools(cfg)
+        if block.get("enabled", True)
+    )
+    return engines, available
+
+
+def _identity(agent, used_slugs, used_names):
+    name = " ".join(
+        "".join(
+            " " if c in "/\\" or unicodedata.category(c).startswith("C") else c
+            for c in agent.display_name
+        ).split()
+    )
+    if not name:
+        raise FileError("A display name is required.")
+    base = slugify(agent.slug or name) or "agent"
+    for index in range(len(used_names) + len(used_slugs) + 2):
+        suffix = (
+            ""
+            if index == 0
+            else " (imported)"
+            if index == 1
+            else f" (imported {index})"
+        )
+        slug_suffix = slugify(suffix)
+        slug = (
+            base
+            if not suffix
+            else base[: 63 - len(slug_suffix)].rstrip("_") + "_" + slug_suffix
+        )
+        display = name[: 160 - len(suffix)] + suffix
+        if slug.casefold() not in used_slugs and display.casefold() not in used_names:
+            return display, slug
+    raise FileError("Could not assign an available Agent name.", 409)
+
+
+def _prepare(doc):
+    agent = _validate(doc).agent
+    cfg, hidden = _context()
+    if _clean(doc, hidden) != doc:
+        raise FileError(
+            "Agent file contains a private field, credential or stored-value marker."
+        )
+    engines, available = _inventory(cfg)
+    names = {tool.name for tool in agent.tools}
+    for key in _PHASES:
+        names.update(getattr(agent.advanced, key) or [])
+    return (
+        agent,
+        (agent.engine.kind, agent.engine.name) not in engines,
+        sorted(names - available),
+    )
+
+
+def _preview(agent, missing_engine, missing_tools, db):
+    rows = db.execute("SELECT slug,display_name FROM agents") if db else ()
+    slugs, names = set(), set()
+    for row in rows:
+        slugs.add(row[0].casefold())
+        names.add(row[1].casefold())
+    name, slug = _identity(agent, slugs, names)
+    return ImportPreview(
+        display_name=name,
+        slug=slug,
+        engine=agent.engine,
+        missing_engine=missing_engine,
+        missing_tools=missing_tools,
+    )
+
+
+def inspect_import(doc):
+    prepared = _prepare(doc)
+    with _agent_reader() as db:
+        return _preview(*prepared, db)
+
+
+def import_agent(doc, *, actor):
+    from api.agents import _store_for_agent_write
+
+    agent, missing_engine, missing = _prepare(doc)
+    summary = "Agent imported from file"
+    with writer_lock(journal_path()), _store_for_agent_write() as store:
+
+        def create():
+            preview = _preview(agent, missing_engine, missing, store.conn)
+            advanced = agent.advanced.model_dump(exclude_none=True)
+            fields = {key: advanced[key] for key in _SCALARS if key in advanced}
+            fields.update(
+                display_name=preview.display_name,
+                voice=agent.voice,
+                greeting=agent.greeting,
+                prompt=agent.prompt or "",
+                provider=agent.engine.name if agent.engine.kind == "provider" else "",
+                is_active=0,
+            )
+            mark_editor_fields(
+                fields,
+                {
+                    key
+                    for key in ("greeting", "prompt")
+                    if getattr(agent, key) is not None
+                },
+            )
+            tools = {t.name: t.settings for t in agent.tools if t.name not in missing}
+            fields["tools_json"] = json.dumps(
+                tools if any(tools.values()) else list(tools)
+            )
+            extra = {key: advanced[key] for key in _EXTRAS if key in advanced}
+            if agent.engine.kind == "pipeline":
+                extra["pipeline"] = agent.engine.name
+            for key in _PHASES:
+                if key in extra:
+                    extra[key] = [name for name in extra[key] if name not in missing]
+            if extra:
+                fields["extra_json"] = json.dumps(extra)
+            if advanced.get("tool_configs") is not None:
+                fields["tool_configs_json"] = dump_agent_tool_configs(
+                    advanced["tool_configs"]
+                )
+            if advanced.get("hangup_policy") is not None:
+                fields["hangup_policy_json"] = dump_agent_hangup_policy(
+                    advanced["hangup_policy"]
+                )
+            write_agent(
+                "create",
+                preview.slug,
+                fields,
+                actor=actor,
+                summary=summary,
+                agent_store=store,
+            )
+            return preview
+
+        preview, revs = audit_mutation(
+            store, create, actor=actor, summary=summary, require_history=True
+        )
+    return {**preview.model_dump(), "revision": revs["agent:" + preview.slug]}

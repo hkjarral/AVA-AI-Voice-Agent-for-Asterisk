@@ -1,5 +1,6 @@
+import {ImportAgentModal} from '../components/agents/AgentFileActions';
 import SavedAgentActions from '../components/agents/SavedAgentActions';
-import { Field, Select, TextArea, TextInput } from '@/components/ui';
+import { Button, Field, Select, TextArea, TextInput } from '@/components/ui';
 import {useQuery} from '../lib/query';
 import {Skeleton} from '../components/ui/Skeleton';
 import { useState } from 'react';
@@ -115,6 +116,7 @@ const BarPanel = ({ title, rows }: BarPanelProps) => {
 
 const AgentsPage = () => {
     const { confirm } = useConfirmDialog();
+    const [importing, setImporting] = useState(false);
     const [creatingStarters, setCreatingStarters] = useState(false);
     const [query, setQuery] = useState('');
     const [status, setStatus] = useState('all');
@@ -268,6 +270,7 @@ const AgentsPage = () => {
 
     return (
         <div className="mx-auto max-w-screen-2xl space-y-6 pb-6">
+            {importing && <ImportAgentModal onClose={()=>setImporting(false)} onImported={()=>void loadAll()}/>}
             {/* Error banner */}
             {error && (
                 <div className="bg-red-500/15 border border-red-500/30 text-red-700 dark:text-red-400 p-4 rounded-md flex items-center justify-between">
@@ -290,7 +293,8 @@ const AgentsPage = () => {
                     <h1 className="mt-2 text-3xl font-semibold tracking-tight">Agents</h1>
                     <p className="mt-2 text-sm text-muted-foreground">Manage the voices, instructions and tools behind your calls.</p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                    <Button variant="secondary" onClick={()=>setImporting(true)}>Import agent file</Button>
                     <button type="button" onClick={loadAll} aria-label="Refresh agents" className="inline-flex h-11 w-11 items-center justify-center rounded-lg border border-border hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"><RefreshCw className="h-4 w-4" /></button>
                     <Link to="/agents/new" className="inline-flex min-h-11 items-center gap-2 rounded-lg bg-primary px-4 text-sm font-medium text-primary-foreground hover:bg-primary/90 focus-visible:ring-2 focus-visible:ring-ring"><Plus className="h-4 w-4" />New agent</Link>
                 </div>
