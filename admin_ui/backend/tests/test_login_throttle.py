@@ -219,7 +219,7 @@ async def test_account_protection_recognizes_existing_origin_for_full_window(log
     monkeypatch.setattr(auth, "_username_throttle", account)
     monkeypatch.setattr(auth, "_delay_login", AsyncMock())
     for _ in range(20):
-        account.record_failure(username)
+        assert (await post(host=uuid4().hex)).status_code == 401
     assert (await post(username, password, host="new")).status_code == 429
     assert (await post(username, password, host="known")).status_code == 200
     assert (await post(username, password, host="new")).status_code == 429
@@ -248,10 +248,12 @@ async def test_password_change_obeys_the_valid_session_budget(login, monkeypatch
     token = (await post(username, password)).json()["access_token"]
     budget = LoginThrottle(max_failures=1)
     monkeypatch.setattr(auth, "_export_throttle", budget)
-    budget.record_failure(token)
     app = FastAPI()
     app.include_router(auth.router, prefix="/api/auth")
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as cli:
+        first = await cli.post("/api/auth/change-password", headers={"Authorization": f"Bearer {token}"},
+                               json={"old_password": secrets.token_urlsafe(), "new_password": secrets.token_urlsafe()})
+        assert first.status_code == 400
         response = await cli.post("/api/auth/change-password", headers={"Authorization": f"Bearer {token}"},
                                   json={"old_password":password, "new_password":secrets.token_urlsafe()})
     assert response.status_code == 429
