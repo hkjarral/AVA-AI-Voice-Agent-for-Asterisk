@@ -4,6 +4,7 @@ import { describe, expect, it, vi } from 'vitest';
 import '@testing-library/jest-dom/vitest';
 import Azure from './AzureProviderForm';
 import Deepgram from './DeepgramProviderForm';
+import ElevenLabs from './ElevenLabsProviderForm';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
 vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
@@ -17,6 +18,7 @@ const after = 'updated-fixture';
 const cases = [
     { name:'Azure', Form:Azure, field:'region' },
     { name:'Deepgram', Form:Deepgram, field:'base_url' },
+    { name:'ElevenLabs', Form:ElevenLabs, field:'voice_id' },
 ];
 
 describe.each(cases)('$name editor', ({ name, Form, field }) => {

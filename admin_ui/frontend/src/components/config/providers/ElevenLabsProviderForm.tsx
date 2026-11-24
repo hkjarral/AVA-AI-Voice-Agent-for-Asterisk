@@ -1,3 +1,4 @@
+import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { modelOptions, modelIds, providerDefault } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
 import React from 'react';
@@ -103,7 +104,7 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                 </div>
                 <div className="flex gap-4">
                     <label className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary">
-                        <input
+                        <TextInput
                             type="radio"
                             name="elevenlabs_mode"
                             value="agent"
@@ -117,7 +118,7 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                         </div>
                     </label>
                     <label className="flex items-center gap-2 border p-3 rounded-lg cursor-pointer hover:bg-accent has-[:checked]:bg-accent has-[:checked]:border-primary">
-                        <input
+                        <TextInput
                             type="radio"
                             name="elevenlabs_mode"
                             value="tts"
@@ -184,67 +185,61 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                     <h4 className="font-semibold mb-3">Voice Settings</h4>
                     <div className="space-y-4">
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">
-                                    Voice ID
-                                    <span className="text-destructive ml-1">*</span>
-                                </label>
-                                <HelpTooltip
-                                    content={
-                                        <>
-                                            <strong>Voice ID</strong> — the UUID-like identifier of the ElevenLabs voice used to synthesize speech. Found in the Voice Lab (each voice card has a copy-ID button).
-                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li>Default <code>21m00Tcm4TlvDq8ikWAM</code> is "Rachel" — a stock English voice.</li>
-                                                <li>You can also use Voice IDs from voices you've cloned in the ElevenLabs dashboard.</li>
-                                                <li>Voice cloning quality and language support depend on your ElevenLabs plan.</li>
-                                            </ul>
-                                        </>
-                                    }
-                                    link="https://elevenlabs.io/app/voice-lab"
-                                    linkText="Voice Lab"
+                            <Field
+                                label={<>Voice ID
+                                <span className="text-destructive ml-1">*</span></>}
+                                help={
+                                    <>
+                                        <strong>Voice ID</strong> — the UUID-like identifier of the ElevenLabs voice used to synthesize speech. Found in the Voice Lab (each voice card has a copy-ID button).
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li>Default <code>21m00Tcm4TlvDq8ikWAM</code> is "Rachel" — a stock English voice.</li>
+                                            <li>You can also use Voice IDs from voices you've cloned in the ElevenLabs dashboard.</li>
+                                            <li>Voice cloning quality and language support depend on your ElevenLabs plan.</li>
+                                        </ul>
+                                    </>
+                                }
+                                helpLink="https://elevenlabs.io/app/voice-lab"
+                                helpLinkText="Voice Lab"
+                            >
+                                <TextInput
+                                    type="text"
+                                    className="font-mono"
+                                    value={config.voice_id || '21m00Tcm4TlvDq8ikWAM'}
+                                    onChange={(e) => handleChange('voice_id', e.target.value)}
+                                    placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
                                 />
-                            </div>
-                            <input
-                                type="text"
-                                className="w-full p-2 rounded border border-input bg-background font-mono text-sm"
-                                value={config.voice_id || '21m00Tcm4TlvDq8ikWAM'}
-                                onChange={(e) => handleChange('voice_id', e.target.value)}
-                                placeholder="e.g. 21m00Tcm4TlvDq8ikWAM"
-                            />
+                            </Field>
                             <p className="text-xs text-muted-foreground">
                                 Provide a Voice ID from the <a href="https://elevenlabs.io/app/voice-lab" target="_blank" rel="noreferrer" className="text-primary underline">Voice Lab</a>.
                             </p>
                         </div>
 
-                        <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Model ID</label>
-                                <HelpTooltip
-                                    content={
-                                        <>
-                                            <strong>Model ID</strong> — which ElevenLabs TTS model synthesizes audio. Latency and quality trade off against each other.
-                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li><code>eleven_flash_v2_5</code> — lowest latency (~75 ms), recommended for realtime telephony.</li>
-                                                <li><code>eleven_turbo_v2_5</code> — deprecated; prefer Flash v2.5 (32 languages).</li>
-                                                <li><code>eleven_multilingual_v2</code> — 29 languages, highest quality but slower.</li>
-                                                <li><code>eleven_v4</code> / <code>eleven_v4_turbo</code> — expressive synthesis with stability and similarity only.</li>
-                                                <li><code>eleven_v3</code> — expressive synthesis with discrete stability only.</li>
-                                            </ul>
-                                        </>
-                                    }
-                                    link="https://elevenlabs.io/docs/models"
-                                    linkText="ElevenLabs models"
-                                />
-                            </div>
-                            <select
-                                className="w-full p-2 rounded border border-input bg-background"
+                        <Field
+                            label="Model ID"
+                            help={
+                                <>
+                                    <strong>Model ID</strong> — which ElevenLabs TTS model synthesizes audio. Latency and quality trade off against each other.
+                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                        <li><code>eleven_flash_v2_5</code> — lowest latency (~75 ms), recommended for realtime telephony.</li>
+                                        <li><code>eleven_turbo_v2_5</code> — deprecated; prefer Flash v2.5 (32 languages).</li>
+                                        <li><code>eleven_multilingual_v2</code> — 29 languages, highest quality but slower.</li>
+                                        <li><code>eleven_v4</code> / <code>eleven_v4_turbo</code> — expressive synthesis with stability and similarity only.</li>
+                                        <li><code>eleven_v3</code> — expressive synthesis with discrete stability only.</li>
+                                    </ul>
+                                </>
+                            }
+                            helpLink="https://elevenlabs.io/docs/models"
+                            helpLinkText="ElevenLabs models"
+                            className="space-y-2"
+                        >
+                            <Select
                                 value={config.model_id || providerDefault('elevenlabs', 'model_id')}
                                 onChange={(e) => handleChange('model_id', e.target.value)}
                             >
                                 {config.model_id && !modelIds('elevenlabs', 'tts').includes(config.model_id) && <option value={config.model_id}>{config.model_id} (configured; verify availability)</option>}
                                 {modelOptions('elevenlabs', 'tts').map(model => <option key={model.value} value={model.value}>{model.label}</option>)}
-                            </select>
-                        </div>
+                            </Select>
+                        </Field>
 
                         <div className="space-y-2">
                             <div className="flex items-center gap-1.5">
@@ -265,11 +260,11 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                                 />
                             </div>
                             {(config.model_id ?? providerDefault('elevenlabs', 'model_id')) === 'eleven_v3' ? (
-                                <select aria-label="Stability" className="w-full p-2 rounded border border-input bg-background" value={config.stability ?? 0.5} onChange={event => handleChange('stability', Number(event.target.value))}>
+                                <Select aria-label="Stability" value={config.stability ?? 0.5} onChange={event => handleChange('stability', Number(event.target.value))}>
                                     {config.stability !== undefined && ![0, 0.5, 1].includes(Number(config.stability)) && <option value={config.stability}>{config.stability} (incompatible configured value)</option>}
                                     <option value={0}>0 — Creative</option><option value={0.5}>0.5 — Natural</option><option value={1}>1 — Robust</option>
-                                </select>
-                            ) : <input type="number" step="0.1" min="0" max="1" className="w-full p-2 rounded border border-input bg-background" value={config.stability ?? 0.5} onChange={event => handleChange('stability', Number(event.target.value))} />}
+                                </Select>
+                            ) : <TextInput aria-label="Stability" type="number" step="0.1" min="0" max="1" value={config.stability ?? 0.5} onChange={event => handleChange('stability', Number(event.target.value))} />}
                             {(config.model_id ?? '') === 'eleven_v3' && <p className="text-xs text-muted-foreground">Eleven v3 accepts stability 0, 0.5, or 1. Speaker boost does not apply to this model.</p>}
                             <p className="text-xs text-muted-foreground">
                                 Voice consistency. Higher = more stable, lower = more expressive/variable.
@@ -277,33 +272,31 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
                         </div>
 
                         <div className="space-y-2">
-                            <div className="flex items-center gap-1.5">
-                                <label className="text-sm font-medium">Similarity Boost (0.0 - 1.0)</label>
-                                <HelpTooltip
-                                    content={
-                                        <>
-                                            <strong>Similarity Boost</strong> — how closely the synthesized audio should match the original voice sample (especially relevant for cloned voices).
-                                            <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                                <li><strong>Higher (0.75-1.0)</strong> — sticks tightly to the source voice; cleaner for cloned voices but may amplify recording artifacts.</li>
-                                                <li><strong>Lower (0.0-0.5)</strong> — more creative latitude; may sound less like the source.</li>
-                                                <li><strong>0.75</strong> (default) — works well for most stock voices.</li>
-                                            </ul>
-                                        </>
-                                    }
-                                    link="https://elevenlabs.io/docs/api-reference/voices/settings/get"
-                                    linkText="Voice settings reference"
+                            <Field
+                                label="Similarity Boost (0.0 - 1.0)"
+                                help={
+                                    <>
+                                        <strong>Similarity Boost</strong> — how closely the synthesized audio should match the original voice sample (especially relevant for cloned voices).
+                                        <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                            <li><strong>Higher (0.75-1.0)</strong> — sticks tightly to the source voice; cleaner for cloned voices but may amplify recording artifacts.</li>
+                                            <li><strong>Lower (0.0-0.5)</strong> — more creative latitude; may sound less like the source.</li>
+                                            <li><strong>0.75</strong> (default) — works well for most stock voices.</li>
+                                        </ul>
+                                    </>
+                                }
+                                helpLink="https://elevenlabs.io/docs/api-reference/voices/settings/get"
+                                helpLinkText="Voice settings reference"
+                            >
+                                <TextInput
+                                    type="number"
+                                    step="0.1"
+                                    min="0"
+                                    max="1"
+                                    disabled={config.model_id === 'eleven_v3'}
+                                    value={config.similarity_boost ?? 0.75}
+                                    onChange={(e) => handleChange('similarity_boost', parseFloat(e.target.value))}
                                 />
-                            </div>
-                            <input
-                                type="number"
-                                step="0.1"
-                                min="0"
-                                max="1"
-                                className="w-full p-2 rounded border border-input bg-background"
-                                disabled={config.model_id === 'eleven_v3'}
-                                value={config.similarity_boost ?? 0.75}
-                                onChange={(e) => handleChange('similarity_boost', parseFloat(e.target.value))}
-                            />
+                            </Field>
                             <p className="text-xs text-muted-foreground">
                                 Voice clarity vs. creativity. Higher = closer to original voice.
                             </p>
@@ -324,78 +317,72 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                        <label className="text-sm font-medium">Asterisk Input Sample Rate (Hz)</label>
-                        <HelpTooltip
-                            content={
-                                <>
-                                    <strong>Asterisk Input Sample Rate</strong> — sample rate of caller audio arriving from Asterisk.
-                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                        <li><strong>8000 Hz</strong> — shipped baseline for μ-law telephony.</li>
-                                        <li>This describes the wire-facing input. The engine separately converts it to ElevenLabs' provider-native format below.</li>
-                                    </ul>
-                                </>
-                            }
+                    <Field
+                        label="Asterisk Input Sample Rate (Hz)"
+                        help={
+                            <>
+                                <strong>Asterisk Input Sample Rate</strong> — sample rate of caller audio arriving from Asterisk.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li><strong>8000 Hz</strong> — shipped baseline for μ-law telephony.</li>
+                                    <li>This describes the wire-facing input. The engine separately converts it to ElevenLabs' provider-native format below.</li>
+                                </ul>
+                            </>
+                        }
+                    >
+                        <TextInput
+                            type="number"
+                            value={config.input_sample_rate_hz || 8000}
+                            onChange={(e) => handleChange('input_sample_rate_hz', parseInt(e.target.value))}
                         />
-                    </div>
-                    <input
-                        type="number"
-                        className="w-full p-2 rounded border border-input bg-background"
-                        value={config.input_sample_rate_hz || 8000}
-                        onChange={(e) => handleChange('input_sample_rate_hz', parseInt(e.target.value))}
-                    />
+                    </Field>
                     <p className="text-xs text-muted-foreground">
                         Asterisk-facing caller audio. Standard telephony uses 8000 Hz.
                     </p>
                 </div>
                 <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                        <label className="text-sm font-medium">ElevenLabs Input Sample Rate (Hz)</label>
-                        <HelpTooltip
-                            content={
-                                <>
-                                    <strong>ElevenLabs Input Sample Rate</strong> — provider-native PCM rate sent to the ElevenLabs Conversational Agent after engine conversion.
-                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                        <li><strong>16000 Hz</strong> — shipped and recommended provider-native rate.</li>
-                                        <li>This is independent of the 8 kHz Asterisk input above.</li>
-                                    </ul>
-                                </>
-                            }
+                    <Field
+                        label="ElevenLabs Input Sample Rate (Hz)"
+                        help={
+                            <>
+                                <strong>ElevenLabs Input Sample Rate</strong> — provider-native PCM rate sent to the ElevenLabs Conversational Agent after engine conversion.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li><strong>16000 Hz</strong> — shipped and recommended provider-native rate.</li>
+                                    <li>This is independent of the 8 kHz Asterisk input above.</li>
+                                </ul>
+                            </>
+                        }
+                    >
+                        <TextInput
+                            type="number"
+                            value={config.provider_input_sample_rate_hz || 16000}
+                            onChange={(e) => handleChange('provider_input_sample_rate_hz', parseInt(e.target.value))}
                         />
-                    </div>
-                    <input
-                        type="number"
-                        className="w-full p-2 rounded border border-input bg-background"
-                        value={config.provider_input_sample_rate_hz || 16000}
-                        onChange={(e) => handleChange('provider_input_sample_rate_hz', parseInt(e.target.value))}
-                    />
+                    </Field>
                     <p className="text-xs text-muted-foreground">
                         Provider-native PCM input sent to ElevenLabs. Baseline: 16000 Hz.
                     </p>
                 </div>
                 <div className="space-y-2">
-                    <div className="flex items-center gap-1.5">
-                        <label className="text-sm font-medium">Output Sample Rate (Hz)</label>
-                        <HelpTooltip
-                            content={
-                                <>
-                                    <strong>Output Sample Rate</strong> — sample rate of synthesized audio returned from ElevenLabs.
-                                    <ul className="list-disc pl-4 mt-1 space-y-0.5">
-                                        <li><strong>8000 Hz</strong> — native telephony rate (μ-law @ 8 kHz); least transcoding, lowest bandwidth, slightly lower fidelity.</li>
-                                        <li><strong>16000 Hz</strong> — good balance; resampled to 8 kHz by Asterisk for the SIP leg.</li>
-                                        <li><strong>22050 Hz</strong> or higher — best quality, but extra resampling overhead for a phone call.</li>
-                                    </ul>
-                                    For voice calls, 16000 Hz is the typical sweet spot.
-                                </>
-                            }
+                    <Field
+                        label="Output Sample Rate (Hz)"
+                        help={
+                            <>
+                                <strong>Output Sample Rate</strong> — sample rate of synthesized audio returned from ElevenLabs.
+                                <ul className="list-disc pl-4 mt-1 space-y-0.5">
+                                    <li><strong>8000 Hz</strong> — native telephony rate (μ-law @ 8 kHz); least transcoding, lowest bandwidth, slightly lower fidelity.</li>
+                                    <li><strong>16000 Hz</strong> — good balance; resampled to 8 kHz by Asterisk for the SIP leg.</li>
+                                    <li><strong>22050 Hz</strong> or higher — best quality, but extra resampling overhead for a phone call.</li>
+                                </ul>
+                                For voice calls, 16000 Hz is the typical sweet spot.
+                            </>
+                        }
+                    >
+                        <TextInput
+                            type="number"
+                            value={config.output_sample_rate_hz || 16000}
+                            onChange={(e) => handleChange('output_sample_rate_hz', parseInt(e.target.value))}
                         />
-                    </div>
-                    <input
-                        type="number"
-                        className="w-full p-2 rounded border border-input bg-background"
-                        value={config.output_sample_rate_hz || 16000}
-                        onChange={(e) => handleChange('output_sample_rate_hz', parseInt(e.target.value))}
-                    />
+                    </Field>
                     <p className="text-xs text-muted-foreground">
                         TTS output sample rate. 16000 Hz or 22050 Hz typical.
                     </p>
@@ -411,10 +398,9 @@ const ElevenLabsProviderForm: React.FC<ElevenLabsProviderFormProps> = ({ config,
             </div>
 
             <div className="flex items-center space-x-2">
-                <input
-                    type="checkbox"
+                <Toggle
+                    role="checkbox"
                     id="enabled"
-                    className="rounded border-input"
                     checked={config.enabled ?? true}
                     onChange={(e) => handleChange('enabled', e.target.checked)}
                 />
