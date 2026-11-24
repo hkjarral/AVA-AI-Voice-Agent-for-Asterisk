@@ -11,6 +11,7 @@ import Grok from './GrokProviderForm';
 import Local from './LocalProviderForm';
 import Ollama from './OllamaProviderForm';
 import OpenAI from './OpenAIProviderForm';
+import OpenAIRealtime from './OpenAIRealtimeProviderForm';
 
 vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
 vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
@@ -31,6 +32,7 @@ const cases = [
     { name:'Local', Form:Local, field:'ws_url' },
     { name:'Ollama', Form:Ollama, field:'base_url' },
     { name:'OpenAI', Form:OpenAI, field:'organization' },
+    { name:'OpenAI Realtime', Form:OpenAIRealtime, field:'base_url' },
 ];
 
 describe.each(cases)('$name editor', ({ name, Form, field }) => {
