@@ -139,3 +139,71 @@ def test_wizard_environment_initialization_records_once_with_request_actor(env, 
     row, = RevisionStore().list()
     assert row.actor_id == EDITOR.id and row.target == "env" and row.state == "committed"
     assert env.read_bytes() == template.read_bytes()
+
+
+def test_env_writer_replays_literal_quotes_and_multiline_values_exactly(env):
+    from services.env_writes import write_env
+
+    initial = '"previously quoted"'
+    updated = "first\nsecond"
+    for value in (initial, updated, initial):
+        write_env({"PUBLIC": value}, actor=EDITOR, summary="Restore a setting")
+        assert dotenv_values(env, interpolate=False)["PUBLIC"] == value
+
+
+@pytest.mark.parametrize("binding", ["FLAG\n", "FLAG=\n", ""])
+def test_env_undo_distinguishes_standalone_empty_and_absent_bindings(env, binding):
+    from services import config_writers
+
+    env.write_text("# keep\n" + binding)
+    revision = config_writers.write_env({"FLAG": "updated"}, actor=EDITOR, summary="Update flag")
+    config_writers.write_env({"OTHER": "keep"}, actor=EDITOR, summary="Independent edit")
+    result = config_writers.undo(revision, actor=EDITOR)
+    assert result.ok
+    assert env.read_text() == "# keep\n" + binding + "OTHER=keep\n"
+    reconstructed = dotenv_values(env, interpolate=False)
+    if binding:
+        assert reconstructed["FLAG"] == (None if binding == "FLAG\n" else "")
+    else:
+        assert "FLAG" not in reconstructed
+    assert config_writers.undo(result.new_rev, actor=EDITOR).ok
+    assert dotenv_values(env, interpolate=False) == {"FLAG": "updated", "OTHER": "keep"}
+
+
+def test_env_undo_refuses_unsupported_binding_atomically(env):
+    from services import config_writers
+    from services.env_writes import write_env_text
+
+    env.write_text("first.key=before\nPUBLIC=before\n")
+    updated = "first.key=after\nPUBLIC=after\n"
+    revision = write_env_text(updated, actor=EDITOR, summary="Import fixture", path=env)
+    result = config_writers.undo(revision, actor=EDITOR)
+    assert not result.ok and "environment binding" in result.reason.lower()
+    assert env.read_text() == updated
+    assert [row.rev for row in RevisionStore().list()] == [revision]
+
+
+def test_changed_file_hash_blocks_environment_restore_before_writing(env):
+    from services.config_state import file_hash
+    from services.env_writes import restore_env_fields
+
+    env.write_text("FLAG=after\n")
+    digest = file_hash(env.read_bytes())
+    env.write_text("# changed on disk\nFLAG=after\n")
+    with pytest.raises(ValueError, match="changed"):
+        restore_env_fields({"FLAG": "after"}, [{"path": "FLAG", "before": "after", "after": "before"}],
+                           actor=EDITOR, summary="Undo", undo_of=1, expected_hash=digest)
+    assert env.read_text() == "# changed on disk\nFLAG=after\n"
+
+
+def test_selective_rebuild_rollback_preserves_a_standalone_setting(env):
+    from services.config_state import file_hash
+    from services.env_writes import rollback_env_file, write_env
+
+    original = "FLAG\n"
+    env.write_text(original)
+    write_env({"FLAG": "enabled"}, actor=EDITOR, summary="Set flag")
+    written = file_hash(env.read_bytes())
+    write_env({"OTHER": "keep"}, actor=EDITOR, summary="Independent edit")
+    rollback_env_file(env, original, written, {"FLAG": "enabled"}, actor=EDITOR, summary="Rollback")
+    assert env.read_text() == "FLAG\nOTHER=keep\n"

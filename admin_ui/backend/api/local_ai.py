@@ -1594,11 +1594,13 @@ def _read_env_values(env_file: str, keys: list) -> Dict[str, str]:
 
 def _update_env_file(env_file: str, updates: Dict[str, str]):
     """Persist a model change and capture the exact settings it replaced."""
+    from services.config_state import read_file
     from services.config_writers import configuration_lock
+    from services.env_writes import snapshot_env_bindings
     with configuration_lock:
-        previous = _read_env_values(env_file, updates)
+        previous = snapshot_env_bindings(read_file(env_file).decode(), updates)
         upsert_env_vars(env_file, updates, header="Local AI model management")
-        return {key: previous.get(key) for key in updates}
+        return previous
 
 
 # Import docker at module level for switch endpoint

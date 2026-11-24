@@ -50,21 +50,29 @@ class EnvUpdateResult:
         return sorted(self.updated_keys + self.added_keys + self.removed_keys)
 
 
-def _env_line(key: str, value: str) -> str:
+# Internal distinction between a bare dotenv binding (KEY) and deleting it.
+STANDALONE_ENV = object()
+
+
+def _env_line(key, value, *, prequoted):
+    if value is STANDALONE_ENV:
+        return f"{key}\n"
     if not isinstance(value, str) or "\0" in value:
         raise ValueError("Invalid environment setting value")
     already_quoted = len(value) >= 2 and value[0] in ('"', "'") and value[-1] == value[0]
-    if already_quoted and "\n" not in value and "\r" not in value:
+    if prequoted and already_quoted and "\n" not in value and "\r" not in value:
         from dotenv.parser import parse_stream
         bindings = list(parse_stream(io.StringIO(f"{key}={value}\n")))
         if len(bindings) == 1 and bindings[0].key == key and not bindings[0].error:
             return f"{key}={value}\n"
+    if not value and not prequoted:
+        return f"{key}=\n"
     if not value or any(c.isspace() or c in "#\"'$`\\" for c in value):
         value = '"' + value.replace("\\", "\\\\").replace('"', '\\"') + '"'
     return f"{key}={value}\n"
 
 
-def edit_env_text(original, updates, *, header=None):
+def edit_env_text(original, updates, *, header=None, prequoted=True):
     """Apply a patch to complete dotenv bindings and preserve unrelated text."""
     from dotenv.parser import parse_stream
 
@@ -88,7 +96,7 @@ def edit_env_text(original, updates, *, header=None):
                     lines[index] = ""
                 removed.append(key)
             continue
-        line = _env_line(key, value)
+        line = _env_line(key, value, prequoted=prequoted)
         if not indices:
             additions.append(line)
             added.append(key)

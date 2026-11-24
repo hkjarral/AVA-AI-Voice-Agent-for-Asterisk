@@ -8,7 +8,7 @@ import settings
 from services.config_actor import current_actor
 from services.config_state import file_hash, read_file
 from services.config_writers import configuration_lock, record_file_text
-from services.fs import atomic_write_text, edit_env_text
+from services.fs import STANDALONE_ENV, atomic_write_text, edit_env_text
 
 
 def _persist_env(path, text, backup):
@@ -28,19 +28,19 @@ def write_env_text(text, *, actor, summary, approved_by=None, undo_of=None, path
                             actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
 
 
-def patch_env(updates, *, actor, summary, approved_by=None, undo_of=None, path=None, header=None, backup=False):
+def patch_env(updates, *, actor, summary, approved_by=None, undo_of=None, path=None, header=None, backup=False, prequoted=True):
     """Return the revision and changed keys for handlers that build restart plans."""
     path = Path(path or settings.ENV_PATH)
     with configuration_lock:
         original = read_file(path).decode()
-        text, result = edit_env_text(original, updates, header=header)
+        text, result = edit_env_text(original, updates, header=header, prequoted=prequoted)
         revision = record_file_text("env", text, path=path, persist=lambda: _persist_env(path, text, backup),
                                     actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
         return revision, result
 
 
 def write_env(updates, *, actor, summary, approved_by=None, undo_of=None):
-    revision, _ = patch_env(updates, actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of)
+    revision, _ = patch_env(updates, actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of, prequoted=False)
     return revision
 
 
@@ -50,6 +50,14 @@ def upsert_env_vars(env_path, updates, *, header=None, summary=None, backup=Fals
                           summary=summary or header or "Environment updated")
     return result
 
+
+def snapshot_env_bindings(text, keys):
+    from dotenv import dotenv_values
+
+    values = dotenv_values(stream=io.StringIO(text), interpolate=False)
+    return {key: STANDALONE_ENV if key in values and values[key] is None else values.get(key) for key in keys}
+
+
 def restore_env_values(path, previous, applied, *, actor, summary):
     """Restore this operation's keys only while their written values remain current."""
     from dotenv import dotenv_values
@@ -57,12 +65,11 @@ def restore_env_values(path, previous, applied, *, actor, summary):
     with configuration_lock:
         live = dotenv_values(path, interpolate=False)
         changes = {key: previous.get(key) for key, value in applied.items() if live.get(key) == value}
-        return patch_env(changes, path=path, actor=actor, summary=summary)[0]
+        return patch_env(changes, path=path, actor=actor, summary=summary, prequoted=False)[0]
 
 
 def rollback_env_file(path, original, written_hash, applied, *, actor, summary):
-    """Recover exact text/absence when possible; preserve newer independent edits."""
-    from dotenv import dotenv_values
+    """Recover exact text and file absence while preserving newer independent edits."""
 
     path = Path(path)
     with configuration_lock:
@@ -71,5 +78,46 @@ def rollback_env_file(path, original, written_hash, applied, *, actor, summary):
                 return record_file_text("env", "", path=path, persist=lambda: path.unlink(missing_ok=True),
                                         actor=actor, summary=summary)
             return write_env_text(original, path=path, actor=actor, summary=summary)
-        previous = dotenv_values(stream=io.StringIO(original or ""), interpolate=False)
+        previous = snapshot_env_bindings(original or "", applied)
         return restore_env_values(path, previous, applied, actor=actor, summary=summary)
+
+
+class EnvRestoreError(ValueError):
+    """Safe public error when a historical environment binding cannot be replayed."""
+
+    def __init__(self):
+        super().__init__("This environment binding cannot be restored exactly. Edit it manually.")
+
+
+def restore_env_fields(document, inverse, *, actor, summary, undo_of, expected_hash=None):
+    """Replay only reversible dotenv field changes and verify their encoded values."""
+    from dotenv import dotenv_values
+    from services.config_diff import MISSING, apply_changes, parse_path
+
+    path = Path(settings.ENV_PATH)
+    with configuration_lock:
+        raw = read_file(path)
+        live = dict(dotenv_values(stream=io.StringIO(raw.decode()), interpolate=False))
+        if live != document:
+            raise ValueError("Environment changed during undo.")
+        try:
+            desired = apply_changes(document, inverse)
+            updates = {}
+            for change in inverse:
+                parts = parse_path(change["path"])
+                if len(parts) != 1 or not isinstance(parts[0], str):
+                    raise EnvRestoreError()
+                value = change["after"]
+                if value == MISSING:
+                    value = None
+                elif value is None:
+                    value = STANDALONE_ENV
+                updates[parts[0]] = value
+            text, _ = edit_env_text(raw.decode(), updates, prequoted=False)
+            if dict(dotenv_values(stream=io.StringIO(text), interpolate=False)) != desired:
+                raise EnvRestoreError()
+        except (TypeError, ValueError):
+            raise EnvRestoreError() from None
+        return record_file_text("env", text, path=path, persist=lambda: _persist_env(path, text, False),
+                                actor=actor, summary=summary, undo_of=undo_of,
+                                expected_hash=expected_hash if expected_hash is not None else file_hash(raw))
