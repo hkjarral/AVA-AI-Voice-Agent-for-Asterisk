@@ -17,7 +17,7 @@ from services.agent_writes import audit_mutation, observe_agents, store_operatio
 from services.config_actor import MIGRATION
 from services.config_writers import writer_lock
 from services.revisions import RevisionStore
-from src.core.agent_text_markers import text_hash
+from src.core.agent_text_markers import owns_text, text_hash
 from src.core.agent_text_ownership import assess_agent_text
 
 
@@ -71,17 +71,31 @@ def plan(config, agents):
     return edits
 
 
-def mark_editor_fields(data, submitted, existing=None):
-    """A whole-form submission can include the unchanged empty inherited field."""
+def mark_editor_fields(data, submitted, existing=None, *, modes=None):
+    """Distinguish a whole-form blank from deliberate selection of a built-in default."""
+    modes = modes or {}
     for field in ("greeting", "prompt"):
-        if field not in submitted:
+        mode = modes.get(field)
+        if field not in submitted and mode is None:
             continue
-        value = data.get(field)
-        if existing and (value or "") == (existing.get(field) or ""):
+        value = data.get(field) or ""
+        if mode and existing and not existing.get(field):
+            if (mode == "builtin") == owns_text(existing, field):
+                data.pop(field, None)
+                continue
+        if mode == "inherit":
+            data[field] = ""
+            data[field + "_owned_at"] = None
+            # Releasing existing ownership survives later migration scans.
+            data[field + "_owned_hash"] = text_hash(None) if existing else None
+            continue
+        if not mode and existing and value == (existing.get(field) or ""):
             data.pop(field, None)
             continue
-        if field == "prompt" and value is None:
+        if not value.strip():
             data[field] = ""  # 7.7.4's prompt column is NOT NULL.
+            if not existing and mode != "builtin":
+                continue
         data[field + "_owned_hash"] = text_hash(data.get(field))
         data[field + "_owned_at"] = _now()
 

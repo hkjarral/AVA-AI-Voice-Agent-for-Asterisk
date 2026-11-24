@@ -1,3 +1,4 @@
+import {Toggle} from '../ui/Toggle';
 import {AgentTextRoutes, useTextOwnership} from '../config/SetPerAgentNotice';
 import { Field } from '@/components/ui/Field';
 import React, { useState, useEffect, useMemo, useRef } from 'react';
@@ -32,6 +33,8 @@ import { voiceControlState, type ProviderVoiceMeta } from '../../utils/agentVoic
 export interface Agent {
     avatar_preset?: string | null;
     avatar_image?: string | null;
+    greeting_owned_at?: string | null;
+    prompt_owned_at?: string | null;
     slug: string;
     display_name: string;
     extension?: string;
@@ -80,8 +83,10 @@ function initialDraft(agent?: Agent | null) {
     return {
         displayName: agent?.display_name || '', slug: agent?.slug || '', voice: agent?.voice || '',
         audioProfile: agent?.audio_profile || '', extension: agent?.extension || '', roleLabel: agent?.role_label || '',
-        greeting: agent ? (agent.greeting || '') : 'Hi, how can I help you today?',
-        prompt: agent ? (agent.prompt || '') : 'You are a helpful voice assistant.', notes: agent?.notes || '',
+        greeting: agent?.greeting || '',
+        builtinGreeting: Boolean(agent?.greeting_owned_at && !agent.greeting),
+        builtinPrompt: Boolean(agent?.prompt_owned_at && !agent.prompt),
+        prompt: agent?.prompt || '', notes: agent?.notes || '',
         isActive: agent?.is_active ?? 1, emailRecipient: agent?.email_recipient || '', emailFrom: agent?.email_from || '',
         emailEnabled: agent?.email_enabled == null ? '' : agent.email_enabled ? 'enabled' : 'disabled',
         appearance: {avatar_preset: agent?.avatar_preset || 'male', avatar_image: agent?.avatar_image || null} as AgentAppearance,
@@ -111,7 +116,10 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
     const { displayName, slug, voice, audioProfile, extension, roleLabel, greeting, prompt, notes, isActive,
         emailRecipient, emailFrom, emailEnabled, appearance, toolState } = form.value ?? original;
     function setField<K extends keyof AgentDraft>(key: K, value: AgentDraft[K]) {
-        form.setValue(previous => ({...previous,[key]:value}));
+        form.setValue(previous => ({...previous,[key]:value,
+            ...(key==='greeting' && value && {builtinGreeting:false}),
+            ...(key==='prompt' && value && {builtinPrompt:false}),
+        }));
     }
     function setToolState(change: React.SetStateAction<AgentToolState>) {
         form.setValue(previous=>({...previous,toolState:typeof change==='function'?change(previous.toolState):change}));
@@ -338,8 +346,16 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
             const payload = buildPayload(draft);
             const previous = buildPayload(accepted.current);
             const changed = Object.fromEntries(Object.entries(payload).filter(([key,value]) => JSON.stringify(value)!==JSON.stringify(previous[key])));
+            const textModes: Record<string,'builtin'|'inherit'> = {};
+            for (const [field,flag] of [['greeting','builtinGreeting'],['prompt','builtinPrompt']] as const) {
+                if (!draft[field].trim() && (draft[flag] !== accepted.current[flag] || (!isNew && accepted.current[field].trim()))) {
+                    textModes[field] = draft[flag] ? 'builtin' : 'inherit';
+                }
+            }
+            const intent = Object.keys(textModes).length ? {text_modes:textModes} : {};
+            Object.assign(changed,intent);
             const response = isNew
-                ? await axios.post('/api/agents', {...payload, slug: draft.slug.trim()})
+                ? await axios.post('/api/agents', {...payload, ...intent, slug: draft.slug.trim()})
                 : Object.keys(changed).length
                     ? await axios.patch(`/api/agents/${encodeURIComponent(agent!.slug)}`, changed)
                     : undefined;
@@ -684,6 +700,12 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         placeholder="Hi, how can I help you today?"
                         className="flex h-9 w-full rounded-md border border-input bg-transparent px-3 py-1 text-sm shadow-sm transition-colors placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                     />
+                    {!greeting.trim() && <div className="space-y-1">
+                        <label className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
+                            checked={(form.value ?? original).builtinGreeting}
+                            onChange={e=>setField('builtinGreeting',e.target.checked)}/>Use the built-in greeting</label>
+                        <p className="text-xs text-muted-foreground">Leave unchecked to inherit the greeting from the selected call route.</p>
+                    </div>}
                     {agent && <AgentTextRoutes slug={agent.slug} field="greeting" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('greeting',value)}/>}
                 </div>
 
@@ -742,6 +764,12 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                         rows={6}
                         placeholder="You are a helpful voice assistant…"
                     />
+                    {!prompt.trim() && <div className="space-y-1">
+                        <label className="flex items-center gap-2 text-sm"><Toggle role="checkbox"
+                            checked={(form.value ?? original).builtinPrompt}
+                            onChange={e=>setField('builtinPrompt',e.target.checked)}/>Use the built-in prompt</label>
+                        <p className="text-xs text-muted-foreground">Leave unchecked to inherit the prompt from the selected call route.</p>
+                    </div>}
                     {agent && <AgentTextRoutes slug={agent.slug} field="prompt" report={ownership.error ? undefined : ownership.data} adopt={value=>setField('prompt',value)}/>}
                 </div>
 

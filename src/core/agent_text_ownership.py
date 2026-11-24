@@ -18,6 +18,7 @@ class RouteText:
     key: str | None
     environment_managed: bool = False
     builtin: str | None = None
+    provider_disabled: bool = False
 
 
 @dataclass(frozen=True)
@@ -44,7 +45,7 @@ def _decision(field, explicit, routes):
     if explicit and explicit.strip():
         return FieldDecision(True, explicit, sources, routes)
     values = {route.value for route in routes}
-    if len(values) != 1 or explicit:
+    if len(values) != 1 or explicit or all(route.provider_disabled for route in routes):
         return FieldDecision(False, None, sources, routes)
     value = next(iter(values))
     if any(route.environment_managed for route in routes):
@@ -69,7 +70,7 @@ def _decision(field, explicit, routes):
 
 
 def assess_agent_text(config, row):
-    """Compare the actual raw persona on all enabled full-agent and selectable pipeline routes.
+    """Compare current and re-enabled full-agent routes plus selectable pipeline routes.
 
     AI_PROVIDER can select another route independently of an agent's default.
     Network readiness is transient, so include configured routes even when
@@ -77,21 +78,28 @@ def assess_agent_text(config, row):
     """
     context = ContextConfig(prompt=row.get("prompt"), greeting=row.get("greeting"))
     routes = [(key, "provider") for key, block in config.providers.items()
-              if block.get("enabled", True) and not is_modular_provider_key(key)
+              if not is_modular_provider_key(key)
               and is_full_agent_provider(key, block)]
     routes.extend((key, "pipeline") for key in config.pipelines)
     fields = {"greeting": [], "prompt": []}
     for name, kind in routes:
         pipeline = kind == "pipeline"
+        disabled = not pipeline and not config.providers[name].get("enabled", True)
+        declared = getattr(config, "_declared_persona_keys", None)
         persona = resolve_persona(config, context, None if pipeline else name, name if pipeline else None)
         for field, observations in fields.items():
             value = getattr(persona, field)
             source = getattr(persona, field + "_source")
             key = _source_key(field, source, pipeline)
+            # A dormant explicitly configured value remains an operator-editable source.
+            # A disabled placeholder with no text does not participate in active calls.
+            if disabled and (not source.startswith("provider:") or (declared is not None and key not in declared)):
+                continue
             external = key in getattr(config, "_dynamic_persona_keys", ())
             actual_kind = "pipeline" if pipeline else provider_kind(name, config.providers[name])
             observations.append(RouteText(name, kind, None if external else value, source, key,
-                                          external, builtin_text(field, actual_kind)))
+                                          external, builtin_text(field, actual_kind),
+                                          disabled))
     return {field: _decision(field, getattr(context, field), tuple(observations))
             for field, observations in fields.items()}
 
@@ -125,7 +133,8 @@ def ownership_report(config, db_path):
                         usage.setdefault(key, []).append({"slug": slug, "display_name": row["display_name"]})
                         seen.add(key)
                     routes.append({"name": route.name, "kind": route.kind, "value": route.value,
-                                   "source": route.source, "key": key, "environment_managed": route.environment_managed})
+                                   "source": route.source, "key": key, "environment_managed": route.environment_managed,
+                                   **({"provider_disabled": True} if route.provider_disabled else {})})
             fields[field] = {"owned": owned, "routes": routes}
         agents[slug] = fields
     return {"deprecations": [] if unmanaged else sorted(declared.difference(usage)), "usage": usage,
