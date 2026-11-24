@@ -6,6 +6,7 @@ import pytest
 from ava_bot.channels.base import Button, ButtonPress, Capabilities, Card, Message, send_reply
 from ava_bot.channels.fake import FakePeer
 from ava_bot.channels.registry import CHANNELS
+from ava_bot.tests.telegram_contract import telegram_harness
 
 
 def fake_harness(clock):
@@ -15,7 +16,7 @@ def fake_harness(clock):
 
 
 # A real-channel case returns its actual adapter and a local native-protocol driver.
-HARNESSES = {"fake": fake_harness}
+HARNESSES = {"fake": fake_harness, "telegram": telegram_harness}
 
 
 @pytest.fixture(params=HARNESSES)
@@ -33,8 +34,8 @@ async def until(condition):
 
 async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness):
     channel, peer, clock = harness
-    message = Message("user", "room", None, "hello", "source-post")
-    press = ButtonPress("user", "room", "proposal-3", 7, "a" * 64, action="apply")
+    message = Message("1001", "2001", None, "hello", "42")
+    press = ButtonPress("1001", "2001", "proposal-3", 7, "a" * 64, action="apply")
     received = []
 
     async def work(event):
@@ -44,6 +45,9 @@ async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness
 
     await channel.start(work)
     try:
+        await until(lambda: channel.health().state == "ready")
+        await channel.send_card("2001", Card("review", (("Status","pending"),),
+                                (Button("Apply", "apply", "proposal-3", 7, "a" * 64),)))
         for key, t, bot, event in [
             ("old", 99, False, message),
             ("bot", 100, True, message),
@@ -78,7 +82,7 @@ async def test_reconnect_reports_safe_error_and_retains_dedupe(harness):
             assert "private-token-example" not in repr(channel.health())
             peer.retry()
         await until(lambda: channel.health().state == "ready")
-        event = Message("s", "c", None, "text")
+        event = Message("1002", "2002", None, "text")
         peer.offer("id", 100, False, event)
         await until(lambda: len(received) == 1)
         peer.disconnect()
@@ -98,13 +102,17 @@ async def test_send_refs_cards_edits_and_capability_fallbacks(harness):
     try:
         await until(lambda: channel.health().state == "ready")
         card = Card("review", (("Status", "ready"),), (Button("Apply", "apply", "p", 2, "b" * 64),))
-        sent = await send_reply(channel, "chat", card)
-        assert sent.conversation == "chat" and sent.id
+        sent = await send_reply(channel, "2004", card)
+        assert sent.conversation == "2004" and sent.id
         if channel.capabilities.buttons:
-            assert peer.sent[-1][1] == card
+            if channel.name == "telegram":
+                assert peer.messages[-1]["text"] == "Status: ready"
+                assert peer.messages[-1]["reply_markup"]["inline_keyboard"][0][0]["text"] == "Apply"
+            else:
+                assert peer.sent[-1][1] == card
         else:
             assert "1. Apply" in peer.sent[-1][1]
-        edited = await send_reply(channel, "chat", "updated", replace=sent)
+        edited = await send_reply(channel, "2004", "updated", replace=sent)
         if channel.capabilities.edit_message:
             assert edited == sent and peer.edits[-1] == (sent, "updated")
         else:
@@ -113,12 +121,12 @@ async def test_send_refs_cards_edits_and_capability_fallbacks(harness):
         channel.capabilities = Capabilities(
             buttons=False, proactive=False, groups=False, edit_message=False
         )
-        ref = await send_reply(channel, "chat", card, replace=sent)
+        ref = await send_reply(channel, "2004", card, replace=sent)
         assert ref != sent and "1. Apply" in peer.sent[-1][1]
         assert "Status: ready" in peer.sent[-1][1]
-        for opts in [{"group": "room"}, {"proactive": True}]:
+        for opts in [{"group": "2001"}, {"proactive": True}]:
             with pytest.raises(ValueError):
-                await send_reply(channel, "chat", "restricted", **opts)
+                await send_reply(channel, "2004", "restricted", **opts)
         with pytest.raises(ValueError):
             await send_reply(channel, "elsewhere", "edited", replace=sent)
         assert len(peer.sent) == sent_count + 1 and len(peer.edits) == edit_count
@@ -140,8 +148,8 @@ async def test_stop_cancels_backoff_and_reactivation_rejects_old_deliveries(harn
     clock[0] = 120
     await channel.start(handle)
     try:
-        peer.offer("old", 105, False, Message("u", "r", None, "past"))
-        peer.offer("new", 120, False, Message("u", "r", None, "new"))
+        peer.offer("old", 105, False, Message("1003", "2003", None, "past"))
+        peer.offer("new", 120, False, Message("1003", "2003", None, "new"))
         await until(lambda: len(peer.acks) == 2 and received)
         assert [e.text for e in received] == ["new"]
     finally:
@@ -162,10 +170,10 @@ async def test_slow_work_does_not_hold_next_ack_or_repeat_delivery(harness):
 
     await channel.start(work)
     try:
-        peer.offer("1", 100, False, Message("u", "c", None, "slow"))
+        peer.offer("1", 100, False, Message("1003", "2002", None, "slow"))
         await asyncio.wait_for(entered.wait(), 1)
-        peer.offer("2", 100, False, Message("u", "c", None, "next"))
-        peer.offer("2", 100, False, Message("u", "c", None, "next"))
+        peer.offer("2", 100, False, Message("1003", "2002", None, "next"))
+        peer.offer("2", 100, False, Message("1003", "2002", None, "next"))
         await until(lambda: peer.acks == ["1", "2", "2"])
         assert not rendered
         slow.set()
@@ -189,18 +197,19 @@ async def test_group_and_handler_health(harness):
         channel.capabilities = Capabilities(
             buttons=True, proactive=True, groups=False, edit_message=True
         )
-        peer.offer("group", 100, False, Message("u", "group", "group", "ignored"))
-        peer.offer("work", 100, False, Message("u", "room", None, "failure"))
+        peer.offer("group", 100, False, Message("1003", "-333", "-333", "ignored"))
+        peer.offer("work", 100, False, Message("1003", "2001", None, "failure"))
         await until(lambda: channel.health().state == "degraded")
         assert [m.text for m in received] == ["failure"]
         assert channel.health().last_error == "handler_failed"
-        peer.offer("next", 100, False, Message("u", "room", None, "good"))
+        peer.offer("next", 100, False, Message("1003", "2001", None, "good"))
         await until(lambda: channel.health().state == "ready")
     finally:
         await channel.stop()
 
 
 def test_named_channel_registration_has_no_transport_side_effects():
+    assert set(HARNESSES) == set(CHANNELS)
     from ava_bot.channels.base import register_channel
     from unittest.mock import patch
 

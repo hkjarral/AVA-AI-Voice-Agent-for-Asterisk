@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Telegram adapter uses outbound long polling, direct messages and message-bound inline buttons. Core checks group access for every delivery.
+
 - Linked chat users can look up a name from call history and outbound leads, then confirm their choice on a private contact card. The model receives opaque choices and source metadata.
 
 - Install and update the optional AVA Bot separately from Core. Its idle process has its own signing state and bridge address, and the installer can retry an unavailable image.

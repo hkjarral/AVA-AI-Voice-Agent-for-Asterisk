@@ -1,0 +1,142 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""Native Bot API update envelopes with an in-process, socket-free transport."""
+import asyncio
+
+import pytest
+
+from ava_bot.channels.base import Button, ButtonPress, Card, Message
+from ava_bot.channels.telegram import TelegramChannel
+
+
+class Api:
+    def __init__(self):
+        self.incoming = asyncio.Queue()
+        self.requests = []
+        self.replies = []
+        self.closed = False
+
+    async def call(self, method, **params):
+        self.requests.append((method, params))
+        if method == "getMe":
+            return {"is_bot": True, "username": "testbot"}
+        if method == "getUpdates":
+            if params["timeout"] == 0:
+                return []
+            value = await self.incoming.get()
+            if isinstance(value, BaseException):
+                raise value
+            return [value]
+        if method in {"sendMessage", "editMessageText"}:
+            self.replies.append(params)
+            return {"chat": {"id": params["chat_id"]}, "message_id": params.get("message_id", 92)}
+        if method == "answerCallbackQuery":
+            return True
+        raise AssertionError(method)
+
+    async def close(self):
+        self.closed = True
+
+
+def message(n, t, *, group=False, bot=False, text="hello"):
+    return {"update_id": n, "message": {"message_id": n, "date": t,
+            "chat": {"id": -199 if group else 77, "type": "group" if group else "private"},
+            "from": {"id": 77, "is_bot": bot}, "text": text}}
+
+
+async def until(fn):
+    async with asyncio.timeout(1):
+        while not fn():
+            await asyncio.sleep(0)
+
+
+@pytest.mark.asyncio
+async def test_signed_handoff_can_only_follow_native_acknowledgement():
+    api = Api()
+    chan = TelegramChannel(api=api, clock=lambda: 100)
+    events = []
+    async def handle(event):
+        assert ("getUpdates", {"offset": 13, "limit": 1, "timeout": 0,
+                               "allowed_updates": ["message", "callback_query"]}) in api.requests
+        events.append(event)
+    await chan.start(handle)
+    try:
+        for update in [message(10,99), message(11,100,bot=True),
+                       message(12,100,text="/start avl_fixture"), message(12,100,text="duplicate")]:
+            api.incoming.put_nowait(update)
+        await until(lambda: len(events)==1)
+        assert events == [Message("77","77",None,"/start avl_fixture")]
+        assert chan.health().state == "ready"
+        assert all(method != "setWebhook" for method, _ in api.requests)
+    finally:
+        await chan.stop()
+    assert api.closed
+
+
+@pytest.mark.asyncio
+async def test_button_binding_uses_native_chat_message_and_short_callback():
+    api = Api()
+    chan = TelegramChannel(api=api,clock=lambda:100)
+    seen = []
+    async def handle(event):
+        assert any(m == "answerCallbackQuery" for m,p in api.requests)
+        seen.append(event)
+    await chan.start(handle)
+    try:
+        await until(lambda: chan.health().state == "ready")
+        b = Button("Choose","pick_contact","cc_fixture",1,"a"*64)
+        ref = await chan.send_card("77", Card("Contacts",(("1","Fixture"),),(b,)))
+        callback = api.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+        assert 1 <= len(callback.encode()) <= 64 and "fixture" not in callback
+        for n,chat,post,token in [(20,78,92,callback),(21,77,93,callback),(22,77,92,"bogus"),(23,77,92,callback)]:
+            api.incoming.put_nowait({"update_id":n,"callback_query":{"id":str(n),"from":{"id":77,"is_bot":False},
+                "message":{"chat":{"id":chat,"type":"private"},"message_id":post,"date":30},"data":token}})
+        await until(lambda: len(seen)==1)
+        assert seen == [ButtonPress("77","77","cc_fixture",1,"a"*64,action="pick_contact")]
+        assert await chan.edit(ref,"Updated") == ref
+        assert api.replies[-1]["reply_markup"] == {"inline_keyboard":[]}
+    finally:
+        await chan.stop()
+
+
+@pytest.mark.asyncio
+async def test_reconnect_filters_stale_redeliveries_and_preserves_group_identity():
+    api = Api()
+    chan = TelegramChannel(api=api,clock=lambda:100,sleep=lambda _:asyncio.sleep(0))
+    seen = []
+    async def handle(event):
+        seen.append(event)
+    await chan.start(handle)
+    try:
+        api.incoming.put_nowait(message(30,100,group=True))
+        await until(lambda: len(seen)==1)
+        api.incoming.put_nowait(ConnectionError("private detail"))
+        api.incoming.put_nowait(message(30,100,group=True))
+        api.incoming.put_nowait(message(31,100,group=True,text="/ask@testbot next"))
+        await until(lambda: len(seen)==2)
+        assert [(e.group,e.conversation) for e in seen] == [("-199","-199")]*2
+        assert chan.health().last_error == "connection_failed"
+    finally:
+        await chan.stop()
+
+
+@pytest.mark.asyncio
+async def test_expired_callback_does_not_block_subsequent_update():
+    from ava_bot.channels.telegram import CallbackExpired
+    class Expired(Api):
+        async def call(self, method, **params):
+            if method == "answerCallbackQuery":
+                raise CallbackExpired()
+            return await super().call(method, **params)
+    api = Expired()
+    chan = TelegramChannel(api=api, clock=lambda:100)
+    seen = []
+    async def handle(event):
+        seen.append(event)
+    await chan.start(handle)
+    try:
+        api.incoming.put_nowait({"update_id":32,"callback_query":{"id":"stale"}})
+        api.incoming.put_nowait(message(33,100))
+        await until(lambda: bool(seen))
+        assert seen == [Message("77","77",None,"hello")]
+    finally:
+        await chan.stop()
