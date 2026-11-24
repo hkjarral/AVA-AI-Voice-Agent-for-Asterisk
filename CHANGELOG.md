@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
 
 - Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
+- Asterisk setup recognizes FreePBX 17 module template links and explains when it must verify custom files through Asterisk after applying them.
 
 - Administrators can preview and assign an optional internal test extension to an active Agent. Setup checks the loaded dialplan for collisions, preserves the extension on repeat setup and can remove it through the same reviewed workflow.
 

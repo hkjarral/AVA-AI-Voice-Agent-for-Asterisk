@@ -59,6 +59,8 @@ class Target(Strict):
     target: Literal["dialplan", "ari"]
     path: str
     include_chain: list[str] = Field(min_length=2, max_length=32)
+    loaded_custom_source: bool | None = None
+    include_evidence: Literal["verified", "freepbx_managed"] = "verified"
     block_state: Literal["absent", "present", "damaged"]
     body_sha256: str | None = Field(default=None, pattern=_HASH)
     sha256: str = Field(pattern=_HASH)
