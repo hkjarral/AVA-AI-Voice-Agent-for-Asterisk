@@ -420,7 +420,8 @@ _SUMMARIES = {"create": "Agent created", "update": "Agent updated", "delete": "A
               "set_default": "Default agent changed", "set_active": "Agent activation changed"}
 
 
-def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False, preserve_default=False):
+def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False, preserve_default=False,
+                    group_id=None, require_history=False):
     if op not in _SUMMARIES:
         raise ValueError("unknown agent operation")
     if op == "create":
@@ -449,7 +450,8 @@ def store_operation(store, op, slug, fields, *, actor=None, summary=None, approv
         return store.get_by_slug(slug) if return_row else result
 
     result, revisions = audit_mutation(store, mutate, slug=slug, actor=actor or current_actor(),
-                                       summary=summary or _SUMMARIES[op], approved_by=approved_by)
+                                       summary=summary or _SUMMARIES[op], approved_by=approved_by,
+                                       group_id=group_id, require_history=require_history)
     return result, revisions.get(f"agent:{slug}", 0)
 
 

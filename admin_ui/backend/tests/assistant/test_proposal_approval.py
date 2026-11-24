@@ -1,0 +1,267 @@
+"""Exercise session-bound decisions with the real agent store and change journal."""
+
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+from fastapi import Depends, FastAPI
+from fastapi.testclient import TestClient
+
+from services.principal import Principal
+from services.route_policy import enforce, get_principal
+
+ADMIN = Principal(
+    "user",
+    "account-fixture",
+    "reviewer",
+    frozenset({"config.read", "config.approve"}),
+    True,
+)
+
+
+@pytest.fixture
+def site(tmp_path, monkeypatch):
+    from api.proposals import router
+    from agents_store import AgentsStore
+    from assistant import proposals
+    import settings
+
+    monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "agents.db"))
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(tmp_path / "base.yaml"))
+    monkeypatch.setattr(settings, "LOCAL_CONFIG_PATH", str(tmp_path / "local.yaml"))
+    (tmp_path / "base.yaml").write_text(
+        "default_provider: local\nproviders:\n  local:\n    enabled: true\n"
+    )
+    (tmp_path / "local.yaml").write_text("{}\n")
+    with AgentsStore() as agents:
+        agents.create(
+            display_name="Desk",
+            slug="desk",
+            provider="local",
+            prompt="Help visitors.",
+            greeting="Welcome",
+        )
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(router, prefix="/api")
+    app.dependency_overrides[get_principal] = lambda: ADMIN
+    item = proposals.create(
+        "agent_update",
+        "agent:desk",
+        [
+            {"path": "greeting", "before": "Welcome", "after": "Hello"},
+        ],
+        {"greeting": "Use the new welcome."},
+        "Update desk greeting",
+        requested_by=ADMIN,
+        requested_via="web",
+    )
+    url = "/api/assistant/proposals/" + item["id"]
+    proof = {"version": item["version"], "content_hash": item["content_hash"]}
+    return TestClient(app), app, url, proof
+
+
+@pytest.mark.parametrize(
+    "principal",
+    [
+        Principal("service", "assistant", "assistant", ADMIN.capabilities, True),
+        Principal(
+            "service",
+            "gateway",
+            "gateway",
+            ADMIN.capabilities,
+            True,
+            on_behalf_of=ADMIN,
+        ),
+        Principal("token", "token", "token", ADMIN.capabilities, True),
+        Principal("user", "limited", "limited", frozenset({"config.read"}), True),
+        Principal("user", "viewer", "viewer", ADMIN.capabilities, False),
+    ],
+)
+def test_decisions_need_direct_administrator_capability(site, principal):
+    client, app, url, proof = site
+    app.dependency_overrides[get_principal] = lambda: principal
+    for method, path in (
+        ("post", url + "/approve"),
+        ("post", url + "/reject"),
+        ("patch", url),
+    ):
+        assert getattr(client, method)(path, json=proof).status_code == 403
+
+
+def test_duplicate_approval_has_one_group_and_undo_restores_greeting(site):
+    from agents_store import AgentsStore
+    from services.config_actor import actor_from_principal
+    from services.config_undo import undo_revision
+    from services.revisions import RevisionStore
+
+    client, _, url, proof = site
+    with ThreadPoolExecutor(2) as workers:
+        replies = list(
+            workers.map(lambda _: client.post(url + "/approve", json=proof), range(2))
+        )
+    assert [response.status_code for response in replies] == [200, 200]
+    first, second = (response.json() for response in replies)
+    assert (
+        first["applied_revs"] == second["applied_revs"]
+        and len(first["applied_revs"]) == 1
+    )
+    revision = RevisionStore().get(first["applied_revs"][0])
+    assert revision.group_id and revision.actor_type == "assistant-approved"
+    assert revision.approved_by == ADMIN.id
+    with AgentsStore() as agents:
+        row = agents.get_by_slug("desk")
+        assert (
+            row["greeting"] == "Hello"
+            and row["greeting_owned_at"]
+            and row["greeting_owned_hash"]
+        )
+    undo_revision(revision.rev, actor=actor_from_principal(ADMIN))
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == "Welcome"
+
+
+def test_stale_proof_and_superseded_decisions_preserve_intervening_save(site):
+    from agents_store import AgentsStore
+
+    client, _, url, proof = site
+    for stale in (
+        {**proof, "version": proof["version"] + 1},
+        {**proof, "content_hash": "0" * 64},
+    ):
+        assert client.post(url + "/approve", json=stale).status_code == 409
+    with AgentsStore() as agents:
+        agents.update("desk", greeting="Changed by operator")
+    assert client.post(url + "/approve", json=proof).status_code == 409
+    assert client.get(url).json()["state"] == "superseded"
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == "Changed by operator"
+
+
+def test_approved_write_after_worker_crash_returns_original_revision(site):
+    """Simulate exit after M1 commits the group and before the decision is published."""
+    from assistant import proposals
+    from assistant.proposal_apply import apply_bound
+    from services.config_writers import writer_lock
+    from services.revisions import RevisionStore
+
+    client, _, url, proof = site
+    item = proposals.get(url.rsplit("/", 1)[1])
+    store = RevisionStore()
+    from api.proposals import _settle
+
+    with writer_lock(store):
+        _settle(store, item["id"])
+        with store._connect() as db:
+            db.execute(
+                "INSERT INTO proposal_decisions VALUES(?,?,?)",
+                (item["id"], ADMIN.id, store._now()),
+            )
+        original = apply_bound(item, ADMIN)
+    retry = client.post(url + "/approve", json=proof)
+    assert retry.status_code == 200 and retry.json()["applied_revs"] == [original]
+    assert len(store.group(original)) == 1
+
+
+def test_expiry_prevents_application_and_a_rejected_draft_cannot_be_approved(site):
+    from agents_store import AgentsStore
+    from services.revisions import RevisionStore
+
+    client, _, url, proof = site
+    store = RevisionStore()
+    with store._connect() as db:
+        db.execute(
+            "UPDATE proposals SET expires_at='2000-01-01' WHERE id=?",
+            (url.rsplit("/", 1)[1],),
+        )
+    assert client.post(url + "/approve", json=proof).status_code == 409
+    assert client.get(url).json()["state"] == "expired"
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == "Welcome"
+
+
+def test_reject_and_viewer_projection(site):
+    client, app, url, proof = site
+    assert client.post(url + "/reject", json=proof).json()["state"] == "rejected"
+    assert client.post(url + "/approve", json=proof).status_code == 409
+    viewer = Principal("user", "reader", "reader", frozenset({"config.read"}), False)
+    app.dependency_overrides[get_principal] = lambda: viewer
+    response = client.get(url)
+    assert response.status_code == 200
+    assert "changes" not in response.json() and "Welcome" not in response.text
+    assert "Use the new welcome" not in client.get("/api/assistant/proposals").text
+
+
+def test_setting_approval_updates_only_the_requested_local_override(site, monkeypatch):
+    from assistant import proposals
+    from assistant.proposal_apply import prepare
+    import settings
+    import yaml
+    from pathlib import Path
+
+    monkeypatch.setenv("ASTERISK_ARI_USERNAME", "fixture")
+    monkeypatch.setenv("ASTERISK_ARI_PASSWORD", "fixture")
+    local = Path(settings.LOCAL_CONFIG_PATH)
+    base = Path(settings.CONFIG_PATH)
+    base.write_text(base.read_text() + "barge_in:\n  enabled: true\n")
+    local.write_text("profiles: {}\n")
+    client, _, _, _ = site
+    changes = prepare("setting_change", "yaml", {"barge_in": {"enabled": False}})
+    item = proposals.create(
+        "setting_change",
+        "yaml",
+        changes,
+        {"barge_in.enabled": "Disable interruptions."},
+        "Change interruption behavior",
+        requested_by=ADMIN,
+        requested_via="web",
+    )
+    url = "/api/assistant/proposals/" + item["id"]
+    reply = client.post(
+        url + "/approve", json={"version": 1, "content_hash": item["content_hash"]}
+    )
+    assert reply.status_code == 200, reply.text
+    assert yaml.safe_load(local.read_text()) == {
+        "profiles": {},
+        "barge_in": {"enabled": False},
+    }
+    assert yaml.safe_load(base.read_text())["barge_in"]["enabled"]
+
+
+def test_failed_agent_write_rolls_back_and_cannot_be_retried_as_pending(
+    site, monkeypatch
+):
+    from agents_store import AgentsStore
+
+    client, _, url, proof = site
+    original = AgentsStore._update
+
+    def write_then_fail(self, slug, **fields):
+        original(self, slug, **fields)
+        raise ValueError("fixture failure after the row change")
+
+    monkeypatch.setattr(AgentsStore, "_update", write_then_fail)
+    response = client.post(url + "/approve", json=proof)
+    assert response.status_code == 409 and "fixture failure" not in response.text
+    assert client.get(url).json()["state"] == "failed"
+    assert client.post(url + "/approve", json=proof).status_code == 409
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == "Welcome"
+
+
+def test_revise_preserves_proof_binding_and_rejects_unreviewed_fields(site):
+    client, _, url, proof = site
+    changes = [{"path": "greeting", "before": "Welcome", "after": "Hello again"}]
+    edit = {**proof, "changes": changes, "reasons": {"greeting": "New opening."}}
+    revised = client.patch(url, json=edit)
+    assert (
+        revised.status_code == 200 and revised.json()["version"] == proof["version"] + 1
+    )
+    assert client.post(url + "/approve", json=proof).status_code == 409
+    current = {key: revised.json()[key] for key in ("version", "content_hash")}
+    bad = {
+        **current,
+        "changes": [{"path": "mcp_json", "before": None, "after": "private"}],
+        "reasons": {"mcp_json": "Edit"},
+    }
+    assert client.patch(url, json=bad).status_code == 422
+    assert client.post(url + "/approve", json=current).status_code == 200

@@ -4,6 +4,9 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("PATCH", "/api/assistant/proposals/{id}"): "Revise the exact pending draft in an administrator session.",
+    ("POST", "/api/assistant/proposals/{id}/approve"): "Apply the reviewed version once in an administrator session.",
+    ("POST", "/api/assistant/proposals/{id}/reject"): "Dismiss the reviewed version in an administrator session.",
     ("POST", "/api/agents/test/turn"): "Test a draft with a bounded model turn and no call or tool execution.",
     ("POST", "/api/agents/{slug}/test/turn"): "Test a saved agent with a bounded model turn and no call or tool execution.",
     ("POST", "/api/assistant/ask"): "Answer a read-only operator question supplied in the request body.",
@@ -24,7 +27,7 @@ def differences(mounted, reviewed):
         if actual.get(pair) != reviewed.get(pair):
             problems.append(f"{pair}: expected {reviewed.get(pair)}, mounted {actual.get(pair)}")
     for pair, access in actual.items():
-        if (access.startswith(("cap(", "service(")) and pair[0] not in {"GET", "HEAD"}
+        if (access.startswith(("cap(", "service(", "session(")) and pair[0] not in {"GET", "HEAD"}
                 and pair not in NON_READ_CAPABILITIES):
             problems.append(f"Unreviewed non-read method for {access}: {pair}")
     return problems

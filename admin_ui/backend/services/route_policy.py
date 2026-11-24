@@ -16,6 +16,7 @@ class Policy:
 PUBLIC = Policy("public")
 AUTHENTICATED = Policy("authenticated")
 ADMIN = Policy("admin")
+SESSION_APPROVAL = Policy("session", ("config.approve",))
 PUBLIC_PATHS = frozenset({"/api/auth/login", "/health", "/assets", "/{full_path:path}"})
 
 
@@ -65,6 +66,8 @@ def permits(rule, principal, path):
         return rule.kind == "service" and principal.id in rule.names
     if principal.kind == "token" and not path.startswith("/api/v1/"):
         return False
+    if rule == SESSION_APPROVAL:
+        return principal.kind == "user" and principal.on_behalf_of is None and principal.is_admin and principal.has("config.approve")
     if rule == ADMIN:
         return principal.kind == "user" and principal.is_admin
     if rule.kind == "cap":

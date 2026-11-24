@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Bind approval to the displayed version and content hash, apply through Change History, and reconcile interrupted decisions without repeating an edit.
+
 - Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
 
 - Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
