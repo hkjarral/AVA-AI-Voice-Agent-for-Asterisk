@@ -78,3 +78,26 @@ def test_group_with_one_failed_member_refuses_partial_undo(local):
     store.fail(other,"write failed")
     assert not writers.undo(rev,actor=BOB).ok
     assert len(store.list()) == 2
+
+
+def test_two_operators_undo_only_their_changed_agent_field(local):
+    from services.agent_writes import agent_snapshot
+
+    writers.write_agent("create", "fixture", {"display_name": "Fixture", "provider": "local",
+                                               "prompt": "Hello", "voice": "original"},
+                        actor=ALICE, summary="Created agent")
+    _, greeting = writers.write_agent("update", "fixture", {"greeting":"First"},
+                                      actor=ALICE, summary="Greeting changed")
+    _, voice = writers.write_agent("update", "fixture", {"voice":"Second"},
+                                   actor=BOB, summary="Voice changed")
+    result = writers.undo(greeting, actor=ALICE)
+    assert result.ok
+    row = agent_snapshot("fixture")
+    assert row["greeting"] is None and row["voice"] == "Second"
+    assert RevisionStore().get(voice).actor_id == BOB.id
+    _, replacement = writers.write_agent("update", "fixture", {"voice":"Third"},
+                                         actor=ALICE, summary="Voice changed")
+    result = writers.undo(voice, actor=BOB)
+    conflict, = result.conflicts
+    assert not result.ok and (conflict["path"], conflict["actor_id"], conflict["rev"]) == ("voice", ALICE.id, replacement)
+    assert agent_snapshot("fixture")["voice"] == "Third"

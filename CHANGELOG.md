@@ -32,6 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Verify that two operators can undo separate agent fields and see who made a conflicting edit.
+
 - Extend the configuration write-path checks to direct imports of the private file persistence helpers.
 
 - Undo changes from the history detail screen, see which revisions belong together, and inspect the conflicting fields when another edit intervenes.
