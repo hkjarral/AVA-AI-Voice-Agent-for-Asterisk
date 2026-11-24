@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
+
 ### Fixed
 
 - Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.

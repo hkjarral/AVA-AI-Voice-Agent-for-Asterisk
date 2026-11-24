@@ -152,6 +152,12 @@ On frame paths, check the recorder's first-observation flag before checking or m
 
 Run the callback example against a registered test session with `python -m pytest -q tests/test_provider_stage_example.py`.
 
+### How AVA records the end of a call
+
+A registered call's hangup stage completes when its owning channel is destroyed or AVA confirms its own terminal action for that call. An accepted caller-channel DELETE or a confirmed transfer handoff records `ava`. A hangup tool request or a farewell can initiate that action. A scheduled farewell, an unanswered transfer request and a cleanup DELETE returning 404 do not establish completion. AVA also excludes cleanup issued in reaction to the channel leaving Stasis.
+
+When the owning channel is destroyed without a confirmed AVA action, the stage records `remote` and displays “ended from the caller's side or by the PBX, not by AVA”. Asterisk's soft flag, hangup source and numeric causes do not select the side. The destruction cause supersedes any provisional request cause. An isolated StasisEnd can also represent a dialplan handoff, so it leaves the side unknown. Existing calls retain their recorded labels. Provider adapters should report intent through their normal engine events so the engine can correlate the actual action with its call.
+
 ## Expectations for Contributions
 
 - Add or update setup docs (user-facing): `docs/Provider-*-Setup.md`

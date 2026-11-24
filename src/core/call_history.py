@@ -1093,7 +1093,7 @@ class CallHistoryStore:
 
         return await asyncio.to_thread(read)
 
-    async def update_stage_hangup(self, call_id: str, observation: dict) -> bool:
+    async def update_stage_hangup(self, call_id: str, observation: dict, *, terminal_cause=False) -> bool:
         """Merge delayed ARI release evidence without overwriting other record updates."""
         if not self._enabled:
             return False
@@ -1108,14 +1108,11 @@ class CallHistoryStore:
                 prior = (snapshot.get("stage_events") or {}).get("hangup")
                 if not prior:
                     return False
-                if prior["side"] == "unknown" and (observation["side"] != "unknown" or
-                        prior["source"] == "engine" and observation.get("cause")):
-                    snapshot["stage_events"]["hangup"] = observation
-                elif not prior.get("cause") and observation.get("cause"):
-                    prior.update(cause=observation["cause"], cause_source="asterisk",
-                                 cause_at_ms=observation.get("cause_at_ms", observation["at_ms"]))
-                else:
+                from src.core.stage_events import merge_hangup
+                merged = merge_hangup(prior, observation, terminal_cause=terminal_cause)
+                if merged == prior:
                     return False
+                snapshot["stage_events"]["hangup"] = merged
                 conn.execute(f"UPDATE call_records SET diagnostics_snapshot=?{self._version_update} WHERE call_id=?",
                              (_history_json(snapshot, {}), call_id))
                 if self._export_requested:
