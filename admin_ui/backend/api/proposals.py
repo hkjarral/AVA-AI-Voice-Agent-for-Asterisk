@@ -41,6 +41,12 @@ def _version(item, proof):
         raise HTTPException(409, "stale_proposal")
 
 
+def _state_refusal(item):
+    if item["state"] == "superseded" and item["fail_reason"] in (proposals.OTHER_INSTALLATION, proposals.PRE_BINDING):
+        return HTTPException(409, {"state": "superseded", "reason": item["fail_reason"]})
+    return HTTPException(409, item["state"])
+
+
 def _public(item, principal):
     if principal.is_admin:
         return item
@@ -62,6 +68,10 @@ def _settle(store, id):
     if not intent:
         return
     item = _item(id)
+    if item["state"] != "pending":
+        with store._connect() as db:
+            db.execute("DELETE FROM proposal_decisions WHERE id=?", (id,))
+        return
     proposals.current_revision(item["target"])
     with store._connect() as db:
         rows = db.execute(
@@ -166,7 +176,7 @@ def approve(id: str, body: Proof, principal: Principal = Depends(get_principal))
         if item["state"] == "approved":
             return _receipt(item, store)
         if item["state"] != "pending":
-            raise HTTPException(409, item["state"])
+            raise _state_refusal(item)
         with store._connect() as db:
             now = store._now()
             inserted = db.execute(
@@ -212,12 +222,16 @@ def reject(id: str, body: Proof, principal: Principal = Depends(get_principal)):
         if item["state"] == "rejected":
             return item
         if item["state"] != "pending":
-            raise HTTPException(409, item["state"])
+            raise _state_refusal(item)
         with store._connect() as db:
-            db.execute(
-                "UPDATE proposals SET state='rejected',decided_by=?,decided_at=? WHERE id=?",
-                (principal.id, store._now(), id),
+            now = store._now()
+            rejected = db.execute(
+                """UPDATE proposals SET state='rejected',decided_by=?,decided_at=?
+                   WHERE id=? AND state='pending' AND version=? AND content_hash=? AND expires_at>?""",
+                (principal.id, now, id, body.version, body.content_hash, now),
             )
+            if rejected.rowcount != 1:
+                raise HTTPException(409, "proposal_no_longer_pending")
         return _item(id)
 
 
@@ -228,7 +242,7 @@ def revise(id: str, body: Edit, principal: Principal = Depends(get_principal)):
     with writer_lock(store):
         item = _fresh(id, body, store)
         if item["state"] != "pending":
-            raise HTTPException(409, item["state"])
+            raise _state_refusal(item)
         from api import config
         from assistant.proposal_apply import _validated
         from services.agent_writes import agent_snapshot

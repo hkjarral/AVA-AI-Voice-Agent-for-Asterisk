@@ -18,6 +18,8 @@ import {
     loadProposal,
     proposalUrl,
     refusal,
+    originNotice,
+    refusalReason,
     reviewed,
     revisionNumbers,
     type Proposal,
@@ -193,7 +195,7 @@ function Builder() {
             setError(
                 state === 'expired'
                     ? 'This draft expired before it was approved.'
-                    : 'Your configuration changed since this draft was made.'
+                    : originNotice(refusalReason(e)) ?? 'Your configuration changed since this draft was made.'
             );
         } else setError('The draft could not be saved. Your edits are still here.');
     }

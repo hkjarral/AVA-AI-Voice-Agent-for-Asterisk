@@ -2,6 +2,10 @@
 
 import json
 import os
+import shutil
+import sqlite3
+from contextlib import ExitStack
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 import secrets
 import subprocess
@@ -110,17 +114,21 @@ def site(tmp_path, monkeypatch):
         "session": session,
         "service": issue_service_token("assistant"),
         "api": issued["token"],
+        "gateway": issue_service_token("gateway"),
         "principal": principal,
         "item": item,
     }
     client.close()
 
 
-def _request(client, item, action, token):
+def _request(client, item, action, token, *, delegated=None):
+    headers = {"Authorization": "Bearer " + token}
+    if delegated:
+        headers["X-AVA-On-Behalf-Of"] = delegated
     return client.post(
         "/api/assistant/proposals/" + item["id"] + "/" + action,
         json={key: item[key] for key in ("version", "content_hash")},
-        headers={"Authorization": "Bearer " + token},
+        headers=headers,
     )
 
 
@@ -138,18 +146,65 @@ def _worker(root, label):
             if time.monotonic() > deadline:
                 raise TimeoutError("decision barrier")
             time.sleep(0.01)
-        finish = RevisionStore.finish_many
+        from api import proposals as routes
 
-        def at_finish(store, revs, *args, **kwargs):
-            if payload["crash"] and any(
-                store.get(r).group_id == payload["item"]["id"] for r in revs
-            ):
-                os._exit(
-                    73
-                )  # the Agent transaction has committed, the journal transaction has not
-            return finish(store, revs, *args, **kwargs)
+        def boundary(name):
+            if payload["crash"] == name:
+                os._exit(73)
+            if payload["pause"] == name:
+                (root / "paused").touch()
+                _wait(root / "continue")
 
-        with patch.object(RevisionStore, "finish_many", at_finish):
+        def instrument(stack, owner, name, event, *, after=False, matches=None):
+            original = getattr(owner, name)
+
+            def wrapped(*args, **kwargs):
+                if not after and (matches is None or matches(args, kwargs, None)):
+                    boundary(event)
+                result = original(*args, **kwargs)
+                if after and (matches is None or matches(args, kwargs, result)):
+                    boundary(event)
+                return result
+
+            stack.enter_context(patch.object(owner, name, wrapped))
+
+        def belongs(args, kwargs, result):
+            store, revisions = args[:2]
+            return any(
+                store.get(rev).group_id == payload["item"]["id"] for rev in revisions
+            )
+
+        with ExitStack() as stack:
+            instrument(stack, routes, "_fresh", "before_intent", after=True)
+            instrument(stack, routes, "apply_bound", "after_intent")
+            instrument(
+                stack,
+                RevisionStore,
+                "begin",
+                "after_prepare",
+                after=True,
+                matches=lambda a, kw, r: kw.get("group_id") == payload["item"]["id"],
+            )
+            instrument(
+                stack, RevisionStore, "finish_many", "after_resource", matches=belongs
+            )
+            instrument(
+                stack,
+                RevisionStore,
+                "finish_many",
+                "after_journal",
+                after=True,
+                matches=belongs,
+            )
+            instrument(stack, routes, "_receipt", "after_approval")
+            instrument(
+                stack,
+                routes,
+                "_item",
+                "after_rejection",
+                after=True,
+                matches=lambda a, kw, r: r["state"] == "rejected",
+            )
             response = _request(
                 client, payload["item"], payload["action"], payload["session"]
             )
@@ -165,7 +220,17 @@ def _worker(root, label):
             )
 
 
-def _process_requests(site, actions, *, crash=False):
+def _wait(path):
+    deadline = time.monotonic() + 15
+    while not path.exists():
+        if time.monotonic() >= deadline:
+            raise TimeoutError("decision checkpoint")
+        time.sleep(0.01)
+
+
+def _process_requests(
+    site, actions, *, crash=None, pause=None, ready=None, paused=None
+):
     children = []
     root = site["root"]
     env = {
@@ -193,6 +258,7 @@ def _process_requests(site, actions, *, crash=False):
                     "item": site["item"],
                     "action": action,
                     "crash": crash,
+                    "pause": pause,
                 },
                 process.stdin,
             )
@@ -205,7 +271,15 @@ def _process_requests(site, actions, *, crash=False):
                 p.poll() is None for p in children
             ), "local decision worker did not start"
             time.sleep(0.02)
+        if ready:
+            ready()
         (root / "start").touch()
+        if pause:
+            _wait(root / "paused")
+            try:
+                paused()
+            finally:
+                (root / "continue").touch()
         with ThreadPoolExecutor(len(children)) as pool:
             codes = list(pool.map(lambda process: process.wait(30), children))
         assert codes == ([73] if crash else [0] * len(actions))
@@ -276,7 +350,7 @@ def test_independent_http_workers_serialize_competing_decisions(site, other):
 def test_crash_between_agent_commit_and_journal_finalization_restores_one_receipt(site):
     from agents_store import AgentsStore
 
-    _process_requests(site, ["approve"], crash=True)
+    _process_requests(site, ["approve"], crash="after_resource")
     item = site["item"]
     (row,) = _group(item)
     assert row["state"] == "pending"
@@ -337,6 +411,274 @@ def test_earlier_external_save_supersedes_reviewed_yaml_or_agent_creation(site, 
     else:
         with AgentsStore() as agents:
             assert agents.get_by_slug("new_desk")["prompt"] == "Operator text."
+
+
+def test_delegated_gateway_with_real_admin_identity_can_discover_tools_but_cannot_decide(
+    site,
+):
+    headers = {
+        "Authorization": "Bearer " + site["gateway"],
+        "X-AVA-On-Behalf-Of": site["principal"].id,
+    }
+    discover = site["client"].get("/api/assistant/tools", headers=headers)
+    assert discover.status_code == 200 and discover.json()["tools"]
+    for action in ("approve", "reject"):
+        response = _request(
+            site["client"],
+            site["item"],
+            action,
+            site["gateway"],
+            delegated=site["principal"].id,
+        )
+        assert response.status_code == 403
+    from assistant import proposals
+
+    assert proposals.get(site["item"]["id"])["state"] == "pending"
+    assert not _group(site["item"])
+
+
+@pytest.mark.parametrize(
+    "action,stage,expired",
+    [
+        ("approve", "before_intent", True),
+        ("approve", "after_intent", False),
+        ("reject", "before_intent", True),
+    ],
+)
+def test_real_expiry_worker_races_a_separate_mounted_decision(
+    site, action, stage, expired
+):
+    from assistant import proposals
+    from services.revisions import RevisionStore
+
+    def arm():
+        deadline = datetime.now(timezone.utc) + timedelta(seconds=1.5)
+        with RevisionStore()._connect() as db:
+            db.execute(
+                "UPDATE proposals SET expires_at=? WHERE id=?",
+                (deadline.isoformat(), site["item"]["id"]),
+            )
+
+    def sweep():
+        with RevisionStore()._connect() as db:
+            (expiry,) = db.execute(
+                "SELECT expires_at FROM proposals WHERE id=?", (site["item"]["id"],)
+            ).fetchone()
+            (n,) = db.execute(
+                "SELECT count(*) FROM proposal_decisions WHERE id=?",
+                (site["item"]["id"],),
+            ).fetchone()
+        assert n == (0 if expired else 1)
+        remaining = (
+            datetime.fromisoformat(expiry) - datetime.now(timezone.utc)
+        ).total_seconds()
+        if remaining > 0:
+            time.sleep(remaining + 0.01)
+        assert proposals.expire_due() == int(expired)
+
+    (result,) = _process_requests(site, [action], pause=stage, ready=arm, paused=sweep)
+    assert result["status"] == (409 if expired else 200)
+    assert proposals.get(site["item"]["id"])["state"] == (
+        "expired" if expired else "approved"
+    )
+    assert len(_group(site["item"])) == (0 if expired else 1)
+
+
+@pytest.mark.parametrize(
+    "stage",
+    [
+        "before_intent",
+        "after_intent",
+        "after_prepare",
+        "after_journal",
+        "after_approval",
+        "after_rejection",
+    ],
+)
+def test_independent_process_death_and_repeat_decision(site, stage):
+    from agents_store import AgentsStore
+    from assistant import proposals
+
+    item = site["item"]
+    action = "reject" if stage == "after_rejection" else "approve"
+    _process_requests(site, [action], crash=stage)
+    expected = (
+        "rejected"
+        if action == "reject"
+        else "failed"
+        if stage == "after_prepare"
+        else "approved"
+    )
+    for _ in range(2):
+        response = _request(site["client"], item, action, site["session"])
+        assert response.status_code == (409 if expected == "failed" else 200)
+        assert proposals.get(item["id"])["state"] == expected
+    rows = _group(item)
+    if expected == "approved":
+        assert len(rows) == 1 and rows[0]["state"] == "committed"
+        assert response.json()["applied_revs"] == [rows[0]["rev"]]
+    elif expected == "failed":
+        assert len(rows) == 1 and rows[0]["state"] == "failed"
+    else:
+        assert not rows
+        assert (
+            _request(site["client"], item, "approve", site["session"]).status_code
+            == 409
+        )
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == (
+            "Hello" if expected == "approved" else "Welcome"
+        )
+
+
+@pytest.mark.parametrize("same_installation", [False, True])
+def test_restored_journal_pending_approval_requires_matching_private_installation_key(
+    site, monkeypatch, same_installation
+):
+    from agents_store import AgentsStore
+    from assistant import proposals
+    from services.revisions import RevisionStore
+
+    original = RevisionStore()
+    key = original.path.with_name("revision-state.key")
+    new_state = site["root"] / "restore"
+    new_state.mkdir(mode=0o700)
+    destination = new_state / original.path.name
+    if same_installation:
+        shutil.copy2(key, new_state / key.name)
+    from services import accounts
+
+    account_path = accounts.account_db_path()
+    monkeypatch.setattr(accounts, "account_db_path", lambda: account_path)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(new_state))
+    # An independently provisioned destination already owns its own installation key.
+    if not same_installation:
+        assert RevisionStore().privacy_key != original.privacy_key
+    with sqlite3.connect(original.path) as src, sqlite3.connect(destination) as dst:
+        src.backup(dst)
+    item = site["item"]
+    response = _request(site["client"], item, "approve", site["session"])
+    assert response.status_code == (200 if same_installation else 409)
+    restored = proposals.get(item["id"])
+    assert restored["state"] == ("approved" if same_installation else "superseded")
+    assert set(restored) == set(item)
+    if not same_installation:
+        reason = "created on another installation or before its key changed"
+        assert restored["fail_reason"] == reason
+        assert response.json()["detail"] == {"state": "superseded", "reason": reason}
+    assert len(_group(item)) == (1 if same_installation else 0)
+    with AgentsStore() as agents:
+        assert agents.get_by_slug("desk")["greeting"] == (
+            "Hello" if same_installation else "Welcome"
+        )
+
+
+def test_mixed_recovered_rows_only_invalidate_foreign_pending_drafts(site, monkeypatch):
+    from assistant import proposals
+    from services.revisions import RevisionStore
+
+    local = site["item"]
+    with monkeypatch.context() as patch:
+        patch.setenv("AAVA_ADMIN_STATE_DIR", str(site["root"] / "second-install"))
+        foreign = proposals.create(
+            "agent_update",
+            local["target"],
+            local["changes"],
+            local["reasons"],
+            local["summary"],
+            requested_by=site["principal"],
+            requested_via="web",
+        )
+        with RevisionStore()._connect() as db:
+            saved = db.execute(
+                "SELECT * FROM proposals WHERE id=?", (foreign["id"],)
+            ).fetchone()
+    with RevisionStore()._connect() as db:
+        placeholders = ",".join("?" for _ in saved)
+        db.execute(f"INSERT INTO proposals VALUES ({placeholders})", tuple(saved))
+        db.execute(
+            "INSERT INTO proposal_decisions(id,actor,decided_at) VALUES(?,?,?)",
+            (foreign["id"], site["principal"].id, foreign["created_at"]),
+        )
+    items = {item["id"]: item for item in proposals.list()}
+    assert items[local["id"]]["state"] == "pending"
+    assert items[foreign["id"]]["state"] == "superseded"
+    assert (
+        _request(site["client"], foreign, "approve", site["session"]).status_code == 409
+    )
+    assert not _group(foreign)
+    assert (
+        _request(site["client"], local, "approve", site["session"]).status_code == 200
+    )
+    assert "installation_tag" not in items[local["id"]]
+
+
+def test_key_recovery_supersedes_pending_and_keeps_decided_history(site):
+    from assistant import proposals
+    from services.revisions import RevisionStore
+
+    item = site["item"]
+    terminal = proposals.create(
+        "agent_update",
+        item["target"],
+        item["changes"],
+        item["reasons"],
+        item["summary"],
+        requested_by=site["principal"],
+        requested_via="web",
+    )
+    assert (
+        _request(site["client"], terminal, "reject", site["session"]).status_code == 200
+    )
+    history = RevisionStore()
+    original_key = history.privacy_key
+    history.path.with_name("revision-state.key").unlink()
+    reopened = RevisionStore()
+    assert reopened.privacy_key != original_key
+    with reopened._connect() as db:
+        assert (
+            db.execute(
+                "SELECT floor FROM journal_key_recovery WHERE pending=0"
+            ).fetchone()[0]
+            > 0
+        )
+    assert _request(site["client"], item, "approve", site["session"]).status_code == 409
+    restored = proposals.get(item["id"])
+    assert restored["state"] == "superseded"
+    assert (
+        restored["fail_reason"]
+        == "created on another installation or before its key changed"
+    )
+    assert proposals.get(terminal["id"])["state"] == "rejected"
+    assert not _group(item)
+
+
+def test_prebinding_schema_upgrade_supersedes_only_unverifiable_pending(site):
+    from assistant import proposals
+    from services.revisions import RevisionStore
+
+    pending = site["item"]
+    terminal = proposals.create(
+        "agent_update",
+        pending["target"],
+        pending["changes"],
+        pending["reasons"],
+        pending["summary"],
+        requested_by=site["principal"],
+        requested_via="web",
+    )
+    assert (
+        _request(site["client"], terminal, "reject", site["session"]).status_code == 200
+    )
+    held = proposals.get(terminal["id"])
+    with RevisionStore()._connect() as db:
+        db.execute("ALTER TABLE proposals DROP COLUMN installation_tag")
+    assert (
+        _request(site["client"], pending, "approve", site["session"]).status_code == 409
+    )
+    assert proposals.get(pending["id"])["fail_reason"] == "created before this version"
+    assert proposals.get(terminal["id"]) == held
+    assert not _group(pending)
 
 
 if __name__ == "__main__":

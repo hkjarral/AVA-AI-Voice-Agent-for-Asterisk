@@ -140,3 +140,18 @@ it('shows ordinary objects containing a missing key as reviewed data', async () 
     expect(await screen.findByText(/"missing": false/)).toBeVisible();
     expect(screen.getByText(/"label": "keep"/)).toBeVisible();
 });
+
+const originReasons = ['created on another installation or before its key changed', 'created before this version'];
+it.each(originReasons)('explains restored drafts that were %s', async reason => {
+    await show(true, { ...detail, state: 'superseded', fail_reason: reason });
+    expect(await screen.findByText('This draft was ' + reason + '.')).toBeVisible();
+    expect(screen.queryByRole('button', { name: 'Approve & apply' })).toBeNull();
+});
+it('shows the origin if the journal changes after the card loads', async () => {
+    await show();
+    vi.mocked(axios.post).mockRejectedValueOnce({response:{status:409,data:{detail:{
+        state:'superseded',reason:originReasons[0],
+    }}}});
+    fireEvent.click(await screen.findByRole('button', {name:'Approve & apply'}));
+    expect(await screen.findByText('This draft was ' + originReasons[0] + '.')).toBeVisible();
+});

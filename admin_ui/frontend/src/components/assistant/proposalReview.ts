@@ -12,6 +12,7 @@ export type Proposal = ProposalRef & {
     apply_plan?: ApplyPlan;
     agent_slug?: string;
     applied_revs?: number[];
+    fail_reason?: string;
 };
 export const binding = (p: ProposalRef) => ({ version: p.version, content_hash: p.content_hash });
 export const proposalUrl = (id: string) => '/api/assistant/proposals/' + encodeURIComponent(id);
@@ -127,6 +128,18 @@ export function revisionNumbers(data: {
         .map(r => (r && typeof r === 'object' && 'rev' in r ? r.rev : r))
         .filter((r): r is number => typeof r === 'number' && Number.isSafeInteger(r) && r > 0);
 }
+export function originNotice(reason: unknown): string | undefined {
+    if (reason === 'created before this version' || reason === 'created on another installation or before its key changed')
+        return 'This draft was ' + reason + '.';
+}
+
+export function refusalReason(error: unknown): string | undefined {
+    const response = (error as { response?: { status?: number; data?: { detail?: { state?: string; reason?: string } } } })?.response;
+    const detail = response?.data?.detail;
+    if (response?.status === 409 && detail?.state === 'superseded' && originNotice(detail.reason))
+        return detail.reason;
+}
+
 export function refusal(error: unknown): string | null {
     const response = (error as { response?: { status: number; data?: { detail?: unknown } } })?.response;
     if (response?.status !== 409) return null;

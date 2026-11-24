@@ -9,6 +9,8 @@ import {
     loadProposal,
     proposalUrl,
     refusal,
+    originNotice,
+    refusalReason,
     revisionNumbers,
     type Proposal,
     type ProposalRef,
@@ -73,7 +75,7 @@ export default function ProposalCard({ reference }: { reference: ProposalRef }) 
             }
         } catch (e) {
             const state = action !== 'undo' && refusal(e);
-            if (state) setProposal({ ...p, state });
+            if (state) setProposal({ ...p, state, fail_reason: refusalReason(e) });
             else setError('The action could not be confirmed. Check Change History before retrying.');
         } finally {
             locked.current = false;
@@ -155,7 +157,7 @@ export default function ProposalCard({ reference }: { reference: ProposalRef }) 
                             </div>
                         ) : (
                             <p role="status" className="text-muted-foreground">
-                                {terminal[p.state]}
+                                {(p.state === 'superseded' && originNotice(p.fail_reason)) || terminal[p.state]}
                             </p>
                         )}
                     </>

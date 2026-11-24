@@ -248,3 +248,13 @@ it('explains an expired draft and offers redraft without claiming a configuratio
     expect(await screen.findByText('This draft expired before it was approved.')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Redraft' })).toBeEnabled();
 });
+
+it('explains a draft superseded by an installation change', async () => {
+    view();
+    await describe();
+    const reason = 'created on another installation or before its key changed';
+    vi.mocked(axios.post).mockRejectedValueOnce({response:{status:409,data:{detail:{state:'superseded',reason}}}});
+    fireEvent.click(screen.getByRole('button', {name:'Create agent'}));
+    expect(await screen.findByText('This draft was ' + reason + '.')).toBeVisible();
+    expect(screen.getByRole('button', {name:'Redraft'})).toBeVisible();
+});

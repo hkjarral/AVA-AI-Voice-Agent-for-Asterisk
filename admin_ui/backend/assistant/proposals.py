@@ -5,6 +5,7 @@ from builtins import list as list_type
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 import hashlib
+import hmac
 import json
 import math
 import re
@@ -47,6 +48,8 @@ _DESTINATION = re.compile(
     r"\b(?:[a-z0-9-]+\.)+[a-z0-9-]+:\d{1,5}\b|\[[0-9a-f:]+\]:\d{1,5}\b|"
     r"\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b|(?<!\w)\+?\d(?:[ .()\-]*\d){6,}(?!\w)|"
     r"\b(?:transfer|dial|extension|forward|call)(?:\s+|:\s*)(?:(?:to|extension|number)(?:\s+|:\s*))*[+#*]?\d+\b)", re.I)
+OTHER_INSTALLATION = "created on another installation or before its key changed"
+PRE_BINDING = "created before this version"
 _AGENT_TARGET = re.compile(r"agent:[a-z0-9_]{1,64}\Z")
 
 
@@ -54,12 +57,12 @@ def _json(value):
     return json.dumps(value, ensure_ascii=False, allow_nan=False, sort_keys=True, separators=(",", ":"))
 
 
-def _ensure_schema(store):
+def _ensure_tables(store):
     with store._connect() as db:
         objects = {row[0] for row in db.execute("""SELECT name FROM sqlite_master
             WHERE name IN ('proposals_v2_on_commit','proposals_v2_on_insert','proposal_decisions')""")}
         columns = {row["name"] for row in db.execute("PRAGMA table_info(proposals)")}
-        if len(objects) == 3 and "revised_by" in columns:
+        if len(objects) == 3 and {"revised_by", "installation_tag"} <= columns:
             return
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS proposal_decisions(
@@ -71,8 +74,11 @@ def _ensure_schema(store):
             state TEXT NOT NULL CHECK(state IN ('pending','approved','rejected','expired','superseded','failed')),
             requested_by TEXT NOT NULL, requested_via TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT NOT NULL,
             decided_by TEXT, decided_at TEXT, applied_revs TEXT NOT NULL DEFAULT '[]', fail_reason TEXT,
-            revised_by TEXT)""")
-        if "revised_by" not in {row["name"] for row in db.execute("PRAGMA table_info(proposals)")}:
+            revised_by TEXT, installation_tag TEXT)""")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(proposals)")}
+        if "installation_tag" not in columns:
+            db.execute("ALTER TABLE proposals ADD COLUMN installation_tag TEXT")
+        if "revised_by" not in columns:
             db.execute("ALTER TABLE proposals ADD COLUMN revised_by TEXT")
         db.execute("CREATE INDEX IF NOT EXISTS proposals_by_target ON proposals(target) WHERE state='pending'")
         db.execute("CREATE INDEX IF NOT EXISTS proposals_by_expiry ON proposals(expires_at) WHERE state='pending'")
@@ -91,10 +97,29 @@ def _ensure_schema(store):
                 END""")
 
 
+def _ensure_schema(store):
+    _ensure_tables(store)
+    # State restored together with the original private key is the same installation.
+    # A journal transferred alone cannot transfer the authority to apply pending drafts.
+    tag = hmac.digest(store.privacy_key, b"ava.proposals.installation.v1", "sha256").hex()
+    with store._connect() as db:
+        foreign = "state='pending' AND installation_tag IS NOT ?"
+        if db.execute(f"SELECT 1 FROM proposals WHERE {foreign} LIMIT 1", (tag,)).fetchone():
+            db.execute("BEGIN IMMEDIATE")
+            db.execute(f"DELETE FROM proposal_decisions WHERE id IN (SELECT id FROM proposals WHERE {foreign})", (tag,))
+            db.execute(
+                f"""UPDATE proposals SET state='superseded',
+                    fail_reason=CASE WHEN installation_tag IS NULL THEN ? ELSE ? END
+                    WHERE {foreign}""", (PRE_BINDING, OTHER_INSTALLATION, tag),
+            )
+    return tag
+
+
 def _decode(row):
     if row is None:
         return None
     result = dict(row)
+    result.pop("installation_tag", None)
     for key in ("changes", "reasons", "applied_revs"):
         result[key] = json.loads(result[key])
     return result
@@ -239,7 +264,7 @@ def create(kind, target, changes, reasons, summary, *, requested_by, requested_v
         _validate(kind, target, changes, reasons, summary, source=requested_via)
         if requested_via is None or not requested_by.id:
             raise ValueError("not_proposable")
-        _ensure_schema(store)
+        tag = _ensure_schema(store)
         base = current_revision(target)
         if expected_base_rev is not None and expected_base_rev != base:
             raise ValueError("superseded")
@@ -247,11 +272,11 @@ def create(kind, target, changes, reasons, summary, *, requested_by, requested_v
         now = _utc()
         with store._connect() as db:
             db.execute("""INSERT INTO proposals(id,kind,target,base_rev,changes,reasons,summary,version,
-                content_hash,state,requested_by,requested_via,created_at,expires_at)
-                VALUES(?,?,?,?,?,?,?,1,?,'pending',?,?,?,?)""",
+                content_hash,state,requested_by,requested_via,created_at,expires_at,installation_tag)
+                VALUES(?,?,?,?,?,?,?,1,?,'pending',?,?,?,?,?)""",
                 (proposal_id, kind, target, base, _json(changes), _json(reasons), summary,
                  _hash(kind, target, base, changes), requested_by.id, requested_via,
-                 now.isoformat(), (now+timedelta(hours=24)).isoformat()))
+                 now.isoformat(), (now+timedelta(hours=24)).isoformat(), tag))
             return _row(db, proposal_id)
 
 

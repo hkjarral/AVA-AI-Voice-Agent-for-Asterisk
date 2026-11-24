@@ -150,6 +150,8 @@ The first 8.0 startup migrates the revision journal and its installation key tog
 
 Protected Admin backup exports include named accounts and API token records with their hashes. Service credentials are reissued on restore. A full host disaster-recovery snapshot should capture the stopped Admin volume, `config/users.json`, the deployment configuration and data together. Restore only to the intended installation. Restoring an older snapshot also restores the account, grant and API token revocation state at the time of that snapshot. Review and revoke credentials again if access changed afterward.
 
+A configuration ZIP excludes the proposal journal. Pending Ask AVA drafts survive a restart or full recovery with the same private journal and installation key. Moving only the journal to another installation, or recovering a lost journal key, supersedes the old pending drafts. Unverified pending drafts from pre-release builds also become superseded. Existing decisions remain in history. Request a new draft to review the change against the current configuration.
+
 The assistant credential is read by the Admin backend. For a gateway integration, mount only `service-credentials/gateway` read-only into the gateway container (the named volume's `subpath`), and read `credential.token` inside it. Directory mounts observe atomic rotation. The Admin volume contains password hashes, token hashes, private service files and journal material. Keep the full volume accessible only to Admin and the trusted host backup operator.
 
 The local speech API continues to use its existing speech credential. Engine status publications continue to use the configured push credential. The release adds scoped API tokens for the documented reads under `/api/v1/`.
