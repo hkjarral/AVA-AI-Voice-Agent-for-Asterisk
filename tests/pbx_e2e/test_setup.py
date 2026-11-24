@@ -396,3 +396,39 @@ async def test_optional_extension_loaded_collisions_ownership_and_removal(tmp_pa
             assert '0 active channels' in command('asterisk','-rx','core show channels count')
         finally:
             runtime.close()
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+@pytest.mark.parametrize("includes", ["yes", "no"])
+async def test_freepbx_vendor_template_is_proved_by_loaded_state(tmp_path, monkeypatch, includes):
+    from services import pbx_setup as setup
+    from services.principal import Principal
+    private = tmp_path / "private"
+    private.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(private))
+    actor = Principal("user", "fixture", "fixture", frozenset({"config.read"}), True)
+    with fixture(includes) as command:
+        runtime = FixtureRuntime(command, tmp_path, monkeypatch)
+        try:
+            for module, name in (("core", "extensions.conf"), ("arimanager", "ari.conf")):
+                # Only Asterisk sees its vendor templates. The helper sees two dangling symlinks.
+                original = "/etc/asterisk/" + name
+                template = f"/var/www/html/admin/modules/{module}/etc/{name}"
+                command("mv", original, template)
+                command("ln", "-s", template, original)
+            files = ["/etc/asterisk/" + name + "_custom.conf" for name in
+                     ("extensions", "ari_additional", "ari_general", "http", "manager")]
+            before = command("sha256sum", *files)
+            candidate = await setup.preview(actor, runtime=runtime)
+            assert all(any("FreePBX manages" in warning for warning in t.warnings) for t in candidate.plan.targets)
+            result = await setup.apply(candidate.plan_id, actor, consent=True, runtime=runtime)
+            if includes == "yes":
+                assert result.outcome == "applied", result.message
+                assert (await setup.undo(actor, runtime=runtime)).outcome == "applied"
+            else:
+                assert result.outcome == "rolled_back", result.message
+                assert "dialplan" in result.message.lower()
+            assert command("sha256sum", *files) == before
+        finally:
+            runtime.close()

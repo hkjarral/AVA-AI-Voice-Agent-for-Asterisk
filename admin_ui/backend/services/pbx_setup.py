@@ -130,7 +130,7 @@ def _identity(d):
         d.directory_uid,
         d.directory_gid,
         d.directory_mode,
-        sorted((t.target, t.path, t.uid, t.gid, t.mode, t.include_chain) for t in d.targets),
+        sorted((t.target, t.path, t.uid, t.gid, t.mode, t.include_chain, t.include_evidence) for t in d.targets),
     )
 
 

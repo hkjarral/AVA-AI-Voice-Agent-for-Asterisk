@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Asterisk setup recognizes FreePBX 17 module template links and explains when it must verify custom files through Asterisk after applying them.
+
 - Administrators can preview and assign an optional internal test extension to an active Agent. Setup checks the loaded dialplan for collisions, preserves the extension on repeat setup and can remove it through the same reviewed workflow.
 
 - The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.

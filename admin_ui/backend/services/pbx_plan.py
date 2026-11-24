@@ -222,6 +222,14 @@ def _target(row, directory, raw, current, body, recorded):
         span = _span(rendered)
         preview = rendered[span.start : span.end]
     warnings = []
+    if row.include_evidence == "freepbx_managed":
+        warnings.append(
+            f"FreePBX manages {row.include_chain[0]}, so AVA could not read it. "
+            f"AVA will add its block to {row.path} and check that Asterisk loads it. "
+            "If Asterisk does not load it, AVA rolls back the change."
+        )
+        if row.loaded_custom_source:
+            warnings.append("Asterisk currently lists a route from this custom dialplan file.")
     if row.target == "dialplan" and current.kind == "present":
         before_names = {name.decode("ascii") for name in _SECTION.findall(current.body) if name.isascii()}
         after_names = {name.decode("ascii") for name in _SECTION.findall(encoded) if name.isascii()}

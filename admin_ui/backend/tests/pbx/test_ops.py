@@ -498,3 +498,45 @@ def test_surgical_rollback_reinstates_previous_managed_block_and_preserves_outsi
             bytes_b64=base64.b64encode(previous).decode(),preimage_sha256=digest(previous),
             written_sha256=second["written_sha256"],written_body_sha256=digest(req["body"].encode())))
     assert restored["mode"]=="surgical" and dial.read_bytes()==previous+b"; independent\n"
+
+
+@pytest.mark.parametrize("kind,root_name,custom_name,vendor_path", [
+    ("dialplan","extensions.conf","extensions_custom.conf","/var/www/html/admin/modules/core/etc/extensions.conf"),
+    ("ari","ari.conf","ari_additional_custom.conf","/var/www/html/admin/modules/arimanager/etc/ari.conf"),
+])
+def test_exact_vendor_root_link_is_classified_without_opening_its_destination(site, monkeypatch, kind, root_name, custom_name, vendor_path):
+    root, _, _, _, _ = site
+    path = root/root_name
+    path.unlink()
+    path.symlink_to(vendor_path)
+    original = Path.resolve
+    def confined(self, *args, **kwargs):
+        assert self != path, "an external FreePBX template must never be resolved"
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path,"resolve",confined)
+    report = dispatch({"op":"detect"})
+    rows = {t["target"]:t for t in report["targets"]}
+    assert report["flavour"] == "freepbx"
+    assert rows[kind]["include_evidence"] == "freepbx_managed"
+    assert rows[kind]["path"] == custom_name
+    assert good_bytes(dispatch({"op":"read_target","target":kind})) == (root/custom_name).read_bytes()
+    assert rows["ari" if kind=="dialplan" else "dialplan"]["include_evidence"] == "verified"
+
+
+def good_bytes(result):
+    import base64
+    return base64.b64decode(result["bytes_b64"],validate=True)
+
+
+@pytest.mark.parametrize("foreign", ["/var/www/html/admin/modules/core/etc/ari.conf", "/var/www/html/admin/modules/arimanager/etc/../etc/ari.conf"])
+def test_vendor_root_requires_exact_module_and_regular_confined_custom_file(site, foreign):
+    root, _, _, ari, _ = site
+    path = root/"ari.conf"
+    path.unlink()
+    path.symlink_to(foreign)
+    assert dispatch({"op":"detect"})["targets"][1]["include_evidence"] == "unverified"
+    path.unlink()
+    path.symlink_to("/var/www/html/admin/modules/arimanager/etc/ari.conf")
+    ari.unlink()
+    ari.symlink_to(root/"layer.conf")
+    assert dispatch({"op":"detect"})["targets"][1]["include_evidence"] == "unverified"
