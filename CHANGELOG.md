@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
+
 - Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
 
 - Keep system metrics readable on narrow screens and let keyboard users scroll the complete topology diagram.
