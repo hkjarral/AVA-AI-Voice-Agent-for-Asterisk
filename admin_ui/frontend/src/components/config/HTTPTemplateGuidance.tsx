@@ -70,7 +70,7 @@ export function HTTPTemplateEditor({ references = [], ...props }: TextareaHTMLAt
         </div>
         <TextArea {...props} spellCheck={false}
             style={{ ...props.style, backgroundColor: 'transparent', color: 'transparent' }}
-            className={`${props.className || ''} ${box} relative bg-transparent text-transparent caret-foreground resize-y`}
+            className={`${props.className || ''} ${box} relative caret-foreground resize-y`}
             onScroll={event => { if (mirror.current) mirror.current.scrollTop = event.currentTarget.scrollTop; props.onScroll?.(event); }} />
     </div>;
 }
