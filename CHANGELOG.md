@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A stalled or failed knowledge directory check now reports unavailable without blocking call startup or accumulating health-check workers.
+
 - Knowledge lookups can now select the same five sources without materializing all candidate passages. The search inspector still exposes the full ranking.
 
 - Admin and engine now report mismatched knowledge directories, and the scanner waits for a writable shared mount before creating its fixed folders.

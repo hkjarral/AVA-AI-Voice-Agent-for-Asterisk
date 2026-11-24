@@ -25232,13 +25232,33 @@ class Engine:
         }
 
     async def _knowledge_observation(self):
+        """Bound optional mount I/O without abandoning a worker on each health poll."""
         from .knowledge.mount import observe_mount
-        now = asyncio.get_running_loop().time()
-        if not hasattr(self, "_knowledge_mount") or now - self._knowledge_observed_at >= 5:
-            observation = await asyncio.to_thread(observe_mount, "engine")
-            self._knowledge_mount = observation
-            self._knowledge_observed_at = now
-        return self._knowledge_mount
+        loop = asyncio.get_running_loop()
+        unavailable = {"state": "unavailable"}
+
+        async def collect():
+            try:
+                self._knowledge_mount = await asyncio.to_thread(observe_mount, "engine")
+            except Exception:
+                self._knowledge_mount = unavailable
+            self._knowledge_observed_at = loop.time()
+            self._knowledge_probe = None
+            return self._knowledge_mount
+
+        pending = getattr(self, "_knowledge_probe", None)
+        if pending is None:
+            if hasattr(self, "_knowledge_mount") and loop.time() - self._knowledge_observed_at < 5:
+                return self._knowledge_mount
+            pending = self._knowledge_probe = asyncio.create_task(collect())
+            self._knowledge_probe_timed_out = False
+        if self._knowledge_probe_timed_out:
+            return unavailable
+        try:
+            return await asyncio.wait_for(asyncio.shield(pending), 0.2)
+        except TimeoutError:
+            self._knowledge_probe_timed_out = True
+            return unavailable
 
     async def _health_handler(self, request):
         """Return JSON with engine/provider status."""

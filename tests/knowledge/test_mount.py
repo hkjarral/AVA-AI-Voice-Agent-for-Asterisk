@@ -68,3 +68,44 @@ async def test_engine_rechecks_a_directory_created_after_startup_without_touchin
     engine._knowledge_observed_at -= 6
     assert (await engine._knowledge_observation())["state"] == "ready"
     assert facts.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_observation_exception_is_contained_at_startup_and_health(monkeypatch):
+    from src.engine import Engine
+    from src.knowledge import mount
+    def broken(*_):
+        raise RuntimeError("fixture mount lookup failed")
+    monkeypatch.setattr(mount, "observe_mount", broken)
+    engine = Engine.__new__(Engine)
+    assert await engine._knowledge_observation() == {"state":"unavailable"}
+    assert await engine._knowledge_observation() == {"state":"unavailable"}
+
+
+@pytest.mark.asyncio
+async def test_hung_mount_probe_does_not_queue_workers_and_recovers(monkeypatch):
+    import asyncio
+    import threading
+    from src.engine import Engine
+    from src.knowledge import mount
+    release = threading.Event()
+    entered = []
+    def stalled(role):
+        entered.append(role)
+        release.wait(3)
+        return {"state":"ready","identity":"synthetic"}
+    monkeypatch.setattr(mount, "observe_mount", stalled)
+    engine = Engine.__new__(Engine)
+    try:
+        answers = await asyncio.wait_for(asyncio.gather(*(engine._knowledge_observation() for _ in range(15))), .8)
+        assert all(value == {"state":"unavailable"} for value in answers)
+        assert await engine._knowledge_observation() == {"state":"unavailable"}
+        assert entered == ["engine"]
+    finally:
+        release.set()
+    for _ in range(100):
+        if (await engine._knowledge_observation())["state"] == "ready":
+            break
+        await asyncio.sleep(.01)
+    assert (await engine._knowledge_observation())["state"] == "ready"
+    assert entered == ["engine"]
