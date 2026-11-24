@@ -1,0 +1,36 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen } from '@testing-library/react';
+import { describe, expect, it, vi } from 'vitest';
+import '@testing-library/jest-dom/vitest';
+import Azure from './AzureProviderForm';
+
+vi.mock('axios', () => ({ default: { get: vi.fn(() => new Promise(() => {})), isCancel: () => false } }));
+vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({confirm: vi.fn()})}));
+vi.mock('./ProviderCredentialsCard', () => ({ default: () => null }));
+
+const before = 'original-fixture';
+const after = 'updated-fixture';
+
+// Each form supplies this callback to the Providers editor. Ollama historically
+// emits a partial update, while the other editors return the full configuration.
+const cases = [
+    { name:'Azure', Form:Azure, field:'region' },
+];
+
+describe.each(cases)('$name editor', ({ name, Form, field }) => {
+    it('provides an accessible name for each visible field', () => {
+        const {container} = render(<Form config={{name:'fixture_llm',enabled:true,capabilities:['llm'],[field]:before}} onChange={vi.fn()} />);
+        for (const control of container.querySelectorAll('input:not([type="hidden"]):not(.hidden),select,textarea')) {
+            const description = control.cloneNode(false) as Element;
+            description.removeAttribute('class');
+            expect.soft(control, description.outerHTML).toHaveAccessibleName();
+        }
+    });
+    it('preserves the provider configuration passed to Save', () => {
+        const onChange = vi.fn();
+        const config = { name:'fixture_llm', enabled:true, capabilities:['llm'], [field]:before };
+        render(<Form config={config} onChange={onChange} />);
+        fireEvent.change(screen.getByDisplayValue(before), { target:{value:after} });
+        expect(onChange).toHaveBeenLastCalledWith(name === 'Ollama' ? { [field]:after } : { ...config, [field]:after });
+    });
+});

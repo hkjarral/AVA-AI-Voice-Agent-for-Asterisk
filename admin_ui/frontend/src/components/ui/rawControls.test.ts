@@ -23,7 +23,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'components/config/PushoverToolFields.tsx': 1,
     'components/config/ToolForm.tsx': 31,
     'components/config/TransferHandoffFields.tsx': 4,
-    'components/config/providers/AzureProviderForm.tsx': 26,
     'components/config/providers/ConnectionRecoveryFields.tsx': 1,
     'components/config/providers/DeepgramProviderForm.tsx': 26,
     'components/config/providers/ElevenLabsProviderForm.tsx': 11,
