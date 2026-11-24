@@ -7,6 +7,7 @@ import sqlite3
 
 from services.agent_writes import _agent_reader
 from services.viewer_projection import display_id
+from src.core.call_history import ordinary_call_predicate
 from src.core.call_stages import compute_stages
 
 # Five indexed seeks per agent are unnecessary: one bounded subquery returns
@@ -78,9 +79,9 @@ def trends(end):
     except FileNotFoundError:
         return buckets
     with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro",uri=True,timeout=2)) as db:
-        rows = db.execute("""SELECT (unixepoch(start_time)-?)/14400 AS slot, count(*),
+        rows = db.execute(f"""SELECT (unixepoch(start_time)-?)/14400 AS slot, count(*),
                  sum(CASE WHEN outcome IN ('completed','transferred') THEN 1 ELSE 0 END)
-                 FROM call_records WHERE start_time>=? AND start_time<?
+                 FROM call_records WHERE {ordinary_call_predicate(db)} AND start_time>=? AND start_time<?
                  AND julianday(start_time)>=julianday(?) AND julianday(start_time)<julianday(?)
                  GROUP BY slot""", (int(start.timestamp()),(start-timedelta(days=1)).date().isoformat(),
                                     (end+timedelta(days=2)).date().isoformat(),start.isoformat(),end.isoformat()))

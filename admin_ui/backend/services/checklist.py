@@ -12,6 +12,7 @@ from dotenv import dotenv_values
 from services.agent_writes import _agent_reader
 from services.alert_providers import active_agent_routes
 from services.alerts import _db
+from src.core.call_history import ordinary_call_predicate
 
 _now = time.time
 _PROVIDERS = {"openai":"OPENAI_API_KEY","deepgram":"DEEPGRAM_API_KEY","groq":"GROQ_API_KEY",
@@ -163,7 +164,7 @@ def _last_routed_call(history, route):
     # Old histories may prove completion without retaining a completion time.
     stamp = "(julianday(end_time) - 2440587.5) * 86400" if "end_time" in columns else "NULL"
     row = history.execute(f"""SELECT COALESCE({stamp}, 0) AS finished FROM call_records
-                              WHERE outcome='completed' AND {match} ORDER BY finished DESC LIMIT 1""",
+                              WHERE {ordinary_call_predicate(history)} AND outcome='completed' AND {match} ORDER BY finished DESC LIMIT 1""",
                           {"route": route}).fetchone()
     return row[0] if row else None
 
@@ -184,7 +185,7 @@ def _completed(route, denied_at):
         with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=2)) as history:
             history.execute("BEGIN")
             if "install" not in saved and history.execute(
-                "SELECT 1 FROM call_records WHERE outcome='completed' LIMIT 1"
+                f"SELECT 1 FROM call_records WHERE {ordinary_call_predicate(history)} AND outcome='completed' LIMIT 1"
             ).fetchone():
                 found["install"] = 0
             if route and ("install" in saved or found):

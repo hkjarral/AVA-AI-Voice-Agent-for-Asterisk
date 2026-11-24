@@ -196,19 +196,21 @@ async def test_history_recognizes_only_completed_calls_and_their_actual_route(se
         db.execute("CREATE TABLE call_records(provider_name, pipeline_name, outcome)")
         db.executemany("INSERT INTO call_records VALUES(?,NULL,?)",
                        [("support", outcome) for outcome in ("failed", "error", "abandoned", "no_input_timeout")])
+        db.execute("ALTER TABLE call_records ADD COLUMN routing_method TEXT")
+        db.execute("INSERT INTO call_records VALUES('support',NULL,'completed','system_phone')")
     initial = states(await svc.read())
     assert initial["test_call"] == "unknown" and initial["provider"] == "unknown"
     with closing(sqlite3.connect(history)) as db, db:
-        db.execute("INSERT INTO call_records VALUES('another-instance',NULL,'completed')")
+        db.execute("INSERT INTO call_records(provider_name,pipeline_name,outcome) VALUES('another-instance',NULL,'completed')")
     old = states(await svc.read())
     assert old["test_call"] == "done" and old["provider"] == "unknown"
     with closing(sqlite3.connect(history)) as db, db:
-        db.execute("INSERT INTO call_records VALUES('support',NULL,'completed')")
+        db.execute("INSERT INTO call_records(provider_name,pipeline_name,outcome) VALUES('support',NULL,'completed')")
     assert states(await svc.read())["provider"] == "done"
     (tmp / "override.yaml").write_text("active_pipeline: office")
     assert states(await svc.read())["provider"] == "unknown"
     with closing(sqlite3.connect(history)) as db, db:
-        db.execute("INSERT INTO call_records VALUES('pipeline','office','completed')")
+        db.execute("INSERT INTO call_records(provider_name,pipeline_name,outcome) VALUES('pipeline','office','completed')")
     assert states(await svc.read())["provider"] == "done"
 
 

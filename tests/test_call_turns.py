@@ -56,6 +56,9 @@ async def test_latency_by_stack_uses_turn_samples_in_window(store):
     assert await store.save(record(5), turns(1))
     assert await store.save(record(), turns(4))
     assert await store.save(record(), turns(1, "other"))
+    internal = record()
+    internal.routing_method = "system_phone"
+    assert await store.save(internal, turns(2))
     no_turns = record()
     no_turns.avg_turn_latency_ms = 987
     assert await store.save(no_turns)

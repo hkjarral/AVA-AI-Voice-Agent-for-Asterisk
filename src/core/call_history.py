@@ -1063,14 +1063,14 @@ class CallHistoryStore:
 
         def read():
             with closing(self._get_connection()) as conn:
-                rows = conn.execute("""
+                rows = conn.execute(f"""
                     WITH ranked AS (
                         SELECT t.stack, t.total_ms,
                                ROW_NUMBER() OVER (PARTITION BY t.stack ORDER BY t.total_ms) - 1 AS i,
                                COUNT(*) OVER (PARTITION BY t.stack) AS n
                         FROM call_turns t
                         WHERE EXISTS (
-                            SELECT 1 FROM call_records c WHERE c.call_id = t.call_id
+                            SELECT 1 FROM call_records c WHERE c.call_id = t.call_id AND {ordinary_call_predicate(conn)}
                               AND julianday(c.start_time) >= julianday(?, 'unixepoch')
                               AND (? IS NULL OR julianday(c.start_time) <= julianday(?, 'unixepoch'))
                         )

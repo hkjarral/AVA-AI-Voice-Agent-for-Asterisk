@@ -279,6 +279,8 @@ def test_trends_use_six_four_hour_buckets_and_exclude_out_of_window_rows(tmp_pat
             ("2026-01-01T01:00:00+02:00","completed"),("2026-01-01T00:00:00Z","completed"),
             ("2026-01-01T04:00:00Z","error"),("2026-01-01T04:01:00Z","transferred"),
             ("2026-01-02T00:00:00Z","completed")])
+        db.execute("ALTER TABLE call_records ADD COLUMN routing_method TEXT")
+        db.execute("INSERT INTO call_records VALUES('2026-01-01T04:05:00Z','failed','system_phone')")
     counts=home_health.trends(end)
     assert [(p["calls"],p["successful"]) for p in counts] == [(1,1),(2,1),(0,0),(0,0),(0,0),(0,0)]
 
