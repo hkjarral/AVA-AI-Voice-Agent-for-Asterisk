@@ -8,12 +8,11 @@ import json
 import os
 import secrets
 import re
-from urllib.parse import quote
+from urllib.parse import parse_qsl, quote, unquote, urlsplit
 
 from ruamel.yaml import YAML
 
-from services.credential_spans import credential_spans, is_reference
-from services.secret_keys import is_secret_key
+from services.credential_spans import credential_spans, is_reference, private_name
 
 
 _PREFIX = "«secret:"
@@ -32,20 +31,31 @@ _SELECTORS = {
     "key_file", "token_file", "bearer_token_env", "bearer_token_file",
     "destination_key", "live_agent_destination_key", "appointment_key", "default_mailbox_key", "token_cache_path",
 }
+_TOOLS = {"tools", "pre_call_tools", "post_call_tools", "in_call_tools"}
 _AUTH_HEADERS = {"authorization", "proxy_authorization", "cookie", "set_cookie"}
 
 
+def _field_keys(path):
+    # Instance IDs can be arbitrary text, including "prompt" and "api_token".
+    if path and path[0] in _TOOLS | {"providers", "contexts"}:
+        return path[2:]
+    if path[:2] == ("mcp", "servers"):
+        return path[3:]
+    return path
+
+
 def _secret_field(path):
+    path = _field_keys(path)
     if not path or not isinstance(path[-1], str):
         return False
     field = path[-1].lower()
     parent = str(path[-2]).lower() if len(path) > 1 else ""
-    if parent == "headers" or parent.endswith("_extra_headers"):
+    if parent in {"headers", "extra_headers"} or parent.endswith("_extra_headers"):
         return field not in _PUBLIC_HEADERS
     if parent in {"env", "query_params"}:
         return True
     name = field.replace("-", "_")
-    return name not in _SELECTORS and (is_secret_key(name) or name in _AUTH_HEADERS or name == "service_account_json")
+    return name not in _SELECTORS and (private_name(field) or name in _AUTH_HEADERS or name == "service_account_json")
 
 
 def _name(path):
@@ -96,14 +106,73 @@ def _walk(value, visit, path=(), active=None):
         active.remove(id(value))
 
 
+def _is_tool_url(path):
+    return bool(_field_keys(path)) and isinstance(path[-1], str) and (
+        path[-1].lower().endswith("webhook_url") or
+        (path[-1] in {"url", "agent_url"} and len(path) >= 3 and path[0] in _TOOLS)
+    )
+
+
+def url_origin(value):
+    """An opaque or environment-supplied authority has no displayable origin."""
+    if not isinstance(value, str):
+        return ""
+    try:
+        u = urlsplit(value)
+        if not u.hostname or u.scheme not in {"http", "https", "ws", "wss"} or any(c in u.netloc for c in "{}\\"):
+            return ""
+        host = u.hostname
+        if ":" in host:
+            host = f"[{host}]"
+        return f"{u.scheme}://{host}" + (f":{u.port}" if u.port is not None else "")
+    except ValueError:
+        return ""
+
+
+def _prose(path):
+    return any(isinstance(k, str) and k.lower().split("_")[-1] in {
+        "prompt", "greeting", "description", "instructions",
+    } for k in _field_keys(path))
+
+
+def _template(path):
+    return any(isinstance(k, str) and (k in {"args", "command", "body", "payload", "templates"} or k.endswith("_template")) for k in _field_keys(path))
+
+
+def field_classification(path):
+    """Structural policy shared by config editors and their schema inventory."""
+    if _is_tool_url(path):
+        return "stored URL"
+    if _secret_field(path):
+        return "credential"
+    if _prose(path):
+        return "visible prose"
+    if _template(path):
+        return "template or arguments"
+    return "connection userinfo only"
+
+
+def _flag_value(config, path):
+    if len(path) < 2 or path[-2] not in ("args", "command") or not isinstance(path[-1], int) or path[-1] < 1:
+        return False
+    node = config
+    for key in path[:-1]:
+        node = node[key]
+    flag = node[path[-1]-1]
+    return isinstance(flag, str) and flag.startswith("-") and "=" not in flag and private_name(flag.lstrip("-"))
+
+
 def _stored_paths(config):
     whole = {}
     parts = {}
 
     def collect(path, value):
-        if path[:-1] in whole or (_secret_field(path) and not is_reference(value)):
+        policy = field_classification(path)
+        private_field = policy == "credential" or _flag_value(config, path)
+        if ((policy == "stored URL" and value is not None) or path[:-1] in whole
+                or (private_field and not is_reference(value))):
             whole[path] = value
-        elif ranges := credential_spans(value):
+        elif policy != "visible prose" and (ranges := credential_spans(value, template=policy == "template or arguments")):
             parts[path] = [(a, b, value[a:b]) for a, b in ranges]
         return _MISSING
 
@@ -111,7 +180,7 @@ def _stored_paths(config):
     # An anchor can expose the same credential under an ordinary field name.
     aliased = {id(value) for value in whole.values() if isinstance(value, (str, dict, list)) and value}
     def aliases(path, value):
-        if id(value) in aliased:
+        if id(value) in aliased and not _prose(path):
             whole[path] = value
         return _MISSING
     _walk(config, aliases)
@@ -124,8 +193,14 @@ def credential_literals(config):
     values = {value for value in whole.values() if isinstance(value, str) and value}
     for spans in parts.values():
         values.update(secret for _, _, secret in spans)
-    for value in tuple(values):
-        values.update(value[a:b] for a, b in credential_spans(value))
+    for path, value in whole.items():
+        if isinstance(value, str):
+            values.update(value[a:b] for a, b in credential_spans(value, template=True))
+            if _is_tool_url(path) and url_origin(value):
+                u = urlsplit(value)
+                values.update(part for part in (u.password, u.username, u.path.lstrip("/"), u.query) if part)
+                values.update(unquote(part) for part in u.path.split("/") if part)
+                values.update(v for _, v in parse_qsl(u.query) if v)
     return values
 
 
@@ -140,6 +215,13 @@ def mask_config(config, *, raw=False, display_only=False):
 
     def mask(path, value):
         if path in whole:
+            if _is_tool_url(path):
+                origin = url_origin(value)
+                if display_only:
+                    return origin
+                if raw:
+                    return (origin + "/" if origin else "") + marker(path, -1, value)
+                return {"origin": origin, "set": bool(value)}
             if display_only:
                 return "<redacted>"
             return marker(path, -1, value) if raw else {"set": value is not None and value != ""}
@@ -157,14 +239,14 @@ def has_markers(value):
     if isinstance(value, str):
         return _PREFIX in value
     if isinstance(value, dict):
-        return set(value) == {"set"} or any(has_markers(item) for item in value.values())
+        return set(value) in ({"set"}, {"origin", "set"}) or any(has_markers(item) for item in value.values())
     if isinstance(value, list):
         return any(has_markers(item) for item in value)
     return False
 
 
 def _owner(path):
-    if len(path) >= 3 and path[0] in {"tools", "in_call_tools", "providers"}:
+    if len(path) >= 3 and path[0] in _TOOLS | {"providers"}:
         return path[:2]
     if len(path) >= 4 and path[:2] == ("mcp", "servers"):
         return path[:3]
@@ -182,6 +264,11 @@ def _destination(document, owner):
                 if isinstance(key, str) and (key in {"url", "host", "port", "command", "args", "cwd",
                                                       "transport", "kind", "proxy", "endpoint", "region"}
                                              or key.endswith(("_url", "_host", "_endpoint", "_region")))}
+    if owner[0] in _TOOLS:
+        location = document.get("url") or document.get("agent_url") or document.get("webhook_url") or ""
+        # Unknown/dynamic authorities are compared as complete server-side
+        # expressions. Ordinary URLs are bound to their canonical origin.
+        settings = {"origin": url_origin(location) or location}
     if owner[0] == "providers":
         from src.config.provider_instances import credential_provider_kind
         settings["provider_type"] = credential_provider_kind(str(owner[1]), document)
@@ -194,7 +281,8 @@ def _destination(document, owner):
 def _field_shape(name):
     # Only collection indexes and instance IDs may move. Escaped dots are
     # literal key characters and therefore never match the delimiters below.
-    name = re.sub(r"^((?:providers|tools|in_call_tools|mcp\.servers)\.)[^.]+", r"\1*", name)
+    name = re.sub(r"^((?:providers|tools|pre_call_tools|post_call_tools|in_call_tools|mcp\.servers)\.)[^.]+", r"\1*", name)
+    name = re.sub(r"^(?:pre_call_tools|post_call_tools|in_call_tools)\.", "tools.", name)
     return re.sub(r"\[\d+\]", "[]", name)
 
 
@@ -208,8 +296,18 @@ def restore_config(edited, current):
     by_fingerprint = {}
 
     def restore(path, value):
+        owner = _owner(path)
+        tool = owner and owner[0] in _TOOLS
+        if isinstance(value, dict) and set(value) == {"origin", "set"}:
+            if (not _is_tool_url(path) or path not in whole or type(value["set"]) is not bool
+                    or value["origin"] != url_origin(whole[path]) or value["set"] != bool(whole[path])):
+                raise ValueError("Invalid stored URL. Re-enter the complete URL for the new destination.")
+            moved.add((_fingerprint(_destination(current, owner)), owner))
+            return whole[path]
         if isinstance(value, dict) and set(value) == {"set"}:
-            if type(value["set"]) is bool and path in whole:
+            if type(value["set"]) is bool and path in whole and not _is_tool_url(path):
+                if tool:
+                    moved.add((_fingerprint(_destination(current, owner)), owner))
                 return whole[path]
             raise ValueError("No stored credential for the presence marker")
         if not isinstance(value, str) or _PREFIX not in value:
@@ -232,13 +330,21 @@ def restore_config(edited, current):
                         for (name, slot), candidate in entries.items():
                             by_fingerprint[(_field_shape(name), slot, _fingerprint(candidate[1]))] = candidate
                     entry = by_fingerprint.get((_field_shape(origin), index, fingerprint))
-                if index == -1 and not _secret_field(path):
+                if index == -1 and not (_secret_field(path) or _is_tool_url(path) or _flag_value(edited, path)):
                     raise ValueError("A stored credential requires a secret destination field.")
                 moved.add((destination, _owner(path)))
             if entry is None:
                 raise ValueError("The stored credential changed. Reload the configuration.")
             _, secret = entry
+            if tool:
+                moved.add((destination, owner))
             if index == -1:
+                if _is_tool_url(path):
+                    origin_text = url_origin(secret)
+                    expected = (origin_text + "/" if origin_text else "") + match.group()
+                    if value != expected:
+                        raise ValueError("Re-enter the complete URL for the new destination.")
+                    return secret
                 if match.span() != (0, len(value)):
                     raise ValueError("A whole credential placeholder must occupy its original field.")
                 return secret
@@ -250,7 +356,7 @@ def restore_config(edited, current):
             raise ValueError("Invalid secret placeholder. Reload the configuration.")
         result.append(value[cursor:])
         rebuilt = "".join(result)
-        secure = credential_spans(rebuilt)
+        secure = [] if _prose(path) else credential_spans(rebuilt, template=_template(path))
         if not _secret_field(path) and any(not any(a <= start and start + size <= b for a, b in secure)
                                            for start, size in offsets):
             raise ValueError("The pasted credential would be visible in this field.")
@@ -259,7 +365,7 @@ def restore_config(edited, current):
     result = _walk(edited, restore)
     for destination, target in moved:
         if destination != _fingerprint(_destination(result, target)):
-            raise ValueError("A moved credential requires its saved destination. Enter a replacement for the new destination.")
+            raise ValueError("Stored credentials require their saved destination. Re-enter the credentials for the new destination.")
     return result
 
 

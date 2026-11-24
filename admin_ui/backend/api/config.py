@@ -27,7 +27,6 @@ from pydantic import BaseModel, StrictBool, SecretStr
 from typing import Dict, Any, Optional, Union
 import settings
 import auth
-from services.credential_spans import credential_spans
 from services.secret_keys import is_secret_key, redact_mapping
 from services.yaml_secrets import (has_markers, mask_config, mask_yaml_secrets, recover_flat_override,
                                    repair_revision, restore_config, restore_yaml_secrets)
@@ -2102,7 +2101,6 @@ def _update_env_locked(env_data):
                 existing_values[binding.key] = binding.value
             lines.append(binding.original.string)
 
-        references.update(key for key, value in existing_values.items() if credential_spans(value))
         changes = {}
         for key, value in env_data.items():
             if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", key):

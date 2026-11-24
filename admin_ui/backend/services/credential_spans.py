@@ -1,60 +1,59 @@
-"""Locate inline credentials in otherwise displayable configuration text."""
-
-import math
+"""Structural credential locations in templates, command arguments and connection strings."""
+import json
 import re
-from collections import Counter
 
-# These prefixes identify issued credentials independently of the setting name.
-_KEY = re.compile(r"(?<![A-Za-z0-9])(?:sk-(?:proj-|ant-)?|xai-|gsk_|AIza|AKIA|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_.-]{12,}")
-_AUTH = re.compile(r"\b(?:Bearer|Basic)\s+([A-Za-z0-9._~+/=%-]+)", re.I)
-_URL = re.compile(r"""\b(?:https?|wss?)://[^\s"'<>]+""", re.I)
-_AUTHORITY = re.compile(r"^[^:]+://(?:(?P<userinfo>[^/@?#]+)@)?[^/?#]+")
-_PATH_PART = re.compile(r"[^/]+")
-_QUERY = re.compile(r"(?:^|[&;])[^=&;]*=([^&;]+)")
+from services.secret_keys import is_secret_key
+
 _REFERENCE = re.compile(r"(?:Bearer |Basic )?\$(?:[A-Za-z_][A-Za-z0-9_]*|\{[A-Za-z_][A-Za-z0-9_]*(?::[-=])?\})\Z")
-_TEMPLATE = re.compile(r"\$?\{[A-Za-z_][A-Za-z0-9_.:-]*\}\Z")
+_PREFIXED = re.compile(r"(?<![A-Za-z0-9])(?:sk[-_]|xai-|gsk_|AIza|AKIA|gh[pousr]_|github_pat_|xox[baprs]-)[A-Za-z0-9_.-]{12,}")
+_JWT = re.compile(r"(?<![\w-])eyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+")
+_AUTH = re.compile(r"""\b(?:Bearer|Token|ApiKey)[ \t]+([^\s"'<>,;}{]{20,})""")
+_CONNECTION = re.compile(r"""\b[a-zA-Z][a-zA-Z0-9+.-]*://[^/@?:#"\s]*:([^/@?#"\s]+)@""")
+_ASSIGN = re.compile(r"""(?:^|[\s?&;,"\'])(?:--?)?([\w.-]+)=(?:"((?:\\.|[^"\\])*)"|'((?:\\.|[^'\\])*)'|([^\s,;&"\']+))""")
+_JSON_KEY = re.compile(r'"(?:\\.|[^"\\])*"\s*:\s*')
 
 
 def is_reference(value):
     return isinstance(value, str) and bool(_REFERENCE.fullmatch(value))
 
 
-def _url_spans(match):
-    url = match.group()
-    authority = _AUTHORITY.match(url)
-    if not authority:
-        return
-    start = match.start()
-    if authority.group("userinfo"):
-        yield start + authority.start("userinfo"), start + authority.end("userinfo")
-    tail = url[authority.end():].split("#", 1)[0]
-    path, _, query = tail.partition("?")
-    prev = ""
-    offset = start + authority.end()
-    for item in _PATH_PART.finditer(path):
-        segment = item.group()
-        # Webhook path components can be short and human-readable. Other
-        # high-entropy identifiers often appear in unlabelled URL paths.
-        opaque = False
-        if len(segment) >= 20:
-            entropy = -sum((n / len(segment)) * math.log2(n / len(segment)) for n in Counter(segment).values())
-            opaque = entropy >= 3.4
-        if (opaque or prev in ("webhook", "webhooks")) and not _TEMPLATE.fullmatch(segment):
-            yield offset + item.start(), offset + item.end()
-        prev = segment.lower()
-    for param in _QUERY.finditer(query):
-        if not _TEMPLATE.fullmatch(param.group(1)):
-            yield offset + len(path) + 1 + param.start(1), offset + len(path) + 1 + param.end(1)
+def private_name(name):
+    return is_secret_key(name.replace("-", "_")) or name.lower() in {"apikey", "authorization", "x-auth"}
 
 
-def credential_spans(value):
-    """Return ordered, non-overlapping character ranges without altering text."""
+def credential_spans(value, *, template=False):
     if not isinstance(value, str) or is_reference(value):
         return []
-    found = [match.span() for match in _KEY.finditer(value)]
-    found.extend(match.span(1) for match in _AUTH.finditer(value))
-    for match in _URL.finditer(value):
-        found.extend(_url_spans(match))
+    found = [m.span(1) for m in _CONNECTION.finditer(value)]
+    if template:
+        found.extend(m.span() for m in _PREFIXED.finditer(value))
+        found.extend(m.span() for m in _JWT.finditer(value))
+        found.extend(m.span(1) for m in _AUTH.finditer(value))
+        for m in _ASSIGN.finditer(value):
+            if private_name(m[1]):
+                group = next(n for n in (2, 3, 4) if m[n] is not None)
+                if not is_reference(m[group]):
+                    found.append(m.span(group))
+        for m in _JSON_KEY.finditer(value):
+            try:
+                key, _ = json.JSONDecoder().raw_decode(m.group())
+            except ValueError:
+                continue
+            if not private_name(key):
+                continue
+            start = m.end()
+            try:
+                item, end = json.JSONDecoder().raw_decode(value, start)
+            except ValueError:
+                # A malformed private value has no reliable end.
+                end = len(value)
+                item = None
+            if is_reference(item):
+                continue
+            if isinstance(item, str):
+                start += 1
+                end -= 1
+            found.append((start, end))
     merged = []
     for start, end in sorted(found):
         if merged and start < merged[-1][1]:

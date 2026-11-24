@@ -24,7 +24,7 @@ from settings import get_setting
 from . import config as config_api
 from src.tools.http.template import TemplateError, _PLACEHOLDER, body_media_type, render_template
 from src.tools.http.template_contract import assert_valid_template, render_request, request_preview, validate_template, variable_catalog
-from services.yaml_secrets import credential_literals, has_markers, mask_config, restore_config
+from services.yaml_secrets import credential_literals, has_markers, mask_config, restore_config, url_origin
 from services.ari_endpoint_discovery import DestinationReview, validate_additions
 
 router = APIRouter(route_class=PrivateInputRoute)
@@ -73,6 +73,7 @@ async def validate_a2a_settings(request: Request):
     previous = (cfg.get("in_call_tools") or {}).get(name)
     if _raw_name_exists(cfg, name) and (not isinstance(previous, dict) or previous.get("kind") != "a2a_agent"):
         raise HTTPException(409, "That tool name is already in use")
+    doc = _restore_tool_settings({"in_call_tools": {name: doc}}, cfg)["in_call_tools"][name]
     validate_document(name, doc, previous)
     return {"valid": True}
 
@@ -109,10 +110,14 @@ class StoredSecret(BaseModel):
     set: StrictBool
 
 
+class StoredURL(StoredSecret):
+    origin: str
+
+
 class TestHTTPRequest(BaseModel):
     """Request model for testing HTTP tools."""
     tool_name: Optional[str] = None
-    url: str
+    url: str | StoredURL
     method: str = "GET"
     headers: Dict[str, str | StoredSecret] = {}
     query_params: Dict[str, str | StoredSecret] = {}
@@ -148,7 +153,24 @@ class HTTPTemplateReview(BaseModel):
 async def review_http_template(request: HTTPTemplateReview):
     """Synthetic validation/preview only: no credential lookup, LLM, or HTTP."""
     try:
-        result = validate_template(request.config, request.phase)
+        config = dict(request.config)
+        saved_url = config.get("url")
+        if isinstance(saved_url, dict) and set(saved_url) == {"origin", "set"}:
+            config["url"] = url_origin(saved_url["origin"]) or "https://example.invalid"
+        elif isinstance(saved_url, str) and has_markers(saved_url):
+            config["url"] = url_origin(saved_url) or "https://example.invalid"
+        for field in ("body_template", "payload_template"):
+            template = config.get(field)
+            if isinstance(template, str) and has_markers(template):
+                # null is valid as an unquoted JSON scalar and as literal text
+                # inside a JSON string. Preview never resolves the real value.
+                config[field] = re.sub(r"«secret:[^«»]+»", "null", template)
+        for field in ("headers", "query_params"):
+            if isinstance(config.get(field), dict):
+                config[field] = {k: "<stored>" if isinstance(v, dict) else v for k, v in config[field].items()}
+        result = validate_template(config, request.phase)
+        if isinstance(result.get("preview"), dict):
+            result["preview"]["url"] = url_origin(result["preview"]["url"])
         return mask_config(result, display_only=True)
     except (TypeError, ValueError, AttributeError):
         raise HTTPException(status_code=422, detail="Invalid HTTP template configuration shape") from None
@@ -867,7 +889,7 @@ async def test_http_tool(request: TestHTTPRequest):
             raise HTTPException(400, "Save the tool destination before testing with a stored credential.")
         body_field = "payload_template" if request.phase == "post_call" else "body_template"
         submitted = request.model_dump()
-        fields = {"url": request.url, "headers": submitted["headers"], "query_params": submitted["query_params"],
+        fields = {"url": submitted["url"], "headers": submitted["headers"], "query_params": submitted["query_params"],
                   body_field: request.body_template}
         restored = _restore_tool_settings({block: {name: fields}}, cfg)[block][name]
         # Bind the complete outbound URL and every saved-marker field to this
@@ -875,13 +897,14 @@ async def test_http_tool(request: TestHTTPRequest):
         if restored["url"] != saved.get("url") or any(
                 has_markers(fields[field]) and restored[field] != saved.get(field) for field in fields):
             raise HTTPException(400, "Save the tool destination before testing with a stored credential.")
-        authority = urlparse(restored["url"]).netloc
-        if not authority or "{" in authority or any(k.lower() == "host" for k in request.headers):
+        # render_url below validates that only operator environment values can
+        # supply the authority and encodes every call-data substitution.
+        if any(k.lower() == "host" for k in request.headers):
             raise HTTPException(400, "A stored credential requires a fixed tool destination.")
         restored["body_template"] = restored.pop(body_field)
         request = request.model_copy(update=restored)
 
-    stored_values = credential_literals(request.model_dump(exclude={"test_values"}))
+    stored_values = credential_literals({"tools": {"request": request.model_dump(exclude={"test_values"})}})
 
     # Merge default test values with provided ones
     test_values = {**DEFAULT_TEST_VALUES,
@@ -916,6 +939,7 @@ async def test_http_tool(request: TestHTTPRequest):
     resolved_body = prepared["body"]
     # Never return expanded server credentials in the test response.
     safe_preview = request_preview(prepared)
+    safe_preview["url"] = url_origin(resolved_url)
     
     # Prepare the response
     response_data = TestHTTPResponse(
@@ -964,10 +988,12 @@ async def test_http_tool(request: TestHTTPRequest):
                 resp = await client.request(**kwargs)
 
                 is_redirect = resp.status_code in (301, 302, 303, 307, 308) and bool(resp.headers.get("location"))
-                if stored_values or not (follow_redirects and is_redirect):
+                if not (follow_redirects and is_redirect):
                     break
 
                 next_url = urljoin(str(resp.url), str(resp.headers.get("location") or ""))
+                if stored_values and url_origin(next_url) != url_origin(resolved_url):
+                    break
                 _validate_http_tool_test_target(next_url)
 
                 # RFC-ish behavior: 303 always becomes GET.
@@ -1041,7 +1067,14 @@ async def test_http_tool(request: TestHTTPRequest):
         if isinstance(value, str) and secret_pattern is not None:
             value = secret_pattern.sub("***", value)
         return value
-    safe_response = redact(response_data.model_dump())
+    # The response envelope and mapping schema use fixed protocol keys. Only
+    # receiver-controlled keys (in body/headers) can echo a stored value.
+    safe_response = response_data.model_dump()
+    for field in ("headers", "body", "body_raw", "resolved_body", "resolved_url", "error"):
+        safe_response[field] = redact(safe_response[field])
+    safe_response["suggested_mappings"] = [
+        {key: redact(value) for key, value in item.items()} for item in safe_response["suggested_mappings"]
+    ]
     if safe_response["body_raw"] is not None:
         safe_response["body_raw"] = safe_response["body_raw"][:10000]
     if isinstance(safe_response["body"], str):
@@ -1192,7 +1225,7 @@ class ManagedToolWrite(BaseModel):
     """Body for create (POST) and full replace (PUT)."""
     name: Optional[str] = None  # required for POST; taken from path on PUT
     phase: ToolPhase
-    url: Optional[str] = None
+    url: Optional[str | StoredURL] = None
     enabled: bool = True
     is_global: bool = False
     kind: Optional[str] = None
@@ -1216,7 +1249,7 @@ class ManagedToolWrite(BaseModel):
     parameters: Optional[List[ManagedToolParameter]] = None
     return_raw_json: Optional[bool] = None
     error_message: Optional[str] = None
-    agent_url: Optional[str] = None
+    agent_url: Optional[str | StoredURL] = None
     bearer_token_file: Optional[str] = None
     bearer_token_env: Optional[str] = None
     poll_interval_ms: Optional[int] = None
@@ -1237,7 +1270,7 @@ class ManagedToolWrite(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, value: str) -> str:
-        return _validate_managed_tool_url(value) if value is not None else None
+        return _validate_managed_tool_url(value) if isinstance(value, str) and not has_markers(value) else value
 
     @field_validator("method")
     @classmethod
@@ -1292,7 +1325,7 @@ class ManagedToolWrite(BaseModel):
 class ManagedToolPatch(BaseModel):
     """Body for partial update (PATCH). All fields optional."""
     phase: Optional[ToolPhase] = None
-    url: Optional[str] = None
+    url: Optional[str | StoredURL] = None
     enabled: Optional[bool] = None
     is_global: Optional[bool] = None
     kind: Optional[str] = None
@@ -1316,7 +1349,7 @@ class ManagedToolPatch(BaseModel):
     parameters: Optional[List[ManagedToolParameter]] = None
     return_raw_json: Optional[bool] = None
     error_message: Optional[str] = None
-    agent_url: Optional[str] = None
+    agent_url: Optional[str | StoredURL] = None
     bearer_token_file: Optional[str] = None
     bearer_token_env: Optional[str] = None
     poll_interval_ms: Optional[int] = None
@@ -1337,9 +1370,7 @@ class ManagedToolPatch(BaseModel):
     @field_validator("url")
     @classmethod
     def validate_url(cls, value: Optional[str]) -> Optional[str]:
-        if value is None:
-            return None
-        return _validate_managed_tool_url(value)
+        return _validate_managed_tool_url(value) if isinstance(value, str) and not has_markers(value) else value
 
     @field_validator("method")
     @classmethod
@@ -1811,7 +1842,14 @@ async def patch_managed_tool(name: str, body: ManagedToolPatch):
     if cur_block is None:
         raise HTTPException(status_code=404, detail=f"Tool '{name}' not found")
 
-    patch = _restore_tool_settings({cur_block: {name: body.model_dump(exclude_unset=True)}}, cfg)[cur_block][name]
+    patch = body.model_dump(exclude_unset=True)
+    # Omitted PATCH fields keep their stored credentials just as echoed
+    # placeholders do. Resolve the effective document before accepting a move.
+    baseline = mask_config({cur_block: {name: cur_doc}}, raw=True)[cur_block][name]
+    effective = {cur_block: {name: {**baseline, **patch}}}
+    resolved = _restore_tool_settings(effective, cfg)[cur_block][name]
+    patch = {key: resolved[key] for key in patch}
+
     if "parameters" in patch and patch["parameters"] is not None:
         patch["parameters"] = [
             p if isinstance(p, dict) else p.model_dump() for p in patch["parameters"]
@@ -1993,7 +2031,7 @@ def _builtin_to_out(name: str, cfg: Dict[str, Any]) -> BuiltinToolOut:
         name=name,
         enabled=bool(doc.get("enabled", False)),
         configured=configured,
-        config=mask_config(doc),
+        config=mask_config({"tools": {name: doc}})["tools"][name],
     )
 
 
@@ -2042,7 +2080,9 @@ async def patch_builtin_tool(name: str, body: Dict[str, Any]):
     if not isinstance(tools, dict):
         raise HTTPException(status_code=500, detail="Config 'tools' block is not a mapping")
     current = tools.get(name)
-    tools[name] = _deep_merge(current if isinstance(current, dict) else {}, _restore_tool_settings(body, current))
+    baseline = mask_config({"tools": {name: current or {}}}, raw=True)["tools"][name]
+    merged = _deep_merge(baseline, body)
+    tools[name] = _restore_tool_settings({"tools": {name: merged}}, previous)["tools"][name]
     await _persist_cfg(cfg, previous)
     return _builtin_to_out(name, cfg)
 
@@ -2057,7 +2097,7 @@ async def replace_builtin_tool(name: str, body: Dict[str, Any]):
     tools = cfg.setdefault("tools", {})
     if not isinstance(tools, dict):
         raise HTTPException(status_code=500, detail="Config 'tools' block is not a mapping")
-    tools[name] = _restore_tool_settings(body, tools.get(name))
+    tools[name] = _restore_tool_settings({"tools": {name: body}}, previous)["tools"][name]
     await _persist_cfg(cfg, previous)
     return _builtin_to_out(name, cfg)
 
@@ -2074,7 +2114,7 @@ async def get_tools_settings():
     delay = cfg.get(_FAREWELL_DELAY_KEY)
     return ToolsSettingsOut(
         farewell_hangup_delay_sec=delay if isinstance(delay, (int, float)) else None,
-        settings=mask_config(_non_tool_settings(cfg)),
+        settings=mask_config({"tools": _non_tool_settings(cfg)})["tools"],
     )
 
 
@@ -2136,11 +2176,15 @@ async def patch_tools_settings(body: Dict[str, Any]):
                 raise HTTPException(status_code=422, detail=f"'{k}' is a reserved built-in/engine tool name; use the Tools API, not /settings")
             if isinstance(v, dict) and "kind" in v:
                 raise HTTPException(status_code=422, detail=f"'{k}' looks like a managed tool (has 'kind'); use POST/PUT /api/tools/managed/{k}")
-        cfg["tools"] = _deep_merge(tools, _restore_tool_settings(patch, tools))
+        editable = _non_tool_settings(cfg)
+        baseline = mask_config({"tools": editable}, raw=True)["tools"]
+        merged = _deep_merge(baseline, patch)
+        restored = _restore_tool_settings({"tools": merged}, cfg)["tools"]
+        cfg["tools"] = {**{k: v for k, v in tools.items() if k not in editable}, **restored}
 
     await _persist_cfg(cfg, previous)
     delay = cfg.get(_FAREWELL_DELAY_KEY)
     return ToolsSettingsOut(
         farewell_hangup_delay_sec=delay if isinstance(delay, (int, float)) else None,
-        settings=mask_config(_non_tool_settings(cfg)),
+        settings=mask_config({"tools": _non_tool_settings(cfg)})["tools"],
     )
