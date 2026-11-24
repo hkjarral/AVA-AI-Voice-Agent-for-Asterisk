@@ -437,3 +437,30 @@ def test_import_reuses_agent_editor_email_validation(site):
         response = client.post(url, json=doc)
         assert response.status_code == 422 and "invalid address" not in response.text
     assert not path.exists()
+
+
+def test_ambiguous_live_yaml_refuses_all_agent_file_routes_without_echo(site):
+    from pathlib import Path
+    import settings
+
+    client, path, _ = site
+    private = token_hex(25)
+    with AgentsStore() as store:
+        original = store.create(
+            display_name="Existing", provider="desk", prompt="Saved", greeting="Hello"
+        )
+    before = RevisionStore().list()
+    Path(settings.CONFIG_PATH).write_text(
+        f"providers: {{}}\nproviders:\n  {private}: {{}}\n"
+    )
+    for method, route in (
+        ("get", "/api/agents/existing/export"),
+        ("post", "/api/agents/import/inspect"),
+        ("post", "/api/agents/import"),
+    ):
+        options = {} if method == "get" else {"json": portable()}
+        response = getattr(client, method)(route, **options)
+        assert response.status_code == 503 and private not in response.text
+    assert RevisionStore().list() == before
+    with AgentsStore() as store:
+        assert store.list_all() == [original]

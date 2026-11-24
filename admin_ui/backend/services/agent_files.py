@@ -158,16 +158,22 @@ _EXTRAS = (
 def _context():
     from api.config import _credential_env_references, _read_merged_config_dict
 
-    cfg = _read_merged_config_dict()
-    aliases = _credential_env_references()
-    values = {**dotenv_values(settings.ENV_PATH, interpolate=False)}
-    hidden = credential_literals(cfg)
-    for mapping in (os.environ, values):
-        hidden.update(
-            value
-            for name, value in mapping.items()
-            if value and is_secret_env_value(name, value, aliases)
-        )
+    try:
+        cfg = _read_merged_config_dict()
+        aliases = _credential_env_references()
+        values = {**dotenv_values(settings.ENV_PATH, interpolate=False)}
+        hidden = credential_literals(cfg)
+        for mapping in (os.environ, values):
+            hidden.update(
+                value
+                for name, value in mapping.items()
+                if value and is_secret_env_value(name, value, aliases)
+            )
+    except Exception:
+        # A parser exception can include a private source line from YAML or dotenv.
+        raise FileError(
+            "Cannot verify the operator configuration for Agent files.", 503
+        ) from None
     return cfg, hidden
 
 
