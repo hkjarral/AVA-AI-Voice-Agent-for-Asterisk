@@ -27,6 +27,7 @@ READ_TOOLS = frozenset({
     "get_call_logs", "latency_by_stack", "system_health", "provider_health", "list_agents",
     "get_agent", "effective_settings", "list_changes", "get_change",
 })
+ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
 _MAX_BODY = 128 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -91,7 +92,7 @@ def _validate(body):
     limit = body.get("max_tokens", 1024)
     tools = body.get("tools", [])
     messages = body.get("messages")
-    if (type(limit) is not int or not 1 <= limit <= 2000 or not isinstance(tools, list) or len(tools) > len(READ_TOOLS)
+    if (type(limit) is not int or not 1 <= limit <= 2000 or not isinstance(tools, list) or len(tools) > len(ASSISTANT_TOOLS)
             or not isinstance(messages, list) or not 1 <= len(messages) <= 64):
         raise InvalidRequest()
     schemas = {}
@@ -99,7 +100,7 @@ def _validate(body):
         if not isinstance(tool, dict) or tool.get("type", "function") != "function":
             raise InvalidRequest()
         fn = tool.get("function", tool)
-        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or fn["name"] not in READ_TOOLS or fn["name"] in schemas:
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or fn["name"] not in ASSISTANT_TOOLS or fn["name"] in schemas:
             raise InvalidRequest()
         params = fn.get("parameters")
         if not isinstance(params, dict) or params.get("type") != "object" or not isinstance(fn.get("description", ""), str):

@@ -131,7 +131,7 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
         if exc.code in {'forbidden', 'too_large', 'bad_args', 'proposals_disabled', 'not_proposable',
                         'secret_in_proposal', 'missing_reason', 'invalid_engine', 'invalid_tool',
                         'unknown_engine', 'unknown_tool', 'invalid_value', 'no_changes', 'target_not_found',
-                        'superseded'}:
+                        'superseded', 'proposal_limit'}:
             code = exc.code
     except Exception:
         pass

@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints
 
 from agents_store import slugify
 from assistant.dispatcher import ToolError
+from assistant.draft_session import active_session
 from assistant.registry import tool
 from services.admin_state_migration import journal_path
 from services.config_writers import writer_lock
@@ -161,14 +162,21 @@ def _create(principal, kind, target, requested, reasons, summary):
             # Refuse an oversized preview before creating its durable pending row.
             if len(json.dumps([changes, mapped, summary]).encode()) > 59000:
                 raise ToolError("too_large")
-            stored = create(
-                kind,
-                target,
-                changes,
-                mapped,
-                summary,
-                requested_by=principal,
-                requested_via="web",
+
+            def persist():
+                return create(
+                    kind,
+                    target,
+                    changes,
+                    mapped,
+                    summary,
+                    requested_by=principal,
+                    requested_via="web",
+                )
+
+            session = active_session.get()
+            stored = (
+                session.store(kind, target, changes, persist) if session else persist()
             )
         except ValueError as exc:
             code = str(exc)

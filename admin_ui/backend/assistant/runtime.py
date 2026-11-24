@@ -19,7 +19,8 @@ from services.viewer_projection import display_id
 from assistant.verdict import contradicts, refusal
 from src.core.call_stages import Stage
 from assistant.redaction import redact_for
-from assistant.registry import Principal
+from assistant.registry import Principal, PROPOSE_TOOLS
+from assistant.draft_session import DraftSession, active_session
 
 
 class ToolTrace(BaseModel):
@@ -49,7 +50,15 @@ class _Completion(ModelInfo):
     model_binding: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
+class ProposalRef(BaseModel):
+    id: str
+    version: int
+    content_hash: str
+    summary: str
+
+
 class Answer(BaseModel):
+    proposals: list[ProposalRef] = Field(default_factory=list)
     text: str
     evidence: list[str] = Field(default_factory=list)
     not_observed: list[str] = Field(default_factory=list)
@@ -205,6 +214,21 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
     label = display_id(provider, "the chosen provider")
     delivery = "none"
     dispatched = 0
+    drafts = DraftSession()
+    references = {}
+    read_results_seen = False
+    refused_action = None
+
+    def draft_answer(disclosure=""):
+        if references:
+            ids = ", ".join(references)
+            text = f"Administrator approval is required for the following draft proposals: {ids}."
+            return Answer(text=text, proposals=list(references.values()), model=model, disclosure=disclosure,
+                          tool_trace=trace, evidence=evidence)
+        if refused_action:
+            return Answer(text=refused_action, model=model, disclosure=disclosure,
+                          tool_trace=trace, evidence=evidence)
+        return None
 
     def fallback(reason="The model did not finish."):
         if model or delivery == "confirmed":
@@ -216,7 +240,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
             disclosure = "No model was used."
         if call_id:
             return _finding(stage_data, trace, f"{reason} This explanation is the built-in one. {disclosure}")
-        return Answer(text=reason + " Check the chosen model on the Providers page.", disclosure=disclosure, tool_trace=trace)
+        return draft_answer(disclosure) or Answer(text=reason + " Check the chosen model on the Providers page.", disclosure=disclosure, tool_trace=trace)
 
     try:
         async with asyncio.timeout(220):
@@ -253,7 +277,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         if contradicts(text, stage_data["explain"]["failing_stage"]):
                             return fallback("The model's commentary was inconsistent with the recorded stages.")
                         return _finding(stage_data, trace, f"Commentary from {label}.", commentary=text, model=model)
-                    return Answer(text=text, model=model, tool_trace=trace, evidence=evidence, not_observed=missing)
+                    return draft_answer() or Answer(text=text, model=model, tool_trace=trace, evidence=evidence, not_observed=missing)
                 if completion.model_binding is None:
                     raise CompletionUnavailable
                 binding = completion.model_binding
@@ -263,8 +287,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 accepted = [call for call in requested if call.name in allowed]
                 if accepted:
                     messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump() for call in accepted]})
+                round_read = False
                 for call in requested:
                     if call.name not in allowed:
+                        refused_action = "A requested operation was unavailable."
                         trace.append(ToolTrace(name="unavailable", ok=False))
                         continue
                     try:
@@ -275,15 +301,37 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             value = stage_data
                         elif evaluation_model is not None:
                             raise ToolError("forbidden")
+                        elif call.name in PROPOSE_TOOLS:
+                            # A tool result can contain an arbitrary caller transcript or operator
+                            # configuration value. Never give that content drafting authority.
+                            if read_results_seen:
+                                raise ToolError("forbidden")
+                            from assistant.tools.propose import completion_identity
+                            identity_token = completion_identity.set((completion.provider, completion.model))
+                            session_token = active_session.set(drafts)
+                            try:
+                                value = await call_tool(principal, call.name, call.arguments)
+                            finally:
+                                active_session.reset(session_token)
+                                completion_identity.reset(identity_token)
+                            ref = ProposalRef(id=value["proposal_id"], version=value["version"],
+                                              content_hash=value["content_hash"], summary=value["summary"])
+                            references[ref.id] = ref
+                            # The model only needs the server-issued reference and pending state.
+                            value = {"proposal_id":ref.id, "state":"pending"}
                         else:
                             value = await call_tool(principal, call.name, call.arguments)
+                            round_read = True
                         ok = True
                     except ToolError as exc:
+                        if call.name in PROPOSE_TOOLS:
+                            refused_action = "The requested change could not be drafted."
                         value, ok = {"error": exc.code}, False
                     trace.append(ToolTrace(name=call.name, ok=ok))
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": model_result(call.name, value, call.arguments)})
                     if ok and not call_id and call.name not in evidence:
                         evidence.append(call.name)
+                read_results_seen |= round_read
                 if len(accepted) < len(requested):
                     messages.append({"role": "user", "content": model_result("", {"error":"forbidden"}, {})})
                 if dispatched == 12:
