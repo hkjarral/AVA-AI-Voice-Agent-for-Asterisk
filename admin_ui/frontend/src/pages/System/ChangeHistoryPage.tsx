@@ -10,7 +10,7 @@ type Revision = {
     rev: number; ts: string; actor_id: string; actor_type: string; approved_by: string | null;
     target: string; summary: string; state: RevisionState; has_secret_change: boolean; undo_of: number | null;
 };
-type Change = { path: string; before: unknown; after: unknown };
+type Change = { path: string; before?: unknown; after?: unknown; values_hidden?: boolean };
 type Detail = Revision & { apply_steps?: {service: string; method: string}[]; changes: Change[]; group?: {rev: number; target: string; file_state?: string}[]; undo_blocked_reason?: string | null };
 type Conflict = { path: string; target: string; expected: unknown; current: unknown; actor_id?: string; ts?: string; rev?: number };
 type UndoFailure = {reason: string; conflicts: Conflict[]};
@@ -138,7 +138,7 @@ function UndoControl({ detail, onUndone }: { detail: Detail; onUndone: (rev: num
     </div>;
 }
 
-function RevisionDetail({ rev, onUndone }: { rev: number; onUndone: (rev: number) => void }) {
+function RevisionDetail({ rev, onUndone, readOnly }: { readOnly: boolean; rev: number; onUndone: (rev: number) => void }) {
     const { data, retry } = useRead<Detail>(`/api/changes/${rev}`);
     const heading = useRef<HTMLHeadingElement>(null);
     useEffect(() => { heading.current?.focus(); }, [rev]);
@@ -162,19 +162,20 @@ function RevisionDetail({ rev, onUndone }: { rev: number; onUndone: (rev: number
                         </tr></thead>
                         <tbody>{data.changes.map(change => <tr key={change.path} className="border-b last:border-0">
                             <th scope="row" className={`${column} break-all font-mono font-normal`}>{change.path}</th>
-                            {hasMarker(change.before, 'secret') || hasMarker(change.after, 'secret') ?
+                            {change.values_hidden ? <td colSpan={2} className={column}>Values hidden</td> :
+                            hasMarker(change.before, 'secret') || hasMarker(change.after, 'secret') ?
                                 <td colSpan={2} className={`${column} text-muted-foreground`}>Changed</td> :
                                 [change.before, change.after].map((value, i) =>
                                     <td key={i} className={`${column} max-w-sm whitespace-pre-wrap break-words`}>{displayValue(value)}</td>)}
                         </tr>)}</tbody>
                     </table>
                 </div> : <p className="text-sm text-muted-foreground">No field changes were recorded.</p>}
-                <UndoControl detail={data} onUndone={onUndone} />
+                {!readOnly && <UndoControl detail={data} onUndone={onUndone} />}
             </>}
     </section>;
 }
 
-export default function ChangeHistoryPage() {
+export default function ChangeHistoryPage({readOnly = false}: {readOnly?:boolean} = {}) {
     const [search, setSearch] = useSearchParams();
     const [filter, setFilter] = useState('');
     const [undoNotice, setUndoNotice] = useState('');
@@ -207,7 +208,7 @@ export default function ChangeHistoryPage() {
             </label>
         </header>
         {undoNotice && <p role="status" aria-label="Undo result" className="rounded border border-border p-3 text-sm">{undoNotice}</p>}
-        {selectedRev && <RevisionDetail key={selectedRev} rev={selectedRev} onUndone={rev => {
+        {selectedRev && <RevisionDetail readOnly={readOnly} key={selectedRev} rev={selectedRev} onUndone={rev => {
             setUndoNotice(`Undo saved as revision ${rev}.`);
             setFilter(''); setCursors([]); setSearch({rev: String(rev)}); retry();
         }} />}

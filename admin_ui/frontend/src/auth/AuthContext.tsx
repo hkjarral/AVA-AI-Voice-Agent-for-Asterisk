@@ -16,11 +16,15 @@ const getTokenExpiry = (jwt: string): number | null => {
 interface User {
     username: string;
     disabled?: boolean;
+    role: 'admin' | 'viewer';
+    capabilities: string[];
 }
 
 interface AuthContextType {
     user: User | null;
     token: string | null;
+    isAdmin: boolean;
+    capabilities: string[];
     login: (username: string, password: string) => Promise<void>;
     logout: () => void;
     changePassword: (oldPassword: string, newPassword: string) => Promise<void>;
@@ -46,23 +50,27 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     useEffect(() => {
+        let active = true;
         if (token) {
             // Verify token and get user info
             axios.get('/api/auth/me', {
                 headers: { Authorization: `Bearer ${token}` }
             })
                 .then(response => {
+                    if (!active) return;
                     setUser(response.data);
                     setMustChangePassword(response.data.must_change_password || false);
                     setLoading(false);
                 })
                 .catch(() => {
+                    if (!active) return;
                     logout();
                     setLoading(false);
                 });
         } else {
             setLoading(false);
         }
+        return () => { active = false; };
     }, [token]);
 
     const login = async (username: string, password: string) => {
@@ -74,15 +82,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         const newToken = response.data.access_token;
         const needsPasswordChange = response.data.must_change_password || false;
 
+        setLoading(true);
+        setUser(null);
         localStorage.setItem('token', newToken);
         setToken(newToken);
         setMustChangePassword(needsPasswordChange);
 
-        // Get user info immediately
-        const userResponse = await axios.get('/api/auth/me', {
-            headers: { Authorization: `Bearer ${newToken}` }
-        });
-        setUser(userResponse.data);
     };
 
     const logout = () => {
@@ -170,7 +175,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }, []);
 
     return (
-        <AuthContext.Provider value={{ user, token, login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword }}>
+        <AuthContext.Provider value={{ user, token, isAdmin: user?.role === 'admin', capabilities: user?.capabilities ?? [], login, logout, changePassword, isAuthenticated: !!user, loading, mustChangePassword }}>
             {children}
         </AuthContext.Provider>
     );

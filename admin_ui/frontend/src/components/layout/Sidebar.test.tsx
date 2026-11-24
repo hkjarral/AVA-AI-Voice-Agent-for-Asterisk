@@ -9,7 +9,7 @@ import { SIDEBAR_COLLAPSED_KEY } from '../../hooks/useSidebarCollapsed';
 
 // Sidebar reads the auth context; stub it so the component renders in isolation.
 vi.mock('../../auth/AuthContext', () => ({
-    useAuth: () => ({ user: { username: 'admin' }, logout: vi.fn() }),
+    useAuth: () => ({ user: { username: 'admin', role:'admin' }, isAdmin:true, capabilities:['calls.read','config.read','calls.content'], logout: vi.fn() }),
 }));
 
 import Sidebar from './Sidebar';

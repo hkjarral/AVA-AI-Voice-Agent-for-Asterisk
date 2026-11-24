@@ -95,7 +95,7 @@ export function CallStages({ callId }: { callId: string }) {
                     ))}
                 </ol>
                 <details className="mt-3 border-t pt-3 text-sm">
-                    <summary className="cursor-pointer font-medium">Explain this call</summary>
+                    <summary className="cursor-pointer font-medium">Recorded explanation</summary>
                     <div className="mt-3 space-y-2">
                         {explain.failing_stage && <p><strong>Failed stage</strong> {labels[explain.failing_stage]}</p>}
                         {explain.evidence.length > 0 && <div><strong>Evidence</strong><ul className="list-inside list-disc">{explain.evidence.map(e => <li key={e}>{e}</li>)}</ul></div>}

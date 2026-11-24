@@ -6,9 +6,11 @@ import { toast } from 'sonner';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 
+import AskAvaDrawer from '../components/assistant/AskAvaDrawer';
 import CallHistoryPage from './CallHistoryPage';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn() }));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), admin:true, content:false }));
+vi.mock('../auth/AuthContext', () => ({useAuth:()=>({isAdmin:mocks.admin,capabilities:mocks.admin ? ['calls.read','config.read','calls.content'] : ['calls.read','config.read', ...(mocks.content ? ['calls.content'] : [])]})}));
 
 vi.mock('axios');
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -78,6 +80,8 @@ const FullLocationProbe = () => {
 describe('CallHistoryPage deep links', () => {
     beforeEach(() => {
         vi.clearAllMocks();
+        mocks.admin = true;
+        mocks.content = false;
         mocks.confirm.mockResolvedValue(false);
         vi.mocked(axios.get).mockImplementation(async url => {
             if (url === '/api/calls') {
@@ -134,12 +138,54 @@ describe('CallHistoryPage deep links', () => {
         });
     });
 
+    it.each([false,true])('explains a masked call as a viewer and retains recorded stages on error (%s)', async fails => {
+        mocks.admin = false;
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url,options) => {
+            if (url === '/api/calls/record-1') return {data:{...callDetail,caller_number:'••••9284',caller_name:null,conversation_history:undefined}};
+            return get(url,options);
+        });
+        if (fails) vi.mocked(axios.post).mockRejectedValue(new Error('private failure detail'));
+        else vi.mocked(axios.post).mockResolvedValue({data:{text:'Call from ••••9284 ended.',evidence:['Greeting finished'],not_observed:['Caller speech'],model:null}});
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /><AskAvaDrawer /></MemoryRouter>);
+        const button = await screen.findByRole('button',{name:'Explain this call'});
+        expect(screen.queryByRole('button',{name:'Delete this call'})).toBeNull();
+        expect(screen.queryByLabelText('Search transcripts')).toBeNull();
+        fireEvent.click(button);
+        expect(axios.post).toHaveBeenCalledWith('/api/assistant/ask',{question:'Explain this call',call_id:'asterisk-1'},expect.objectContaining({signal:expect.any(AbortSignal)}));
+        if (fails) {
+            expect(await screen.findByText('Could not get an answer. Try again.')).toBeVisible();
+            expect(screen.queryByText('private failure detail')).toBeNull();
+        } else {
+            for (const label of ['Call from ••••9284 ended.', 'Greeting finished', 'What could not be observed', 'Caller speech', 'Explained without a model'])
+                expect(await screen.findByText(label)).toBeVisible();
+        }
+        expect(await screen.findByRole('heading',{name:'What happened'})).toBeInTheDocument();
+        expect(vi.mocked(axios.get).mock.calls.some(([url])=>url.endsWith('/recording'))).toBe(false);
+    });
+
+    it('loads only scoped logs on demand for a viewer with call content access', async () => {
+        mocks.admin = false;
+        mocks.content = true;
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url,options) => url === '/api/support/call-logs'
+            ? {data:{found:true,available:true,events:[{ts:'12:00',level:'info',category:'engine',message:'Greeting played'}]}}
+            : get(url,options));
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage/></MemoryRouter>);
+        const open = await screen.findByRole('button',{name:'View call logs'});
+        expect(screen.queryByText('Troubleshoot')).toBeNull();
+        expect(vi.mocked(axios.get).mock.calls.some(([url])=>url === '/api/support/call-logs')).toBe(false);
+        fireEvent.click(open);
+        expect(await screen.findByText('Greeting played')).toBeVisible();
+        expect(axios.get).toHaveBeenCalledWith('/api/support/call-logs', expect.objectContaining({params:{call_id:'asterisk-1',limit:50}}));
+    });
+
     it('shows nine observed stages and explains the failure on the call detail', async () => {
         render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
         expect(await screen.findByRole('heading', { name: 'What happened' })).toBeVisible();
         expect(await screen.findAllByText('Not enough information')).toHaveLength(8);
         expect(screen.getByText('0 ms')).toBeVisible();
-        fireEvent.click(screen.getByText('Explain this call'));
+        fireEvent.click(screen.getByText('Recorded explanation'));
         expect(screen.getByText('provider rejected authentication')).toBeVisible();
         expect(screen.getByText('Verify the configured provider key.')).toBeVisible();
     });

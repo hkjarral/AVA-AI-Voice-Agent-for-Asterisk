@@ -11,6 +11,7 @@ interface ModalProps {
     size?: 'sm' | 'md' | 'lg' | 'xl' | 'full';
     allowFullscreen?: boolean;
     busy?: boolean;
+    drawer?: boolean;
 }
 
 const FOCUSABLE_SELECTOR =
@@ -25,6 +26,7 @@ export const Modal = ({
     size = 'md',
     allowFullscreen = false,
     busy = false,
+    drawer = false,
 }: ModalProps) => {
     const modalRef = useRef<HTMLDivElement>(null);
     const titleId = useId();
@@ -105,11 +107,11 @@ export const Modal = ({
     const effectiveSize = allowFullscreen && isFullscreen ? 'full' : size;
 
     return createPortal(
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-sm p-4 animate-in fade-in duration-200">
+        <div className={`fixed inset-0 z-50 flex bg-black/50 backdrop-blur-sm animate-in fade-in duration-200 ${drawer ? 'items-stretch justify-end' : 'items-center justify-center p-4'}`}>
             <div
                 ref={modalRef}
                 tabIndex={-1}
-                className={`bg-card border border-border rounded-lg shadow-lg w-full flex flex-col max-h-[92vh] animate-in zoom-in-95 duration-200 focus:outline-none ${sizeClasses[effectiveSize]}`}
+                className={`bg-card border border-border shadow-lg w-full flex flex-col ${drawer ? 'h-full' : 'rounded-lg max-h-[92vh]'} animate-in zoom-in-95 duration-200 focus:outline-none ${sizeClasses[effectiveSize]}`}
                 role="dialog"
                 aria-modal="true"
                 aria-labelledby={titleId}

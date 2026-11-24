@@ -1,3 +1,5 @@
+import { useAuth } from '../auth/AuthContext';
+import { openAskAva } from '../components/assistant/AskAvaDrawer';
 import { useState, useEffect, useCallback, useMemo, useRef, startTransition } from 'react';
 import {
     Phone, Filter, Download, Trash2, Loader2,
@@ -8,6 +10,7 @@ import {
 import axios from 'axios';
 import { toast } from 'sonner';
 import { CallComparison, CallStages } from '../components/calls/CallStages';
+import ScopedCallLogs from '../components/calls/ScopedCallLogs';
 import { CallRecordingPlayer } from '../components/calls/CallRecordingPlayer';
 import { EmptyState } from '../components/ui/EmptyState';
 
@@ -238,6 +241,9 @@ const RoutingBadge = ({ method }: { method: string | null }) => {
 };
 
 const CallHistoryPage = () => {
+    const {isAdmin, capabilities} = useAuth();
+    const canContent = capabilities.includes('calls.content');
+    const canConfig = capabilities.includes('config.read');
     const { confirm } = useConfirmDialog();
     const { pendingAction, isPending, runAction } = usePendingAction();
     const location = useLocation();
@@ -422,12 +428,12 @@ const CallHistoryPage = () => {
     }, [fetchFilterOptions]);
 
     useEffect(() => {
-        fetchAgentNames();
-    }, [fetchAgentNames]);
+        if (canConfig) fetchAgentNames();
+    }, [canConfig,fetchAgentNames]);
 
     useEffect(() => {
-        fetchRedactionPolicy();
-    }, [fetchRedactionPolicy]);
+        if (isAdmin) fetchRedactionPolicy();
+    }, [isAdmin,fetchRedactionPolicy]);
 
     const closeCallDetails = useCallback(() => {
         detailRequest.current?.abort();
@@ -638,27 +644,29 @@ return (
             <div className="flex items-center justify-between">
                 <h1 className="text-3xl font-bold">Call History</h1>
                 <div className="flex items-center gap-2">
-                    <div className="relative">
-                        <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
-                        <input
-                            type="text"
-                            value={transcriptSearchInput}
-                            onChange={(e) => handleTranscriptSearchChange(e.target.value)}
-                            placeholder="Search transcripts..."
-                            aria-label="Search transcripts"
-                            className="pl-9 pr-8 py-2 bg-background border rounded-lg text-sm w-56 focus:outline-none focus:ring-1 focus:ring-ring"
-                        />
-                        {transcriptSearchInput && (
-                            <button
-                                onClick={clearTranscriptSearch}
-                                aria-label="Clear transcript search"
-                                title="Clear transcript search"
-                                className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-                            >
-                                <X className="w-4 h-4" />
-                            </button>
-                        )}
-                    </div>
+                    {canContent && (<>
+                        <div className="relative">
+                            <Search className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 text-muted-foreground" />
+                            <input
+                                type="text"
+                                value={transcriptSearchInput}
+                                onChange={(e) => handleTranscriptSearchChange(e.target.value)}
+                                placeholder="Search transcripts..."
+                                aria-label="Search transcripts"
+                                className="pl-9 pr-8 py-2 bg-background border rounded-lg text-sm w-56 focus:outline-none focus:ring-1 focus:ring-ring"
+                            />
+                            {transcriptSearchInput && (
+                                <button
+                                    onClick={clearTranscriptSearch}
+                                    aria-label="Clear transcript search"
+                                    title="Clear transcript search"
+                                    className="absolute right-2 top-1/2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+                                >
+                                    <X className="w-4 h-4" />
+                                </button>
+                            )}
+                        </div>
+                    </>)}
                     <button
                         onClick={() => setShowStats(!showStats)}
                         className={`p-2 rounded-lg border transition-colors ${showStats ? 'bg-primary text-primary-foreground' : 'hover:bg-muted'}`}
@@ -688,21 +696,23 @@ return (
                             <span className="absolute -top-1 -right-1 w-3 h-3 bg-red-500 rounded-full" />
                         )}
                     </div>
-                    <div className="border-l h-6 mx-2" />
-                    <button
-                        onClick={() => handleExport('csv')}
-                        className="flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                    >
-                        <Download className="w-4 h-4" />
-                        CSV
-                    </button>
-                    <button
-                        onClick={() => handleExport('json')}
-                        className="flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
-                    >
-                        <Download className="w-4 h-4" />
-                        JSON
-                    </button>
+                    {isAdmin && (<>
+                        <div className="border-l h-6 mx-2" />
+                        <button
+                            onClick={() => handleExport('csv')}
+                            className="flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
+                        >
+                            <Download className="w-4 h-4" />
+                            CSV
+                        </button>
+                        <button
+                            onClick={() => handleExport('json')}
+                            className="flex items-center gap-2 px-3 py-2 rounded-lg border hover:bg-muted text-sm"
+                        >
+                            <Download className="w-4 h-4" />
+                            JSON
+                        </button>
+                    </>)}
                 </div>
             </div>
 
@@ -742,7 +752,7 @@ return (
             )}
 
             {/* Quick Troubleshoot */}
-            {modalCall && (
+            {isAdmin && modalCall && (
                 <div className="flex items-center gap-2">
                     <button
                         onClick={() => openTroubleshoot(modalCall)}
@@ -828,26 +838,28 @@ return (
                         )}
                     </div>
                     <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-5 gap-4">
-                        <div>
-                            <label className="text-sm text-muted-foreground">Caller Number</label>
-                            <input
-                                type="text"
-                                value={filters.caller_number}
-                                onChange={(e) => updateFilters({ caller_number: e.target.value })}
-                                placeholder="Phone number"
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
-                        </div>
-                        <div>
-                            <label className="text-sm text-muted-foreground">Caller Name</label>
-                            <input
-                                type="text"
-                                value={filters.caller_name}
-                                onChange={(e) => updateFilters({ caller_name: e.target.value })}
-                                placeholder="Name"
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
-                        </div>
+                        {canContent && (<>
+                            <div>
+                                <label className="text-sm text-muted-foreground">Caller Number</label>
+                                <input
+                                    type="text"
+                                    value={filters.caller_number}
+                                    onChange={(e) => updateFilters({ caller_number: e.target.value })}
+                                    placeholder="Phone number"
+                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
+                                />
+                            </div>
+                            <div>
+                                <label className="text-sm text-muted-foreground">Caller Name</label>
+                                <input
+                                    type="text"
+                                    value={filters.caller_name}
+                                    onChange={(e) => updateFilters({ caller_name: e.target.value })}
+                                    placeholder="Name"
+                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
+                                />
+                            </div>
+                        </>)}
                         <div>
                             <label className="text-sm text-muted-foreground">Provider</label>
                             <select
@@ -980,34 +992,36 @@ return (
                                 className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
                             />
                         </div>
-                        <div>
-                            <label htmlFor="call-metadata-key" className="text-sm text-muted-foreground">Metadata Field</label>
-                            <input
-                                id="call-metadata-key"
-                                type="text"
-                                value={filters.call_metadata_key}
-                                onChange={(e) => updateFilters({ call_metadata_key: e.target.value })}
-                                placeholder="e.g. customer_tier"
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm font-mono"
-                            />
-                        </div>
-                        <div>
-                            <label htmlFor="call-metadata-value" className="text-sm text-muted-foreground">Metadata Value (exact)</label>
-                            <input
-                                id="call-metadata-value"
-                                type="text"
-                                value={filters.call_metadata_value}
-                                onChange={(e) => updateFilters({ call_metadata_value: e.target.value })}
-                                placeholder="Exact value"
-                                className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
-                            />
-                            {(filters.call_metadata_key && !filters.call_metadata_value) ||
-                            (!filters.call_metadata_key && filters.call_metadata_value) ? (
-                                <div className="mt-1 text-xs text-amber-600 dark:text-amber-400">
-                                    Enter both fields to apply this filter.
-                                </div>
-                            ) : null}
-                        </div>
+                        {canContent && (<>
+                            <div>
+                                <label htmlFor="call-metadata-key" className="text-sm text-muted-foreground">Metadata Field</label>
+                                <input
+                                    id="call-metadata-key"
+                                    type="text"
+                                    value={filters.call_metadata_key}
+                                    onChange={(e) => updateFilters({ call_metadata_key: e.target.value })}
+                                    placeholder="e.g. customer_tier"
+                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm font-mono"
+                                />
+                            </div>
+                            <div>
+                                <label htmlFor="call-metadata-value" className="text-sm text-muted-foreground">Metadata Value (exact)</label>
+                                <input
+                                    id="call-metadata-value"
+                                    type="text"
+                                    value={filters.call_metadata_value}
+                                    onChange={(e) => updateFilters({ call_metadata_value: e.target.value })}
+                                    placeholder="Exact value"
+                                    className="w-full mt-1 px-3 py-2 bg-background border rounded-lg text-sm"
+                                />
+                                {(filters.call_metadata_key && !filters.call_metadata_value) ||
+                                (!filters.call_metadata_key && filters.call_metadata_value) ? (
+                                    <div className="mt-1 text-xs text-amber-600 dark:text-amber-400">
+                                        Enter both fields to apply this filter.
+                                    </div>
+                                ) : null}
+                            </div>
+                        </>)}
                     </div>
                 </div>
             )}
@@ -1109,17 +1123,19 @@ return (
                                         <td className="px-4 py-3 text-sm tabular-nums">{(call.avg_turn_latency_ms / 1000).toFixed(1)}s</td>
                                         <td className="px-4 py-3 text-sm tabular-nums">{call.barge_in_count}</td>
                                         <td className="px-4 py-3 text-center w-20">
-                                            <IconButton
-                                                icon={pendingAction === call.id ? Loader2 : Trash2}
-                                                disabled={!!pendingAction}
-                                                aria-busy={pendingAction === call.id}
-                                                variant="destructive"
-                                                label="Delete"
-                                                onClick={(e) => { e.stopPropagation(); handleDelete(call.id); }}
-                                                className="p-2 hover:bg-destructive/10 rounded text-destructive"
-                                                title="Delete"
-                                                iconClassName={pendingAction === call.id ? 'animate-spin' : undefined}
-                                            />
+                                            {isAdmin && (<>
+                                                <IconButton
+                                                    icon={pendingAction === call.id ? Loader2 : Trash2}
+                                                    disabled={!!pendingAction}
+                                                    aria-busy={pendingAction === call.id}
+                                                    variant="destructive"
+                                                    label="Delete"
+                                                    onClick={(e) => { e.stopPropagation(); handleDelete(call.id); }}
+                                                    className="p-2 hover:bg-destructive/10 rounded text-destructive"
+                                                    title="Delete"
+                                                    iconClassName={pendingAction === call.id ? 'animate-spin' : undefined}
+                                                />
+                                            </>)}
                                         </td>
                                     </tr>
                                 ))}
@@ -1175,24 +1191,26 @@ return (
                                 <p className="text-sm text-muted-foreground">{modalCall.call_id}</p>
                             </div>
                             <div className="flex items-center gap-2">
-                                <button
-                                    onClick={() => openTroubleshoot(modalCall)}
-                                    className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
-                                    title="Open Logs filtered to this call"
-                                >
-                                    Troubleshoot
-                                </button>
-                                <IconButton
-                                    icon={pendingAction === modalCall.id ? Loader2 : Trash2}
-                                    disabled={!!pendingAction}
-                                    aria-busy={pendingAction === modalCall.id}
-                                    iconClassName={`w-5 h-5 ${pendingAction === modalCall.id ? 'animate-spin' : ''}`}
-                                    variant="destructive"
-                                    label="Delete this call"
-                                    onClick={() => handleDelete(modalCall.id)}
-                                    className="p-2 hover:bg-destructive/10 rounded-lg text-destructive"
-                                    title="Delete this call"
-                                />
+                                {isAdmin && (<>
+                                    <button
+                                        onClick={() => openTroubleshoot(modalCall)}
+                                        className="inline-flex items-center justify-center whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground h-9 px-3"
+                                        title="Open Logs filtered to this call"
+                                    >
+                                        Troubleshoot
+                                    </button>
+                                    <IconButton
+                                        icon={pendingAction === modalCall.id ? Loader2 : Trash2}
+                                        disabled={!!pendingAction}
+                                        aria-busy={pendingAction === modalCall.id}
+                                        iconClassName={`w-5 h-5 ${pendingAction === modalCall.id ? 'animate-spin' : ''}`}
+                                        variant="destructive"
+                                        label="Delete this call"
+                                        onClick={() => handleDelete(modalCall.id)}
+                                        className="p-2 hover:bg-destructive/10 rounded-lg text-destructive"
+                                        title="Delete this call"
+                                    />
+                                </>)}
                                 <button
                                     onClick={() => { if (!isPending()) closeCallDetails(); }}
                                     disabled={!!pendingAction}
@@ -1205,7 +1223,7 @@ return (
                             </div>
                         </div>
 
-                        <CallRecordingPlayer key={modalCall.id} recordId={modalCall.id} />
+                        {canContent && <CallRecordingPlayer key={modalCall.id} recordId={modalCall.id} />}
 
                         {/* Modal Content */}
                         <div className="flex-1 overflow-y-auto p-4 space-y-6">
@@ -1215,6 +1233,8 @@ return (
                                     Loading full call details…
                                 </div>
                             )}
+                            <button type="button" className="rounded-md border px-3 py-2 text-sm font-medium hover:bg-accent" onClick={() => openAskAva(modalCall.call_id)}>Explain this call</button>
+                            {!isAdmin && canContent && <ScopedCallLogs key={modalCall.call_id} callId={modalCall.call_id} />}
                             <div key={modalCall.call_id} className="grid items-start gap-4 xl:grid-cols-2">
                                 <CallStages callId={modalCall.call_id} />
                                 <CallComparison callId={modalCall.call_id} />
@@ -1366,44 +1386,45 @@ return (
                             )}
 
                             {/* Transcript */}
-                            <div>
-                                <h3 className="font-semibold mb-2">Conversation ({selectedCall?.conversation_history.length || 0} messages)</h3>
-                                {!selectedCall ? (
-                                    <div className="bg-muted/30 rounded-lg p-4 text-sm text-muted-foreground">
-                                        Load the call to view the transcript
-                                    </div>
-                                ) : (
-                                    <div className="bg-muted/30 rounded-lg p-4 max-h-64 overflow-y-auto space-y-3">
-                                        {selectedCall.conversation_history.length === 0 ? (
-                                            <p className="text-muted-foreground text-sm">No conversation recorded</p>
-                                        ) : (
-                                            selectedCall.conversation_history.map((msg, i) => (
-                                                <div key={i} className={`flex ${msg.role === 'assistant' ? 'justify-start' : 'justify-end'}`}>
-                                                    <div className={`max-w-[80%] rounded-lg px-3 py-2 ${
-                                                        msg.role === 'assistant'
-                                                            ? 'bg-primary/10 text-foreground'
-                                                            : 'bg-muted text-foreground'
-                                                    }`}>
-                                                        <div className="text-xs text-muted-foreground mb-1 capitalize">{msg.role}</div>
-                                                        <div className="text-sm">{msg.content}</div>
-                                                        {msg.timestamp && (
-                                                            <div className="text-xs text-muted-foreground mt-1">
-                                                                {(() => {
-                                                                    const raw = msg.timestamp!;
-                                                                    const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN);
-                                                                    const ms = !isNaN(n) && n < 1e12 ? n * 1000 : (!isNaN(n) ? n : raw);
-                                                                    return new Date(ms).toLocaleTimeString();
-                                                                })()}
-                                                            </div>
-                                                        )}
+                            {canContent && (<>
+                                <div>
+                                    <h3 className="font-semibold mb-2">Conversation ({selectedCall?.conversation_history.length || 0} messages)</h3>
+                                    {!selectedCall ? (
+                                        <div className="bg-muted/30 rounded-lg p-4 text-sm text-muted-foreground">
+                                            Load the call to view the transcript
+                                        </div>
+                                    ) : (
+                                        <div className="bg-muted/30 rounded-lg p-4 max-h-64 overflow-y-auto space-y-3">
+                                            {selectedCall.conversation_history.length === 0 ? (
+                                                <p className="text-muted-foreground text-sm">No conversation recorded</p>
+                                            ) : (
+                                                selectedCall.conversation_history.map((msg, i) => (
+                                                    <div key={i} className={`flex ${msg.role === 'assistant' ? 'justify-start' : 'justify-end'}`}>
+                                                        <div className={`max-w-[80%] rounded-lg px-3 py-2 ${
+                                                            msg.role === 'assistant'
+                                                                ? 'bg-primary/10 text-foreground'
+                                                                : 'bg-muted text-foreground'
+                                                        }`}>
+                                                            <div className="text-xs text-muted-foreground mb-1 capitalize">{msg.role}</div>
+                                                            <div className="text-sm">{msg.content}</div>
+                                                            {msg.timestamp && (
+                                                                <div className="text-xs text-muted-foreground mt-1">
+                                                                    {(() => {
+                                                                        const raw = msg.timestamp!;
+                                                                        const n = typeof raw === 'number' ? raw : (typeof raw === 'string' && /^\d+(\.\d+)?$/.test(raw) ? Number(raw) : NaN);
+                                                                        const ms = !isNaN(n) && n < 1e12 ? n * 1000 : (!isNaN(n) ? n : raw);
+                                                                        return new Date(ms).toLocaleTimeString();
+                                                                    })()}
+                                                                </div>
+                                                            )}
+                                                        </div>
                                                     </div>
-                                                </div>
-                                            ))
-                                        )}
-                                    </div>
-                                )}
-                            </div>
-
+                                                ))
+                                            )}
+                                        </div>
+                                    )}
+                                </div>
+                            </>)}
                             {/* Tool Executions — unified section grouping all phases */}
                             {selectedCall && (() => {
                                 const preCall = selectedCall.pre_call_tool_calls || [];

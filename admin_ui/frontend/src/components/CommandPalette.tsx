@@ -1,4 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { useAuth } from '../auth/AuthContext';
+import { canVisitPage } from '../auth/pageAccess';
+import { openAskAva } from './assistant/AskAvaDrawer';
 import { useNavigate } from 'react-router-dom';
 import {
     LayoutDashboard,
@@ -34,6 +37,10 @@ type PageEntry = {
 };
 
 const pages: PageEntry[] = [
+    { label: 'Ask AVA', path: '#ask', icon: Search, group: 'Assistant' },
+    { label: 'Users & Roles', path: '/users', icon: Sliders, group: 'System' },
+    { label: 'Agents', path: '/agents', icon: Workflow, group: 'Core Configuration' },
+    { label: 'Change History', path: '/changes', icon: FileText, group: 'System' },
     { label: 'Dashboard', path: '/', icon: LayoutDashboard, group: 'Overview' },
     { label: 'Call History', path: '/history', icon: Phone, group: 'Overview', keywords: ['calls', 'phone'] },
     { label: 'Call Scheduling', path: '/scheduling', icon: CalendarClock, group: 'Overview', keywords: ['schedule', 'calendar'] },
@@ -66,6 +73,7 @@ const CommandPalette: React.FC = () => {
     const inputRef = useRef<HTMLInputElement>(null);
     const listRef = useRef<HTMLDivElement>(null);
     const navigate = useNavigate();
+    const {isAdmin, capabilities} = useAuth();
 
     const isFuzzyMatch = (text: string, query: string): boolean => {
         let queryIdx = 0;
@@ -78,14 +86,15 @@ const CommandPalette: React.FC = () => {
     };
 
     const filtered = useMemo(() => {
-        if (!query) return pages;
-        return pages.filter(p =>
+        const visible = pages.filter(p => p.path === '#ask' ? capabilities.includes('calls.read') : canVisitPage(p.path,{isAdmin,capabilities}));
+        if (!query) return visible;
+        return visible.filter(p =>
             isFuzzyMatch(p.label, query) ||
             isFuzzyMatch(p.group, query) ||
             isFuzzyMatch(p.path, query) ||
             (p.keywords || []).some(k => isFuzzyMatch(k, query))
         );
-    }, [query]);
+    }, [query,isAdmin,capabilities]);
 
     const close = useCallback(() => {
         setOpen(false);
@@ -96,7 +105,8 @@ const CommandPalette: React.FC = () => {
     const selectItem = useCallback((index: number) => {
         const item = filtered[index];
         if (item) {
-            navigate(item.path);
+            if (item.path === '#ask') openAskAva();
+            else navigate(item.path);
             close();
         }
     }, [filtered, navigate, close]);
@@ -124,7 +134,7 @@ const CommandPalette: React.FC = () => {
 
     useEffect(() => {
         const el = listRef.current?.children[selectedIndex] as HTMLElement | undefined;
-        el?.scrollIntoView({ block: 'nearest' });
+        el?.scrollIntoView?.({ block: 'nearest' });
     }, [selectedIndex]);
 
     const handleKeyDown = (e: React.KeyboardEvent) => {

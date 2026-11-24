@@ -3,13 +3,18 @@ import { useLocation } from 'react-router-dom';
 import { ChevronRight, Sun, Moon, Monitor } from 'lucide-react';
 import { useTheme } from '../../hooks/useTheme';
 
+import { useAuth } from '../../auth/AuthContext';
+import { openAskAva } from '../assistant/AskAvaDrawer';
+
 const Header = () => {
+    const {capabilities,isAdmin} = useAuth();
     const location = useLocation();
     const { theme, cycleTheme } = useTheme();
     const pathSegments = location.pathname.split('/').filter(Boolean);
 
     const getBreadcrumbName = (segment: string) => {
         const map: Record<string, string> = {
+            'users': 'Users & Roles',
             'changes': 'Change History',
             'providers': 'Providers',
             'pipelines': 'Pipelines',
@@ -29,7 +34,7 @@ const Header = () => {
     return (
         <header className="h-14 border-b border-border bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 flex items-center justify-between px-6 z-10 sticky top-0">
             <div className="flex items-center gap-2 text-sm text-muted-foreground">
-                <span className="font-medium text-foreground">Admin</span>
+                <span className="font-medium text-foreground">{isAdmin ? 'Admin' : 'AVA'}</span>
                 {pathSegments.length > 0 && <ChevronRight className="w-4 h-4" />}
                 {pathSegments.map((segment, index) => (
                     <React.Fragment key={segment}>
@@ -42,6 +47,7 @@ const Header = () => {
             </div>
 
             <div className="flex items-center gap-2">
+                {capabilities.includes('calls.read') && <button onClick={() => openAskAva()} className="rounded-md border px-3 py-1.5 text-sm font-medium hover:bg-accent">Ask AVA</button>}
                 <button
                     type="button"
                     onClick={cycleTheme}

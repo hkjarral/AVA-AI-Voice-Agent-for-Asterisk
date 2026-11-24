@@ -33,6 +33,7 @@ import {
     ChevronsRight
 } from 'lucide-react';
 import { loadProvidersPage } from '../../pages/loadProvidersPage';
+import { canVisitPage } from '../../auth/pageAccess';
 import { useAuth } from '../../auth/AuthContext';
 import { KOFI_URL, SPONSORS_URL } from '../../config/donation';
 import { useSidebarCollapsed } from '../../hooks/useSidebarCollapsed';
@@ -89,6 +90,10 @@ const ExternalItem = ({ href, icon: Icon, label, ariaLabel }: { href: string, ic
 
 const SidebarGroup = ({ title, children }: { title: string, children: React.ReactNode }) => {
     const collapsed = React.useContext(CollapseContext);
+    const access = useAuth();
+    const visible = React.Children.toArray(children).filter(child =>
+        !React.isValidElement<{to?: string}>(child) || !child.props.to || canVisitPage(child.props.to, access));
+    if (!visible.length) return null;
     return (
         <div className="mb-6">
             {!collapsed && (
@@ -97,7 +102,7 @@ const SidebarGroup = ({ title, children }: { title: string, children: React.Reac
                 </h3>
             )}
             <div className="space-y-1">
-                {children}
+                {visible}
             </div>
         </div>
     );
@@ -159,7 +164,7 @@ const Sidebar = () => {
 
                     <SidebarGroup title="Core Configuration">
                         <SidebarItem to="/agents" icon={Users} label="Agents" />
-                        <SidebarItem to="/providers" icon={Server} label="Providers" preload={preloadProviders} />
+                        <SidebarItem to="/providers" icon={Server} label="Providers" preload={user?.role === 'admin' ? preloadProviders : undefined} />
                         <SidebarItem to="/pipelines" icon={Workflow} label="Pipelines" />
                         <SidebarItem to="/profiles" icon={Sliders} label="Audio Profiles" />
                         <SidebarItem to="/tools" icon={Wrench} label="Tools" />
@@ -182,6 +187,7 @@ const Sidebar = () => {
                         <SidebarItem to="/updates" icon={ArrowUpCircle} label="Updates" />
                         <SidebarItem to="/logs" icon={FileText} label="Logs" />
                         <SidebarItem to="/terminal" icon={Terminal} label="Terminal" />
+                        <SidebarItem to="/users" icon={Users} label="Users &amp; Roles" />
                         <SidebarItem to="/changes" icon={History} label="Change History" />
                     </SidebarGroup>
 
@@ -205,7 +211,7 @@ const Sidebar = () => {
                         {!collapsed && (
                             <div className="flex-1 min-w-0">
                                 <p className="text-sm font-medium truncate">{user?.username || 'Admin'}</p>
-                                <p className="text-xs text-muted-foreground truncate">Administrator</p>
+                                <p className="text-xs text-muted-foreground truncate">{user?.role === 'admin' ? 'Administrator' : 'Viewer'}</p>
                             </div>
                         )}
                     </div>

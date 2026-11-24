@@ -7,7 +7,9 @@ import axios from 'axios';
 import { loadProvidersPage } from './pages/loadProvidersPage';
 
 // Auth
-import { AuthProvider } from './auth/AuthContext';
+import { canVisitPage } from './auth/pageAccess';
+import ViewerOverview from './pages/ViewerOverview';
+import { AuthProvider, useAuth } from './auth/AuthContext';
 import { RequireAuth } from './auth/RequireAuth';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
@@ -29,6 +31,7 @@ const LLMPage = lazy(() => import('./pages/Advanced/LLMPage'));
 const TransportPage = lazy(() => import('./pages/Advanced/TransportPage'));
 const BargeInPage = lazy(() => import('./pages/Advanced/BargeInPage'));
 const ChangeHistoryPage = lazy(() => import('./pages/System/ChangeHistoryPage'));
+const UsersPage = lazy(() => import('./pages/System/UsersPage'));
 const EnvPage = lazy(() => import('./pages/System/EnvPage'));
 const DockerPage = lazy(() => import('./pages/System/DockerPage'));
 const HelpPage = lazy(() => import('./pages/HelpPage'));
@@ -160,27 +163,35 @@ export const SetupGuard = ({ children }: { children: React.ReactNode }) => {
     return <Frame>{children}</Frame>;
 };
 
-function ApplicationRoutes() {
+function AccessFrame({ children }: { children: React.ReactNode }) {
+    const access = useAuth();
+    const { pathname } = useLocation();
+    if (!canVisitPage(pathname, access)) return <AppShell><h1>You don't have access to this page</h1></AppShell>;
+    return access.isAdmin ? <SetupGuard>{children}</SetupGuard> : <AppShell>{children}</AppShell>;
+}
+
+export function ApplicationRoutes() {
+    const { isAdmin } = useAuth();
     return (
         <Routes>
             <Route path="/login" element={<Suspense fallback={<PageLoader />}><LoginPage /></Suspense>} />
 
             <Route path="*" element={
                 <RequireAuth>
-                    <SetupGuard>
+                    <AccessFrame>
                         <Suspense fallback={<PageLoader />}>
                             <Routes>
                                 {/* Setup Wizard Route (lazy) */}
                                 <Route path="/wizard" element={<Wizard />} />
 
-                                <Route path="/" element={<Dashboard />} />
+                                <Route path="/" element={isAdmin ? <Dashboard /> : <ViewerOverview page="Dashboard" />} />
                                 <Route path="/history" element={<CallHistoryPage />} />
                                 <Route path="/scheduling" element={<CallSchedulingPage />} />
 
                                 {/* Core Configuration */}
-                                <Route path="/providers" element={<ProvidersPage />} />
+                                <Route path="/providers" element={isAdmin ? <ProvidersPage /> : <ViewerOverview page="Providers" />} />
                                 <Route path="/pipelines" element={<PipelinesPage />} />
-                                <Route path="/agents" element={<AgentsPage />} />
+                                <Route path="/agents" element={isAdmin ? <AgentsPage /> : <ViewerOverview page="Agents" />} />
                                 <Route path="/agents/new" element={<AgentEditorPage />} />
                                 <Route path="/agents/:slug/edit" element={<AgentEditorPage />} />
                                 <Route path="/agents/migration" element={<MigrationStatusPage />} />
@@ -198,7 +209,8 @@ function ApplicationRoutes() {
                                 <Route path="/yaml" element={<RawYamlPage />} />
 
                                 {/* System Management */}
-                                <Route path="/changes" element={<ChangeHistoryPage />} />
+                                <Route path="/changes" element={<ChangeHistoryPage readOnly={!isAdmin} />} />
+                                <Route path="/users" element={<UsersPage />} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />
                                 <Route path="/asterisk" element={<AsteriskPage />} />
@@ -214,7 +226,7 @@ function ApplicationRoutes() {
                                 <Route path="*" element={<Navigate to="/" replace />} />
                             </Routes>
                         </Suspense>
-                    </SetupGuard>
+                    </AccessFrame>
                 </RequireAuth>
             } />
         </Routes>

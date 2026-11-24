@@ -3,7 +3,11 @@ import Sidebar from './Sidebar';
 import Header from './Header';
 import CommandPalette from '../CommandPalette';
 
+import { useAuth } from '../../auth/AuthContext';
+import AskAvaDrawer from '../assistant/AskAvaDrawer';
+
 const AppShell = ({ children }: { children: ReactNode }) => {
+    const {user,capabilities} = useAuth();
     return (
         <div className="flex h-screen bg-background text-foreground font-sans overflow-hidden">
             <a
@@ -12,6 +16,7 @@ const AppShell = ({ children }: { children: ReactNode }) => {
             >
                 Skip to main content
             </a>
+            {capabilities.includes('calls.read') && <AskAvaDrawer key={user?.username} />}
             <CommandPalette />
             <Sidebar />
 
