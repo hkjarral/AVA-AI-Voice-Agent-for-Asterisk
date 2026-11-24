@@ -30,8 +30,11 @@ def client(tmp_path, monkeypatch, password):
     monkeypatch.setattr(config_mod.settings, "ENV_PATH", str(tmp_path / ".env"))
     app = FastAPI()
     app.include_router(config_mod.router, prefix="/api/config")
-    app.dependency_overrides[auth.get_current_user] = lambda: user
-    return TestClient(app)
+    monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
+    auth.save_users({user.username: user.model_dump()})
+    client = TestClient(app)
+    client.headers["Authorization"] = "Bearer " + auth.create_access_token({"sub": user.username})
+    return client
 
 
 def _zip_names(resp):
