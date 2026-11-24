@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Environment settings preserve multiline prompts and TLS verification values when edited through the shared controls.
+
 - Improve accessibility for campaign and tool labels, agent editor labels and creation, template editor contrast and raw YAML recovery controls.
 
 - Home exposes one main landmark when opened in the navigation shell.

@@ -4,7 +4,6 @@ import ts from 'typescript';
 
 // Every migration removes its entry. Review any new raw HTML control here.
 const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
-    'pages/System/EnvPage.tsx': 3,
     'pages/ToolsPage.test.tsx': 1,
     'pages/ToolsPage.tsx': 2,
 };

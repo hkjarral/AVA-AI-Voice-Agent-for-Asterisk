@@ -10,6 +10,8 @@ import {settingsSaveResult, type SettingsResponse} from '../../hooks/settingsSav
 import { RefreshCw, AlertTriangle, AlertCircle, CheckCircle, XCircle, Loader2, Cpu, Server, Settings } from 'lucide-react';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
+import { TextArea } from '../../components/ui/TextArea';
+import { Toggle } from '../../components/ui/Toggle';
 import { FormInput, FormLabel, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
 import { SecretInput } from '../../components/ui/SecretInput';
 import { envString, envStrings, hasEnvValue, isSecretMarker, type EnvValue } from '../../utils/envValue';
@@ -869,8 +871,8 @@ const EnvironmentEditor = () => {
                         {env['ASTERISK_ARI_WEBSOCKET_SCHEME'] === 'wss' && (
                             <div className="space-y-2">
                                 <label className="flex items-center gap-2 text-sm font-medium cursor-pointer">
-                                    <input
-                                        type="checkbox"
+                                    <Toggle
+                                        role="checkbox"
                                         className="w-4 h-4 rounded border border-input"
                                         checked={env['ASTERISK_ARI_SSL_VERIFY'] !== 'false'}
                                         onChange={(e) => updateEnv('ASTERISK_ARI_SSL_VERIFY', e.target.checked ? 'true' : 'false')}
@@ -2050,9 +2052,9 @@ const EnvironmentEditor = () => {
                                     >
                                         System Prompt
                                     </FormLabel>
-                                    <textarea
+                                    <TextArea
                                         id="local-llm-system-prompt"
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 mt-1.5"
+                                        className="mt-1.5 min-h-20"
                                         value={env['LOCAL_LLM_SYSTEM_PROMPT'] || ''}
                                         onChange={(e) => updateEnv('LOCAL_LLM_SYSTEM_PROMPT', e.target.value)}
                                         placeholder="You are a helpful AI voice assistant..."
@@ -2085,9 +2087,9 @@ const EnvironmentEditor = () => {
                                     >
                                         Voice Preamble
                                     </FormLabel>
-                                    <textarea
+                                    <TextArea
                                         id="local-llm-voice-preamble"
-                                        className="flex min-h-[80px] w-full rounded-md border border-input bg-background px-3 py-2 text-sm ring-offset-background placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 mt-1.5"
+                                        className="mt-1.5 min-h-20"
                                         value={env['LOCAL_LLM_VOICE_PREAMBLE'] || ''}
                                         onChange={(e) => updateEnv('LOCAL_LLM_VOICE_PREAMBLE', e.target.value)}
                                         placeholder="You are a voice assistant on a phone call. Keep responses short and conversational..."
