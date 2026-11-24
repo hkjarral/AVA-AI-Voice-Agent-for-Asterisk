@@ -40,6 +40,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Load Admin UI pages on demand, show navigation while checking setup, compress large responses, and cache fingerprinted build assets across visits.
 
+### Removed
+
+- Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
+
 ### Fixed
 
 - Limit repeated failed Admin UI logins by username and client address. Locked attempts return a retry time.
