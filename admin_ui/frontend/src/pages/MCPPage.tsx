@@ -65,7 +65,6 @@ const MCPPage = () => {
 
     useEffect(() => {
         void fetchStatus();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     const fetchStatus = async () => {

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Frontend lint checks cover the settings action inventory and MCP status refresh.
+
 - Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
 
 - Keep Call History, scheduling, Docker, logs and models usable at narrow viewport widths.

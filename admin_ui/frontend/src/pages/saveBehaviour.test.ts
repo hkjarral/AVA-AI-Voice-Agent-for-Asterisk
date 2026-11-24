@@ -51,10 +51,10 @@ function inspect(file:string) {
                     else if(ts.isJsxExpression(n) && n.expression) label(n.expression);
                     else if(ts.isIdentifier(n)) {
                         // Resolve a directly bound computed label, e.g. Transport's buttonLabel.
-                        function declaration(d:ts.Node) {
+                        const declaration = (d:ts.Node) => {
                             if(ts.isVariableDeclaration(d) && d.name.getText(ast)===n.getText(ast) && d.initializer) label(d.initializer);
                             else ts.forEachChild(d,declaration);
-                        }
+                        };
                         ts.forEachChild(ast,declaration);
                     }
                 };
