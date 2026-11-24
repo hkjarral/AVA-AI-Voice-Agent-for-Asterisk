@@ -19,6 +19,7 @@ import tempfile
 from contextlib import contextmanager
 import sys
 import wave
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional
 
@@ -669,6 +670,25 @@ async def get_tool_redaction_policy():
             "off": "Persist in-call tool diagnostics verbatim.",
         },
     )
+
+
+@router.get("/calls/latency")
+async def get_call_latency(hours: int = Query(24, ge=1, le=24 * 365)):
+    store = await asyncio.to_thread(_get_call_history_store)
+    cutoff = datetime.now(timezone.utc) - timedelta(hours=hours)
+    return {"window_hours": hours, "stacks": await store.latency_by_stack(since_ts=cutoff.timestamp())}
+
+
+@router.get("/calls/{call_id}/stages")
+async def get_call_stages(call_id: str):
+    from src.core.call_stages import compute_stages, explain
+
+    store = await asyncio.to_thread(_get_call_history_store)
+    record = await store.get_by_call_id(call_id)
+    if record is None:
+        raise HTTPException(status_code=404, detail="Call record not found")
+    data = vars(record)
+    return {"stages": [asdict(stage) for stage in compute_stages(data)], "explain": explain(data)}
 
 
 @router.get("/calls/{record_id}", response_model=CallRecordResponse)

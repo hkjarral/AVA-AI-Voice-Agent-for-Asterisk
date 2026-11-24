@@ -391,16 +391,16 @@ def _analysis(call: Any, events: list, log_text: str) -> Dict[str, Any]:
             "component": "call_history",
         })
     missing = [stage["name"] for stage in lifecycle if not stage["captured"]]
-    if failed_outcome or call_error:
-        status, headline = "issues_found", f"Call ended with {outcome or 'an error'}"
-    elif errors:
-        status, headline = "issues_found", f"{len(errors)} error event{'s' if len(errors) != 1 else ''} found"
-    elif warnings:
-        status, headline = "review", f"{len(warnings)} warning event{'s' if len(warnings) != 1 else ''} to review"
-    elif missing:
-        status, headline = "incomplete", "Some lifecycle evidence is unavailable"
+    from src.core.call_stages import explain
+
+    verdict = explain(vars(call) if call is not None else {})
+    if verdict["failing_stage"]:
+        status, headline = "issues_found", f"Failed stage: {verdict['failing_stage']}"
+    elif verdict["not_observed"]:
+        status, headline = "incomplete", "Some call stages lack evidence"
     else:
-        status, headline = "healthy", "No obvious call failure found"
+        status, headline = "healthy", "Recorded call stages completed"
+
     return {
         "status": status,
         "headline": headline,
@@ -410,13 +410,9 @@ def _analysis(call: Any, events: list, log_text: str) -> Dict[str, Any]:
         "lifecycle": lifecycle,
         "findings": findings,
         "missing_evidence": missing,
-        "recommendation": (
-            "Review the Call History failure and captured error evidence first." if (failed_outcome or call_error)
-            else "Review the captured error evidence first." if errors
-            else "Review warnings in context; they may describe normal cleanup." if warnings
-            else "The captured lifecycle appears complete." if not missing
-            else "Use INFO or DEBUG logging on a new call for richer evidence."
-        ),
+        "recommendation": verdict["next_step"],
+        "failing_stage": verdict["failing_stage"],
+        "explain": verdict,
         "outcome": getattr(call, "outcome", None),
     }
 

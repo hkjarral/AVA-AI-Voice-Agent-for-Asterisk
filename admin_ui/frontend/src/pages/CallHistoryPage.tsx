@@ -7,6 +7,7 @@ import {
 } from 'lucide-react';
 import axios from 'axios';
 import { toast } from 'sonner';
+import { CallStages } from '../components/calls/CallStages';
 import { CallRecordingPlayer } from '../components/calls/CallRecordingPlayer';
 import { EmptyState } from '../components/ui/EmptyState';
 
@@ -1214,6 +1215,7 @@ return (
                                     Loading full call details…
                                 </div>
                             )}
+                            <CallStages key={modalCall.call_id} callId={modalCall.call_id} />
                             {/* Overview */}
                             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                                 <div>

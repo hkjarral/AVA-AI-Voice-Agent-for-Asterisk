@@ -101,6 +101,17 @@ describe('CallHistoryPage deep links', () => {
             if (url === '/api/calls/filters') {
                 return { data: { providers: [], pipelines: [], contexts: [], outcomes: [] } };
             }
+            if (url === '/api/calls/asterisk-1/stages') {
+                const names = ['reached', 'greeting', 'caller_audio', 'speech_recognised', 'reply_generated',
+                    'reply_spoken', 'tools', 'transfer', 'hangup'];
+                return { data: {
+                    stages: names.map((name, i) => ({ name, status: i === 1 ? 'failed' : 'unknown',
+                        detail: i === 1 ? 'provider setup: authentication' : 'no recorded observation',
+                        source: i === 1 ? 'provider' : null, at_ms: i === 1 ? 0 : null })),
+                    explain: { failing_stage: 'greeting', legacy: false, not_observed: ['caller_audio'],
+                        evidence: ['provider rejected authentication'], next_step: 'Verify the configured provider key.' },
+                }};
+            }
             if (url === '/api/agents') return { data: [] };
             if (url === '/api/calls/record-1') return { data: callDetail };
             if (url === '/api/calls/record-1/recording') {
@@ -116,6 +127,31 @@ describe('CallHistoryPage deep links', () => {
             }
             throw new Error(`Unexpected GET ${url}`);
         });
+    });
+
+    it('shows nine observed stages and explains the failure on the call detail', async () => {
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
+        expect(await screen.findByRole('heading', { name: 'What happened' })).toBeVisible();
+        expect(await screen.findAllByText('Not enough information')).toHaveLength(8);
+        expect(screen.getByText('0 ms')).toBeVisible();
+        fireEvent.click(screen.getByText('Explain this call'));
+        expect(screen.getByText('provider rejected authentication')).toBeVisible();
+        expect(screen.getByText('Verify the configured provider key.')).toBeVisible();
+    });
+
+    it('shows a limited legacy report and the reason registration is uncertain', async () => {
+        const originalGet = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url, config) => {
+            if (url !== '/api/calls/asterisk-1/stages') return originalGet(url, config);
+            return { data: { stages: [
+                { name: 'reached', status: 'unknown', source: null, at_ms: null, detail: 'recorded before the call was fully set up' },
+                { name: 'greeting', status: 'unknown', source: null, at_ms: null, detail: 'no recorded observation' },
+            ], explain: { legacy: true, evidence: [], not_observed: ['reached', 'greeting'], next_step: 'Check the dialplan.', failing_stage: null } } };
+        });
+        render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
+        expect(await screen.findByText('Recorded before 8.0: limited detail')).toBeVisible();
+        expect(screen.getByText('recorded before the call was fully set up')).toBeVisible();
+        expect(screen.getAllByText('Not enough information')).toHaveLength(1);
     });
 
     it('removes the deep-link id when closing so the modal stays closed', async () => {

@@ -20,6 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- View observed call stages and explanations in Call History and support bundles. The latency endpoint aggregates measured turn timings by stack.
+
 - Explain nine call stages from stored observations. Older calls show the evidence available, including the difference between a transfer request, a PBX handoff and a confirmed answer.
 
 - Run optional database deliveries away from call processing, retain outstanding keys across failures, and report delivery status through the protected engine API.
