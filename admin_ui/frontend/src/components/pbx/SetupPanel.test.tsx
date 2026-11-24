@@ -394,3 +394,30 @@ it('scopes the shared extension removal preview to its fixed target', async () =
     );
     expect(button('Apply changes')).toBeDisabled();
 });
+
+it('sends a built-in slot selector separately from an ordinary Agent slug',async()=>{
+    render(<TestExtensionSetup targetAgent="ava-system-phone" systemPhone canManage/>);
+    fireEvent.change(await screen.findByLabelText('Optional test extension'), {target:{value:'set'}});
+    fireEvent.change(screen.getByLabelText('Extension number'), {target:{value:'0092'}});
+    fireEvent.click(button('Preview changes'));
+    await waitFor(()=>expect(post).toHaveBeenCalledWith('/api/pbx/plan',{
+        test_extension:{agent:'ava-system-phone', number:'0092'}, extension_target:'system:call_ava'
+    }));
+    expect(button('Apply changes')).toBeDisabled();
+});
+
+it('presents a copyable internal-only manual phone route on guided installations',async()=>{
+    const phone='[ava-system-phone]\nexten => s,1,Stasis(fixture,ava-system-phone)\n same => n,Hangup()';
+    current={...setup,detection:{...detection,mode:'guided_remote'},guided_phone_context:phone};
+    render(<TestExtensionSetup targetAgent="ava-system-phone" systemPhone canManage/>);
+    const input=await screen.findByLabelText('Unused internal extension');
+    fireEvent.change(input,{target:{value:'0092'}});
+    const block=screen.getByText(/Stasis\(fixture,ava-system-phone\)/);
+    const writeText=vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator,'clipboard',{value:{writeText},configurable:true});
+    expect(block.textContent).toContain('exten => 0092,1,Goto(ava-system-phone,s,1)');
+    fireEvent.click(button('Copy dialplan'));
+    await waitFor(()=>expect(writeText).toHaveBeenCalledWith(block.textContent));
+    Reflect.deleteProperty(navigator, 'clipboard');
+    expect(post).not.toHaveBeenCalled();
+});

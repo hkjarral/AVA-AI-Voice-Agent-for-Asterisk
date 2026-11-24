@@ -553,3 +553,21 @@ async def test_another_unverified_target_invalidates_the_previous_observation(
     site[0]["detect"]["targets"][1].update(mutation)
     assert (await detect.detect()).mode == "guided_same_host"
     assert (await read())["dialplan_present"] == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_phone_proof_expires_with_the_same_target_observation(site, monkeypatch):
+    from services import pbx_detect as detect
+    clock = [100.]
+    monkeypatch.setattr(detect, "_presence_clock", lambda: clock[0])
+    monkeypatch.setattr(detect, "_target_digest", lambda: b"target")
+    site[0]["detect"]["targets"][0].update(block_state="present", body_sha256=HASH)
+    first = await detect.detect()
+    detect.observe_phone_extension(first, "0782")
+    assert detect.recent_phone_extension() == "0782"
+    newer = await detect.detect()
+    detect.observe_phone_extension(first, "0782")
+    assert detect.recent_phone_extension() is None
+    detect.observe_phone_extension(newer, "0782")
+    clock[0] += 16
+    assert detect.recent_phone_extension() is None

@@ -23,7 +23,7 @@ from services.env_writes import snapshot_env_bindings
 from services.fs import STANDALONE_ENV, edit_env_text
 from services.pbx_host_identity import HOST_CLI
 from services.revisions import Actor
-from services.pbx_detect import Detection
+from services.pbx_detect import Detection, observe_phone_extension
 
 _APP_TIMEOUT = 60
 _APP_POLL = 1
@@ -199,6 +199,32 @@ async def _check_extensions(runtime, detection, expected, prior):
 
 
 def _select_extension(agents, prior, selection, target):
+    phone_slot = target == extensions.PHONE_SLOT
+    phone_context = extensions.PHONE_CONTEXT
+    ordinary = {n: ctx for n, ctx in prior.items() if ctx != phone_context}
+    phone_numbers = [n for n, ctx in prior.items() if ctx == phone_context]
+    if len(phone_numbers) > 1 or (phone_slot and selection is KEEP_EXTENSION):
+        raise Refused("extension_target_unavailable")
+    planned, check = _ordinary_extension(agents, ordinary, KEEP_EXTENSION if phone_slot else selection,
+                                         None if phone_slot else target)
+    number = next(iter(phone_numbers), None)
+    if phone_slot:
+        if selection is None:
+            number = None
+        elif (isinstance(selection, dict) and set(selection) == {"number", "agent"}
+              and selection["agent"] == phone_context and isinstance(selection["number"], str)
+              and extensions.NUMBER.fullmatch(selection["number"])):
+            number = selection["number"]
+        else:
+            raise Refused("extension_target_unavailable")
+    if number is None:
+        return planned, check, None
+    if number in planned:
+        raise Refused("extension_occupied")
+    return {**planned, number: phone_context}, check, pbx_plan.ExtensionCheck(number, phone_context, "free")
+
+
+def _ordinary_extension(agents, prior, selection, target):
     active = {pbx_plan.context_name(slug): slug for slug in _active(agents)}
     if target == "ava-system-phone" or (target and selection is KEEP_EXTENSION):
         raise Refused("extension_target_unavailable")
@@ -223,6 +249,7 @@ def _select_extension(agents, prior, selection, target):
 
 
 async def installed_extensions(detection, runtime):
+    observe_phone_extension(detection, None)
     if detection.mode != "automatic":
         return None
     try:
@@ -234,11 +261,21 @@ async def installed_extensions(detection, runtime):
             return None
         if not previous:
             return []
-        if not owned:
+        if not owned or _identity(detection) != _identity(Detection.model_validate(owned[0]["detection"])):
             return None
         await _check_extensions(runtime, detection, previous, previous)
         agents = {pbx_plan.context_name(slug): slug for slug in _active(await runtime.agents())}
-        return [{"number": number, "agent": agents[context]} for number, context in previous.items()]
+        if extensions.PHONE_CONTEXT in previous.values():
+            context = extensions.PHONE_CONTEXT
+            request = {**_state_req(owned[0]), "contexts": [context]}
+            state = await runtime.helper(detection, request)
+            expected = _expected(extensions.phone_context(await runtime.app()))
+            if not _verify(state.get("contexts"), expected, row.path):
+                return None
+            agents[context] = context
+        result = [{"number": number, "agent": agents[context]} for number, context in previous.items()]
+        observe_phone_extension(detection, next((n for n, dest in previous.items() if dest == extensions.PHONE_CONTEXT), None))
+        return result
     except Exception:
         return None
 
@@ -265,9 +302,10 @@ async def preview(principal, *, runtime=None, test_extension=KEEP_EXTENSION, ext
         reply = await runtime.helper(d, {"op": "read_target", "target": target.target})
         materials[target.target] = _bound_preimage(target, reply)
     prior = _managed_routes(materials["dialplan"])
-    if prior and previous.get("dialplan") != find_block(materials["dialplan"]).body_sha256:
+    if prior and (previous.get("dialplan") != find_block(materials["dialplan"]).body_sha256
+                  or _identity(d) != _identity(Detection.model_validate(owned["dialplan"][0]["detection"]))):
         raise Refused("extension_unverified")
-    planned, check = _select_extension(agents, prior, test_extension, extension_target)
+    planned, check, phone = _select_extension(agents, prior, test_extension, extension_target)
     await _check_extensions(runtime, d, prior | planned, prior)
     try:
         plan = pbx_plan.build_plan(
@@ -277,6 +315,7 @@ async def preview(principal, *, runtime=None, test_extension=KEEP_EXTENSION, ext
                 preimages=materials,
                 test_extension=check.number if check else None,
                 extension_check=check,
+                phone_extension=phone,
                 loaded_ari_users=facts.get("ari_users"),
                 password=password,
                 app=app,

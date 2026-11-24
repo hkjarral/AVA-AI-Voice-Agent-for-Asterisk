@@ -396,3 +396,43 @@ async def test_optional_extension_loaded_collisions_ownership_and_removal(tmp_pa
             assert '0 active channels' in command('asterisk','-rx','core show channels count')
         finally:
             runtime.close()
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_internal_phone_and_agent_extensions_remain_independent(tmp_path, monkeypatch):
+    from services import pbx_setup as setup
+    from services.principal import Principal
+
+    state = tmp_path / "private"
+    state.mkdir(mode=0o700)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(state))
+    principal = Principal("user", "fixture-admin", "fixture-admin", frozenset({"config.read"}), True)
+    ordinary = {"number": "093", "agent": "desk"}
+    phone = {"number": "094", "agent": "ava-system-phone"}
+    seed = "\n[from-internal]\ninclude => from-internal-custom\n[from-internal-custom]\nexten => 900,1,NoOp(Existing)\n"
+    with fixture("yes") as command:
+        runtime = FixtureRuntime(command, tmp_path, monkeypatch)
+        async def change(selection, slot):
+            plan = await setup.preview(principal, runtime=runtime, test_extension=selection, extension_target=slot)
+            run = await setup.apply(plan.plan_id, principal, consent=True, runtime=runtime)
+            assert run.outcome == "applied", run.model_dump()
+            return await setup.installed_extensions(await runtime.detect(), runtime)
+
+        try:
+            command("sh", "-c", 'printf "%s" "$1" >> /etc/asterisk/extensions_custom.conf', "fixture", seed)
+            command("asterisk", "-rx", "dialplan reload")
+            original = command("sha256sum", "/etc/asterisk/extensions_custom.conf")
+            assert await change(ordinary, "desk") == [ordinary]
+            assert await change(phone, "system:call_ava") == [ordinary, phone]
+            ctx = command("asterisk", "-rx", "dialplan show ava-system-phone")
+            assert "Stasis(ava-fixture,ava-system-phone)" in ctx and "Set(AI_AGENT=" not in ctx
+            assert "Goto(ava-system-phone,s,1)" in command("asterisk", "-rx", "dialplan show 094@from-internal")
+            assert await change(None, "desk") == [phone]
+            assert await change(None, "system:call_ava") == []
+            assert "no existence" in command("asterisk", "-rx", "dialplan show ava-system-phone")
+            assert (await setup.undo(principal, runtime=runtime)).outcome == "applied"
+            assert command("sha256sum", "/etc/asterisk/extensions_custom.conf") == original
+            assert "0 active channels" in command("asterisk", "-rx", "core show channels count")
+        finally:
+            runtime.close()

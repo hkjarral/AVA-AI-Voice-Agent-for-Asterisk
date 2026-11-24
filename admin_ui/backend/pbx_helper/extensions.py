@@ -5,7 +5,9 @@ from . import blocks, ctl
 
 CONTEXT = 'from-internal-custom'
 NUMBER = re.compile(r'[0-9]{1,16}')
-DESTINATION = r'from-ai-agent-[A-Za-z0-9_-]{1,50}'
+PHONE_CONTEXT = 'ava-system-phone'
+PHONE_SLOT = 'system:call_ava'
+DESTINATION = r'(?:from-ai-agent-[A-Za-z0-9_-]{1,50}|' + PHONE_CONTEXT + r')'
 ROUTE = re.compile(r'exten => ([0-9]{1,16}),1,Goto\((' + DESTINATION + r'),s,1\)')
 _HEADER = re.compile(r"\[ (?:Included context|Context) '([A-Za-z0-9_-]{1,64})' created by '[^']+' \]")
 _SUMMARY = re.compile(r'-= (\d+) extensions? \((\d+) priorit(?:y|ies)\) in (\d+) contexts?\. =-')
@@ -23,7 +25,30 @@ def routes(body):
             if not match or match[1] in found:
                 raise ValueError('unverified_extension_section')
             found[match[1]] = (match[2], index)
+    slots = [dest == PHONE_CONTEXT for dest, _ in found.values()]
+    if len(set(slots)) != len(slots):
+        raise ValueError('unverified_extension_section')
     return found
+
+
+def phone_context(app):
+    if not isinstance(app, str) or not re.fullmatch(r'[A-Za-z0-9_.-]{1,64}', app):
+        raise ValueError('invalid_application')
+    return f"[{PHONE_CONTEXT}]\nexten => s,1,Stasis({app},{PHONE_CONTEXT})\n same => n,Hangup()\n"
+
+
+def without_phone_context(body, numeric_routes):
+    """Validate the complete fixed phone handler before parsing the ordinary dialplan."""
+    parts = re.split(r"(?m)(?=^\[)", body)
+    header = "[" + PHONE_CONTEXT + "]"
+    sections = [part for part in parts if part and part.splitlines()[0].strip() == header]
+    routed = any(dest == PHONE_CONTEXT for dest, _ in numeric_routes.values())
+    if not sections and not routed:
+        return body
+    app = re.search(r"Stasis\(([A-Za-z0-9_.-]{1,64}),", sections[0]) if len(sections) == 1 else None
+    if not routed or not app or sections[0].rstrip("\n") != phone_context(app[1]).rstrip("\n"):
+        raise ValueError("unverified_phone_context")
+    return "".join(part for part in parts if part != sections[0])
 
 
 def _reachable(rx):

@@ -21,6 +21,7 @@ type Setup = {
     };
     guided_files?: { path: string; text: string; instruction: string }[];
     guided_credentials?: string;
+    guided_phone_context?: string;
     test_extensions?: { number: string; agent: string }[] | null;
     undo_targets?: FileTarget[];
     undo_proof?: string;
@@ -139,13 +140,18 @@ function SetupTransaction({
     onBusyChange,
     onOperation,
     targetAgent,
+    systemPhone = false,
+    onExtensionObserved,
 }: {
     targetAgent?: string;
+    systemPhone?: boolean;
+    onExtensionObserved?: (number: string | null) => void;
     location: 'wizard' | 'asterisk';
     onRefresh: () => void;
 } & WizardCallbacks) {
     const [extensionAction, setExtensionAction] = useState('keep');
     const [number, setNumber] = useState('');
+    const [copyNotice, setCopyNotice] = useState('');
     const [agent, setAgent] = useState('');
     const [agents, setAgents] = useState<{ slug: string; display_name: string }[]>([]);
     useEffect(() => {
@@ -185,10 +191,16 @@ function SetupTransaction({
         try {
             const { data } = await axios.get<Setup>('/api/pbx/detect');
             if (!data?.detection && !data?.open_run && !data?.journal_damaged) throw Error();
-            if (active.current && ticket === request.current) setSetup(data);
+            if (active.current && ticket === request.current) {
+                setSetup(data);
+                if (systemPhone) onExtensionObserved?.(
+                    data.test_extensions?.find(route => route.agent === 'ava-system-phone')?.number ?? null
+                );
+            }
         } catch {
             if (active.current && ticket === request.current) {
                 setSetup(null);
+                if (systemPhone) onExtensionObserved?.(null);
                 setPreview(null);
                 setReviewUndo(false);
                 setError(
@@ -198,7 +210,7 @@ function SetupTransaction({
         } finally {
             if (active.current && ticket === request.current) setDetecting(false);
         }
-    }, []);
+    }, [systemPhone, onExtensionObserved]);
     const resetApproval = () => {
         setPreview(null);
         setConsent(false);
@@ -271,7 +283,7 @@ function SetupTransaction({
                                 extensionAction === 'remove'
                                     ? null
                                     : { number, agent: targetAgent || agent },
-                            ...(targetAgent ? { extension_target: targetAgent } : {}),
+                            ...(targetAgent ? { extension_target: systemPhone ? 'system:call_ava' : targetAgent } : {}),
                         };
         try {
             const { data } = await axios.post('/api/pbx/' + action, body);
@@ -310,13 +322,25 @@ function SetupTransaction({
             }
         }
     }
+    const phoneDialplan = setup?.guided_phone_context &&
+        setup.guided_phone_context + '\n[from-internal-custom]\nexten => ' +
+        (/^[0-9]{1,16}$/.test(number) ? number : '<unused-internal-number>') + ',1,Goto(ava-system-phone,s,1)\n';
+    async function copyPhoneDialplan() {
+        if (!phoneDialplan) return;
+        try {
+            await navigator.clipboard.writeText(phoneDialplan);
+            setCopyNotice('Dialplan copied.');
+        } catch {
+            setCopyNotice('Select the dialplan above and copy it manually.');
+        }
+    }
     const mode = setup?.detection?.mode;
     const automatic = mode === 'automatic',
         guided = mode === 'guided_same_host' || mode === 'guided_remote';
     return (
         <>
             <section
-                id="pbx-setup"
+                id={systemPhone ? 'call-ava-extension-setup' : 'pbx-setup'}
                 aria-label="Asterisk setup"
                 className="min-w-0 space-y-3 rounded-lg border bg-card p-4"
             >
@@ -534,8 +558,26 @@ function SetupTransaction({
                         {guided && (
                             <div className="space-y-2">
                                 <h3 className="font-semibold">Guided setup</h3>
-                                {setup.guided_credentials && <p>{setup.guided_credentials}</p>}
-                                {setup.guided_files?.map(file => (
+                                {systemPhone && phoneDialplan && (
+                                    <div className="space-y-2">
+                                        <p>Choose an unused number in your internal dialplan. Check for an existing
+                                            ava-system-phone context and extension before adding these lines.
+                                            Keep the route private to internal callers.</p>
+                                        <label className="block">Unused internal extension
+                                            <input inputMode="numeric" maxLength={16} value={number}
+                                                onChange={e => {setNumber(e.target.value); setCopyNotice('');}} />
+                                        </label>
+                                        <pre className={codeStyle}>{phoneDialplan}</pre>
+                                        <Button variant="secondary" disabled={!/^[0-9]{1,16}$/.test(number)}
+                                            onClick={() => void copyPhoneDialplan()}>Copy dialplan</Button>
+                                        {copyNotice && <p role="status">{copyNotice}</p>}
+                                        <p>Merge the extension into your existing internal context. On plain Asterisk,
+                                            use a context reachable from your internal phones. Reload the dialplan
+                                            and verify the installed route on the PBX.</p>
+                                    </div>
+                                )}
+                                {!systemPhone && setup.guided_credentials && <p>{setup.guided_credentials}</p>}
+                                {!systemPhone && setup.guided_files?.map(file => (
                                     <article key={file.path}>
                                         <h4 className="break-all font-medium">{file.path}</h4>
                                         <p>{file.instruction}</p>
@@ -647,8 +689,12 @@ export default function SetupPanel({
 export function TestExtensionSetup({
     targetAgent,
     canManage,
+    systemPhone = false,
+    onExtensionObserved,
 }: {
     targetAgent: string;
+    systemPhone?: boolean;
+    onExtensionObserved?: (number: string | null) => void;
     canManage: boolean;
 }) {
     if (!canManage) return null;
@@ -657,6 +703,8 @@ export function TestExtensionSetup({
             key={targetAgent}
             location="asterisk"
             targetAgent={targetAgent}
+            systemPhone={systemPhone}
+            onExtensionObserved={onExtensionObserved}
             onRefresh={() => {}}
         />
     );

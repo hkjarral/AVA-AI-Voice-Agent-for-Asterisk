@@ -1,7 +1,7 @@
 """Read-only PBX setup detection. All host operations use the fixed helper launcher."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 from threading import Lock
 from time import monotonic as _presence_clock
@@ -9,7 +9,7 @@ import ipaddress
 import re
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, computed_field
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, computed_field
 
 from services import pbx_engine_probe as engine_probe
 
@@ -69,6 +69,7 @@ class Target(Strict):
 
 
 class Detection(Strict):
+    _generation: object | None = PrivateAttr(default=None)
     mode: Literal["automatic", "guided_same_host", "guided_remote", "unavailable"] = (
         "unavailable"
     )
@@ -324,6 +325,7 @@ class _BlockPresence:
     endpoint_digest: bytes
     present: bool
     expires_at: float
+    phone_extension: str | None = None
 
 
 _presence_lock = Lock()
@@ -347,7 +349,7 @@ def _target_digest():
         return None
 
 
-def recent_dialplan_presence() -> bool | None:
+def _recent_observation() -> _BlockPresence | None:
     """Read this worker's observation without starting a helper or contacting Asterisk."""
     global _presence
     with _presence_lock:
@@ -362,9 +364,27 @@ def recent_dialplan_presence() -> bool | None:
                 current == previous.endpoint_digest
                 and _presence_clock() < previous.expires_at
             ):
-                return previous.present
+                return previous
             _presence = None
     return None
+
+
+def recent_dialplan_presence() -> bool | None:
+    observation = _recent_observation()
+    return observation.present if observation else None
+
+
+def recent_phone_extension() -> str | None:
+    observation = _recent_observation()
+    return observation.phone_extension if observation else None
+
+
+def observe_phone_extension(report, number):
+    global _presence
+    with _presence_lock:
+        if (_presence and _presence.present and report._generation is _generation and _generation is not None
+                and report.mode == "automatic" and _presence_clock() < _presence.expires_at):
+            _presence = replace(_presence, phone_extension=number)
 
 
 async def detect(overrides: Paths | None = None) -> Detection:
@@ -390,6 +410,7 @@ async def detect(overrides: Paths | None = None) -> Detection:
         ):
             with _presence_lock:
                 if _generation is generation:
+                    report._generation = generation
                     _presence = _BlockPresence(
                         endpoint,
                         dialplan.block_state == "present",

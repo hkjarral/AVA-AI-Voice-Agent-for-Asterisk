@@ -56,3 +56,13 @@ describe('Call AVA settings',()=>{
         expect(screen.queryByRole('button',{name:/PIN|save phone/i})).toBeNull();
     });
 });
+
+it('offers the consent-based extension setup to an administrator only',async()=>{
+    const {rerender}=render(<CallAvaPanel isAdmin/>);
+    const open=await screen.findByRole('button',{name:'Add an extension for Call AVA'});
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.click(open);
+    await waitFor(()=>expect(vi.mocked(axios.get).mock.calls.some(([url])=>url==='/api/pbx/detect')).toBe(true));
+    rerender(<CallAvaPanel isAdmin={false}/>);
+    expect(screen.queryByRole('button',{name:'Add an extension for Call AVA'})).toBeNull();
+});

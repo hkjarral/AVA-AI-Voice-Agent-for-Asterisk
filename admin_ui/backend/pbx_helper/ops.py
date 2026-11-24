@@ -25,7 +25,7 @@ _INCLUDE = re.compile(rb'(?i)^[ \t]*#(tryinclude|include)\s+(?:"([^"]+)"|<([^>]+
 _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
-    r"Stasis\([a-zA-Z0-9_.-]{1,64}\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
+    r"Stasis\([a-zA-Z0-9_.-]{1,64}(?:,ava-system-phone)?\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
 _KEYS = {"check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
@@ -99,6 +99,7 @@ def _validate(req):
                 raise OperationError("unverified_dialplan_body")
             if set(headers) != set(req["contexts"]) or len(headers) != len(req["contexts"]):
                 raise OperationError("invalid_request")
+            routes = {}
             if extensions.CONTEXT in headers:
                 parts = re.split(r"(?m)(?=^\[)", value)
                 shared = [part for part in parts if part.startswith("[" + extensions.CONTEXT + "]")]
@@ -111,6 +112,10 @@ def _validate(req):
                 if not routes or any(dest not in headers for dest, _ in routes.values()):
                     raise OperationError("unverified_dialplan_body")
                 value = "".join(part for part in parts if not part.startswith("[" + extensions.CONTEXT + "]"))
+            try:
+                value = extensions.without_phone_context(value, routes)
+            except ValueError:
+                raise OperationError("unverified_dialplan_body") from None
             # Accept the existing agent generator's operational shape. Optional
             # test-extension routes are separately gated by D3's collision check.
             if "ava-selftest" in headers:
@@ -124,7 +129,7 @@ def _validate(req):
                 line = line.strip()
                 if re.search(r";--(?!-)|--;", line):
                     raise OperationError("unverified_dialplan_body")
-                if not line or line.startswith(";") or re.fullmatch(r"\[[A-Za-z0-9_-]{1,64}\]", line):
+                if not line or line.startswith(";") or (line != "[ava-system-phone]" and re.fullmatch(r"\[[A-Za-z0-9_-]{1,64}\]", line)):
                     continue
                 if not re.fullmatch(
                     r"(?:exten\s*=>\s*[A-Za-z0-9_*#+.-]{1,64},1,NoOp\(AVA agent [A-Za-z0-9_.-]{1,64}\)"

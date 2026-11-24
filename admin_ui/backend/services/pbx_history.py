@@ -4,6 +4,7 @@ import json
 from pathlib import PurePosixPath
 import re
 
+from pbx_helper import extensions
 from pbx_helper.blocks import find_block
 from services.revisions import Actor, RevisionStore
 
@@ -44,10 +45,20 @@ def _safe_body(kind, preview, undo):
     text = block.body.decode("utf-8")
     if kind == "ari" and not _ARI.fullmatch(text):
         raise _invalid()
-    if kind == "dialplan" and (not text.strip() or not all(
-            not line or line == _GENERATED_COMMENT or _DIALPLAN.fullmatch(line.strip())
-            for line in text.splitlines())):
-        raise _invalid()
+    if kind == "dialplan":
+        try:
+            routes = extensions.routes(text)
+            checked = extensions.without_phone_context(text, routes)
+        except ValueError:
+            raise _invalid() from None
+        for line in checked.splitlines():
+            if not line or line == _GENERATED_COMMENT or _DIALPLAN.fullmatch(line.strip()):
+                continue
+            route = extensions.ROUTE.fullmatch(line)
+            if not (route and route[2] == extensions.PHONE_CONTEXT and route[1] in routes):
+                raise _invalid()
+        if not checked.strip():
+            raise _invalid()
     return text
 
 

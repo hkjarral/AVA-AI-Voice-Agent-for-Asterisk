@@ -1,5 +1,6 @@
-import {useEffect, useRef, useState} from 'react';
+import {useCallback, useEffect, useRef, useState} from 'react';
 import axios from 'axios';
+import {TestExtensionSetup} from '../../components/pbx/SetupPanel';
 import {Button, Field, Select, TextInput, Toggle} from '../../components/ui';
 
 type Engine = {kind:'provider'|'pipeline';name:string};
@@ -23,6 +24,10 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
     const [error,setError]=useState('');
     const [notice,setNotice]=useState('');
     const [refresh,setRefresh]=useState(0);
+    const [showExtension,setShowExtension]=useState(false);
+    const routeObserved=useCallback((extension:string|null)=>{
+        setSaved(data=>data ? {...data,extension} : data);
+    },[]);
     const pending=useRef(false);
     const alive=useRef(false);
 
@@ -94,6 +99,7 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
             <p role="status">{saved.locked_out?'Call AVA is locked after repeated access failures.':
                 !saved.enabled?'Call AVA is off.':saved.route_reason?'Call AVA is on but not usable.':
                 saved.extension?'Call AVA is routed to extension '+saved.extension+'.':'Call AVA is on but unreachable.'}</p>
+            {saved.enabled && !saved.extension && !saved.route_reason && <p>AVA can verify a managed local extension here. Verify a manually installed route on your PBX.</p>}
             {saved.route_reason && <p>{saved.route_reason}</p>}
             {pair?.status==='not_paired' && <p>Phone interface not paired.</p>}
             {pair?.status==='unavailable' && <p>Phone pairing status unavailable.</p>}
@@ -102,6 +108,11 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
             {canRepair && <Button variant="secondary" disabled={busy} onClick={()=>setConfirm('pair')}>Re-pair phone interface</Button>}
             <p className="text-sm">Caller ID can be forged by anyone who can originate calls into the PBX. The PIN protects access.</p>
             {isAdmin ? <>
+                <Button variant="secondary" aria-expanded={showExtension} onClick={()=>setShowExtension(!showExtension)}>
+                    {showExtension?'Close extension setup':saved.extension?'Manage Call AVA extension':'Add an extension for Call AVA'}
+                </Button>
+                {showExtension && <TestExtensionSetup targetAgent="ava-system-phone" canManage={isAdmin}
+                    systemPhone onExtensionObserved={routeObserved}/>}
                 <Field label="Enable Call AVA"><Toggle checked={enabled} disabled={busy} onChange={e=>setEnabled(e.target.checked)}/></Field>
                 <Field label="Voice engine"><Select value={engine} disabled={busy} onChange={e=>setEngine(e.target.value)}>
                     <option value="">Default Agent’s voice engine</option>

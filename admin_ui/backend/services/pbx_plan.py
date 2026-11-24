@@ -56,6 +56,7 @@ class PlanOptions:
     app: str = dialplan.DEFAULT_APP
     test_extension: str | None = None
     extension_check: ExtensionCheck | None = None
+    phone_extension: ExtensionCheck | None = None
 
 
 class Preview(BaseModel):
@@ -90,7 +91,7 @@ def _hash(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def generated_dialplan(agents, app, *, test_extension=None, extension_check=None):
+def generated_dialplan(agents, app, *, test_extension=None, extension_check=None, phone_extension=None):
     if not isinstance(app, str) or not re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", app):
         raise PlanError("invalid_application")
     active = set()
@@ -114,16 +115,26 @@ def generated_dialplan(agents, app, *, test_extension=None, extension_check=None
     ]
     contexts = [*routes, "ava-selftest"]
     sections.append(_SELFTEST)
+    internal_routes = []
     if test_extension is not None:
         number, check = test_extension, extension_check
         if not isinstance(number, str) or not re.fullmatch(r"[0-9]{1,16}", number):
             raise PlanError("invalid_test_extension")
         if not check or check.number != number or check.agent not in active or check.result != "free":
             raise PlanError("extension_not_verified")
-        contexts.append("from-internal-custom")
-        sections.append(
-            f"[from-internal-custom]\nexten => {number},1,Goto({context_name(check.agent)},s,1)\n"
-        )
+        internal_routes.append((number, context_name(check.agent)))
+    if phone_extension is not None:
+        if (phone_extension.agent != extensions.PHONE_CONTEXT or phone_extension.result != "free"
+                or not extensions.NUMBER.fullmatch(phone_extension.number) or phone_extension.number == test_extension):
+            raise PlanError("extension_not_verified")
+        sections.append(extensions.phone_context(app))
+        contexts.append(extensions.PHONE_CONTEXT)
+        internal_routes.append((phone_extension.number, extensions.PHONE_CONTEXT))
+    if internal_routes:
+        contexts.append(extensions.CONTEXT)
+        sections.append(f"[{extensions.CONTEXT}]\n" + "".join(
+            f"exten => {number},1,Goto({dest},s,1)\n" for number, dest in internal_routes
+        ))
     if len(contexts) > 32:
         raise PlanError("too_many_contexts")
     return "\n".join(sections), tuple(contexts)
@@ -276,7 +287,7 @@ def build_plan(detection: Detection, agents, options: PlanOptions) -> Plan:
     ):
         raise PlanError("targets_unverified")
     body, contexts = generated_dialplan(agents, options.app, test_extension=options.test_extension,
-                                       extension_check=options.extension_check)
+                                       extension_check=options.extension_check, phone_extension=options.phone_extension)
     for kind in ("dialplan", "ari"):
         if kind == "ari" and detection.already_connected:
             continue

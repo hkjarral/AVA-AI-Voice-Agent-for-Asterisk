@@ -26,7 +26,7 @@ class Extension(Empty):
 
 class PlanRequest(Empty):
     test_extension: Extension | None = None
-    extension_target: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{1,64}$")
+    extension_target: str | None = Field(default=None, pattern=r"^(?:[A-Za-z0-9_-]{1,64}|system:call_ava)$")
 
 
 class Confirmation(Empty):
@@ -104,6 +104,7 @@ class Status(BaseModel):
     guided_files: list[GuidedFile] = Field(default_factory=list)
     test_extensions: list[Extension] | None = None
     guided_credentials: str | None = None
+    guided_phone_context: str | None = None
     undo_targets: list[ManagedTarget] = Field(default_factory=list)
     undo_proof: str | None = None
 
@@ -163,6 +164,8 @@ async def status_snapshot(*, include_recovery=False):
         if detection.mode in ("guided_same_host", "guided_remote"):
             runtime = Runtime()
             app = await runtime.app()
+            from pbx_helper.extensions import phone_context
+            status.guided_phone_context = phone_context(app)
             status.guided_files = await _guidance(detection, runtime, app)
             if not detection.already_connected:
                 status.guided_credentials = (f"Create a dedicated read-write ARI login for Stasis application {app} using your PBX administration interface "

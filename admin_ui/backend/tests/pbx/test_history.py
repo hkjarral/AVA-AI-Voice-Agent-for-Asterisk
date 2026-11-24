@@ -82,3 +82,18 @@ def test_recovery_receipt_has_its_own_action_and_contains_only_hashes(history):
         pbx_history.record_pbx_setup("b"*32, ADMIN, entries, recovered=True, undo=True)
     with pytest.raises(ValueError):
         pbx_history.record_pbx_setup("b"*32, ADMIN, [row("dialplan","unexpected text")], recovered=True)
+
+
+def test_phone_change_history_accepts_fixed_generated_block_only(history):
+    from pbx_helper import blocks, extensions
+    context = extensions.phone_context("ava-fixture")
+    body = context + "[from-internal-custom]\nexten => 094,1,Goto(ava-system-phone,s,1)\n"
+    def publish(text):
+        preview = blocks.apply_block(b"", text.encode()).decode()
+        return pbx_history.record_pbx_setup("f"*32, ADMIN, [row("dialplan", preview)])
+    assert publish(body) >= 1
+    for wrong in (body.replace(",ava-system-phone)", ",arbitrary)"),
+                  body.replace("[ava-system-phone]", "[from-ai-agent-operator]"),
+                  body.replace("094,1,Goto", "094,1,Dial")):
+        with pytest.raises(ValueError):
+            publish(wrong)
