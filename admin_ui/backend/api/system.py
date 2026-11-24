@@ -3388,6 +3388,9 @@ def _compute_platform() -> dict:
 
     checks = _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, asterisk_info, platform_cfg)
 
+    from services.admin_state import connection_check
+    checks.append(connection_check())
+
     # Build summary
     passed = sum(1 for c in checks if c["status"] == "ok")
     warnings = sum(1 for c in checks if c["status"] == "warning")

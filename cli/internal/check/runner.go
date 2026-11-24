@@ -44,6 +44,7 @@ func (r *Runner) Run() (*Report, error) {
 	}
 	rep.Items = append(rep.Items, r.checkDockerDaemon())
 	rep.Items = append(rep.Items, r.checkCompose())
+	rep.Items = append(rep.Items, r.checkAdminState())
 
 	// Container must exist for docker-exec probes.
 	inspect, inspectItem := r.inspectContainer("ai_engine")
@@ -104,6 +105,28 @@ func (r *Runner) checkHost() Item {
 		Message: "Host context collected",
 		Details: fmt.Sprintf("hostname=%s\nkernel=%s", host, kernel),
 	}
+}
+
+func (r *Runner) checkAdminState() Item {
+	item := Item{Name: "Private Admin state"}
+	inspect, _ := r.inspectOptionalContainer("admin_ui")
+	if inspect == nil || !inspect.State.Running {
+		item.Status, item.Message = StatusSkip, "Admin UI is unavailable for the storage check"
+		return item
+	}
+	output, err := exec.Command("docker", "exec", "-u", "appuser", "admin_ui", "python", "-m", "services.admin_state").CombinedOutput()
+	message := strings.TrimSpace(string(output))
+	if err == nil {
+		item.Status, item.Message = StatusPass, message
+	} else if strings.Contains(message, "No module named services.admin_state") {
+		item.Status, item.Message = StatusSkip, "Storage check requires the 8.0 Admin image"
+	} else if exit, ok := err.(*exec.ExitError); ok && exit.ExitCode() == 2 {
+		item.Status, item.Message = StatusWarn, message
+	} else {
+		item.Status, item.Message = StatusFail, "Admin private state is unavailable"
+		item.Remediation = "Check the Admin volume mount, appuser ownership and mode 0700."
+	}
+	return item
 }
 
 func (r *Runner) checkDockerCLI() Item {

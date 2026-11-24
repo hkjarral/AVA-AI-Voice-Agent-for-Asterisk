@@ -3,21 +3,19 @@ from contextlib import closing, contextmanager
 import fcntl
 import hashlib
 import os
-from pathlib import Path
 import re
 import secrets
 import sqlite3
 
-from services.accounts import AccountStore
+from services.accounts import AccountStore, account_db_path
 
 _NAMES = {"assistant", "gateway"}
 
 
 def service_token_path(name):
-    import auth
     if name not in _NAMES:
         raise ValueError("Unknown service identity")
-    return Path(auth.USERS_PATH).parent / "service-credentials" / name / "credential.token"
+    return account_db_path().parent / "service-credentials" / name / "credential.token"
 
 
 def _digest(value):
@@ -105,10 +103,9 @@ def ensure_service_token(name):
 
 
 def verify_service_token(token):
-    from auth import USERS_PATH
     if not re.fullmatch(r"avs_[A-Za-z0-9_-]{43}",token):
         return None
-    path = Path(USERS_PATH).with_name("accounts.db")
+    path = account_db_path()
     if not path.is_file():
         return None
     digest = _digest(token)
@@ -123,8 +120,7 @@ def is_issued_bearer(token: str) -> bool:
     """Prevent an issued local token from doubling as a dedicated engine or speech key."""
     if not re.fullmatch(r"(?:avs|ava)_[A-Za-z0-9_-]{43}", token):
         return False
-    import auth
-    path = Path(auth.USERS_PATH).with_name("accounts.db")
+    path = account_db_path()
     if not path.exists():
         return False
     table = "service_tokens" if token.startswith("avs_") else "api_tokens"

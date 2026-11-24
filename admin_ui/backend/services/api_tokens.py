@@ -4,13 +4,13 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
-from pathlib import Path
 import re
 import secrets
 import sqlite3
 import uuid
 
 from services.account_audit import enqueue
+from services.accounts import account_db_path
 
 SCOPES = ("calls.read", "calls.content", "config.read")
 _TOKEN = re.compile(r"ava_[A-Za-z0-9_-]{43}")
@@ -87,8 +87,7 @@ def verify_token(text):
     """Return only the identity and scopes that remain valid at this request."""
     if not isinstance(text, str) or not _TOKEN.fullmatch(text):
         return None
-    import auth
-    path=Path(auth.USERS_PATH).with_name("accounts.db")
+    path=account_db_path()
     if path.is_symlink() or not path.is_file():
         return None
     query = """SELECT id,name,scopes,last_used_at FROM api_tokens WHERE token_hash=? AND revoked_at IS NULL

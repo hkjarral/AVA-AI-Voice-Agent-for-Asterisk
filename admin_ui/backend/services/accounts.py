@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from services.account_audit import enqueue
+from services.admin_state import state_path
 
 
 CAPABILITIES = ("calls.read", "calls.content", "config.read", "config.approve", "outbound.call")
@@ -64,11 +65,16 @@ def _account(row):
                    bool(row["disabled"]), row["token_version"])
 
 
+def account_db_path() -> Path:
+    import auth
+    return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
+
+
 class AccountStore:
     def __init__(self, db_path: str | Path | None = None):
-        import auth
-        self.path = Path(db_path) if db_path else Path(auth.USERS_PATH).with_name("accounts.db")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = Path(db_path) if db_path else account_db_path()
+        if db_path or os.environ.get("AAVA_ADMIN_STATE_DIR") is None:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         fd = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
         try:
             os.fchmod(fd, 0o600)

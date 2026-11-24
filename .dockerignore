@@ -77,6 +77,17 @@ ENV/
 env.bak/
 venv.bak/
 
+# Private Admin state and compatibility paths in older checkouts
+admin-state/
+config/accounts.db*
+config/config_revisions.db*
+config/revision-state.key
+config/service-credentials/
+config/users.json
+config/login_origins.db*
+config/.first-run-password
+config/ai-agent.local.yaml
+
 # Temporary files
 *.tmp
 *.temp
@@ -142,6 +153,6 @@ dmypy.json
 
 # Keep only essential files for runtime:
 # - src/ (application code)
-# - config/ (YAML configs, no secrets)
+# - config/ (shipped YAML configurations)
 # - main.py (entrypoint)
 # - requirements.txt (dependencies)

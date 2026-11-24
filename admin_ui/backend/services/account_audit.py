@@ -1,9 +1,7 @@
 """Deliver access changes recorded in the same transaction as account state."""
-from contextlib import closing
 from datetime import datetime, timezone
 import json
 import logging
-from pathlib import Path
 import uuid
 
 
@@ -16,11 +14,10 @@ def enqueue(db, *, actor, target, summary, changes):
 
 
 def flush_pending(store=None, history=None):
-    from services.accounts import AccountStore
+    from services.accounts import AccountStore, account_db_path
     from services.revisions import RevisionStore
     if store is None:
-        import auth
-        path = Path(auth.USERS_PATH).with_name("accounts.db")
+        path = account_db_path()
         if not path.is_file():
             return
         store = AccountStore(path)

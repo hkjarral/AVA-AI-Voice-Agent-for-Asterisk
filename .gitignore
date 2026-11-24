@@ -204,6 +204,11 @@ docker-data/
 # Admin UI user database (generated at first login)
 config/users.json
 config/login_origins.db*
+config/accounts.db*
+config/config_revisions.db*
+config/revision-state.key
+config/service-credentials/
+/admin-state/
 
 # One-time admin password written on first run / rotation (root-only secret)
 config/.first-run-password
@@ -323,6 +328,8 @@ data/**/*.db-journal
 data/**/*.db-wal
 data/**/*.db-shm
 data/operator/.migration.lock
+data/operator/revision-state.key
+data/revision-state.key
 !data/.gitkeep
 
 # Custom (community) model entries — user-specific, persists across upgrades

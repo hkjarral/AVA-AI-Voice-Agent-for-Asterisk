@@ -20,6 +20,13 @@ application rollback does not rewind integration state. Call History's additive
 legacy erasure flag and Calendly privacy marker retain cleanup obligations even
 when adapter files are temporarily absent.
 
+### Admin authentication and journal storage
+
+Default Compose gives Admin its own persistent `admin_state` volume at `/var/lib/ava-admin` and points `AAVA_ADMIN_STATE_DIR` there. The runtime user must own the directory with mode 0700. Startup checks create a private temporary file to confirm writes before migration or serving requests. `services/admin_state.py` supplies the common path resolver and connection check used by the Admin platform report, preflight and `agent check`.
+
+The volume holds `accounts.db` (account password hashes, API token hashes, service token hashes and the access-audit outbox), the revision journal and its co-migrated HMAC key, the login-origin database, and separate 0600 service credential files. Account changes and audit events commit together, then the revision store de-duplicates delivery by event ID. On startup and operator history refresh, pending events are retried. The engine sees its existing configuration and telephony data mounts. It has no mount for this volume. The legacy recovery credential at `config/users.json` remains compatible with 7.x.
+
+
 ### v7.7 state boundaries
 
 Agent appearance uses additive nullable SQLite columns and never selects a voice.

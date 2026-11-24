@@ -761,6 +761,27 @@ is_podman() {
 # ============================================================================
 # Docker Checks
 # ============================================================================
+check_admin_state() {
+    local running output code
+    running="$(docker inspect --format '{{.State.Running}}' admin_ui 2>/dev/null)" || {
+        log_info "Admin private state will be provisioned when the Admin service is installed."
+        return
+    }
+    if [ "$running" != true ]; then
+        log_warn "Admin UI is stopped. Start it and check the admin_state volume with agent check."
+        return
+    fi
+    output="$(docker exec -u appuser admin_ui python -m services.admin_state 2>&1)" && {
+        log_ok "$output"
+        return
+    }
+    code=$?
+    case "$output" in
+        *"No module named services.admin_state"*) log_info "Admin state check becomes available with the 8.0 Admin image." ;;
+        *) if [ "$code" -eq 2 ]; then log_warn "$output"; else log_fail "Admin private state check failed. Inspect the Admin volume, ownership and mode 0700."; fi ;;
+    esac
+}
+
 check_docker() {
     if ! command -v docker &>/dev/null; then
         log_fail "Docker not installed"
@@ -2967,6 +2988,7 @@ main() {
         check_gpu
         check_ports_local_server
     else
+        check_admin_state
         check_docker_gid
         check_asterisk
         check_asterisk_uid_gid

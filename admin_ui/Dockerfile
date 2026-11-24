@@ -43,7 +43,11 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 # Create non-root user (UID 1000) matching ai_engine's appuser
 # This fixes SQLite permission issues when both containers write to shared ./data volume
 # Docker socket access provided via group_add in docker-compose.yml
-RUN useradd --create-home -u 1000 appuser
+# Docker copies this directory's owner and mode into a fresh Admin volume
+# during installation or upgrade. Existing volumes keep their state.
+ENV AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin
+RUN useradd --create-home -u 1000 appuser \
+    && install -d -m 0700 -o appuser -g appuser /var/lib/ava-admin
 
 # Install Python dependencies (bcrypt has manylinux wheels, no gcc needed)
 COPY admin_ui/backend/requirements.txt .
