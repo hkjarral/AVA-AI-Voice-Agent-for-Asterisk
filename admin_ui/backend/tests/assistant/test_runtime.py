@@ -359,3 +359,70 @@ async def test_no_failure_finding_discards_a_model_that_blames_the_greeting(monk
     assert answer.failing_stage is None and len(answer.stages) == 9
     assert answer.commentary is None and "inconsistent" in answer.disclosure
     assert "no failing stage" in answer.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["off", "limited", "unavailable", "open-failed"])
+async def test_selected_call_always_has_its_builtin_explanation(fixture_call, monkeypatch, tmp_path, mode):
+    import sqlite3
+    from assistant import runtime
+    from assistant.limits import AskLimits
+
+    principal = FakePrincipal("calls.read")
+    principal.id = "explain-review"
+    quota = AskLimits(tmp_path / "usage.db", per_user=1)
+    if mode == "limited":
+        quota.release(quota.acquire(principal.id))
+    elif mode == "unavailable":
+        def unavailable(_account):
+            raise sqlite3.OperationalError("Synthetic database error")
+        monkeypatch.setattr(quota, "acquire", unavailable)
+
+    def budget():
+        if mode == "off":
+            pytest.fail("A local explanation touched the model budget")
+        if mode == "open-failed":
+            raise OSError("Synthetic state directory error")
+        return quota
+
+    monkeypatch.setattr(runtime, "AskLimits", budget)
+    monkeypatch.setattr(runtime, "settings", lambda: {"enabled":mode != "off", "provider":"fixture_llm"})
+    complete = AsyncMock()
+    monkeypatch.setattr(runtime, "_complete", complete)
+    for _ in range(21 if mode == "off" else 1):
+        answer = await runtime.ask(principal, "Explain this call", call_id="synthetic")
+        assert answer.failing_stage == explain(fixture_call)["failing_stage"]
+        assert len(answer.stages) == 9 and answer.evidence and answer.model is None
+        assert "No model was used" in answer.disclosure
+        if mode != "off":
+            assert "built-in explanation" in answer.disclosure
+    complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_initial_model_prompt_carries_only_observed_stage_times(fixture_call, monkeypatch):
+    from assistant import runtime
+    script = Script(reply("The greeting failed."))
+    monkeypatch.setattr(runtime, "_complete", script)
+    answer = await runtime.ask(FakePrincipal("calls.read"), "Explain", call_id="synthetic")
+    system = script.requests[0]["messages"][0]["content"]
+    finding = json.loads(system.split("consistent with it: ", 1)[1])
+    assert finding["stages"] == [{"name":stage.name, "status":stage.status, "at_ms":stage.at_ms} for stage in answer.stages]
+    assert any(stage.at_ms is not None for stage in answer.stages)
+
+
+@pytest.mark.asyncio
+async def test_release_error_keeps_completed_call_explanation(fixture_call, monkeypatch):
+    import sqlite3
+    from assistant import runtime
+    from unittest.mock import Mock
+
+    quota = Mock()
+    quota.acquire.return_value = "slot"
+    quota.release.side_effect = sqlite3.OperationalError("Synthetic release failure")
+    monkeypatch.setattr(runtime, "AskLimits", lambda: quota)
+    monkeypatch.setattr(runtime, "_complete", Script(reply("The greeting failed.")))
+    answer = await runtime.ask(FakePrincipal("calls.read"), "Explain", call_id="synthetic")
+    assert answer.failing_stage == explain(fixture_call)["failing_stage"]
+    assert len(answer.stages) == 9
+    quota.release.assert_called_once_with("slot")

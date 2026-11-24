@@ -1,6 +1,7 @@
 """Bounded text-only assistant using the caller's grants and the internal engine."""
 import asyncio
 import json
+import logging
 import sqlite3
 from typing import Literal
 from urllib.parse import urlsplit
@@ -13,6 +14,7 @@ from assistant.prompts import SYSTEM
 from assistant.model_results import model_result
 from assistant.settings import settings
 from assistant.limits import AskLimits, Limited
+from services.admin_state import AdminStateError
 from services.viewer_projection import display_id
 from assistant.verdict import contradicts, refusal
 from src.core.call_stages import Stage
@@ -117,30 +119,6 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
         call_id is not None and (not isinstance(call_id, str) or not 1 <= len(call_id) <= 160)
     ):
         raise ToolError("bad_args")
-    limits = AskLimits()
-    # Perform admission and release together with the HTTP job, even if the
-    # caller disconnects while a worker thread is reserving its slot.
-    account = getattr(principal, "id", "operator")
-    acquire = asyncio.create_task(asyncio.to_thread(limits.acquire, account))
-    try:
-        slot = await asyncio.shield(acquire)
-    except (OSError, sqlite3.Error):
-        hint = "The assistant request limit could not be verified. No model was used."
-        return Answer(text=hint, disclosure="No model was used.")
-    except asyncio.CancelledError:
-        try:
-            slot = await acquire
-        except Limited:
-            raise asyncio.CancelledError from None
-        await asyncio.to_thread(limits.release, slot)
-        raise
-    try:
-        return await _admitted(principal, question.strip(), call_id)
-    finally:
-        await asyncio.shield(asyncio.to_thread(limits.release, slot))
-
-
-async def _admitted(principal, question, call_id):
     trace = []
     stage_data = {}
     if call_id:
@@ -161,7 +139,42 @@ async def _admitted(principal, question, call_id):
         return Answer(text=_OFF, disclosure="No model was used.")
     if call_id and not stage_data.get("explain"):
         return _finding(stage_data, trace, "No model was used.")
-    return await _answer(principal, question, call_id, stage_data, trace, policy["provider"])
+    # Only a request eligible for model use needs a quota reservation.
+    account = getattr(principal, "id", "operator")
+    try:
+        limits = AskLimits()
+        acquire = asyncio.create_task(asyncio.to_thread(limits.acquire, account))
+        try:
+            slot = await asyncio.shield(acquire)
+        except asyncio.CancelledError:
+            # The worker may still finish reserving a slot after a browser disconnect.
+            try:
+                slot = await acquire
+            except (Limited, OSError, sqlite3.Error, AdminStateError):
+                raise asyncio.CancelledError from None
+            await _release(limits, slot)
+            raise
+    except Limited:
+        if not call_id:
+            raise
+        return _finding(stage_data, trace, "Request limit reached, showing the built-in explanation. No model was used.")
+    except (OSError, sqlite3.Error, AdminStateError):
+        reason = "The assistant request limit could not be verified."
+        if call_id:
+            return _finding(stage_data, trace, reason + " Showing the built-in explanation. No model was used.")
+        return Answer(text=reason, disclosure="No model was used.")
+    try:
+        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"])
+    finally:
+        await _release(limits, slot)
+
+
+async def _release(limits, slot):
+    try:
+        await asyncio.shield(asyncio.to_thread(limits.release, slot))
+    except (OSError, sqlite3.Error):
+        # The ledger expires abandoned reservations. A cleanup error must not hide a result.
+        logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
 async def _answer(principal, question, call_id, stage_data, trace, provider):
@@ -173,9 +186,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
     system = SYSTEM
     if call_id:
         prompt["call_id"] = call_id
-        # Only stage enums and their bounded statuses enter the trusted prompt.
+        # Stage names, statuses and observed call-relative milliseconds come from the server.
         verdict = {"failing_stage":stage_data["explain"]["failing_stage"],
-                   "stages":[[stage["name"],stage["status"]] for stage in stage_data["stages"]]}
+                   "stages":[{"name":stage["name"], "status":stage["status"], "at_ms":stage.get("at_ms")}
+                             for stage in stage_data["stages"]]}
         system += "\nThe following server finding is a fixed fact. Provide commentary consistent with it: " + json.dumps(verdict)
     messages = [{"role": "system", "content": system},
                 {"role": "user", "content": json.dumps(redact_for(principal, prompt), ensure_ascii=False)}]

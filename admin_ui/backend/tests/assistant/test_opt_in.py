@@ -65,21 +65,3 @@ def test_quota_file_is_private(tmp_path):
     path = tmp_path / "ask.db"
     AskLimits(path).acquire("user-a")
     assert stat.S_IMODE(path.stat().st_mode) == 0o600
-
-
-@pytest.mark.asyncio
-async def test_limit_rejects_ask_before_any_stage_or_provider_work_even_when_off(tmp_path, monkeypatch):
-    from assistant import runtime
-    from assistant.limits import AskLimits, Limited
-    quota = AskLimits(tmp_path / "quota.db", per_user=1)
-    principal = FakePrincipal("calls.read")
-    principal.id = "quota-fixture"
-    slot = quota.acquire(principal.id)
-    quota.release(slot)
-    monkeypatch.setattr(runtime, "AskLimits", lambda: quota)
-    monkeypatch.setattr(runtime, "settings", lambda: {"enabled":False, "provider":None})
-    lookup = AsyncMock(return_value={})
-    monkeypatch.setattr(runtime, "call_tool", lookup)
-    with pytest.raises(Limited):
-        await runtime.ask(principal, "Explain", call_id="synthetic")
-    lookup.assert_not_awaited()
