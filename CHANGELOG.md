@@ -31,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Restored same-host proxy support for Admin UI HTTPS redirects and access logs. Login uses the socket peer unless the operator explicitly trusts its proxy chain.
+
 - Recover damaged local configuration overrides in the YAML editor. The editor validates replacement settings and backs up the original file, with revision checks for concurrent edits.
 
 - Begin loading the Providers page when its sidebar link receives pointer or keyboard focus.

@@ -4,6 +4,8 @@ This guide covers upgrading between releases of Asterisk AI Voice Agent.
 
 ## Upcoming Admin API changes
 
+- The supplied Admin UI containers retain Uvicorn’s default loopback proxy trust for redirects and access logs. `AAVA_TRUSTED_PROXIES` sets the trusted IPs or CIDRs for Uvicorn and login. With that variable unset, login uses the socket peer and Uvicorn uses `FORWARDED_ALLOW_IPS` or its default `127.0.0.1`.
+
 - For a reverse proxy, set `AAVA_TRUSTED_PROXIES` to its IP address or CIDR. The default uses the direct connection address. Failed logins from one origin can lock that account at that origin. An unfamiliar origin can also encounter a short delay. Export password retries are counted separately for each signed-in session.
 - Environment clients reading `GET /api/config/env` receive `{"set": true}` for a populated credential and `{"set": false}` for an empty one. An absent variable can still be absent from the response. Read ordinary settings as strings. To preserve a credential, omit it from the patch or echo its presence object. To replace it, send the new string in `POST /api/config/env`. Send JSON `null` to delete a credential. The API rejects the legacy `__DELETE__` string for credentials. Credential file paths remain editable as ordinary strings.
 - The Raw Configuration editor keeps URL hosts and public paths visible while masking credential-bearing segments. Keep the signed placeholders intact when editing. Renaming, cloning or reordering can preserve a stored credential at its saved destination while the value remains current. Enter a new credential when changing the destination. Reload the editor after a signing-key change.

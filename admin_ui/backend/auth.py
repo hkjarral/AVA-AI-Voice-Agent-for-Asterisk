@@ -12,6 +12,7 @@ from fastapi.security import OAuth2PasswordBearer, OAuth2PasswordRequestForm
 from pydantic import BaseModel
 from passlib.context import CryptContext
 from jose import JWTError, jwt
+from services.proxy_peer import raw_http_peer
 from services.login_throttle import LoginThrottle, client_address, known_login_origin, remember_login_origin
 from settings import USERS_PATH
 
@@ -275,8 +276,8 @@ async def verify_export_password(request: Request, user: UserInDB, password: str
 @router.post("/login", response_model=Token)
 async def login_for_access_token(request: Request, form_data: OAuth2PasswordRequestForm = Depends()):
     username = form_data.username.lower()
-    address = client_address(request.client.host if request.client else "",
-                             request.headers.get("x-forwarded-for", ""), os.getenv("AAVA_TRUSTED_PROXIES", ""))
+    address = client_address(raw_http_peer(request), ", ".join(request.headers.getlist("x-forwarded-for")),
+                             os.getenv("AAVA_TRUSTED_PROXIES", ""))
     pair = f"{username}\0{address}"
     origins = Path(USERS_PATH).with_name("login_origins.db")
 
