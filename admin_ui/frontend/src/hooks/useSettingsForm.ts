@@ -11,6 +11,7 @@ export interface FormOptions<T> {
     beforeSave?: (value: T) => Promise<boolean>;
     acceptedValue?: (submitted:T, result:SaveResult | void) => T;
     preparing?: boolean;
+    active?: boolean;
     save: (value: T) => Promise<SaveResult | void>;
     equals?: (left: T, right: T) => boolean;
     invalidate?: readonly string[];
@@ -44,7 +45,7 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
     latestValue.current=value;
     const dirty = baseline !== undefined && value !== undefined && !(options.equals ?? equalSettings)(baseline, value);
     const pending = useRef(false);
-    pending.current = dirty || saving || !!options.preparing;
+    pending.current = options.active !== false && (dirty || saving || !!options.preparing);
     const reload = useCallback(async () => {
         const attempt = ++epoch.current;
         setLoading(true);
@@ -68,6 +69,11 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
         update(old => typeof change === 'function' ? (change as (previous:T)=>T)(old as T) : change);
         setLastResult(undefined);
     }, []);
+    const begin = useCallback((next:T) => {
+        ++epoch.current;
+        latestValue.current = next;
+        remember(next); update(next); setError(null); setLastResult(undefined); setLoading(false);
+    }, []);
     const reset = useCallback(() => { update(baseline); setError(null); setLastResult(undefined); }, [baseline]);
     const save = useCallback(async () => {
         const submitted=latestValue.current;
@@ -75,12 +81,13 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
         writing.current=true; setSaving(true); setError(null);
         try {
             const handler = handlers.current;
+            const attempt = epoch.current;
             if (handler.beforeSave && !(await handler.beforeSave(submitted))) return;
-            if (!mounted.current) return;
+            if (!mounted.current || attempt !== epoch.current) return;
             const response = await handler.save(submitted);
             const accepted = handler.acceptedValue?.(submitted, response) ?? submitted;
             store.invalidate(handler.invalidate ?? []);
-            if (mounted.current) {
+            if (mounted.current && attempt === epoch.current) {
                 remember(accepted);
                 if (latestValue.current === submitted) update(accepted);
                 setLastResult(response ?? {});
@@ -94,11 +101,12 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
         }
     }, [store]);
     const key = useRef(Symbol());
-    useLayoutEffect(() => registerSettingsDraft(key.current, {pending: () => pending.current, writing: () => writing.current}), []);
+    useLayoutEffect(() => options.active === false ? undefined : registerSettingsDraft(key.current,
+        {pending: () => pending.current, writing: () => writing.current}), [options.active]);
     useEffect(() => {
         const warn = (event: BeforeUnloadEvent) => {if (pending.current) {event.preventDefault(); event.returnValue='';}};
         const shortcut = (event: KeyboardEvent) => {
-            if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s' && !event.defaultPrevented) {
+            if (handlers.current.active !== false && (event.ctrlKey || event.metaKey) && event.key.toLowerCase()==='s' && !event.defaultPrevented) {
                 event.preventDefault();
                 if (pending.current) void save();
             }
@@ -107,5 +115,5 @@ export function useSettingsForm<T>(options: FormOptions<T>) {
         window.addEventListener('keydown',shortcut);
         return () => {window.removeEventListener('beforeunload',warn);window.removeEventListener('keydown',shortcut);};
     }, [save]);
-    return {value, savedValue:baseline, setValue, dirty, saving, loading, error, save, reset, reload, lastResult};
+    return {value, begin, savedValue:baseline, setValue, dirty, saving, loading, error, save, reset, reload, lastResult};
 }

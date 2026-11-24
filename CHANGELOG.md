@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
+
 - LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
 
 - Home brings active alerts, call trends, agent health, recent calls and a live setup checklist into one view. Provider readiness uses fresh validation evidence, and missing observations remain visible. The existing topology view is still available.

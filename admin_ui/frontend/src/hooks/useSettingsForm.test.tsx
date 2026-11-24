@@ -67,3 +67,13 @@ it('retains edits after declined confirmation and uses the accepted representati
     expect(form.result.current.dirty).toBe(false);
     expect(form.result.current.lastResult?.revision).toBe(5);
 });
+
+it('adopts the selected resource as the baseline before a delayed load completes', async()=>{
+    let complete!: (s:string)=>void;
+    const form=renderHook(()=>useSettingsForm({load:()=>new Promise<string>(r=>{complete=r;}),save:async()=>{}}));
+    act(()=>form.result.current.begin('new selection'));
+    await act(async()=>complete('older selection'));
+    expect(form.result.current.value).toBe('new selection');
+    expect(form.result.current.dirty).toBe(false);
+    expect(form.result.current.loading).toBe(false);
+});
