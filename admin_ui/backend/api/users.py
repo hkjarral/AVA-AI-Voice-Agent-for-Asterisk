@@ -1,9 +1,12 @@
 """Administrator-only management of named operators."""
+from datetime import datetime
 from typing import Literal
+from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, StrictBool
 
+from services import api_tokens
 from services.account_audit import deliver_after_write
 from services.accounts import AccountStore, CAPABILITIES, ROLE_CAPABILITIES
 from services.principal import Principal, get_principal
@@ -77,6 +80,44 @@ def create_user(body: NewUser, principal: Principal = Depends(admin)):
                                              body.extra_capabilities, actor=principal.name))
 
 
+class NewToken(Input):
+    name: str = Field(min_length=1, max_length=128)
+    scopes: list[str] = Field(min_length=1, max_length=len(api_tokens.SCOPES))
+    expires_at: datetime | None = None
+
+
+@router.get("/tokens")
+def tokens():
+    return {"tokens":api_tokens.list_tokens(AccountStore()), "scopes":list(api_tokens.SCOPES)}
+
+
+@router.post("/tokens", status_code=201)
+def create_token(body: NewToken, response: Response, principal: Principal = Depends(admin),
+                 idempotency_key: UUID | None = Header(default=None)):
+    store = AccountStore()
+    try:
+        item = api_tokens.issue(store, name=body.name, scopes=body.scopes, expires_at=body.expires_at,
+                                actor=principal.name, creator_id=principal.id, request_id=idempotency_key)
+    except api_tokens.AlreadyIssued as exc:
+        raise HTTPException(409, str(exc)) from None
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+    deliver_after_write(store)
+    response.headers["Cache-Control"] = "no-store"
+    return item
+
+
+@router.delete("/tokens/{token_id}", status_code=204)
+def revoke_token(token_id: str, principal: Principal = Depends(admin)):
+    store = AccountStore()
+    try:
+        api_tokens.revoke(store, token_id, principal.name)
+    except KeyError:
+        raise HTTPException(404, "API token not found") from None
+    deliver_after_write(store)
+    return Response(status_code=204)
+
+
 @router.patch("/{account_id}")
 def change_access(account_id: str, body: Grants, principal: Principal = Depends(admin)):
     return mutate(lambda store: store.update(account_id, role=body.role, extra_capabilities=body.extra_capabilities,
@@ -84,8 +125,10 @@ def change_access(account_id: str, body: Grants, principal: Principal = Depends(
 
 
 @router.post("/{account_id}/password")
-def reset_password(account_id: str, body: Password, principal: Principal = Depends(admin)):
-    return mutate(lambda store: store.set_password(account_id, body.password.get_secret_value(), actor=principal.name))
+def reset_password(account_id: str, body: Password, principal: Principal = Depends(admin),
+                   idempotency_key: UUID | None = Header(default=None)):
+    return mutate(lambda store: store.set_password(account_id, body.password.get_secret_value(),
+                                                    actor=principal.name, request_id=idempotency_key))
 
 
 @router.post("/{account_id}/disabled")

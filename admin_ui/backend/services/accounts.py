@@ -71,7 +71,7 @@ class AccountStore:
         finally:
             os.close(fd)
         with closing(self._connect()) as db:
-            if db.execute("PRAGMA user_version").fetchone()[0] >= 2:
+            if db.execute("PRAGMA user_version").fetchone()[0] >= 4:
                 return
         with self.transaction() as db:
             db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)")
@@ -86,7 +86,16 @@ class AccountStore:
                 seq INTEGER PRIMARY KEY, event_id TEXT NOT NULL UNIQUE, ts TEXT NOT NULL, actor TEXT,
                 target TEXT NOT NULL, summary TEXT NOT NULL, changes TEXT NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(2,?)", (self._now(),))
-            db.execute("PRAGMA user_version=2")
+            db.execute("""CREATE TABLE IF NOT EXISTS api_tokens(
+                id TEXT PRIMARY KEY, name TEXT NOT NULL, token_hash TEXT NOT NULL UNIQUE, scopes TEXT NOT NULL,
+                created_by TEXT NOT NULL, created_at TEXT NOT NULL, expires_at TEXT,
+                last_used_at TEXT, revoked_at TEXT, issuance_id TEXT, UNIQUE(created_by,issuance_id))""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(3,?)", (self._now(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS account_password_reset_requests(
+                account_id TEXT NOT NULL, actor TEXT NOT NULL, request_id TEXT NOT NULL,
+                PRIMARY KEY(account_id,actor,request_id))""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(4,?)", (self._now(),))
+            db.execute("PRAGMA user_version=4")
 
     @staticmethod
     def _now():
@@ -201,7 +210,7 @@ class AccountStore:
             enqueue(db, actor=actor, target="user:"+account_id, summary="User access changed", changes=changes)
             return _account(self._named(db, account_id))
 
-    def set_password(self, account_id, password, *, expected_hash=None, actor=None):
+    def set_password(self, account_id, password, *, expected_hash=None, actor=None, request_id=None):
         import auth
         if not isinstance(password, str) or not password:
             raise ValueError("A password is required")
@@ -210,8 +219,13 @@ class AccountStore:
             row = self._editable(db, account_id)
             if expected_hash is not None and row["password_hash"] != expected_hash:
                 raise ValueError("Password changed during this request")
-            if auth.verify_password(password, row["password_hash"]):
-                return _account(row)
+            if request_id is not None:
+                receipt = db.execute(
+                    "INSERT OR IGNORE INTO account_password_reset_requests(account_id,actor,request_id) VALUES(?,?,?)",
+                    (account_id, actor, str(request_id)),
+                )
+                if receipt.rowcount == 0:
+                    return _account(row)
             enqueue(db, actor=actor, target="user:"+account_id, summary="User password changed",
                     changes=[{"path":"password","before":{"secret":True},"after":{"secret":True}}])
             db.execute("UPDATE accounts SET password_hash=?,token_version=token_version+1,updated_at=? WHERE id=?",

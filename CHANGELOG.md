@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can issue, rotate by replacement, and revoke scoped API credentials in Users. Retrying a password reset preserves subsequent password changes.
+
 - Add typed, read-only assistant tools for Agent inventory, health, effective runtime settings and revision history. Older engines and stale health readings return an explicit unavailable result.
 
 - Add the read-tool HTTP adapter for authenticated assistant and gateway services and a contributor guide for registering and testing typed tools.

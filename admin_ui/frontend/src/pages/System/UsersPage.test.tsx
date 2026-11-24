@@ -58,7 +58,8 @@ it('can edit grants, reset a password and disable a named user',async()=>{
     await userEvent.click(within(row).getByRole('button',{name:'Reset password'}));
     await userEvent.type(screen.getByLabelText('New password'),'fixture-reset');
     await userEvent.click(within(screen.getByRole('form',{name:/Reset password/})).getByRole('button',{name:'Save password'}));
-    expect(axios.post).toHaveBeenCalledWith('/api/users/u1/password',{password:'fixture-reset'});
+    expect(axios.post).toHaveBeenCalledWith('/api/users/u1/password',{password:'fixture-reset'},
+        {headers:{'Idempotency-Key':expect.any(String)}});
     await userEvent.click(within(row).getByRole('button',{name:'Disable'}));
     expect(await within(row).findByText('Disabled')).toBeVisible();
 });

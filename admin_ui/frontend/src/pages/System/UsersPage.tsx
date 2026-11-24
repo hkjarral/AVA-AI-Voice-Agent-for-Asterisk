@@ -1,5 +1,7 @@
 import axios from 'axios';
-import {useEffect, useState, type FormEvent} from 'react';
+import {newRequestId} from '../../utils/newRequestId';
+import ApiTokensCard from './ApiTokensCard';
+import {useEffect, useRef, useState, type FormEvent} from 'react';
 import {Plus, Users} from 'lucide-react';
 
 type Role = 'admin' | 'viewer';
@@ -36,6 +38,7 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
     const [role,setRole]=useState<Role>(user?.role ?? 'viewer');
     const [name,setName]=useState('');
     const [password,setPassword]=useState('');
+    const resetRequestId=useRef<string|null>(null);
     const [extras,setExtras]=useState<string[]>(user?.extra_capabilities ?? []);
     const title=editor.mode==='create'?'Add user':editor.mode==='password'?'Reset password':'Edit access';
     function submit(event: FormEvent) {
@@ -46,7 +49,12 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
             onSave(()=>axios.post('/api/users',{username:name,password,...grants}));
         } else {
             const url='/api/users/'+encodeURIComponent(editor.user.id);
-            onSave(()=>editor.mode==='password'?axios.post(url+'/password',{password}):axios.patch(url,grants));
+            if (editor.mode==='password') {
+                const requestId=resetRequestId.current ??= newRequestId();
+                onSave(()=>axios.post(url+'/password',{password},{headers:{'Idempotency-Key':requestId}}));
+            } else {
+                onSave(()=>axios.patch(url,grants));
+            }
         }
     }
     return <form aria-label={title} onSubmit={submit} className="space-y-4 rounded-lg border bg-card p-5">
@@ -56,7 +64,7 @@ function UserEditor({editor, directory, busy, onSave, onCancel}:{
                 value={name} onChange={event=>setName(event.target.value)}/></label>}
             {editor.mode!=='access' && <label>{editor.mode==='create'?'Password':'New password'}
                 <input required type="password" maxLength={1024} autoComplete="new-password" className={field}
-                    value={password} onChange={event=>setPassword(event.target.value)}/></label>}
+                    value={password} onChange={event=>{resetRequestId.current=null;setPassword(event.target.value);}}/></label>}
             {editor.mode!=='password' && <>
                 <label>Role<select className={field} value={role} onChange={event=>setRole(event.target.value as Role)}>
                     <option value="viewer">Viewer</option><option value="admin">Administrator</option>
@@ -131,5 +139,6 @@ export default function UsersPage() {
                 </div>}</td>
             </tr>)}</tbody>
         </table></div>}
+        <ApiTokensCard/>
     </main>;
 }
