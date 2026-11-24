@@ -1,3 +1,4 @@
+import EnginePairingCard from './EnginePairingCard';
 import { useState, useEffect } from 'react';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { Container, RefreshCw, AlertCircle, Clock, CheckCircle2, XCircle, Trash2, Database, Layers, Box } from 'lucide-react';
@@ -189,6 +190,8 @@ const DockerPage = () => {
                     Refresh
                 </button>
             </div>
+
+            <EnginePairingCard/>
 
             {error && (
                 <div className="bg-destructive/10 border border-destructive/20 text-destructive p-4 rounded-md flex items-center">

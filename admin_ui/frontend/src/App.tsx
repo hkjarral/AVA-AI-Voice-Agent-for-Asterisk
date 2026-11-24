@@ -24,6 +24,7 @@ const LoginPage = lazy(() => import('./pages/LoginPage'));
 const ProvidersPage = lazy(loadProvidersPage);
 const PipelinesPage = lazy(() => import('./pages/PipelinesPage'));
 const AgentsPage = lazy(() => import('./pages/AgentsPage'));
+const AgentBuildPage = lazy(() => import('./pages/AgentBuildPage'));
 const AgentEditorPage = lazy(() => import('./pages/AgentEditorPage'));
 const MigrationStatusPage = lazy(() => import('./pages/MigrationStatusPage'));
 const LegacyContextsRedirect = lazy(() => import('./pages/LegacyContextsRedirect'));
@@ -168,7 +169,7 @@ function AccessFrame({ children }: { children: React.ReactNode }) {
 }
 
 export function ApplicationRoutes() {
-    const { isAdmin } = useAuth();
+    const { isAdmin, capabilities } = useAuth();
     return (
         <QuerySessionBoundary><SettingsNavigationGuard/><Routes>
             <Route path="/login" element={<Suspense fallback={<PageLoader />}><LoginPage /></Suspense>} />
@@ -188,7 +189,8 @@ export function ApplicationRoutes() {
                                 {/* Core Configuration */}
                                 <Route path="/providers" element={isAdmin ? <ProvidersPage /> : <ViewerOverview page="Providers" />} />
                                 <Route path="/pipelines" element={<PipelinesPage />} />
-                                <Route path="/agents" element={isAdmin ? <AgentsPage /> : <ViewerOverview page="Agents" />} />
+                                <Route path="/agents" element={isAdmin ? <AgentsPage canDescribe={capabilities.includes('config.approve')} /> : <ViewerOverview page="Agents" />} />
+                                <Route path="/agents/new/describe" element={<AgentBuildPage />} />
                                 <Route path="/agents/new" element={<AgentEditorPage />} />
                                 <Route path="/agents/:slug/edit" element={<AgentEditorPage />} />
                                 <Route path="/agents/migration" element={<MigrationStatusPage />} />

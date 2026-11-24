@@ -130,6 +130,7 @@ type updateContext struct {
 	servicesToRebuild   map[string]bool
 	servicesToRestart   map[string]bool
 	composeChanged      bool
+	pairingTransition   bool
 	pendingDocker       bool
 	runningBeforeUpdate map[string]bool
 	currentlyRunning    map[string]bool
@@ -321,6 +322,9 @@ func runUpdate() (retErr error) {
 	}
 	if err := planDockerActions(ctx); err != nil {
 		return err
+	}
+	if ctx.pairingTransition {
+		printUpdateInfo("Engine signing requires a coordinated Admin and engine upgrade to attach their trust volume.")
 	}
 	if updateHasDockerChanges(ctx) {
 		if err := captureRunningDockerServices(ctx); err != nil {
@@ -599,10 +603,13 @@ func runUpdatePlan(ctx *updateContext) error {
 	if wouldCheckout && strings.TrimSpace(currentBranch) != "" && strings.TrimSpace(currentBranch) != "HEAD" && strings.TrimSpace(currentBranch) != strings.TrimSpace(updateRef) {
 		rep.Warnings = append(rep.Warnings, fmt.Sprintf("Selected ref %q differs from current branch %q; update will checkout/switch branches (use --checkout=false to disallow).", updateRef, currentBranch))
 	}
-	if !updateIncludeUI && (ctx.skippedServices["admin_ui"] != "") {
+	if ctx.pairingTransition {
+		rep.Warnings = append(rep.Warnings, "This upgrade introduces engine signing. Admin and engine must be rebuilt and recreated together to attach their trust volume.")
+	}
+	if !ctx.includesAdmin() && (ctx.skippedServices["admin_ui"] != "") {
 		rep.Warnings = append(rep.Warnings, "Admin UI changes detected but excluded (use --include-ui to apply admin_ui rebuild/restart).")
 	}
-	if !updateIncludeUI && ctx.composeChanged {
+	if !ctx.includesAdmin() && ctx.composeChanged {
 		rep.Warnings = append(rep.Warnings, "Compose files changed; admin_ui changes (if any) are excluded unless --include-ui is enabled.")
 	}
 	if reason := ctx.skippedServices["local_ai_server"]; strings.Contains(reason, "not installed") {
@@ -641,7 +648,7 @@ func runUpdatePlan(ctx *updateContext) error {
 
 func applyServiceFilters(ctx *updateContext) {
 	// UI-driven updates may want to avoid restarting/rebuilding admin_ui by default.
-	if !updateIncludeUI {
+	if !ctx.includesAdmin() {
 		if ctx.servicesToRebuild["admin_ui"] {
 			delete(ctx.servicesToRebuild, "admin_ui")
 			ctx.skippedServices["admin_ui"] = "rebuild"
@@ -2136,7 +2143,7 @@ func applyDockerActions(ctx *updateContext) error {
 	}
 
 	// Avoid starting services that aren't already running unless explicitly targeted by rebuild/restart.
-	if !updateIncludeUI {
+	if !ctx.includesAdmin() {
 		// If admin_ui is excluded, drop it even if a caller accidentally marked it.
 		rebuildServices = filterSlice(rebuildServices, func(s string) bool { return s != "admin_ui" })
 		restartServices = filterSlice(restartServices, func(s string) bool { return s != "admin_ui" })
@@ -2230,7 +2237,7 @@ func applyDockerActions(ctx *updateContext) error {
 
 		// If admin_ui updates are excluded, ensure we never recreate/restart it as part of the
 		// compose-changed `up` step.
-		if !updateIncludeUI {
+		if !ctx.includesAdmin() {
 			delete(targets, "admin_ui")
 		}
 

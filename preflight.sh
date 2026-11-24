@@ -771,6 +771,14 @@ check_admin_state() {
         log_warn "Admin UI is stopped. Start it and check the admin_state volume with agent check."
         return
     fi
+    local pairing_code=0 pairing_check
+    pairing_check="$(docker exec -u appuser admin_ui python -m services.pairing_checks 2>&1)" || pairing_code=$?
+    case "$pairing_code:$pairing_check" in
+        0:*) log_ok "$pairing_check" ;;
+        *:*"No module named services.pairing_checks"*) log_info "Engine pairing check becomes available with the 8.0 Admin image." ;;
+        2:*) log_warn "$pairing_check" ;;
+        *) log_fail "Engine pairing check failed. Check the dedicated trust volume mounts and permissions in System → Docker." ;;
+    esac
     output="$(docker exec -u appuser admin_ui python -m services.admin_state 2>&1)" && {
         log_ok "$output"
         return

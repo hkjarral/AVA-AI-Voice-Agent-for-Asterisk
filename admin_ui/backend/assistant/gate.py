@@ -1,0 +1,69 @@
+"""Qualification records belong to the selected provider/model and the admin-only volume."""
+import json
+import os
+import re
+import sqlite3
+from contextlib import closing
+from pathlib import Path
+
+from assistant.settings import settings
+from services.accounts import account_db_path
+from src.core.assistant_providers import qualification_id
+
+SHIPPED = Path(__file__).with_name("evaluated_models.json")
+FIXTURE_COUNT = 36
+
+
+def _path():
+    return account_db_path().with_name("model-evaluations.db")
+
+
+def _selected_id(provider, model, qualification):
+    if qualification is None:
+        saved = settings(include_model=True)
+        if not saved.get("enabled") or (saved.get("provider"), saved.get("model")) != (provider, model):
+            return None
+        qualification = saved.get("qualification")
+    return qualification if isinstance(qualification, str) and re.fullmatch("[0-9a-f]{64}", qualification) else None
+
+
+def last_run(provider, model, qualification=None):
+    scope = _selected_id(provider, model, qualification)
+    path = _path()
+    if not scope or not path.exists():
+        return None
+    with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=2)) as db:
+        # A pre-qualification database cannot identify which endpoint answered.
+        if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='qualified_evaluations'").fetchone():
+            return None
+        row = db.execute("SELECT result FROM qualified_evaluations WHERE provider=? AND model=? AND qualification=?",
+                         (provider, model, scope)).fetchone()
+    return json.loads(row[0]) if row else None
+
+
+def record(result, qualification):
+    path = _path()
+    if not isinstance(qualification, str) or not re.fullmatch("[0-9a-f]{64}", qualification):
+        raise ValueError("Missing model qualification identity")
+    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
+    os.close(fd)
+    with closing(sqlite3.connect(path, timeout=2)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""CREATE TABLE IF NOT EXISTS qualified_evaluations (
+            provider TEXT NOT NULL, model TEXT NOT NULL, qualification TEXT NOT NULL, result TEXT NOT NULL,
+            PRIMARY KEY(provider, model, qualification))""")
+        db.execute("INSERT OR REPLACE INTO qualified_evaluations VALUES(?,?,?,?)",
+                   (result["provider"], result["model"], qualification, json.dumps(result)))
+
+
+def is_open(provider, model, qualification=None):
+    scope = _selected_id(provider, model, qualification)
+    if not scope or not provider or not model:
+        return False
+    catalog = json.loads(SHIPPED.read_text())
+    if any(row.get("provider") == provider and row.get("model") == model
+           and qualification_id(row.get("kind"), row.get("endpoint"), provider, model) == scope
+           and row.get("passed") == row.get("fixtures") == FIXTURE_COUNT for row in catalog):
+        return True
+    latest = last_run(provider, model, scope)
+    return bool(latest and latest["passed"] == latest["total"] == FIXTURE_COUNT)

@@ -12,8 +12,9 @@ const duration = (seconds: number) => {
     return rounded < 60 ? `${rounded}s` : `${Math.floor(rounded / 60)}m ${rounded % 60}s`;
 };
 
-export default function AgentOverview({ agent, stats, tools, catalogAvailable, layout, onDefault, onCopy, onDelete }: {
+export default function AgentOverview({ agent, stats, tools, catalogAvailable, layout, onDefault, onCopy, onDelete, actions }: {
     agent: Agent; stats?: AgentStat; tools: string[]; catalogAvailable: boolean; layout: 'cards' | 'list';
+    actions?: React.ReactNode;
     onDefault: () => void; onCopy: () => void; onDelete: () => void;
 }) {
     const list = layout === 'list';
@@ -52,6 +53,7 @@ export default function AgentOverview({ agent, stats, tools, catalogAvailable, l
                 {stats ? <><span className="font-medium text-foreground">{stats.calls}</span> calls · {stats.transfers} transfers<br /><span className="text-xs">{duration(stats.avg_duration_seconds)} average duration</span></> : <span>Statistics unavailable</span>}
             </div>
             <div className={`flex gap-2 ${list ? 'flex-wrap items-center' : 'flex-col border-t border-border pt-3'}`}>
+                {actions}
                 {!list && <span className="text-xs text-muted-foreground">{agent.is_operator_managed ? 'Managed in Admin UI' : 'Imported from YAML'}</span>}
                 <div className="flex flex-wrap items-center justify-end gap-1">
                     {agent.is_active === 1 && agent.is_default !== 1 && <button onClick={onDefault} className={iconButton} aria-label={`Make ${agent.display_name} default`} title="Make default"><Star className="h-4 w-4" /></button>}

@@ -17,7 +17,10 @@ from agents_migration import current_drift, acknowledge_drift, run_migration, \
     merged_effective_contexts, disambiguate_slug
 import settings  # for YAML paths
 
+from api import agent_files
+
 router = APIRouter()
+router.include_router(agent_files.router)
 
 # MED-E1: reuse the engine's canonical email validator so the admin UI rejects the
 # same addresses the call path would. Empty/None means "unset/inherit" and is allowed;

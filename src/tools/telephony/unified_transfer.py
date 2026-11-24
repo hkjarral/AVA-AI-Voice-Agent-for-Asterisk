@@ -796,6 +796,9 @@ class UnifiedTransferTool(Tool):
 
         if session and handed_off is True:
             session.stage_events.transfer(transfer_type, "pbx_accepted", evidence="dialplan continue accepted", attempt_id=attempt_id)
+            flush = getattr(getattr(context.ari_client, "engine", None), "_flush_late_stage_hangup", None)
+            if flush:
+                flush(session)
         elif session and handed_off is False:
             session.stage_events.transfer(transfer_type, "failed", source="asterisk", evidence="dialplan continue rejected", attempt_id=attempt_id)
         if handed_off is True:

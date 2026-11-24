@@ -1940,10 +1940,20 @@ def _get_yaml_config():
         raise HTTPException(500, "Failed to read config YAML") from None
 
 
-def _credential_env_references() -> set[str]:
+def _credential_env_references() -> set[str] | None:
+    try:
+        return _read_credential_env_references()
+    except (HTTPException, OSError, ValueError, yaml.YAMLError, sqlite3.Error, RecursionError):
+        # A damaged store can hide an arbitrarily named credential selector.
+        return None
+
+
+def _read_credential_env_references() -> set[str]:
     """Include operator-named credential sources as well as conventional env names."""
-    references = set()
-    pending = [_read_merged_config_dict()]
+    document = _read_merged_config_dict()
+    references = {name for sources in credential_references(document).values()
+                  for kind, name in sources if kind == "env"}
+    pending = [document]
     seen = set()
     while pending:
         item = pending.pop()
@@ -2059,7 +2069,7 @@ def _update_env_locked(env_data):
 
         updates = {key: None if value == "__DELETE__" else value for key, value in env_data.items()}
         _, result = patch_env(updates, actor=current_actor(), summary="Environment settings updated",
-                              backup=True, credential_names=references)
+                              backup=True, credential_names=updates.keys() if references is None else references)
         changed_keys = result.changed_keys
         apply_plan = result.apply_steps
 
@@ -2142,7 +2152,8 @@ async def get_env_status():
     admin_env = _container_env("admin_ui") if "admin_ui" in running else {}
 
     references = _credential_env_references()
-    drift_ai = _diff_keys(desired=env_map, actual=ai_env, key_pred=lambda key: key in references or _ai_engine_env_key(key)) if "ai_engine" in running else []
+    monitored = env_map.keys() if references is None else references
+    drift_ai = _diff_keys(desired=env_map, actual=ai_env, key_pred=lambda key: key in monitored or _ai_engine_env_key(key)) if "ai_engine" in running else []
     drift_local = _diff_keys(desired=env_map, actual=local_env, key_pred=_local_ai_env_key) if "local_ai_server" in running else []
     drift_admin = _diff_keys(desired=env_map, actual=admin_env, key_pred=_admin_ui_env_key) if "admin_ui" in running else []
 
@@ -2203,7 +2214,7 @@ async def test_provider_connection(request: ProviderTestRequest):
             try:
                 resolved = restore_config(draft, current)["providers"][request.name]
             except CredentialDestinationError as exc:
-                return {"success": False, "message": str(exc)}
+                return {"success": False, "message": exc.public_message}
             except ValueError:
                 return {"success": False, "message": "Reload the provider's saved configuration and retry."}
             # Untrusted form changes may alter both the destination and the
@@ -2783,7 +2794,9 @@ async def export_configuration(
         from services.config_actor import actor_from_user
         from services.config_writers import record_export
         await asyncio.to_thread(record_export, actor_from_user(current_user))
-        logger.info("config_export actor=%s", current_user.username)
+        actor = current_user.username.replace("\\", "\\\\").replace("\r", "\\r").replace("\n", "\\n")
+        actor = "".join(char if char.isprintable() else ascii(char)[1:-1] for char in actor)
+        logger.info("config_export actor=%s", actor)
         return StreamingResponse(
             zip_buffer, 
             media_type="application/zip",

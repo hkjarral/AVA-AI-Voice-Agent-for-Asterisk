@@ -3397,6 +3397,8 @@ def _compute_platform() -> dict:
 
     from services.admin_state import connection_check
     checks.append(connection_check())
+    from services import pairing_checks
+    checks.append(pairing_checks.connection_check())
 
     # Build summary
     passed = sum(1 for c in checks if c["status"] == "ok")
@@ -6514,3 +6516,10 @@ async def get_config_state():
     except Exception as exc:
         logger.debug("Engine /config/state unreachable (%s: %s); using safe fallback", type(exc).__name__, exc)
         return _CONFIG_STATE_SAFE_FALLBACK
+
+
+@router.get("/connection-check")
+@policy(cap("config.read"))
+async def connection_check_response(principal: Principal = Depends(get_principal)):
+    from services.connection_check import report
+    return await report()

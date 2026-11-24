@@ -245,11 +245,11 @@ def detect_external(target):
     store = RevisionStore()
     with writer_lock(store):
         raw = read_file(_file_path(target))
-        doc, names = file_state(target, raw.decode())
+        doc, names = file_state(target, raw.decode(), require_known_aliases=True)
         return observe(store, target, doc, file_hash(raw), names)
 
 
-def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None, apply_steps=None):
+def record_file_text(target, text, *, path, persist, actor, summary, approved_by=None, undo_of=None, expected_hash=None, apply_steps=None, group_id=None, require_history=False):
     with writer_lock(_history_path()):
         raw = read_file(path)
         # Use the bytes captured under the lock for the final compare, even
@@ -272,7 +272,7 @@ def record_file_text(target, text, *, path, persist, actor, summary, approved_by
                          apply_plan={"steps": apply_steps} if apply_steps is not None else _file_apply_plan(target, before, after, names))
         except Exception as exc:
             _history_gap(_history_path(), exc)
-            if undo_of is not None or expected_hash is not None:
+            if undo_of is not None or expected_hash is not None or require_history:
                 raise
             if raw != text.encode():
                 persist_if_current()
@@ -281,7 +281,8 @@ def record_file_text(target, text, *, path, persist, actor, summary, approved_by
         if expected_hash is not None and base_hash != expected_hash:
             raise ValueError("Configuration changed during the edit")
         return record_writes(store=store, entries=[entry], persist=persist_if_current, actor=actor,
-                             summary=summary, approved_by=approved_by, undo_of=undo_of)[target]
+                             summary=summary, approved_by=approved_by, undo_of=undo_of,
+                             group_id=group_id, require_history=require_history)[target]
 
 
 def _file_apply_plan(target, before, after, names):
@@ -297,7 +298,7 @@ def _file_apply_plan(target, before, after, names):
     return {"steps": env_steps(keys, names)}
 
 
-def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep_comments=True, path=None, expected_hash=None, apply_steps=None):
+def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep_comments=True, path=None, expected_hash=None, apply_steps=None, group_id=None, require_history=False):
     import settings
     from api.config import _keep_local_comments
 
@@ -308,7 +309,8 @@ def write_yaml(new_text, *, actor, summary, approved_by=None, undo_of=None, keep
             new_text = _keep_local_comments(previous, new_text)
         return record_file_text("yaml", new_text, path=path,
                                 persist=lambda: _persist_yaml(path, settings.CONFIG_PATH, new_text), expected_hash=expected_hash,
-                                actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of, apply_steps=apply_steps)
+                                actor=actor, summary=summary, approved_by=approved_by, undo_of=undo_of, apply_steps=apply_steps,
+                                group_id=group_id, require_history=require_history)
 
 
 def _persist_yaml(path, base_path, content):

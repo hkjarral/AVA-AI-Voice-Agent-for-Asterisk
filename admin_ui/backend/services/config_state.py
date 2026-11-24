@@ -47,12 +47,15 @@ def snapshot(store, target, document, names):
     return flat
 
 
-def file_state(target, text):
+def file_state(target, text, *, require_known_aliases=False):
     from api import config
 
     if target == "env":
         names = config._credential_env_references()
-        return dict(dotenv_values(stream=io.StringIO(text), interpolate=False)), names
+        if names is None and require_known_aliases:
+            raise ValueError("Environment credential references are unavailable")
+        document = dict(dotenv_values(stream=io.StringIO(text), interpolate=False))
+        return document, document.keys() if names is None else names
     try:
         parsed = config._safe_load_no_duplicates(text)
         if parsed is None:

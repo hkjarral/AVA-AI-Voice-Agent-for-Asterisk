@@ -4,22 +4,23 @@ import json
 import logging
 import sqlite3
 from typing import Literal
-from urllib.parse import urlsplit
 
 import httpx
 from pydantic import BaseModel, Field
 
-from assistant.dispatcher import ToolError, call_tool, tool_schemas
+from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schemas
 from assistant.prompts import SYSTEM
 from assistant.model_results import model_result
 from assistant.settings import settings
 from assistant.limits import AskLimits, Limited
 from services.admin_state import AdminStateError
 from services.viewer_projection import display_id
+from assistant.review_setting import has_reviewable_stage
 from assistant.verdict import contradicts, refusal
 from src.core.call_stages import Stage
 from assistant.redaction import redact_for
-from assistant.registry import Principal
+from assistant.registry import Principal, PROPOSE_TOOLS
+from assistant.draft_session import DraftSession, active_session
 
 
 class ToolTrace(BaseModel):
@@ -45,11 +46,21 @@ class _Message(BaseModel):
 
 
 class _Completion(ModelInfo):
+    qualification: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
     message: _Message
     model_binding: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
+class ProposalRef(BaseModel):
+    id: str
+    version: int
+    content_hash: str
+    summary: str
+
+
 class Answer(BaseModel):
+    review_available: bool = False
+    proposals: list[ProposalRef] = Field(default_factory=list)
     text: str
     evidence: list[str] = Field(default_factory=list)
     not_observed: list[str] = Field(default_factory=list)
@@ -61,6 +72,10 @@ class Answer(BaseModel):
     disclosure: str = ""
 
 
+class ModelChanged(Exception):
+    """A synthetic evaluation cannot carry its result across model configurations."""
+
+
 class CompletionUnavailable(Exception):
     def __init__(self, delivery="unknown"):
         self.delivery = delivery if delivery in {"none", "unknown", "confirmed"} else "unknown"
@@ -68,20 +83,25 @@ class CompletionUnavailable(Exception):
 
 
 async def _complete(body):
-    from api.system import _ai_engine_health_urls, _get_health_api_token
+    from api.system import _ai_engine_health_urls
+    from services.engine_pairing import PairingUnavailable, loopback_url, signed_json_request
 
-    urls, token = await asyncio.gather(asyncio.to_thread(_ai_engine_health_urls, '/assistant/complete'),
-                                       asyncio.to_thread(_get_health_api_token))
-    headers = {"Authorization": f"Bearer {token}"} if token else {}
+    path = "/assistant/complete"
+    urls = await asyncio.to_thread(_ai_engine_health_urls, path)
     async with httpx.AsyncClient(timeout=httpx.Timeout(35, connect=2), follow_redirects=False, trust_env=False) as client:
         for url in urls:
-            target = urlsplit(url)
-            if target.scheme not in ("http", "https") or not target.hostname or target.username or target.password or target.query or target.fragment:
-                raise CompletionUnavailable
             try:
-                async with client.stream("POST", url, json=body, headers=headers) as response:
+                target = loopback_url(url, path)
+            except PairingUnavailable:
+                continue
+            try:
+                raw, headers = await asyncio.to_thread(signed_json_request, "POST", target, body)
+            except PairingUnavailable:
+                raise CompletionUnavailable("none") from None
+            try:
+                async with client.stream("POST", target, content=raw, headers=headers) as response:
                     if response.status_code != 200:
-                        if response.status_code in {400, 403, 413, 429, 503}:
+                        if response.status_code in {400, 401, 403, 413, 429, 503}:
                             raise CompletionUnavailable("none")
                         raise CompletionUnavailable(response.headers.get("X-AVA-Delivery", "unknown"))
                     data = bytearray()
@@ -103,7 +123,7 @@ def _finding(stage_data, trace, disclosure, *, commentary=None, model=None):
         text = f"{verdict} {details['next_step']}"
     else:
         text = "The recorded stages for this call are unavailable."
-    return Answer(text=text, failing_stage=stage, stages=stage_data.get("stages", []),
+    return Answer(text=text, review_available=bool(stage_data.get("review_available")), failing_stage=stage, stages=stage_data.get("stages", []),
                   evidence=details.get("evidence", []), not_observed=details.get("not_observed", []),
                   commentary=commentary, model=model, tool_trace=trace, disclosure=disclosure)
 
@@ -112,22 +132,46 @@ _OFF = "Ask AVA is off. An administrator can enable it and choose a text provide
 _CALL_TOOLS = {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}
 
 
-async def ask(principal: Principal, question: str, *, call_id: str | None = None) -> Answer:
+async def ask(principal: Principal, question: str, *, call_id: str | None = None, intent: Literal["ask", "review_setting"] = "ask") -> Answer:
     if not principal.has("calls.read"):
         raise ToolError("forbidden")
     if not isinstance(question, str) or not question.strip() or len(question) > 4000 or (
         call_id is not None and (not isinstance(call_id, str) or not 1 <= len(call_id) <= 160)
     ):
         raise ToolError("bad_args")
+    if intent not in ("ask", "review_setting"):
+        raise ToolError("bad_args")
+    if intent == "review_setting" and not (
+        call_id and principal.kind == "user" and principal.is_admin and
+        principal.on_behalf_of is None and principal.has("config.approve")
+    ):
+        raise ToolError("forbidden")
+    review = None
     trace = []
     stage_data = {}
     if call_id:
+        from assistant.tools.calls import call_setting_review
+
         try:
             async with asyncio.timeout(5):
-                stage_data = await call_tool(principal, "get_call_stages", {"call_id": call_id})
-        except (ToolError, TimeoutError):
+                if intent == "review_setting":
+                    # A new lookup returns only the scoped descriptor. No conversation
+                    # or previous assistant/tool messages enter the new ask.
+                    review = await call_setting_review(principal, call_id)
+                else:
+                    stage_data = await call_tool(principal, "get_call_stages", {"call_id": call_id})
+                    stage = (stage_data.get("explain") or {}).get("failing_stage")
+                    if has_reviewable_stage(stage):
+                        candidate = await call_setting_review(principal, call_id)
+                        stage_data = {**stage_data, "review_available": bool(candidate and candidate.stage == stage)}
+        except (ToolError, TimeoutError, sqlite3.Error, OSError):
             pass
-        trace.append(ToolTrace(name="get_call_stages", ok=bool(stage_data.get("explain"))))
+        if intent == "review_setting":
+            if not review:
+                return Answer(text="The recorded call has no setting available for review.")
+            question, call_id = "Review this setting", None
+        else:
+            trace.append(ToolTrace(name="get_call_stages", ok=bool(stage_data.get("explain"))))
     try:
         async with asyncio.timeout(5):
             policy = await asyncio.to_thread(settings)
@@ -164,7 +208,7 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
             return _finding(stage_data, trace, reason + " Showing the built-in explanation. No model was used.")
         return Answer(text=reason, disclosure="No model was used.")
     try:
-        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"])
+        return await _answer(principal, question.strip(), call_id, stage_data, trace, policy["provider"], review=review)
     finally:
         await _release(limits, slot)
 
@@ -177,13 +221,20 @@ async def _release(limits, slot):
         logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
-async def _answer(principal, question, call_id, stage_data, trace, provider):
+async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
     schemas = tool_schemas(principal)
     if call_id:
-        schemas = [s for s in schemas if s["function"]["name"] in _CALL_TOOLS]
+        names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
+        schemas = [s for s in schemas if s["function"]["name"] in names]
+    if review:
+        schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
     allowed = {spec["function"]["name"] for spec in schemas}
     prompt = {"question": question}
     system = SYSTEM
+    if review:
+        prompt["review_setting"] = review.model_dump()
+        system += ("\nReview only this recorded setting. Its relationship to the failure is uncertain. "
+                   "Request its current value before suggesting a change. If no suitable alternative is known, explain why.")
     if call_id:
         prompt["call_id"] = call_id
         # Stage names, statuses and observed call-relative milliseconds come from the server.
@@ -200,6 +251,21 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
     label = display_id(provider, "the chosen provider")
     delivery = "none"
     dispatched = 0
+    drafts = DraftSession(review=review)
+    references = {}
+    read_results_seen = False
+    refused_action = None
+
+    def draft_answer(disclosure=""):
+        if references:
+            ids = ", ".join(references)
+            text = f"Administrator approval is required for the following draft proposals: {ids}."
+            return Answer(text=text, proposals=list(references.values()), model=model, disclosure=disclosure,
+                          tool_trace=trace, evidence=evidence)
+        if refused_action:
+            return Answer(text=refused_action, model=model, disclosure=disclosure,
+                          tool_trace=trace, evidence=evidence)
+        return None
 
     def fallback(reason="The model did not finish."):
         if model or delivery == "confirmed":
@@ -211,19 +277,30 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
             disclosure = "No model was used."
         if call_id:
             return _finding(stage_data, trace, f"{reason} This explanation is the built-in one. {disclosure}")
-        return Answer(text=reason + " Check the chosen model on the Providers page.", disclosure=disclosure, tool_trace=trace)
+        return draft_answer(disclosure) or Answer(text=reason + " Check the chosen model on the Providers page.", disclosure=disclosure, tool_trace=trace)
 
     try:
         async with asyncio.timeout(220):
-            for _ in range(6):
-                current = await asyncio.to_thread(settings)
+            for _ in range(2 if evaluation_model is not None else 6):
+                drafts.next_turn()
+                current = (await asyncio.to_thread(settings, include_model=True) if evaluation_model is not None
+                           else await asyncio.to_thread(settings))
+                if evaluation_model is not None and (not current["enabled"] or current["provider"] != provider
+                                                     or current.get("model") != evaluation_model
+                                                     or current.get("qualification") != evaluation_qualification):
+                    raise ModelChanged
                 if not current["enabled"] or current["provider"] != provider:
                     return fallback("The assistant configuration changed.")
                 wire = {"messages": messages, "tools": schemas, "max_tokens": 1200, "model_binding": binding, "provider": provider}
+                if evaluation_model is not None:
+                    wire["qualification"] = evaluation_qualification
                 if len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode()) > 128 * 1024:
                     break
                 delivery = "unknown"
                 completion = _Completion.model_validate(await _complete(wire))
+                if evaluation_model is not None and (completion.model != evaluation_model or completion.provider != provider
+                                                     or completion.qualification != evaluation_qualification):
+                    raise ModelChanged
                 identity = ModelInfo.model_validate(redact_for(principal, {"provider": completion.provider, "model": completion.model}))
                 if completion.provider != provider or (binding != "auto" and (completion.model_binding != binding or model != identity)):
                     raise CompletionUnavailable
@@ -242,7 +319,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
                         if contradicts(text, stage_data["explain"]["failing_stage"]):
                             return fallback("The model's commentary was inconsistent with the recorded stages.")
                         return _finding(stage_data, trace, f"Commentary from {label}.", commentary=text, model=model)
-                    return Answer(text=text, model=model, tool_trace=trace, evidence=evidence, not_observed=missing)
+                    return draft_answer() or Answer(text=text, model=model, tool_trace=trace, evidence=evidence, not_observed=missing)
                 if completion.model_binding is None:
                     raise CompletionUnavailable
                 binding = completion.model_binding
@@ -252,8 +329,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
                 accepted = [call for call in requested if call.name in allowed]
                 if accepted:
                     messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump() for call in accepted]})
+                round_read = False
                 for call in requested:
                     if call.name not in allowed:
+                        refused_action = "A requested operation was unavailable."
                         trace.append(ToolTrace(name="unavailable", ok=False))
                         continue
                     try:
@@ -262,19 +341,48 @@ async def _answer(principal, question, call_id, stage_data, trace, provider):
                             raise ToolError("forbidden")
                         if call_id and call.name == "get_call_stages" and set(call.arguments) == {"call_id"}:
                             value = stage_data
+                        elif evaluation_model is not None:
+                            raise ToolError("forbidden")
+                        elif call.name in PROPOSE_TOOLS:
+                            # A tool result can contain an arbitrary caller transcript or operator
+                            # configuration value. Never give that content drafting authority.
+                            if read_results_seen:
+                                raise ToolError("forbidden")
+                            from assistant.tools.propose import completion_identity
+                            identity_token = completion_identity.set((completion.provider, completion.model, completion.qualification))
+                            session_token = active_session.set(drafts)
+                            try:
+                                value = await call_tool(principal, call.name, call.arguments)
+                            finally:
+                                active_session.reset(session_token)
+                                completion_identity.reset(identity_token)
+                            ref = ProposalRef(id=value["proposal_id"], version=value["version"],
+                                              content_hash=value["content_hash"], summary=value["summary"])
+                            references[ref.id] = ref
+                            # The model only needs the server-issued reference and pending state.
+                            value = {"proposal_id":ref.id, "state":"pending"}
                         else:
                             value = await call_tool(principal, call.name, call.arguments)
+                            round_read = True
+                        ok = True
+                    except CurrentValues as preview:
+                        value = preview.values
                         ok = True
                     except ToolError as exc:
+                        if call.name in PROPOSE_TOOLS:
+                            refused_action = "The requested change could not be drafted."
                         value, ok = {"error": exc.code}, False
                     trace.append(ToolTrace(name=call.name, ok=ok))
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": model_result(call.name, value, call.arguments)})
                     if ok and not call_id and call.name not in evidence:
                         evidence.append(call.name)
+                read_results_seen |= round_read
                 if len(accepted) < len(requested):
                     messages.append({"role": "user", "content": model_result("", {"error":"forbidden"}, {})})
                 if dispatched == 12:
                     break
+    except ModelChanged:
+        raise
     except CompletionUnavailable as exc:
         delivery = exc.delivery
         return fallback()

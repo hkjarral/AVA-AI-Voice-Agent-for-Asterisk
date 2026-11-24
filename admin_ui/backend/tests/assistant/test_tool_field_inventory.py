@@ -25,7 +25,12 @@ AGENT = "audio_profile display_name is_active is_default provider slug voice"
 REV = "actor_type has_secret_change rev state summary target ts"
 BOUND = "omitted truncated"
 
+PROPOSAL = "proposal_id version content_hash summary changes.path changes.before changes.after reasons warnings"
+
 INVENTORY = {
+    "propose_agent_create": PROPOSAL,
+    "propose_agent_update": PROPOSAL,
+    "propose_setting_change": PROPOSAL,
     "list_calls": paths("calls", CALL) + " " + BOUND,
     "call_stats": "avg_duration_seconds completed failed total transferred window_hours",
     "list_active_calls": "active_calls available " + paths("sessions","call_id context conversation_state pipeline provider status"),
@@ -35,7 +40,7 @@ INVENTORY = {
     "compare_calls": "basis differences.field differences.other differences.this found other_call_id revisions_available revisions_between.rev revisions_between.ts",
     "get_call_logs": "available events.category events.level events.message events.ts found",
     "latency_by_stack": "stacks.median_ms stacks.p95_ms stacks.samples stacks.stack window_hours",
-    "system_health": "components.name components.state state " + BOUND + " " + paths("alerts", "id kind subject severity summary href"),
+    "system_health": paths("checks", "id title status detail fix source") + " components.name components.state state " + BOUND + " " + paths("alerts", "id kind subject severity summary href"),
     "provider_health": "available providers.name providers.ready",
     "effective_settings": "available section settings",
     "list_agents": paths("agents",AGENT) + " next_after " + BOUND,
@@ -48,9 +53,9 @@ INVENTORY = {
 # Counts/durations/flags are typed values rather than telephone numbers.
 CLASSES = {
     "phone": "called_number caller_number",
-    "identifier": "id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
-    "value": "avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
-    "text": "kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path",
+    "identifier": "proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
+    "value": "version avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
+    "text": "reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix",
 }
 
 

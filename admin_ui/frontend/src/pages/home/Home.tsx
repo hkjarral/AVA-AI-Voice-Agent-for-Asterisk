@@ -129,6 +129,7 @@ export default function Home() {
                             Ask
                         </Button>
                     </form>
+                    {isAdmin && capabilities.includes('config.approve') && <Link className="mt-3 inline-flex min-h-11 items-center text-sm text-primary underline" to="/agents/new/describe">Describe an agent</Link>}
                 </Card>
             )}
             {loading && <Skeleton lines={3} />}

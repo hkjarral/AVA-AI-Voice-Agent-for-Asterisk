@@ -127,7 +127,7 @@ async def test_engine_unavailability_renders_deterministic_explanation_or_settin
 
 
 @pytest.mark.asyncio
-async def test_internal_transport_refuses_redirect_and_uses_only_configured_engine(monkeypatch):
+async def test_internal_transport_refuses_redirect_and_uses_only_configured_engine(tmp_path, monkeypatch):
     import httpx
     from api import system
     from assistant import runtime
@@ -137,12 +137,19 @@ async def test_internal_transport_refuses_redirect_and_uses_only_configured_engi
         return httpx.Response(307, headers={"Location": "https://another.invalid"})
     client = httpx.AsyncClient(transport=httpx.MockTransport(respond))
     monkeypatch.setattr(runtime.httpx, "AsyncClient", lambda **kw: client)
-    monkeypatch.setattr(system, "_ai_engine_health_urls", lambda path: ["http://engine.invalid" + path])
+    monkeypatch.setattr(system, "_ai_engine_health_urls", lambda path: ["http://127.0.0.1" + path])
     monkeypatch.setattr(system, "_get_health_api_token", lambda: "synthetic-transport-token")
+    from services import engine_pairing
+    state, trust = tmp_path / "state", tmp_path / "trust"
+    state.mkdir(mode=0o700)
+    trust.mkdir(mode=0o755)
+    monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(state))
+    monkeypatch.setattr(engine_pairing, "PUBLIC_KEY", trust / "admin.pub")
+    assert engine_pairing.ensure_pairing() == "paired"
     with pytest.raises(runtime.CompletionUnavailable):
         await runtime._complete({"messages": [], "tools": [], "max_tokens": 1})
-    assert [str(req.url) for req in requests] == ["http://engine.invalid/assistant/complete"]
-    assert requests[0].headers["Authorization"] == "Bearer synthetic-transport-token"
+    assert [str(req.url) for req in requests] == ["http://127.0.0.1/assistant/complete"]
+    assert "Authorization" not in requests[0].headers and "X-AVA-Signature" in requests[0].headers
 
 
 @pytest.mark.asyncio

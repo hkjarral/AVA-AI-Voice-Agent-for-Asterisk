@@ -117,7 +117,7 @@ if _is_remote_bind and _raw_jwt_secret in _placeholder_secrets:
         _uvicorn_host,
     )
 
-from api import changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
+from api import agent_test, changes, config, system, live_status, wizard, logs, local_ai, ollama, mcp, calls, outbound, vicidial, tools, docs, custom_models, agents, support, pushover, speech  # noqa: E402
 import auth  # noqa: E402
 from agents_store import AgentsStore  # noqa: E402
 from src import __version__  # noqa: E402
@@ -136,6 +136,10 @@ async def _lifespan(_app):
     if directory is not None:
         from services.admin_state_migration import migrate_admin_state
         await asyncio.to_thread(migrate_admin_state, directory)
+    from services.engine_pairing import ensure_pairing
+    pairing = await asyncio.to_thread(ensure_pairing)
+    if pairing != "paired":
+        logging.getLogger(__name__).warning("Admin-to-engine request signing is unavailable")
     await asyncio.to_thread(_upgrade_existing_agent_store)
     from services.config_writers import refresh_history
     await asyncio.to_thread(refresh_history, startup=True)
@@ -313,12 +317,14 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, users, v1
+from api import assistant, engine_pairing, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
+include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])
 include_admin_router(assistant.ask_router, tags=["assistant"])
+include_admin_router(proposals.router, prefix="/api", tags=["assistant"])
 include_admin_router(v1.router, prefix="/api/v1", tags=["v1"])
 include_admin_router(speech.router)
 
@@ -344,6 +350,7 @@ include_admin_router(calendly.router, prefix="/api/calendly", tags=["calendly"],
 include_admin_router(tools.router, prefix="/api/tools", tags=["tools"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(docs.router, tags=["documentation"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(custom_models.router, prefix="/api/custom-models", tags=["custom-models"], dependencies=[Depends(auth.config_actor_dependency)])
+include_admin_router(agent_test.router, prefix="/api", tags=["agents"])
 include_admin_router(agents.router, prefix="/api", tags=["agents"], dependencies=[Depends(auth.config_actor_dependency)])
 include_admin_router(support.router, prefix="/api", tags=["support"], dependencies=[Depends(auth.config_actor_dependency)])
 

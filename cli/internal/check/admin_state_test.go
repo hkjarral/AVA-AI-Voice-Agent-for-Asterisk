@@ -36,3 +36,25 @@ fi
 		}
 	}
 }
+
+func TestEnginePairingCheckUsesFixedAdminProbeAndHandlesOlderImages(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo '[{\"State\":{\"Running\":true}}]'; exit 0; fi\n[ \"$*\" = 'exec -u appuser admin_ui python -m services.pairing_checks' ] || exit 9\necho \"$MESSAGE\"; exit \"$CODE\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct {
+		code, msg string
+		status    Status
+	}{
+		{"0", "Engine paired.", StatusPass}, {"2", "Engine not paired. Re-pair engine.", StatusWarn},
+		{"1", "Unsafe trust mounts.", StatusFail}, {"1", "No module named services.pairing_checks", StatusSkip},
+	} {
+		t.Setenv("MESSAGE", tc.msg)
+		t.Setenv("CODE", tc.code)
+		if got := (&Runner{}).checkEnginePairing(); got.Status != tc.status {
+			t.Fatalf("exit %s gave %v", tc.code, got)
+		}
+	}
+}

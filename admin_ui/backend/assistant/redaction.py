@@ -56,6 +56,10 @@ def field_kind(path):
     if (key in _PHONE_KEYS or key.endswith(("_phone", "_phone_number"))
             or key == "destination" and any(part in ("transfer", "transfers") for part in path)):
         return "phone"
+    if path == ("content_hash",):
+        return "identifier"
+    if path == ("version",):
+        return "value"
     if key == "subject" and path[0] == "alerts":
         return "identifier"
     if key in _IDENTIFIER_KEYS or key.endswith("_id"):

@@ -5,13 +5,13 @@ from assistant.testing import FakePrincipal
 from assistant.registry import REGISTRY, load_tools
 
 
-def test_registry_contains_exactly_the_fifteen_approved_read_tools():
+def test_registry_contains_exactly_the_eighteen_read_and_propose_tools():
     load_tools()
     assert set(REGISTRY) == {
         "list_calls", "call_stats", "list_active_calls", "get_call", "get_call_stages",
         "compare_calls", "get_call_logs", "latency_by_stack", "system_health",
         "provider_health", "list_agents", "get_agent", "effective_settings",
-        "list_changes", "get_change",
+        "list_changes", "get_change", "propose_agent_create", "propose_agent_update", "propose_setting_change",
     }
 
 

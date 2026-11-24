@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import sqlite3
 from time import monotonic as _clock
 from dataclasses import dataclass
@@ -69,7 +70,8 @@ def _resolve_session(token):
             raise _unauthorized()
         user.capabilities = sorted(ROLE_CAPABILITIES["admin"])
     principal = Principal("user", user.account_id, user.username, frozenset(user.capabilities), user.role == "admin")
-    return principal, user
+    budget_id = claims.get("jti") or json.dumps(claims, sort_keys=True)
+    return principal, user, budget_id
 
 
 async def session(request: Request, token: str):
@@ -82,7 +84,8 @@ async def session(request: Request, token: str):
         request.state.ava_session = cached
     if cached[1].must_change_password and request.url.path not in _EXEMPT_PATHS:
         raise HTTPException(403, "Password change required before using the API")
-    return cached
+    request.state.password_budget_id = cached[2]
+    return cached[0], cached[1]
 
 
 def _service(token, behalf):
@@ -151,7 +154,7 @@ async def stream_principal(request: Request, previous: Principal) -> Principal |
         return previous
     from auth import oauth2_scheme
     try:
-        principal, user = await asyncio.to_thread(_resolve_session, await oauth2_scheme(request))
+        principal, user, _ = await asyncio.to_thread(_resolve_session, await oauth2_scheme(request))
         if user.must_change_password or principal.id != previous.id:
             return None
     except (HTTPException, OSError, sqlite3.Error):

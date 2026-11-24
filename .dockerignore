@@ -38,7 +38,10 @@ __pycache__/
 *.so
 
 # Testing & Coverage
-tests/
+tests/*
+!tests/fixtures/
+tests/fixtures/*
+!tests/fixtures/call_stage_cases/
 .pytest_cache/
 .coverage
 .coverage.*
@@ -158,3 +161,8 @@ dmypy.json
 # - config/ (shipped YAML configurations)
 # - main.py (entrypoint)
 # - requirements.txt (dependencies)
+
+# Native installations may keep the private Admin state at a custom path.
+**/admin-engine.key
+**/admin-engine.next
+**/.admin-engine.next.tmp

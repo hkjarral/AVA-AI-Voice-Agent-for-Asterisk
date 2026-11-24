@@ -1,5 +1,7 @@
 """Configured text adapters eligible for the operator assistant. No network or credential reads."""
+import hashlib
 import ipaddress
+import json
 import re
 from dataclasses import dataclass
 from urllib.parse import urlsplit
@@ -24,6 +26,27 @@ class ProviderChoice:
     model: str
     kind: str
     endpoint: str
+
+
+def qualification_id(kind, endpoint, provider, model):
+    """Stable qualification for one selected model, adapter and effective API base. Never publish the URL."""
+    if kind not in ("openai", "ollama", "minimax") or not isinstance(endpoint, str):
+        return None
+    if not endpoint or any(c.isspace() or ord(c) < 32 or c in "\\?#" for c in endpoint):
+        return None
+    try:
+        parsed = urlsplit(endpoint)
+        if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None:
+            return None
+        port = parsed.port
+        if port == 0:
+            return None
+        if port is None:
+            port = 443 if parsed.scheme == "https" else 80
+        parts = [provider, model, kind, parsed.scheme, parsed.hostname, port, parsed.path.rstrip("/")]
+    except ValueError:
+        return None
+    return hashlib.sha256(json.dumps(parts, separators=(",", ":")).encode()).hexdigest()
 
 
 def _local(host):
@@ -58,7 +81,7 @@ def _choices(config):
         }[kind]
         try:
             url = urlsplit(endpoint)
-            if url.scheme not in ("http", "https") or not url.hostname or url.username or url.password or url.query or url.fragment:
+            if qualification_id(kind, endpoint, key, model) is None:
                 continue
             local = _local(url.hostname)
         except (ValueError, TypeError):

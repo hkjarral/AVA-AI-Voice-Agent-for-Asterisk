@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import ProposalCard from './ProposalCard';
+import {validRef,type ProposalRef} from './proposalReview';
 import { Modal } from '../ui/Modal';
 import {TextArea} from '../ui/TextArea';
 
 type Answer = {
+    proposals?: ProposalRef[];
+    review_available?: boolean;
     text: string;
     stages?: { name: string; status: string }[];
     commentary?: string | null;
@@ -18,7 +22,7 @@ export function openAskAva(request?: AskRequest) {
     window.dispatchEvent(new CustomEvent(eventName, { detail: request }));
 }
 
-export default function AskAvaDrawer() {
+export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
     const [enabled, setEnabled] = useState<boolean | 'error' | null>(null);
     const [statusRequest, setStatusRequest] = useState(0);
     const [open, setOpen] = useState(false);
@@ -35,7 +39,7 @@ export default function AskAvaDrawer() {
         if (open && !callId) composerInput.current?.focus();
     }, [open,callId]);
 
-    const submit = useCallback(async (prompt: string, id?: string) => {
+    const submit = useCallback(async (prompt: string, id?: string, review = false) => {
         request.current?.abort();
         const controller = new AbortController();
         request.current = controller;
@@ -48,6 +52,7 @@ export default function AskAvaDrawer() {
                 {
                     question: prompt.trim(),
                     ...(id ? { call_id: id } : {}),
+                    ...(review ? {intent: "review_setting"} : {}),
                 },
                 { signal: controller.signal }
             );
@@ -207,6 +212,13 @@ export default function AskAvaDrawer() {
                             )}
                         </section>
                     ))}
+                {canApprove && callId && enabled === true && answer.review_available && (
+                    <button className="rounded border px-3 py-2" onClick={() => void submit('Review this setting', callId, true)}>
+                        Review this setting
+                    </button>
+                )}
+                {canApprove && Array.isArray(answer.proposals) && answer.proposals.filter(validRef).slice(0,3).map(ref=>
+                    <ProposalCard key={ref.id+':'+ref.version+':'+ref.content_hash} reference={ref}/>)}
                 </section>
             )}
         </Modal>

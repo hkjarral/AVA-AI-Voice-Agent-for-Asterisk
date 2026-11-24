@@ -21,6 +21,7 @@ BACKEND = Path(__file__).resolve().parents[1]
     "from services import config_writers as history\nhistory._persist_yaml(destination, base, document)",
     "from agents_store import AgentsStore as DB\nwith DB() as data:\n data._update('x', greeting='y')",
     "from agents_store import AgentsStore\nmodify = AgentsStore()._delete\nmodify('x')",
+    "from pbx_helper.blocks import write_target as change\nchange(path, digest, body)",
     "statement = 'UPDATE agents SET greeting=?'\ndatabase.execute(statement, ['y'])",
     "connection.executescript('SELECT 1; DELETE FROM agents;')",
 ])
@@ -36,6 +37,14 @@ def test_allowlisted_function_cannot_write_live_configuration(tmp_path):
     path.parent.mkdir()
     path.write_text("from settings import ENV_PATH as target\nimport shutil as files\ndef _backup_env_file():\n files.copy2('backup', target)\n")
     assert inspect_writes(path, tmp_path)[0].startswith('api/rebuild_jobs.py:4:')
+
+
+def test_pbx_helper_cannot_publish_through_another_directory_descriptor(tmp_path):
+    path = tmp_path / "pbx_helper" / "blocks.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef write_target():\n os.replace(stage_name, target.name, "
+                    "src_dir_fd=parent_fd, dst_dir_fd=another_fd)\n")
+    assert inspect_writes(path, tmp_path)
 
 
 def test_public_writer_and_read_only_handle_are_allowed(tmp_path):
@@ -58,6 +67,7 @@ def test_admin_writes_use_audited_boundaries():
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
     'services/alerts.py': {'_db': {'path'}},
+    'assistant/gate.py': {'record': {'path'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {
         'scrub_legacy_receipts': {"str(db_path) + '.engine-migrations.jsonl'"},
@@ -165,6 +175,7 @@ _OWNERS = {
 _RESOURCE_HELPERS = {scope.rsplit('.', 1)[-1] for file, table in _DESTINATIONS.items()
                      for scope in table if scope not in _OWNERS.get(file, ())}
 _PATH_HELPER_CALLS = {
+    "write_target": {("pbx_helper/ops.py", "_mutate", "path")},
     '_rotate_backups': {
         ('services/env_writes.py', '_persist_env', 'str(path)'),
         ('services/config_writers.py', '_persist_yaml', 'path'),
@@ -239,6 +250,22 @@ _IMPORT_RECOVERY_OPS = {
     "_discard_accepted_staging": {"scratch.unlink(missing_ok=True)"},
     "recover": {"path.unlink()", "_key_path(path, group).unlink(missing_ok=True)",
                 "_key_path(path, orphan).unlink(missing_ok=True)"},
+}
+_PBX_WRITE_OPS = {
+    "os.open(stage_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 384, dir_fd=parent_fd)",
+    "os.fdopen(stage_fd, 'wb')",
+    "os.replace(stage_name, target.name, src_dir_fd=parent_fd, dst_dir_fd=parent_fd)",
+    "os.unlink(stage_name, dir_fd=parent_fd)",
+}
+
+_PAIRING_WRITES = {
+    "_write": {
+        "os.unlink(temporary, dir_fd=directory)",
+        "os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 384, dir_fd=directory)",
+        "os.fdopen(fd, 'wb')",
+        "os.replace(temporary, name, src_dir_fd=directory, dst_dir_fd=directory)",
+    },
+    "_provision": {"os.replace(_NEXT, _PRIVATE, src_dir_fd=priv_fd, dst_dir_fd=priv_fd)"},
 }
 _LIVE_FILES = {'.env', 'ai-agent.yaml', 'ai-agent.local.yaml'}
 _PATH_NAMES = {'ENV_PATH', 'CONFIG_PATH', 'LOCAL_CONFIG_PATH'}
@@ -398,6 +425,12 @@ class WriteVisitor(ast.NodeVisitor):
             elif destinations and self.file == 'services/backup_import.py':
                 if ast.unparse(node) not in _IMPORT_RECOVERY_OPS.get(scope, ()):
                     problem = 'unreviewed backup recovery operation'
+            elif destinations and self.file == 'pbx_helper/blocks.py':
+                if scope != 'write_target' or ast.unparse(node) not in _PBX_WRITE_OPS:
+                    problem = 'unreviewed PBX target write'
+            elif destinations and self.file == "services/engine_pairing.py":
+                if ast.unparse(node) not in _PAIRING_WRITES.get(scope, ()):
+                    problem = "unreviewed pairing operation"
             elif destinations:
                 if not owner and any(self.live(destination) for destination in destinations):
                     problem = 'live configuration must go through its revision writer'
@@ -535,3 +568,35 @@ def test_vault_identity_operations_pin_the_directory_and_operands(tmp_path, oper
     module.parent.mkdir()
     module.write_text("import os\ndef _publish(directory, name):\n " + operation)
     assert inspect_writes(module, tmp_path)
+
+
+def test_model_check_only_writes_its_private_database():
+    source = (BACKEND / "assistant/gate.py").read_text()
+    funcs = {node.name: node for node in ast.parse(source).body if isinstance(node, ast.FunctionDef)}
+    assert ast.unparse(funcs["_path"].body) == "return account_db_path().with_name('model-evaluations.db')"
+    assert ast.unparse(funcs["record"].body[0]) == "path = _path()"
+    opens = [ast.unparse(node) for node in ast.walk(funcs["record"])
+             if isinstance(node, ast.Call) and ast.unparse(node.func) == "os.open"]
+    assert opens == ["os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 384)"]
+
+
+@pytest.mark.parametrize("call", [
+    "os.replace(_NEXT, _PRIVATE, src_dir_fd=priv_fd, dst_dir_fd=pub_fd)",
+    "os.replace(_NEXT, PUBLIC_KEY.name, src_dir_fd=priv_fd, dst_dir_fd=pub_fd)",
+    "os.unlink(temporary, dir_fd=pub_fd)",
+])
+def test_pairing_write_guard_requires_the_reviewed_basenames_and_directory_fds(tmp_path, call):
+    path = tmp_path / "services" / "engine_pairing.py"
+    path.parent.mkdir()
+    path.write_text("import os\ndef _provision(rotate):\n    " + call + "\n")
+    assert any("unreviewed pairing operation" in issue for issue in inspect_writes(path, tmp_path))
+
+def test_only_key_basename_and_reviewed_material_are_published_by_pairing():
+    module = ast.parse((BACKEND / "services/engine_pairing.py").read_text())
+    writes = {ast.unparse(node) for node in ast.walk(module) if
+              isinstance(node, ast.Call) and ast.unparse(node.func) == "_write"}
+    assert writes == {"_write(priv_fd, _NEXT, pending, 384)",
+                      "_write(pub_fd, PUBLIC_KEY.name, _public_bytes(pending), 420)"}
+    names = {ast.unparse(n.targets[0]): ast.literal_eval(n.value) for n in module.body
+             if isinstance(n, ast.Assign) and ast.unparse(n.targets[0]) in {"_NEXT", "_PRIVATE"}}
+    assert names == {"_NEXT": "admin-engine.next", "_PRIVATE": "admin-engine.key"}
