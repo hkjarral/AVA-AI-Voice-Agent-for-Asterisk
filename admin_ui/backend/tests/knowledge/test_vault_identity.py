@@ -177,3 +177,164 @@ def test_enumeration_permission_error_preserves_entire_snapshot(site, monkeypatc
     with pytest.raises(PermissionError):
         scan.reconcile(store=store)
     assert FTSBackend(layout.index).indexed_notes() == prior and records(store)==[]
+
+
+@pytest.fixture
+def adoption(site):
+    from services import knowledge_adoption
+    from services.principal import Principal
+    layout, store, _ = site
+    layout.vault.rename(layout.root/"original")
+    layout.vault.mkdir()
+    (layout.vault/"Replacement.md").write_text("private test contents")
+    user = Principal("user", "admin-id", "operator", frozenset(), True)
+    return knowledge_adoption, user, layout, store
+
+
+def test_adoption_is_audited_before_reconciling(adoption, monkeypatch):
+    action, user, layout, store = adoption
+    preview = action.preview_adoption(user, store=store)
+    assert preview["note_count"] == 1 and set(preview) == {"note_count", "proof"}
+    assert records(store) == [] and len(FTSBackend(layout.index).indexed_notes()) == 5
+    original = scan.reconcile
+    def inspected(**kwargs):
+        row, = records(store)
+        assert row[1:] == ("knowledge:vault-adoption", "committed")
+        return original(**kwargs)
+    monkeypatch.setattr(scan, "reconcile", inspected)
+    result = action.adopt_vault(user, proof=preview["proof"], store=store)
+    row = store.get(result["revision"])
+    assert row.actor_id == "operator" and row.actor_principal_id == "admin-id" and not row.inverse
+    assert "private test contents" not in str(row) and "Replacement.md" not in str(row)
+    assert result["note_count"] == 1 and result["external_revisions"] == 6
+    assert set(FTSBackend(layout.index).indexed_notes()) == {"Replacement.md"}
+    assert (layout.root/"original"/"N0.md").exists()
+    assert action.preview_adoption(user, store=store) is None
+    with pytest.raises(ValueError): action.adopt_vault(user, proof=preview["proof"], store=store)
+
+
+@pytest.mark.parametrize("kind,is_admin", [("user", False), ("token", True), ("service", True)])
+def test_adoption_needs_a_human_administrator(adoption, kind, is_admin):
+    from dataclasses import replace
+    action, user, layout, store = adoption
+    other = replace(user, kind=kind, is_admin=is_admin)
+    proof = action.preview_adoption(user, store=store)["proof"]
+    with pytest.raises(PermissionError): action.preview_adoption(other, store=store)
+    with pytest.raises(PermissionError): action.adopt_vault(other, proof=proof, store=store)
+    assert not records(store)
+
+
+@pytest.mark.parametrize("change", ["directory", "content", "count", "wrong-proof", "original-back"])
+def test_stale_adoption_does_not_publish_identity_or_change_history(adoption, change):
+    action, user, layout, store = adoption
+    proof = action.preview_adoption(user, store=store)["proof"]
+    note = layout.vault/"Replacement.md"
+    if change == "directory":
+        layout.vault.rename(layout.root/"parked")
+        layout.vault.mkdir()
+        note.write_text("private test contents")
+    elif change == "content":
+        info=note.stat()
+        note.write_text("PRIVATE test contents")
+        os.utime(note,ns=(info.st_atime_ns,info.st_mtime_ns))
+    elif change == "count":
+        (layout.vault/"Added.md").write_text("second")
+    elif change == "original-back":
+        layout.vault.rename(layout.root/"parked")
+        (layout.root/"original").rename(layout.vault)
+    else:
+        proof="0"*64
+    with pytest.raises(ValueError): action.adopt_vault(user, proof=proof, store=store)
+    assert records(store)==[] and len(FTSBackend(layout.index).indexed_notes())==5
+
+
+def test_restored_copy_with_same_identity_marker_requires_confirmation(site):
+    import shutil
+    layout, store, worker = site
+    layout.vault.rename(layout.root/"original")
+    shutil.copytree(layout.root/"original",layout.vault)
+    assert knowledge_startup.admin_observation()["state"]=="vault_changed"
+    with pytest.raises(OSError): worker.run()
+
+
+def test_change_to_folder_identity_marker_invalidates_preview(adoption):
+    action, user, layout, store = adoption
+    proof = action.preview_adoption(user, store=store)["proof"]
+    (layout.vault/".ava-vault-id").write_bytes(b"5"*32)
+    with pytest.raises(action.StaleVaultPreview): action.adopt_vault(user, proof=proof, store=store)
+    assert not records(store)
+
+
+def test_adoption_journal_failure_preserves_both_mounts(adoption, monkeypatch):
+    action, user, layout, store = adoption
+    preview = action.preview_adoption(user, store=store)
+    def fail(*_):
+        raise sqlite3.OperationalError("synthetic unavailable journal")
+    monkeypatch.setattr(store,"record_vault_adoption",fail)
+    with pytest.raises(sqlite3.OperationalError):
+        action.adopt_vault(user, proof=preview["proof"], store=store)
+    assert not (layout.vault/".ava-vault-id").exists()
+    assert knowledge_startup.admin_observation()["state"]=="vault_changed"
+    assert len(FTSBackend(layout.index).indexed_notes())==5 and not records(store)
+
+
+def test_interrupted_reanchoring_stays_closed_and_only_records_approval_once(adoption, monkeypatch):
+    from services import knowledge_identity as identity
+    action, user, layout, store = adoption
+    pub = identity._publish
+    def interrupt(directory, name, data, **options):
+        if name==identity._ANCHOR: raise OSError("interrupted")
+        return pub(directory,name,data,**options)
+    preview = action.preview_adoption(user, store=store)
+    with monkeypatch.context() as patch:
+        patch.setattr(identity,"_publish",interrupt)
+        with pytest.raises(OSError): action.adopt_vault(user, proof=preview["proof"], store=store)
+    assert knowledge_startup.admin_observation()["state"]=="vault_changed"
+    revision, = records(store)
+    preview = action.preview_adoption(user, store=store)
+    assert action.adopt_vault(user, proof=preview["proof"], store=store)["revision"]==revision[0]
+
+
+def test_scan_retries_after_adoption_rebuild_failure(site, adoption, monkeypatch):
+    action, user, layout, store = adoption
+    _, _, worker = site
+    preview = action.preview_adoption(user, store=store)
+    with monkeypatch.context() as patch:
+        def unavailable(**_):
+            raise sqlite3.OperationalError("synthetic unavailable index")
+        patch.setattr(scan,"reconcile",unavailable)
+        result = action.adopt_vault(user, proof=preview["proof"], store=store)
+    assert result["external_revisions"] is None and len(records(store))==1
+    assert len(FTSBackend(layout.index).indexed_notes()) == 5
+    assert worker.run().rebuilt
+    assert set(FTSBackend(layout.index).indexed_notes())=={"Replacement.md"}
+
+
+def test_competing_marker_publication_after_approval_cannot_reanchor(adoption, monkeypatch):
+    from services import knowledge_identity as identity
+    action, user, layout, store = adoption
+    proof = action.preview_adoption(user, store=store)["proof"]
+    before = identity.anchor_path(layout).read_bytes()
+    publish = identity._publish
+    def replace_marker(directory, name, raw, **options):
+        publish(directory, name, raw, **options)
+        if name == identity._MARKER:
+            (layout.vault/identity._MARKER).write_bytes(b"1"*32)
+    monkeypatch.setattr(identity, "_publish", replace_marker)
+    with pytest.raises(action.StaleVaultPreview):
+        action.adopt_vault(user, proof=proof, store=store)
+    assert identity.anchor_path(layout).read_bytes() == before
+    assert len(FTSBackend(layout.index).indexed_notes()) == 5
+
+
+def test_invalid_utf8_is_excluded_from_count_but_bound_to_review(adoption):
+    action, user, layout, store = adoption
+    invalid = layout.vault/"Invalid.md"
+    invalid.write_bytes(b"\xff")
+    preview = action.preview_adoption(user, store=store)
+    assert preview["note_count"] == 1
+    invalid.write_bytes(b"\xfe")
+    with pytest.raises(action.StaleVaultPreview): action.adopt_vault(user,proof=preview["proof"],store=store)
+    preview = action.preview_adoption(user, store=store)
+    assert action.adopt_vault(user,proof=preview["proof"],store=store)["note_count"] == 1
+    assert invalid.read_bytes() == b"\xfe" and set(FTSBackend(layout.index).indexed_notes()) == {"Replacement.md"}

@@ -37,10 +37,11 @@ def _identity(path):
 
 
 def _verify_vault(original, layout):
-    knowledge_identity.verify(layout)
+    generation = knowledge_identity.verify(layout)
     with writes._area("vault") as current:
         if not os.path.samestat(original, os.fstat(current)):
             raise OSError("The knowledge vault changed during the scan.")
+    return generation
 
 
 class VaultScanner:
@@ -48,6 +49,7 @@ class VaultScanner:
         self.store = store or RevisionStore()
         self.stamps = {}
         self.index_identity = None
+        self.vault_generation = None
         self.last_full_at = None
 
     def run(self, *, full=False):
@@ -55,13 +57,14 @@ class VaultScanner:
         layout = writes._layout()
         with writer_lock(store), writes._area("vault") as directory:
             identity = os.fstat(directory)
-            _verify_vault(identity, layout)
+            generation = _verify_vault(identity, layout)
             refs = vault.list_notes(root_fd=directory)
             stamps = {r.path: (r.size, r.mtime_ns) for r in refs}
             index_identity = _identity(layout.index)
             now = _monotonic()
             due = self.last_full_at is None or now - self.last_full_at >= FULL_HASH_SECONDS
-            rebuild = full or due or index_identity is None or index_identity != self.index_identity
+            rebuild = (full or due or index_identity is None or index_identity != self.index_identity
+                       or generation != self.vault_generation)
             changed = set(stamps) if rebuild else {p for p in stamps if stamps[p] != self.stamps.get(p)}
             removed = self.stamps.keys() - stamps.keys()
             _verify_vault(identity, layout)
@@ -92,6 +95,7 @@ class VaultScanner:
             count = self._observe(docs, full=rebuild)
             self.stamps = stamps
             self.index_identity = _identity(layout.index)
+            self.vault_generation = generation
             if rebuild:
                 self.last_full_at = now
             return ScanResult(len(stamps), len(changed), count, rebuild)

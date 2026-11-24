@@ -108,8 +108,10 @@ def _check(layout, *, allow_fresh=False):
                 if record is None or record[0] != b"ready":
                     raise VaultIdentityError()
                 with _directory("vault", parent_fd=root) as directory:
-                    if _read(directory, _MARKER) != record[1]:
+                    info = os.fstat(directory)
+                    if (info.st_dev, info.st_ino) != record[2:] or _read(directory, _MARKER) != record[1]:
                         raise VaultIdentityError()
+                    return record[1]
         except FileNotFoundError:
             if allow_fresh and record is None:
                 return
@@ -118,7 +120,7 @@ def _check(layout, *, allow_fresh=False):
 
 def verify(layout):
     """Read two bounded identity files. A cold scan never creates or adopts a marker."""
-    _check(layout)
+    return _check(layout)
 
 
 def health(layout, observation):

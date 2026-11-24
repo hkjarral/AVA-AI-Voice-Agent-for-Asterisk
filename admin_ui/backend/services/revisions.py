@@ -288,6 +288,24 @@ class RevisionStore:
                 (event["ts"], event["actor"] or "system", event["actor_principal_id"], "user" if event["actor"] else "system", target,
                  event["summary"], forward, secret, group))
 
+    def record_vault_adoption(self, actor, operation, count):
+        """Commit explicit operator approval before the replacement becomes scannable."""
+        group = "vault-adoption:" + operation
+        target = "knowledge:vault-adoption"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT rev FROM config_revisions WHERE group_id=? AND target=?",
+                             (group, target)).fetchone()
+            if row:
+                return row[0]
+            changes = [{"path": "note_count", "before": {"missing": True}, "after": count}]
+            result = db.execute("""INSERT INTO config_revisions
+                (ts,actor_id,actor_principal_id,actor_type,target,summary,changes,inverse,
+                 base_hash,new_hash,has_secret_change,state,group_id)
+                VALUES(?,?,?,'user',?,'Knowledge vault adoption approved',?,'[]','','',0,'committed',?)""",
+                (self._now(), actor.id, actor.principal_id, target, json.dumps(changes), group))
+            return result.lastrowid
+
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
               approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None, group_id=None, list_guards=None) -> int:
