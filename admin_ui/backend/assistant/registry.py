@@ -1,0 +1,54 @@
+"""Typed registrations for the fixed set of server-owned read tools."""
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
+from importlib import import_module
+from inspect import iscoroutinefunction
+from typing import Protocol
+
+from pydantic import BaseModel
+
+
+class Principal(Protocol):
+    def has(self, capability: str) -> bool: ...
+
+
+@dataclass(frozen=True)
+class ToolSpec:
+    name: str
+    capability: str
+    args: type[BaseModel]
+    returns: type[BaseModel]
+    summary: str
+    handler: Callable[[Principal, BaseModel], Awaitable[dict | BaseModel]]
+
+
+REGISTRY: dict[str, ToolSpec] = {}
+_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.agents', 'assistant.tools.changes')
+
+
+def load_tools() -> None:
+    for module in _BUILTINS:
+        import_module(module)
+
+
+def tool(name: str, *, capability: str, args: type[BaseModel], returns: type[BaseModel], summary: str):
+    def register(handler):
+        if name in REGISTRY:
+            raise ValueError(f'Duplicate assistant tool: {name}')
+        if not iscoroutinefunction(handler) or not issubclass(args, BaseModel) or not issubclass(returns, BaseModel):
+            raise TypeError('Tools require an async handler and Pydantic argument and result models')
+        REGISTRY[name] = ToolSpec(name, capability, args, returns, summary, handler)
+        return handler
+    return register
+
+
+def tool_schemas(principal: Principal) -> list[dict]:
+    load_tools()
+    schemas = []
+    for name, spec in sorted(REGISTRY.items()):
+        if principal.has(spec.capability):
+            params = spec.args.model_json_schema()
+            params['additionalProperties'] = False
+            schemas.append({'type': 'function', 'function': {'name': name, 'description': spec.summary,
+                                                              'parameters': params}})
+    return schemas
