@@ -14,7 +14,7 @@ vi.mock('../hooks/useRestartRequired',()=>({useRestartRequired:()=>({restartRequ
 
 it('sends the original YAML body after editing MCP enablement',async()=>{
     render(<MemoryRouter><ConfirmDialogProvider><Page/></ConfirmDialogProvider></MemoryRouter>);
-    const input=await screen.findByRole('checkbox');
+    const input=await screen.findByRole('checkbox', { name: 'Enable MCP' });
     fireEvent.click(input);
     fireEvent.click(screen.getByRole('button',{name:/Save Changes|Save & Reload/}));
     await waitFor(()=>expect(mock.post).toHaveBeenCalledWith(snapshot.endpoint,snapshot.body));

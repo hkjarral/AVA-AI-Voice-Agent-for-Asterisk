@@ -22,7 +22,6 @@ const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
     'pages/ConfigPages.pendingActions.test.tsx': 1,
     'pages/HelpPage.tsx': 1,
     'pages/LoginPage.tsx': 2,
-    'pages/MCPPage.tsx': 5,
     'pages/PipelinesPage.tsx': 1,
     'pages/ProvidersPage.tsx': 10,
     'pages/System/ApiTokensCard.tsx': 4,

@@ -1,3 +1,4 @@
+import { TextInput, Toggle } from '@/components/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import axios from 'axios';
@@ -299,15 +300,10 @@ const MCPPage = () => {
                             <p className="font-medium">Enable MCP</p>
                             <p className="text-sm text-muted-foreground">When enabled, MCP servers can register tools into the agent tool registry.</p>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                            <input
-                                type="checkbox"
-                                className="sr-only peer"
-                                checked={!!mcpConfig.enabled}
-                                onChange={(e) => updateMcp({ enabled: e.target.checked })}
-                            />
-                            <div className="w-11 h-6 bg-gray-600 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
-                        </label>
+                        <Toggle role="checkbox" aria-label="Enable MCP"
+                            checked={!!mcpConfig.enabled}
+                            onChange={(e) => updateMcp({ enabled: e.target.checked })}
+                        />
                     </div>
                 </ConfigCard>
             </ConfigSection>
@@ -420,15 +416,10 @@ const MCPPage = () => {
                                 <p className="font-medium">Enabled</p>
                                 <p className="text-sm text-muted-foreground">Disabled servers are ignored by the AI Engine.</p>
                             </div>
-                            <label className="relative inline-flex items-center cursor-pointer">
-                                <input
-                                    type="checkbox"
-                                    className="sr-only peer"
-                                    checked={!!serverForm.enabled}
-                                    onChange={(e) => setServerForm({ ...serverForm, enabled: e.target.checked })}
-                                />
-                                <div className="w-11 h-6 bg-gray-600 peer-focus:outline-none peer-focus:ring-2 peer-focus:ring-primary rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:start-[2px] after:bg-background after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-primary"></div>
-                            </label>
+                            <Toggle role="checkbox" aria-label="Enable server"
+                                checked={!!serverForm.enabled}
+                                onChange={(e) => setServerForm({ ...serverForm, enabled: e.target.checked })}
+                            />
                         </div>
 
                         <FormInput
@@ -503,9 +494,10 @@ const MCPPage = () => {
                                         <p className="text-sm font-medium">Enabled</p>
                                         <p className="text-xs text-muted-foreground">Auto-restart on crash</p>
                                     </div>
-                                    <input
-                                        type="checkbox"
+                                    <Toggle
+                                        role="checkbox"
                                         className="h-4 w-4"
+                                        aria-label="Restart server on crash"
                                         checked={!!serverForm.restart.enabled}
                                         onChange={(e) => setServerForm({ ...serverForm, restart: { ...serverForm.restart, enabled: e.target.checked } })}
                                     />
@@ -534,8 +526,9 @@ const MCPPage = () => {
                             <div className="space-y-2">
                                 {serverForm.env.map((row, idx) => (
                                     <div key={idx} className="grid grid-cols-5 gap-2 items-center">
-                                        <input
-                                            className="col-span-2 p-2 rounded-md border border-input bg-transparent text-sm"
+                                        <TextInput
+                                            className="col-span-2 bg-transparent"
+                                            aria-label={`Environment variable name ${idx + 1}`}
                                             placeholder="KEY"
                                             value={row.key}
                                             onChange={(e) => {
@@ -544,8 +537,9 @@ const MCPPage = () => {
                                                 setServerForm({ ...serverForm, env: next });
                                             }}
                                         />
-                                        <input
-                                            className="col-span-2 p-2 rounded-md border border-input bg-transparent text-sm"
+                                        <TextInput
+                                            className="col-span-2 bg-transparent"
+                                            aria-label={`Environment variable value ${idx + 1}`}
                                             placeholder={row.redacted ? "<redacted>" : "${ENV_VAR}"}
                                             value={row.value}
                                             onChange={(e) => {

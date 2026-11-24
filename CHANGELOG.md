@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Apply shared accessible controls to compact checkbox selection and VAD settings.
+- Apply shared accessible controls to compact checkbox selection, VAD settings and MCP server settings.
 
 - Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
 
