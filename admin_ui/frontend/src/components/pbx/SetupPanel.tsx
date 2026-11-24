@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { Button, Field, Toggle } from '../ui';
+import { Button, Field, Select, TextInput, Toggle } from '../ui';
 import { AgentRouteTest } from './AgentRouteTest';
 import { ConnectionCheckList } from './ConnectionCheckList';
 
@@ -381,20 +381,18 @@ function SetupTransaction({
                                 <h3 className="font-semibold">Automatic setup</h3>
                                 {!preview && (
                                     <fieldset className="space-y-2" disabled={Boolean(busy)}>
-                                        <label className="block">
-                                            Optional test extension
-                                            <select
+                                        <Field label="Optional test extension" help="Choose which change to include in the dialplan preview.">
+                                            <Select
                                                 value={extensionAction}
                                                 onChange={e => setExtensionAction(e.target.value)}
-                                                className="ml-2 rounded border bg-background p-1"
                                             >
                                                 <option value="keep">Keep current setup</option>
                                                 <option value="set">Set an extension</option>
                                                 <option value="remove">
                                                     Remove the managed extension
                                                 </option>
-                                            </select>
-                                        </label>
+                                            </Select>
+                                        </Field>
                                         {setup.test_extensions
                                             ?.filter(route =>
                                                 targetAgent
@@ -409,25 +407,21 @@ function SetupTransaction({
                                             ))}
                                         {extensionAction === 'set' && (
                                             <>
-                                                <label className="block">
-                                                    Extension number
-                                                    <input
+                                                <Field label="Extension number" help="Enter an unused number reachable from internal phones.">
+                                                    <TextInput
                                                         inputMode="numeric"
                                                         maxLength={16}
                                                         value={number}
                                                         onChange={e => setNumber(e.target.value)}
-                                                        className="ml-2 rounded border bg-background p-1"
                                                     />
-                                                </label>
+                                                </Field>
                                                 {targetAgent ? (
                                                     <p>Target agent: {targetAgent}</p>
                                                 ) : (
-                                                    <label className="block">
-                                                        Target agent
-                                                        <select
+                                                    <Field label="Target agent" help="Select the active Agent to answer this extension.">
+                                                        <Select
                                                             value={agent}
                                                             onChange={e => setAgent(e.target.value)}
-                                                            className="ml-2 rounded border bg-background p-1"
                                                         >
                                                             <option value="">
                                                                 Choose an active agent
@@ -440,8 +434,8 @@ function SetupTransaction({
                                                                     {row.display_name || row.slug}
                                                                 </option>
                                                             ))}
-                                                        </select>
-                                                    </label>
+                                                        </Select>
+                                                    </Field>
                                                 )}
                                                 <p className="text-sm text-muted-foreground">
                                                     AVA checks the loaded internal dialplan before
