@@ -106,6 +106,11 @@ async def get_principal(request: Request) -> Principal | None:
 
     rule = request_policy(request)
     if rule.kind == "credential":
+        scheme, _, value = request.headers.get("authorization", "").partition(" ")
+        if scheme.casefold() == "bearer" and value.startswith(("ava_", "avs_")):
+            from services.service_identities import is_issued_bearer
+            if await asyncio.to_thread(is_issued_bearer, value):
+                raise HTTPException(403, "Credential not allowed here")
         return None  # This route authenticates its configured credential in enforce().
     if rule == PUBLIC:
         header = request.headers.get("authorization", "").partition(" ")

@@ -1,5 +1,4 @@
 """Declare the policy on each endpoint and enforce it before its handler runs."""
-import asyncio
 from dataclasses import dataclass
 
 from fastapi import Depends, HTTPException, Request
@@ -83,11 +82,6 @@ async def enforce(request: Request, principal: Principal | None = Depends(get_pr
     if rule.kind == "credential":
         if principal:
             raise HTTPException(403, "Dedicated service credential required")
-        scheme, _, value = request.headers.get("authorization", "").partition(" ")
-        if scheme.casefold() == "bearer" and value.startswith(("ava_", "avs_")):
-            from services.service_identities import is_issued_bearer
-            if await asyncio.to_thread(is_issued_bearer, value):
-                raise HTTPException(403, "Credential not allowed here")
         if rule.names == ("speech",):
             from api.speech import require_speech_auth
             await require_speech_auth(request)
