@@ -1870,6 +1870,11 @@ async def update_yaml_config(update: ConfigUpdate):
 
 @router.get("/yaml")
 async def get_yaml_config():
+    from services.config_actor import run_actor_io
+    return await run_actor_io(_get_yaml_config)
+
+
+def _get_yaml_config():
     if not os.path.exists(settings.CONFIG_PATH):
         raise HTTPException(404, "Config file not found")
     try:
@@ -4262,7 +4267,8 @@ async def upload_vertex_credentials(file: UploadFile = File(...)):
         # persists across container recreates.  The container mount path is
         # /app/project/secrets/gcp-service-account.json (see docker-compose.yml).
         try:
-            _upsert_env_key("GOOGLE_APPLICATION_CREDENTIALS", "/app/project/secrets/gcp-service-account.json")
+            from services.config_actor import run_actor_io
+            await run_actor_io(_upsert_env_key, "GOOGLE_APPLICATION_CREDENTIALS", "/app/project/secrets/gcp-service-account.json")
         except Exception:
             logger.warning("Could not auto-set GOOGLE_APPLICATION_CREDENTIALS in .env")
 

@@ -2143,6 +2143,11 @@ async def get_directory_health():
 
 @router.post("/directories/fix")
 async def fix_directory_issues():
+    from services.config_actor import run_actor_io
+    return await run_actor_io(_fix_directory_issues)
+
+
+def _fix_directory_issues():
     """
     Attempt to fix directory permission and symlink issues.
     Note: Symlink creation requires host access - use preflight.sh for that.

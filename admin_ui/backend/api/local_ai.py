@@ -17,6 +17,7 @@ import asyncio
 import websockets
 import shutil
 import time
+from services.config_actor import run_actor_io
 from services.env_writes import upsert_env_vars
 
 router = APIRouter()
@@ -1400,7 +1401,7 @@ async def _switch_model(request: SwitchModelRequest):
                 and ws_resp.get("type") == "switch_response"
                 and ws_resp.get("status") in {"success", "no_change"}
             ):
-                previous_env = _update_env_file(env_file, env_updates) or previous_env
+                previous_env = await run_actor_io(_update_env_file, env_file, env_updates) or previous_env
                 verified = await _wait_for_status(timeout_sec=45.0)
                 if verified:
                     return SwitchModelResponse(
@@ -1410,7 +1411,7 @@ async def _switch_model(request: SwitchModelRequest):
                     )
                 # Rollback on verification failure (enforce by recreate)
                 try:
-                    _restore_env_file(env_file, previous_env, env_updates)
+                    await run_actor_io(_restore_env_file, env_file, previous_env, env_updates)
                 except Exception:
                     pass
                 try:
@@ -1442,12 +1443,12 @@ async def _switch_model(request: SwitchModelRequest):
 
     # 3. Update .env file AND YAML config (always persist intent)
     if env_updates:
-        previous_env = _update_env_file(env_file, env_updates) or previous_env
+        previous_env = await run_actor_io(_update_env_file, env_file, env_updates) or previous_env
     
     # Sync to YAML config for consistency
     if yaml_updates:
         for field, value in yaml_updates.items():
-            await asyncio.to_thread(
+            await run_actor_io(
                 update_yaml_provider_field,
                 "local",
                 field,
@@ -1461,13 +1462,13 @@ async def _switch_model(request: SwitchModelRequest):
         except Exception as e:
             # Attempt rollback on any error (env + YAML)
             try:
-                _restore_env_file(env_file, previous_env, env_updates)
+                await run_actor_io(_restore_env_file, env_file, previous_env, env_updates)
             except Exception:
                 pass
             if previous_yaml:
                 for field, value in previous_yaml.items():
                     try:
-                        await asyncio.to_thread(
+                        await run_actor_io(
                             update_yaml_provider_field,
                             "local",
                             field,
@@ -1492,13 +1493,13 @@ async def _switch_model(request: SwitchModelRequest):
 
     # Rollback env + YAML, and enforce rollback by recreating container.
     try:
-        _restore_env_file(env_file, previous_env, env_updates)
+        await run_actor_io(_restore_env_file, env_file, previous_env, env_updates)
     except Exception:
         pass
     if previous_yaml:
         for field, value in previous_yaml.items():
             try:
-                await asyncio.to_thread(
+                await run_actor_io(
                     update_yaml_provider_field,
                     "local",
                     field,
@@ -1754,7 +1755,7 @@ async def rebuild_local_ai_server(request: RebuildRequest):
                 env_updates["INCLUDE_SILERO"] = "true"
 
     if env_updates:
-        _update_env_file(env_file, env_updates)
+        await run_actor_io(_update_env_file, env_file, env_updates)
     
     try:
         min_free_bytes = DISK_BUILD_BLOCK_BYTES_MELOTTS if request.include_melotts else DISK_BUILD_BLOCK_BYTES

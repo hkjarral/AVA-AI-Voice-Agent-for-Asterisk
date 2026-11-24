@@ -1,5 +1,6 @@
 """Identity attached to configuration edits across request and worker boundaries."""
 
+import asyncio
 from contextlib import contextmanager
 from contextvars import ContextVar
 
@@ -26,3 +27,13 @@ def actor_scope(actor: Actor):
         yield
     finally:
         _actor.reset(token)
+
+
+def run_as_actor(actor, function, *args, **kwargs):
+    """Carry only the initiating operator identity across a worker boundary."""
+    with actor_scope(actor):
+        return function(*args, **kwargs)
+
+
+async def run_actor_io(function, *args, **kwargs):
+    return await asyncio.to_thread(run_as_actor, current_actor(), function, *args, **kwargs)
