@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.
+
 - Interrupted Asterisk setup can identify the committed Change History receipt for its exact run.
 
 - Record managed PBX paths, file hashes and masked configuration in Change History, link reversal to Asterisk setup, and exclude private rollback files from downloads.

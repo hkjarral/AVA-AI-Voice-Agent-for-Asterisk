@@ -184,7 +184,8 @@ _PATH_HELPER_CALLS = {
     'remove_gap_marker': {('services/config_writers.py', '_settle_gap', 'marker')},
     '_persist_env': {
         ('services/env_writes.py', scope, 'path') for scope in ('patch_env', 'write_env_text', 'restore_env_fields')
-    } | {('services/backup_import.py', 'apply', 'target')},
+    } | {('services/backup_import.py', 'apply', 'target'),
+         ('services/env_writes.py', 'replace_setup_env.persist', 'path')},
     '_persist_yaml': {
         ('services/config_writers.py', 'write_yaml', 'path'),
         ('services/backup_import.py', 'apply', 'str(target)'),
