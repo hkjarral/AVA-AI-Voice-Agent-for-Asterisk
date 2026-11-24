@@ -5,9 +5,9 @@ import { Button, Field, Select } from '../ui';
 const apps = { telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp' };
 type Channel = keyof typeof apps;
 type Link = { id: string; channel: Channel; external_id: string };
-type Code = { code: string; expires_at: number };
+type Code = { code: string; expires_at: number; start_url?: string };
 
-export default function MyChatPanel({ named }: { named: boolean }) {
+export default function MyChatPanel({ named, telegramOnly = false }: { named: boolean; telegramOnly?: boolean }) {
     const [channel, setChannel] = useState<Channel>('telegram');
     const [links, setLinks] = useState<Link[] | null>(null);
     const [code, setCode] = useState<Code | null>(null);
@@ -103,7 +103,7 @@ export default function MyChatPanel({ named }: { named: boolean }) {
                                     setCode(null);
                                 }}
                             >
-                                {Object.entries(apps).map(([key, name]) => (
+                                {Object.entries(apps).filter(([key]) => !telegramOnly || key === 'telegram').map(([key, name]) => (
                                     <option key={key} value={key}>
                                         {name}
                                     </option>
@@ -121,6 +121,9 @@ export default function MyChatPanel({ named }: { named: boolean }) {
                                 . It expires in ten minutes.
                             </p>
                             <code className="select-all">{code.code}</code>
+                            {code.start_url && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=avl_[A-Za-z0-9_-]+$/.test(code.start_url) && (
+                                <a className="text-primary underline" href={code.start_url} target="_blank" rel="noreferrer">Link in Telegram</a>
+                            )}
                             <Button
                                 variant="secondary"
                                 onClick={() => {

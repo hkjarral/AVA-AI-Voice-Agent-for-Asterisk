@@ -100,6 +100,7 @@ export const NAV: NavGroup[] = [
                 keywords: ['audio', 'voice'],
             },
             { label: 'Tools', path: '/tools', icon: Wrench, required: 'admin', keywords: ['function'] },
+            { label: 'AVA Bot', path: '/ava-bot', icon: Radio, required: 'admin', keywords: ['chat', 'telegram'] },
             { label: 'MCP', path: '/mcp', icon: Plug, required: 'admin', keywords: ['model context'] },
         ],
     },

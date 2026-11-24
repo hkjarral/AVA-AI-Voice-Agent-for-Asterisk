@@ -1,0 +1,61 @@
+// @vitest-environment jsdom
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import '@testing-library/jest-dom/vitest';
+import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import BotPeople from './BotPeople';
+
+vi.mock('axios');
+afterEach(() => vi.resetAllMocks());
+const operator = {
+    id: 'person',
+    username: 'desk',
+    disabled: false,
+    role: 'viewer',
+    capabilities: ['calls.read'],
+};
+const link = {
+    id: 'link',
+    account_id: 'person',
+    channel: 'telegram',
+    external_id: 'fixture-sender',
+    last_used_at: null,
+};
+
+function serve() {
+    let links = [link];
+    vi.mocked(axios.get).mockImplementation(async url => ({
+        data: url === '/api/users' ? { users: [operator] } : links,
+    }));
+    vi.mocked(axios.delete).mockImplementation(async () => {
+        links = [];
+        return { data: null };
+    });
+}
+
+it('shows the linked account and effective actions and confirms revocation', async () => {
+    serve();
+    render(<BotPeople named={false} />);
+    expect(await screen.findByText('desk')).toBeVisible();
+    expect(screen.getByText('Read call counts')).toBeVisible();
+    expect(screen.queryByText('Place calls from chat')).toBeNull();
+    expect(screen.getByRole('link', { name: 'Edit permissions in Users' })).toHaveAttribute(
+        'href',
+        '/users'
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Unlink fixture-sender' }));
+    expect(axios.delete).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: 'Confirm unlink' }));
+    expect(await screen.findByText('No linked accounts.')).toBeVisible();
+    await waitFor(() =>
+        expect(axios.delete).toHaveBeenCalledWith('/api/chat/links/link', expect.anything())
+    );
+});
+
+it('preserves the distinction between an empty directory and an unavailable one', async () => {
+    vi.mocked(axios.get).mockRejectedValue(new Error('private diagnostics'));
+    render(<BotPeople named={false} />);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Could not load linked accounts');
+    expect(screen.queryByText('No linked accounts.')).toBeNull();
+    expect(screen.queryByText(/private diagnostics/)).toBeNull();
+});

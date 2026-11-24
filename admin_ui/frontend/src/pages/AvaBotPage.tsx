@@ -1,0 +1,63 @@
+import axios from 'axios';
+import { useState } from 'react';
+import AssistantActivity from '../components/chat/AssistantActivity';
+import BotPeople from '../components/avabot/BotPeople';
+import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
+import { Button, PageHeader, Tabs } from '../components/ui';
+import { SecretInput } from '../components/ui/SecretInput';
+
+const tabs = ['Overview','Channels','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
+
+function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) {
+    const [key,setKey]=useState('');
+    const [error,setError]=useState('');
+    const [busy,setBusy]=useState(false);
+    async function save() {
+        setBusy(true);setError('');
+        try {
+            const {data}=await axios.put<BotStatus>('/api/chat/bot',{expected:status.generation,license_key:key});
+            setKey('');saved(data);
+        } catch {setError('Could not save the license key. Refresh the page and try again.');}
+        finally {setBusy(false);}
+    }
+    const subject=encodeURIComponent('AVA Bot license extension');
+    const body=encodeURIComponent('Please extend the AVA Bot license for installation '+status.install_id+' running Core '+status.core_version+'.');
+    return <section className="space-y-3 rounded-lg border bg-card p-4">
+        <h2 className="text-lg font-semibold">Trial and license</h2>
+        <p>{status.license_state ?? 'Awaiting bot status'}{status.days_remaining !== null && status.license_state !== 'idle' && ' · '+status.days_remaining+' days remaining'}</p>
+        {status.warn && <p role="status">Request an extension to keep chat available.</p>}
+        <SecretInput name="ava_bot_license_key" label="License key" tooltip="The bot verifies the key for this installation."
+            value={key || (status.license_key_set ? {set:true} : '')} onChange={setKey}/>
+        {error && <p role="alert">{error}</p>}
+        <div className="flex flex-wrap items-center gap-4"><Button disabled={!key || busy} onClick={()=>void save()}>Save license key</Button>
+            <a className="text-primary underline" href={'mailto:?subject='+subject+'&body='+body}>Request extension</a></div>
+    </section>;
+}
+
+export default function AvaBotPage({named}: {named:boolean}) {
+    const [tab,setTab]=useState('Overview');
+    const {status,error,saved,refresh}=useBotStatus();
+    return <main className="space-y-5">
+        <PageHeader title="AVA Bot" description="Chat with AVA from a linked account. The separately licensed bot runs by default on this installation. Each chat service stores the messages you send to it."/>
+        <Tabs tabs={tabs} value={tab} onChange={setTab} label="AVA Bot">
+            <div className="space-y-4 pt-4">
+                {error && <p role="alert">{error}</p>}
+                {tab === 'Overview' && <>
+                    {status && <><section className="space-y-2 rounded-lg border bg-card p-4">
+                        <h2 className="text-lg font-semibold">Connection</h2>
+                        <p>Telegram · {status.channel_state.replace(/_/g,' ')}</p>
+                        {status.last_error && <p>{status.last_error.replace(/_/g,' ')}</p>}
+                        {status.channel_state === 'offline' && <p>Check the optional AVA Bot service on this installation.</p>}
+                        {status.channel_state === 'version_mismatch' && <p>Update Core and the bot to compatible versions.</p>}
+                        <p>Chat requests today · {status.activity_today}</p><p>Delivered replies · {status.exchange_count}</p><TestChat status={status}/>
+                    </section><License key={status.generation} status={status} saved={saved}/></>}
+                    <Button variant="secondary" onClick={()=>void refresh()}>Refresh bot status</Button></>}
+                {tab === 'Channels' && status && <TelegramSettings key={status.generation} status={status} saved={saved}/>}
+                {tab === 'People' && <BotPeople named={named}/>}
+                {tab === 'Activity' && <AssistantActivity/>}
+                {tab === 'Reports' && <p>No scheduled chat reports.</p>}
+                {tab === 'Calling' && <p>No calls requested from chat.</p>}
+            </div>
+        </Tabs>
+    </main>;
+}

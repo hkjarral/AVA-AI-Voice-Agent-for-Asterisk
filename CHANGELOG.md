@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The AVA Bot page provides Telegram setup, linked people, activity and license status. Operators can open the verified Telegram bot directly from their linking code.
+
 - The paired local bot can read enabled adapter settings and report health. Administrators see credential presence and can verify a chat reply was delivered to their own account.
 
 - AVA Bot polls the paired local Core for enabled Telegram settings. It starts the install-bound trial after a verified channel connection, forwards linked chats and contact selections, and records successful deliveries.

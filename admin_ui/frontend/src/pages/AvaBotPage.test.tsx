@@ -1,0 +1,27 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
+import axios from 'axios';
+import AvaBotPage from './AvaBotPage';
+
+vi.mock('axios');
+vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
+vi.mock('../components/chat/AssistantActivity', () => ({default:()=> <p>Signed chat activity</p>}));
+afterEach(cleanup);
+
+it('offers status, Telegram setup, people, activity and empty report and calling tabs', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{generation:1, enabled:true, telegram_username:'TestBot',
+        install_id:'install-123',core_version:'fixture', telegram_token_set:true, license_key_set:true, channel_state:'ready',
+        exchange_count:2, license_state:'trial',warn:false,days_remaining:27}});
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText('Telegram · ready')).toBeVisible();
+    expect(screen.getByRole('link',{name:'Test chat in Telegram'})).toHaveAttribute('href','https://t.me/TestBot?start=ava_test_calls');
+    const email=screen.getByRole('link',{name:'Request extension'}).getAttribute('href')!;
+    expect(decodeURIComponent(email)).toContain('install-123 running Core fixture');
+    for (const [tab,label] of [['Channels','Telegram'],['People','Linked operator accounts'],['Activity','Signed chat activity'],
+                              ['Calling','No calls requested from chat.'],['Reports','No scheduled chat reports.']]) {
+        fireEvent.click(screen.getByRole('tab',{name:tab}));
+        expect(screen.getByText(label)).toBeVisible();
+    }
+});
