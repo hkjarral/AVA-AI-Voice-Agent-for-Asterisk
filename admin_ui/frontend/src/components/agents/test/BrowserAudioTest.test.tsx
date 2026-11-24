@@ -7,7 +7,7 @@ const getUserMedia = vi.fn();
 const stopTrack = vi.fn();
 const useType = vi.fn();
 const closeContext = vi.fn().mockResolvedValue(undefined);
-let socket: FakeSocket;
+const sockets: FakeSocket[] = [];
 class FakeSocket {
     static OPEN = 1;
     readyState = 1;
@@ -17,7 +17,7 @@ class FakeSocket {
     onopen: (() => void) | null = null;
     onmessage: ((ev: { data: string }) => void) | null = null;
     constructor() {
-        socket = this;
+        sockets.push(this);
     }
 }
 class Context {
@@ -44,6 +44,7 @@ const show = () =>
         />
     );
 beforeEach(() => {
+    sockets.length = 0;
     vi.stubGlobal('isSecureContext', true);
     vi.stubGlobal('WebSocket', FakeSocket);
     vi.stubGlobal('AudioContext', Context);
@@ -80,7 +81,8 @@ it('starts on a user gesture and releases the microphone and socket when closed'
     const view = show();
     expect(getUserMedia).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button', { name: 'Start' }));
-    await waitFor(() => expect(socket).toBeTruthy());
+    await waitFor(() => expect(sockets).toHaveLength(1));
+    const [socket] = sockets;
     act(() => socket.onopen?.());
     expect(getUserMedia).toHaveBeenCalledWith({
         audio: { echoCancellation: true, noiseSuppression: true, channelCount: 1 },
