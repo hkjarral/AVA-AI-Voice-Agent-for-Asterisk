@@ -91,6 +91,10 @@ class RevisionStore:
             db.execute("CREATE INDEX IF NOT EXISTS revisions_by_target ON config_revisions(target,rev)")
             db.execute("CREATE INDEX IF NOT EXISTS revisions_pending ON config_revisions(rev) WHERE state='pending'")
             db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (1,?)", (self._now(),))
+            db.execute("CREATE TABLE IF NOT EXISTS config_state(target TEXT PRIMARY KEY, hash TEXT NOT NULL, flat TEXT NOT NULL)")
+            db.execute("""CREATE TABLE IF NOT EXISTS revision_checkpoints(
+                rev INTEGER PRIMARY KEY REFERENCES config_revisions(rev), flat TEXT NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations VALUES (2,?)", (self._now(),))
 
     @staticmethod
     def _now():
@@ -105,7 +109,7 @@ class RevisionStore:
 
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
-              approved_by: str | None = None, undo_of: int | None = None, secret_names=()) -> int:
+              approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None) -> int:
         if target not in ("yaml", "env") and not (target.startswith("agent:") and target[6:]):
             raise ValueError("unknown revision target")
         if actor.type not in ("user", "assistant-approved", "system", "migration", "external") or not actor.id:
@@ -124,6 +128,9 @@ class RevisionStore:
                     base_hash, new_hash, has_secret_change,
                     json.dumps(apply_plan, allow_nan=False) if apply_plan is not None else None, undo_of,
                 ))
+            if checkpoint is not None:
+                db.execute("INSERT INTO revision_checkpoints VALUES (?,?)",
+                           (row.lastrowid, json.dumps(checkpoint, allow_nan=False)))
             return row.lastrowid
 
     @staticmethod
@@ -134,6 +141,23 @@ class RevisionStore:
             existing = db.execute("SELECT state,fail_reason FROM config_revisions WHERE rev=?", (rev,)).fetchone()
             if existing is None or tuple(existing) != (state, reason):
                 raise ValueError("revision cannot change state")
+
+        if updated.rowcount:
+            if state == "committed":
+                db.execute("""INSERT OR REPLACE INTO config_state(target,hash,flat)
+                              SELECT r.target,r.new_hash,c.flat FROM config_revisions r
+                              JOIN revision_checkpoints c USING(rev) WHERE r.rev=?""", (rev,))
+            db.execute("DELETE FROM revision_checkpoints WHERE rev=?", (rev,))
+
+    def baseline(self, target):
+        with self._connect() as db:
+            row = db.execute("SELECT hash,flat FROM config_state WHERE target=?", (target,)).fetchone()
+            return (row["hash"], json.loads(row["flat"])) if row else None
+
+    def initialize_baseline(self, target, digest, flat):
+        with self._connect() as db:
+            db.execute("INSERT OR IGNORE INTO config_state VALUES (?,?,?)",
+                       (target, digest, json.dumps(flat, allow_nan=False)))
 
     def commit(self, rev: int) -> None:
         with self._connect() as db:
@@ -150,14 +174,13 @@ class RevisionStore:
 
     def group(self, rev: int) -> list[Revision]:
         row = self.get(rev)
-        if row is None or row.state != "committed":
+        if row is None:
             return []
         group_id = (row.apply_plan or {}).get("group_id")
         if not group_id:
             return [row]
         with self._connect() as db:
-            rows = db.execute("""SELECT * FROM config_revisions WHERE state='committed'
-                                 AND json_extract(apply_plan, '$.group_id')=? ORDER BY rev""", (group_id,))
+            rows = db.execute("""SELECT * FROM config_revisions WHERE json_extract(apply_plan, '$.group_id')=? ORDER BY rev""", (group_id,))
             return [Revision.from_row(record) for record in rows]
 
     def get(self, rev: int) -> Revision | None:
@@ -201,12 +224,12 @@ class RevisionStore:
                                 ORDER BY rev DESC LIMIT 1""", (target,)).fetchone()
             return Revision.from_row(row)
 
-    def reconcile_pending(self, current_hash: Callable[[str], str | None]) -> list[int]:
+    def reconcile_pending(self, current_hash: Callable[[str], str | None], *, target=None) -> list[int]:
         resolved = []
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
             rows = db.execute("""SELECT rev,target,base_hash,new_hash FROM config_revisions
-                                 WHERE state='pending' ORDER BY rev""").fetchall()
+                                 WHERE state='pending' AND (? IS NULL OR target=?) ORDER BY rev""", (target, target)).fetchall()
             for rev, target, base_hash, new_hash in rows:
                 observed = current_hash(target)
                 if observed == new_hash:

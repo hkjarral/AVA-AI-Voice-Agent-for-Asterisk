@@ -62,7 +62,7 @@ router = APIRouter(route_class=PrivateInputRoute)
 logger = logging.getLogger(__name__)
 # Transactions call _write_local_config(), which re-enters this lock while
 # preserving the writer's direct-call safety for tests and synchronous helpers.
-_CONFIG_UPDATE_LOCK = threading.RLock()
+from services.config_writers import configuration_lock as _CONFIG_UPDATE_LOCK
 
 
 def _assert_in_use_audio_profiles_unchanged(
@@ -819,130 +819,10 @@ def _write_local_config(content: str, *, keep_comments: bool = True) -> None:
     rollback to the backup if the rewrite fails. Comments in the existing
     file are kept unless *keep_comments* is false.
     """
-    with _CONFIG_UPDATE_LOCK:
-        _write_local_config_locked(content, keep_comments=keep_comments)
+    from services.config_actor import current_actor
+    from services.config_writers import write_yaml
 
-
-def _write_local_config_locked(content: str, *, keep_comments: bool = True) -> None:
-    """Persist local config while the process-wide writer lock is held."""
-    import datetime
-    dir_path = os.path.dirname(settings.LOCAL_CONFIG_PATH)
-    if dir_path:
-        os.makedirs(dir_path, exist_ok=True)
-
-    # Backup existing local file
-    previous_bytes: Optional[bytes] = None
-    backup_path: Optional[str] = None
-    if os.path.exists(settings.LOCAL_CONFIG_PATH):
-        timestamp = datetime.datetime.now().strftime("%Y%m%d_%H%M%S_%f")
-        backup_path = f"{settings.LOCAL_CONFIG_PATH}.bak.{timestamp}"
-        with open(settings.LOCAL_CONFIG_PATH, "rb") as src:
-            previous_bytes = src.read()
-            with open(backup_path, "wb") as dst:
-                dst.write(previous_bytes)
-                dst.flush()
-                os.fsync(dst.fileno())
-        _rotate_backups(settings.LOCAL_CONFIG_PATH)
-        if keep_comments:
-            content = _keep_local_comments(previous_bytes, content)
-
-    # Preserve permissions from existing local or base file
-    original_mode = None
-    for candidate in (settings.LOCAL_CONFIG_PATH, settings.CONFIG_PATH):
-        if os.path.exists(candidate):
-            original_mode = os.stat(candidate).st_mode
-            break
-
-    desired_bytes = content.encode("utf-8")
-    with tempfile.NamedTemporaryFile("wb", dir=dir_path, delete=False, suffix=".tmp") as f:
-        f.write(desired_bytes)
-        f.flush()
-        os.fsync(f.fileno())
-        temp_path = f.name
-
-    if original_mode is not None:
-        os.chmod(temp_path, original_mode)
-
-    try:
-        os.replace(temp_path, settings.LOCAL_CONFIG_PATH)
-        temp_path = ""
-    except OSError as exc:
-        if exc.errno != errno.EBUSY:
-            raise
-
-        # A file mounted directly into a container is a mount point and cannot
-        # be replaced, even when the mount is writable. The desired content has
-        # already passed schema validation and is staged in the adjacent temp
-        # file. Rewrite the mounted inode, fsync it, and restore the pre-write
-        # snapshot if any part of the fallback fails.
-        try:
-            target_stat = os.stat(settings.LOCAL_CONFIG_PATH)
-        except OSError as stat_exc:
-            raise OSError(
-                errno.EBUSY,
-                "Refusing bind-mount fallback because the local config target "
-                "cannot be inspected",
-                settings.LOCAL_CONFIG_PATH,
-            ) from stat_exc
-        if previous_bytes is None or not stat.S_ISREG(target_stat.st_mode):
-            raise OSError(
-                errno.EBUSY,
-                "Refusing bind-mount fallback without an existing regular "
-                "local config file",
-                settings.LOCAL_CONFIG_PATH,
-            ) from exc
-
-        logger.warning(
-            "Atomic config replace unavailable for bind-mounted file; "
-            "using fsynced in-place rewrite",
-            extra={"path": settings.LOCAL_CONFIG_PATH},
-        )
-        try:
-            with open(settings.LOCAL_CONFIG_PATH, "r+b") as dst:
-                dst.seek(0)
-                dst.write(desired_bytes)
-                dst.truncate()
-                dst.flush()
-                os.fsync(dst.fileno())
-            with open(settings.LOCAL_CONFIG_PATH, "rb") as current:
-                if current.read() != desired_bytes:
-                    raise OSError(
-                        errno.EIO,
-                        "Bind-mounted local config verification failed",
-                    )
-        except Exception as write_exc:
-            try:
-                with open(settings.LOCAL_CONFIG_PATH, "r+b") as dst:
-                    dst.seek(0)
-                    dst.write(previous_bytes)
-                    dst.truncate()
-                    dst.flush()
-                    os.fsync(dst.fileno())
-                with open(settings.LOCAL_CONFIG_PATH, "rb") as restored:
-                    if restored.read() != previous_bytes:
-                        raise OSError(
-                            errno.EIO,
-                            "Bind-mounted local config rollback verification failed",
-                        )
-            except Exception as rollback_exc:
-                recovery_path = backup_path or "unavailable"
-                raise OSError(
-                    errno.EIO,
-                    "Bind-mounted local config write failed and automatic "
-                    f"recovery failed; restore backup {recovery_path}",
-                    settings.LOCAL_CONFIG_PATH,
-                ) from rollback_exc
-            raise write_exc
-    finally:
-        if temp_path:
-            try:
-                os.unlink(temp_path)
-            except OSError:
-                logger.warning(
-                    "Failed to remove staged local config temp file",
-                    extra={"path": temp_path},
-                    exc_info=True,
-                )
+    write_yaml(content, actor=current_actor(), summary="Configuration saved", keep_comments=keep_comments)
 
 
 # Regex to strip ANSI escape codes from logs

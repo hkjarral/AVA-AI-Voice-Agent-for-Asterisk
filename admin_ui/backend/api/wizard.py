@@ -3463,18 +3463,9 @@ def _save_setup_config_locked(config: SetupConfig, selected_google_live_model: s
                     local_override = {}
 
             local_content = yaml.dump(local_override, default_flow_style=False, sort_keys=False)
-            try:
-                from api.config import _keep_local_comments
-
-                with open(LOCAL_CONFIG_PATH, "rb") as f:
-                    local_content = _keep_local_comments(f.read(), local_content)
-            except Exception:
-                pass  # No local file yet, or helper unavailable: write the plain dump
-            atomic_write_text(
-                LOCAL_CONFIG_PATH,
-                local_content,
-                mode_from_existing=True,
-            )
+            from services.config_actor import current_actor
+            from services.config_writers import write_yaml
+            write_yaml(local_content, path=LOCAL_CONFIG_PATH, actor=current_actor(), summary="Setup saved")
 
         # Seed only a genuinely empty, non-legacy install. This is independent of
         # YAML write success; pending Contexts remain reserved for the engine's

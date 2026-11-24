@@ -26,6 +26,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Record YAML saves and manual configuration edits, preserve override backups, and detect secret rotations with a keyed fingerprint kept on the host.
+
 - Journal configuration writes before persistence and group related agent updates under a single operation.
 
 - Compare individual configuration fields and mask private values in both directions of a change.
