@@ -243,7 +243,7 @@ def _ai_engine_env_key(key: str) -> bool:
         # Track .env-owned health settings that require ai_engine recreate when changed.
         # Keep HEALTH_BIND_HOST excluded because compose can inject it even when unset,
         # which otherwise causes perpetual drift in Env UI.
-        _is_prefix(key, ("ASTERISK_", "LOG_", "DIAG_", "CALL_HISTORY_", "HEALTH_CHECK_"))
+        _is_prefix(key, ("ASTERISK_", "LOG_", "DIAG_", "CALL_HISTORY_", "AAVA_EXPORT_", "HEALTH_CHECK_"))
         or key in ("HEALTH_API_TOKEN", "HEALTH_BIND_PORT")
         or key in (
             "OPENAI_API_KEY",
@@ -2118,6 +2118,17 @@ def _update_env_locked(env_data):
                 raise HTTPException(400, f"Control characters not allowed in value: {key}")
             changes[key] = value
         env_data = changes
+
+        if any(key.startswith("AAVA_EXPORT_") for key in env_data):
+            from src.core.call_export_worker import export_enabled, export_settings
+            from dotenv import dotenv_values
+            # Validate the effective file after all supplied edits, including
+            # unchanged secret markers, replacements and explicit deletions.
+            projected = {**dotenv_values(path), **{k: (None if v == "__DELETE__" else v) for k, v in env_data.items()}}
+            try:
+                export_settings(projected, require_url=export_enabled(projected))
+            except ValueError:
+                raise HTTPException(400, "Check the export database URL, table prefix and privacy settings") from None
 
         redaction_mode = env_data.get("CALL_HISTORY_TOOL_REDACTION_MODE")
         if redaction_mode not in (None, "__DELETE__"):

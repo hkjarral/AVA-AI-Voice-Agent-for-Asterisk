@@ -15,6 +15,7 @@ import {
     normalizeOutboundPbxType,
 } from '../../utils/outboundPbx';
 
+import { CallExportCard } from './CallExportCard';
 import { useAuth } from '../../auth/AuthContext';
 import { KOKORO_LANGUAGE_OPTIONS, kokoroLanguageForVoice, kokoroVoiceOptions } from '../../config/kokoroVoices';
 
@@ -30,7 +31,7 @@ const managedSecretKeys = new Set([
     'ASTERISK_ARI_PASSWORD', 'HEALTH_API_TOKEN', 'OPENAI_API_KEY', 'GROQ_API_KEY', 'DEEPGRAM_API_KEY',
     'GOOGLE_API_KEY', 'TELNYX_API_KEY', 'RESEND_API_KEY', 'ELEVENLABS_API_KEY', 'XAI_API_KEY',
     'GOOGLE_APPLICATION_CREDENTIALS', 'SMTP_PASSWORD', 'LOCAL_WS_AUTH_TOKEN', 'KROKO_API_KEY',
-    'KOKORO_API_KEY', 'JWT_SECRET', 'VICIDIAL_API_PASS',
+    'KOKORO_API_KEY', 'JWT_SECRET', 'VICIDIAL_API_PASS', 'AAVA_EXPORT_DB_URL',
 ]);
 const MODULAR_PROVIDER_KEY_RE = /_(stt|llm|tts|vad)$/;
 
@@ -693,6 +694,7 @@ const EnvPage = () => {
         'ASTERISK_UID', 'ASTERISK_GID', 'DOCKER_GID',
         // System - Call History
         'CALL_HISTORY_ENABLED', 'CALL_HISTORY_RETENTION_DAYS', 'CALL_HISTORY_DB_PATH', 'CALL_HISTORY_TOOL_REDACTION_MODE',
+        'AAVA_EXPORT_ENABLED', 'AAVA_EXPORT_TABLE_PREFIX', 'AAVA_EXPORT_TRANSCRIPTS', 'AAVA_EXPORT_NUMBERS',
         // System - Outbound Campaign
         'AAVA_OUTBOUND_EXTENSION_IDENTITY', 'AAVA_OUTBOUND_AMD_CONTEXT', 'AAVA_MEDIA_DIR', 'AAVA_VM_UPLOAD_MAX_BYTES',
         'AAVA_OUTBOUND_PBX_TYPE', 'AAVA_OUTBOUND_DIAL_CONTEXT', 'AAVA_OUTBOUND_DIAL_PREFIX', 'AAVA_OUTBOUND_CHANNEL_TECH',
@@ -2238,6 +2240,10 @@ const EnvPage = () => {
                                     Changes affect future tool executions after the AI Engine is recreated. Previously redacted values cannot be recovered.
                                 </p>
                             </ConfigCard>
+                            {token && <CallExportCard token={token} env={env} change={updateEnv} startOperation={startOperation}
+                                savedUrl={hasEnvValue(savedEnv.AAVA_EXPORT_DB_URL)}
+                                unsaved={Object.keys({ ...changes, ...secretChanges }).some(key => key.startsWith('AAVA_EXPORT_'))}
+                                secretInput={renderSecretInput('Export database URL', 'AAVA_EXPORT_DB_URL', undefined, 'A PostgreSQL, MySQL or MariaDB connection URL.')} />}
                         </ConfigSection>
                     </div>
 

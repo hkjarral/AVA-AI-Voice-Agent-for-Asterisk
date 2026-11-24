@@ -6,7 +6,7 @@ from services.credential_spans import credential_spans
 _PATH_SETTINGS = {"GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS", "CALENDLY_TOKEN_PATH"}
 SECRET_SET = {"set": True}
 _SECRET_SEGMENTS = frozenset({"KEY", "SECRET", "TOKEN", "PASSWORD", "PASSWD", "CREDENTIAL", "CREDENTIALS"})
-EXTRA_SECRET_NAMES = frozenset({"VICIDIAL_API_PASS"})
+EXTRA_SECRET_NAMES = frozenset({"VICIDIAL_API_PASS", "AAVA_EXPORT_DB_URL"})
 
 
 def is_secret_key(name: str) -> bool:

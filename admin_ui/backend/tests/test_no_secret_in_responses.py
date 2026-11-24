@@ -31,6 +31,7 @@ OFFLINE_STATUS = {
     "/api/calendly/appointment-types": 422,
     "/api/config/export": 405,
     "/api/local-ai/backends": 503,
+    "/api/system/export/status": 503,
     "/api/mcp/status": 503,
     "/api/system/ari/endpoints": 502,
     "/api/system/containers": 500,
@@ -146,6 +147,9 @@ def _fixture(root):
     # Credential *paths* identify files, not their contents.
     names -= {"CALENDLY_TOKEN_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS"}
     env = {name: f"CANARY-ENV-{name}" for name in sorted(names)}
+    assert "AAVA_EXPORT_DB_URL" in assignments
+    names.add("AAVA_EXPORT_DB_URL")
+    env["AAVA_EXPORT_DB_URL"] = "postgresql://fixture:CANARY-DB-CREDENTIAL@database.example.invalid/reporting"
     env["ASTERISK_HOST"] = "127.0.0.1"
     env["ASTERISK_ARI_USERNAME"] = "scan-operator"
     for name in ("CALENDLY_TOKEN_PATH", "GOOGLE_APPLICATION_CREDENTIALS", "GOOGLE_CALENDAR_CREDENTIALS"):
@@ -284,7 +288,7 @@ async def _scan_configuration_actions(app, token, root, report):
     setup = {"asterisk_host": ari["host"], "asterisk_username": ari["username"],
              "greeting": "Hello", "ai_role": "Assistant", "ai_name": "Fixture"}
     push = {"phase": "in_call", "title": PUBLIC, "body": "Message"}
-    samples = []
+    samples = [("GET", "/api/calls/release-scan/stages", None, 200)]
     for name, document in fixture["in_call_tools"].items():
         samples.extend([
             ("GET", f"/api/tools/managed/{name}", None, 200),
