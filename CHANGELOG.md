@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The backend contributor guide now gives the exact switches for comparing fast search and inspector passage selection.
+
 - The knowledge editor now discards reads if a restore or adoption replaces the vault generation during the request.
 
 - Ask AVA can search accepted Knowledge notes across all folders using the operator’s configuration-read permission and return passages with their sources.
