@@ -73,6 +73,25 @@ def portable(name="Sample"):
     }
 
 
+def reviewed_import(client, doc):
+    preview = client.post("/api/agents/import/inspect", json=doc)
+    assert preview.status_code == 200
+    return client.post("/api/agents/import", json=doc, headers={"If-Match": preview.headers["etag"]})
+
+
+def import_after_fresh_review(_):
+    from services.agent_files import FileError, import_agent, inspect_import
+
+    doc = portable()
+    for attempt in range(4):
+        etag = inspect_import(doc).etag()
+        try:
+            return import_agent(doc, actor=SYSTEM, if_match=etag)
+        except FileError as exc:
+            if exc.status != 412 or attempt == 3:
+                raise
+
+
 def test_zero_agent_inspect_is_read_only_then_create_is_inactive_single_undoable_revision(
     site,
 ):
@@ -89,7 +108,7 @@ def test_zero_agent_inspect_is_read_only_then_create_is_inactive_single_undoable
         and check.json()["slug"] == "test_desk"
     )
     assert not path.exists()
-    created = client.post("/api/agents/import", json=doc)
+    created = reviewed_import(client, doc)
     assert created.status_code == 201
     result = created.json()
     assert not result["is_active"] and result["revision"]
@@ -164,7 +183,7 @@ def test_export_masks_credentials_resolves_default_and_reimports_on_second_insta
         assert text not in viewer.text
     principal.is_admin = True
     monkeypatch.setenv("AGENTS_DB_PATH", str(tmp_path / "second" / "agents.db"))
-    assert client.post("/api/agents/import", json=doc).status_code == 201
+    assert reviewed_import(client, doc).status_code == 201
     with AgentsStore() as store:
         row = store.get_by_slug("museum_guide")
         assert (
@@ -228,14 +247,13 @@ def test_refused_files_are_bounded_value_free_and_never_written(site, case):
     for route in ("inspect", "create"):
         url = "/api/agents/import" + ("/inspect" if route == "inspect" else "")
         response = client.post(
-            url, content=raw, headers={"content-type": "application/json"}
+            url, content=raw, headers={"content-type": "application/json", "If-Match":"fixture"}
         )
         assert response.status_code in (413, 422) and private not in response.text
     assert not path.exists()
 
 
 def test_colliding_parallel_imports_preserve_default_and_existing_rows(site):
-    from services.agent_files import import_agent
 
     client, path, _ = site
     with AgentsStore() as store:
@@ -244,7 +262,7 @@ def test_colliding_parallel_imports_preserve_default_and_existing_rows(site):
         )
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(
-            pool.map(lambda _: import_agent(portable(), actor=SYSTEM), range(3))
+            pool.map(import_after_fresh_review, range(3))
         )
     assert {r["display_name"] for r in results} == {
         "Sample (imported)",
@@ -275,7 +293,7 @@ def test_strict_private_or_malformed_nested_inputs_are_refused(site, case):
     else:
         agent["advanced"]["tool_configs"] = {"transfer": {"destination_policy": False}}
     for url in ("/api/agents/import/inspect", "/api/agents/import"):
-        response = client.post(url, json=doc)
+        response = client.post(url, json=doc, headers={"If-Match": "fixture"})
         assert response.status_code == 422 and canary not in response.text
     assert not path.exists()
 
@@ -307,7 +325,7 @@ def test_export_preserves_owned_null_greeting_and_filters_mirrored_values(site):
     assert response.status_code == 200
     assert private not in response.text
     assert response.json()["agent"]["greeting"] == ""
-    created = client.post("/api/agents/import", json=response.json())
+    created = reviewed_import(client, response.json())
     assert created.status_code == 201
     with AgentsStore() as store:
         imported = store.get_by_slug(created.json()["slug"])
@@ -344,7 +362,7 @@ def test_inspect_discriminates_managed_tools_from_config_sections(site):
         "disabled_lookup",
         "extensions",
     ]
-    result = client.post("/api/agents/import", json=doc)
+    result = reviewed_import(client, doc)
     assert result.status_code == 201
     with AgentsStore() as store:
         row = store.get_by_slug(result.json()["slug"])
@@ -364,7 +382,7 @@ def test_import_preserves_all_preexisting_m4_snapshot_selectors(site):
     source = AgentSource(path)
     before = snapshot(config, source)
     doc = portable("Night Desk")
-    assert client.post("/api/agents/import", json=doc).status_code == 201
+    assert reviewed_import(client, doc).status_code == 201
     after = snapshot(config, source)
 
     def key(row):
@@ -375,13 +393,12 @@ def test_import_preserves_all_preexisting_m4_snapshot_selectors(site):
 
 
 def test_first_parallel_imports_never_promote_default(site):
-    from services.agent_files import import_agent
 
     _, path, _ = site
     assert not path.exists()
     with ThreadPoolExecutor(max_workers=4) as pool:
         results = list(
-            pool.map(lambda _: import_agent(portable(), actor=SYSTEM), range(4))
+            pool.map(import_after_fresh_review, range(4))
         )
     assert len({r["slug"] for r in results}) == 4
     with AgentsStore() as store:
@@ -434,7 +451,7 @@ def test_import_reuses_agent_editor_email_validation(site):
     doc = portable()
     doc["agent"]["advanced"]["email_recipient"] = "invalid address"
     for url in ("/api/agents/import/inspect", "/api/agents/import"):
-        response = client.post(url, json=doc)
+        response = client.post(url, json=doc, headers={"If-Match": "fixture"})
         assert response.status_code == 422 and "invalid address" not in response.text
     assert not path.exists()
 
@@ -458,7 +475,7 @@ def test_ambiguous_live_yaml_refuses_all_agent_file_routes_without_echo(site):
         ("post", "/api/agents/import/inspect"),
         ("post", "/api/agents/import"),
     ):
-        options = {} if method == "get" else {"json": portable()}
+        options = {} if method == "get" else {"json": portable(), "headers":{"If-Match":"fixture"}}
         response = getattr(client, method)(route, **options)
         assert response.status_code == 503 and private not in response.text
     assert RevisionStore().list() == before
@@ -486,7 +503,7 @@ def test_portable_prose_roundtrip_preserves_resolution_on_another_install(site, 
     destination = tmp_path / "second" / "agents.db"
     monkeypatch.setenv("AGENTS_DB_PATH", str(destination))
     assert client.post("/api/agents/import/inspect", json=doc).status_code == 200
-    imported = client.post("/api/agents/import", json=doc)
+    imported = reviewed_import(client, doc)
     assert imported.status_code == 201
     with AgentsStore() as store:
         store.set_active(imported.json()["slug"], True)
@@ -533,7 +550,7 @@ def test_preview_shows_exact_normalized_settings_written_by_import(site):
     review = check.json()
     assert review["settings"] == expected
     assert review["missing_tools"] == ["missing_tool"] and "Unavailable setting" not in check.text
-    created = client.post("/api/agents/import", json=doc)
+    created = reviewed_import(client, doc)
     assert created.status_code == 201
     assert created.json()["settings"] == expected
     with AgentsStore() as store:
@@ -560,7 +577,7 @@ def test_imported_inactive_explicit_slug_is_rejected_by_call_entry_even_with_act
     client, path, _ = site
     with AgentsStore() as store:
         store.create(display_name="Active", provider="desk", prompt="Default")
-    response = client.post("/api/agents/import", json=portable())
+    response = reviewed_import(client, portable())
     assert response.status_code == 201
     slug = response.json()["slug"]
     async def variable(_method, _resource, *, params, tolerate_statuses):
@@ -617,10 +634,10 @@ def test_explicit_inactive_slug_preserves_an_existing_active_display_name_route(
     assert resolve("public_desk").agent_slug == "existing_desk"
     doc = portable("Other Desk")
     doc["agent"]["slug"] = "public_desk"
-    imported = client.post("/api/agents/import", json=doc)
+    imported = reviewed_import(client, doc)
     assert imported.status_code == 201 and imported.json()["slug"] == "public_desk"
     assert resolve("public_desk").agent_slug == "existing_desk"
-    other = client.post("/api/agents/import", json=portable("Quiet Desk"))
+    other = reviewed_import(client, portable("Quiet Desk"))
     assert other.status_code == 201 and resolve(other.json()["slug"]) is None
 
 
@@ -648,3 +665,31 @@ def test_public_note_links_survive_but_private_mirrors_stay_out_of_export(site):
     assert response.status_code == 200 and private not in response.text
     assert response.json()["agent"]["advanced"]["notes"] == "Read https://example.org/guest/guide for ${visitor}."
     assert client.post("/api/agents/import/inspect", json=response.json()).status_code == 200
+
+
+def test_import_requires_explicit_preview_etag_before_first_write(site):
+    client, path, _ = site
+    doc = portable()
+    for headers, expected in (({}, 428), ({"If-Match": "*"}, 412)):
+        response = client.post("/api/agents/import", json=doc, headers=headers)
+        assert response.status_code == expected
+        assert not path.exists()
+    preview = client.post("/api/agents/import/inspect", json=doc)
+    reviewed = {"If-Match": preview.headers["etag"]}
+    assert client.post("/api/agents/import", json=doc, headers=reviewed).status_code == 201
+    assert client.post("/api/agents/import", json=doc, headers=reviewed).status_code == 412
+
+
+def test_simultaneous_clients_cannot_import_the_same_review_twice(site):
+    client, _, _ = site
+    doc = portable()
+    preview = client.post("/api/agents/import/inspect", json=doc)
+    headers = {"If-Match": preview.headers["etag"]}
+
+    def submit(_):
+        return client.post("/api/agents/import", json=doc, headers=headers).status_code
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(submit, range(2))) == [201, 412]
+    with AgentsStore() as store:
+        assert len(store.list_all()) == 1

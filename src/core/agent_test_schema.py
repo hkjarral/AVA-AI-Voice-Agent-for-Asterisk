@@ -94,6 +94,7 @@ class TestConversation(Conversation):
 
 
 ERRORS = {
+    "loopback_required": (503, "Typed Agent tests require Admin and engine on the same host with a loopback engine URL."),
     "unavailable": (503, "The engine is unavailable."),
     "rate_limit": (429, "The account test limit has been reached. Try again later."),
     "invalid_request": (422, "The conversation or selected route is invalid."),

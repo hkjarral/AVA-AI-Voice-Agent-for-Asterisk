@@ -93,3 +93,10 @@ it('only offers enabled route overrides, even when inheritance also reports a do
     expect(await screen.findByRole('option',{name:'Provider · night'})).toBeVisible();
     expect(screen.queryByRole('option',{name:'Provider · retired'})).toBeNull();
 });
+
+it('explains the split-host limitation without rendering a remote error body',async()=>{
+    vi.mocked(axios.post).mockRejectedValue({response:{status:503,data:{error:'loopback_required',reason:'untrusted remote detail'}}});
+    render(view());
+    expect(await screen.findByText(/same host.*loopback/i)).toBeVisible();
+    expect(screen.queryByText('untrusted remote detail')).toBeNull();
+});

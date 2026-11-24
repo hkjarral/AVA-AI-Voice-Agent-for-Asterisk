@@ -48,7 +48,15 @@ async def inspect_file(request: Request, response: Response):
         raise HTTPException(exc.status, str(exc)) from None
 
 
-@router.post("/agents/import", status_code=201, response_model=agent_files.Imported)
+@router.post(
+    "/agents/import", status_code=201, response_model=agent_files.Imported,
+    openapi_extra={"parameters": [{
+        "in": "header", "name": "If-Match", "required": True,
+        "schema": {"type": "string"}, "description": "ETag returned by the current Agent file inspection.",
+    }]},
+    responses={412: {"description": "The reviewed import changed."},
+               428: {"description": "The If-Match review precondition is required."}},
+)
 @policy(ADMIN)
 async def import_file(request: Request):
     try:

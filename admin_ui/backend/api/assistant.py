@@ -30,9 +30,13 @@ class Question(BaseModel):
 @policy(cap("calls.read"))
 async def assistant_status(principal=Depends(get_principal)):
     result = await asyncio.to_thread(settings)
-    if not direct_admin(principal):
-        return {"enabled": result["enabled"]}
-    return {key: result[key] for key in ("enabled", "provider", "providers")}
+    from services.pairing_checks import model_loopback_targets
+
+    keys = ("enabled", "provider", "providers") if direct_admin(principal) else ("enabled",)
+    status = {key: result[key] for key in keys}
+    if not await asyncio.to_thread(model_loopback_targets, "/assistant/complete"):
+        status["model_unavailable"] = "loopback_required"
+    return status
 
 
 @ask_router.post("/ask", response_model=Answer)

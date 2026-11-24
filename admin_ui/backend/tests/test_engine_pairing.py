@@ -118,6 +118,7 @@ def test_changed_or_insecure_pairing_never_signs_or_silently_overwrites(
         key.unlink()
     elif problem == "missing-public":
         pub.unlink()
+        (trust / "unexpected-file").touch()
     elif problem == "wrong-public":
         pub.write_bytes(b"x" * 32)
     else:

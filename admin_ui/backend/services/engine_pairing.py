@@ -157,6 +157,11 @@ def _provision(rotate):
                 if not rotate:
                     live = _read(priv_fd, _PRIVATE, 0o600)
                     public = _read(pub_fd, PUBLIC_KEY.name, 0o644)
+                    if live is not None and public is None and not os.listdir(pub_fd):
+                        # A replacement empty trust volume can recover the existing
+                        # public identity without rotating the surviving private key.
+                        _write(pub_fd, PUBLIC_KEY.name, _public_bytes(live), 0o644)
+                        return "paired"
                     if live is not None or public is not None:
                         return (
                             "paired"

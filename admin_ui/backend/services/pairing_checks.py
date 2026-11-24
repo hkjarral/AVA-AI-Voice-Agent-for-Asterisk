@@ -55,6 +55,20 @@ def status():
     return {"status": "unavailable" if mounts == "unsafe" else pairing_status(), "mounts": mounts}
 
 
+def model_loopback_targets(path):
+    """Use the signed callers' configured destinations, without DNS or a health probe."""
+    from api.system import _ai_engine_health_urls
+    from services.engine_pairing import loopback_url, PairingUnavailable
+
+    targets = []
+    for url in _ai_engine_health_urls(path):
+        try:
+            targets.append(loopback_url(url, path))
+        except PairingUnavailable:
+            continue
+    return targets
+
+
 def connection_check():
     state = status()
     if state["mounts"] == "unsafe":
@@ -67,6 +81,10 @@ def connection_check():
         level, message = "warning", "Pairing keys are present. Container mount permissions could not be verified."
     else:
         level, message = "ok", "Engine pairing keys and container mount permissions are ready."
+    if not model_loopback_targets("/assistant/complete"):
+        if level == "ok":
+            level = "warning"
+        message += " Ask AVA model answers and typed Agent tests require Admin and engine on the same host with a loopback engine URL."
     return {"id": "engine_pairing", "status": level, "blocking": False, "message": message, "action": None}
 
 if __name__ == "__main__":

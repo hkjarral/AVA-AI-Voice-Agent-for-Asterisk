@@ -23,7 +23,7 @@ export function openAskAva(request?: AskRequest) {
 }
 
 export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
-    const [enabled, setEnabled] = useState<boolean | 'error' | null>(null);
+    const [enabled, setEnabled] = useState<boolean | 'error' | 'split-host' | null>(null);
     const [statusRequest, setStatusRequest] = useState(0);
     const [open, setOpen] = useState(false);
     const [callId, setCallId] = useState<string>();
@@ -95,10 +95,14 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
         const controller = new AbortController();
         status.current = controller;
         setEnabled(null);
-        axios.get<{enabled:boolean}>('/api/assistant/status', {signal:controller.signal}).then(({data}) => {
+        axios.get<{enabled:boolean;model_unavailable?:string}>('/api/assistant/status', {signal:controller.signal}).then(({data}) => {
             if (controller.signal.aborted) return;
             const prompt = pendingPrompt.current;
             pendingPrompt.current = null;
+            if (data.model_unavailable === 'loopback_required') {
+                setEnabled('split-host');
+                return;
+            }
             setEnabled(data.enabled === true);
             if (data.enabled === true && prompt) void submit(prompt);
         }).catch(() => {
@@ -154,6 +158,7 @@ export default function AskAvaDrawer({canApprove=false}:{canApprove?:boolean}) {
         >
             {callId && <p className="mb-4 break-all font-mono text-sm text-muted-foreground">Call {callId}</p>}
 
+            {enabled === 'split-host' && <p role="status">Ask AVA model answers require Admin and engine on the same host with a loopback engine URL. Call evidence remains available in Call History.</p>}
             {enabled === false && <p className="my-4">Ask AVA is off. An administrator can enable it and choose a text provider on the Providers page.</p>}
             {enabled === 'error' && <div role="status">Assistant settings are unavailable. <button type="button"
                 onClick={() => setStatusRequest(n => n + 1)}>Retry status</button></div>}

@@ -633,20 +633,21 @@ def inspect_import(doc):
 
 
 def _check_review(preview, if_match):
-    if if_match is not None and if_match != preview.etag():
+    if if_match != preview.etag():
         raise FileError("The import preview changed. Inspect the file again.", 412)
 
 
 def import_agent(doc, *, actor, if_match=None):
     from api.agents import _store_for_agent_write
 
+    if if_match is None:
+        raise FileError("Inspect the Agent file and supply its ETag in If-Match.", 428)
     summary = "Agent imported from file"
     with writer_lock(journal_path()), ExitStack() as resources:
         prepared = _prepare(doc)
-        if if_match is not None:
-            # Avoid opening/initializing an empty agent database for a stale request.
-            with _agent_reader() as db:
-                _check_review(_preview(*prepared, db), if_match)
+        # A stale precondition must leave an empty installation untouched.
+        with _agent_reader() as db:
+            _check_review(_preview(*prepared, db), if_match)
         store = resources.enter_context(_store_for_agent_write())
 
         def create():

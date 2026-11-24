@@ -258,7 +258,7 @@ def _fixture(root):
     return names
 
 
-async def _request(app, path, token="", form=None, query=None, method=None, payload=None, extra_headers=None):
+async def _request(app, path, token="", form=None, query=None, method=None, payload=None, extra_headers=None, response_headers=None):
     disconnected = asyncio.Event()
     encoded = json.dumps(payload).encode() if payload is not None else form or b""
     sent_request = False
@@ -304,6 +304,8 @@ async def _request(app, path, token="", form=None, query=None, method=None, payl
         if status != 500:
             raise
     assert status is not None, path
+    if response_headers is not None:
+        response_headers.update(headers)
     return status, bytes(body)
 
 
@@ -548,8 +550,11 @@ async def _scan_agent_files(app, token, report):
     from agents_store import AgentsStore
 
     checked = report["agent_file_checks"] = []
+    preview_headers = {}
     async def send(path, expected, payload=None):
-        status, body = await _request(app, path, token, method="POST" if payload is not None else "GET", payload=payload)
+        headers = {"If-Match": preview_headers.get(b"etag", b"fixture").decode()} if path == "/api/agents/import" else None
+        status, body = await _request(app, path, token, method="POST" if payload is not None else "GET", payload=payload,
+                                     extra_headers=headers, response_headers=preview_headers if path.endswith("/inspect") else None)
         _assert_clean(body)
         assert status == expected, f"Agent file {path}: HTTP {status}"
         return json.loads(body)

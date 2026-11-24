@@ -164,4 +164,13 @@ The 7.7.4 Stable Web updater can reuse a cached 7.7.4 updater. Its **Update UI t
 
 Compose gives Admin read-write access to the named `engine_trust` volume at `/var/lib/ava-engine-trust` and the engine read-only access. On a new volume both images supply the directory owned by UID 1000 with mode 0755, regardless of startup order. Admin publishes `admin.pub` there with mode 0644 and keeps `admin-engine.key` in its separate private state with mode 0600. On a native install, configure the private Admin state directory and provision the trust directory with the same permissions. Grant the engine only read access to the public file.
 
+Ask AVA model answers and typed Agent tests require Admin and engine on the same host with a loopback engine URL (for example, `http://127.0.0.1:15000`). A split-host configuration can still display stored call evidence. The drawer, typed-test dialog, and connection check explain the restriction.
+
+If an empty writable trust volume replaces a lost one, restart Admin to republish the public key from its surviving private key. A conflicting public key or unexpected volume contents require investigation and explicit repair.
+
 Run `agent check` or open **System → Docker** for pairing status. If the engine is unpaired, check the volume mounts and permissions, then choose **Re-pair engine**. Re-pairing replaces the key and invalidates requests signed with the old key immediately. The Admin configuration ZIP excludes the private signing key. Fresh paired installations generate their own key. When Docker inspection is unavailable, the check reports that it could not verify mount permissions.
+
+
+### Agent file import clients
+
+Inspect the JSON document with `POST /api/agents/import/inspect`. After reviewing the proposed identity, settings and missing tools, submit the same document to `POST /api/agents/import` with the quoted inspection `ETag` as `If-Match`. The server returns HTTP 428 for an absent header and HTTP 412 if the review has changed. Inspect the document again before retrying. The Agent editor sends the header automatically.
