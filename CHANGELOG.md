@@ -22,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
+
 - The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.
 
 - The environment and setup APIs report whether a credential is set. Saving preserves untouched values, and connection checks can use stored credentials for their configured destination.

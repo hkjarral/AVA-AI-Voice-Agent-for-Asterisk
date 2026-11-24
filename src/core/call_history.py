@@ -10,15 +10,68 @@ import logging
 import os
 import sqlite3
 import threading
+import time
 import uuid
 from dataclasses import dataclass, field, asdict
 from datetime import datetime, timedelta, timezone
+from functools import lru_cache
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
+from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_EXTERNAL_ACTIVITY_MAX_ROWS = 5000
+
+
+def _migrate_v1(conn: sqlite3.Connection) -> None:
+    """Backfill the nullable call history columns on pre-versioning installations."""
+    cur = conn.cursor()
+    existing = {str(r[1]) for r in cur.execute("PRAGMA table_info(call_records)").fetchall()}
+    if "pre_call_tool_calls" not in existing:
+        cur.execute("ALTER TABLE call_records ADD COLUMN pre_call_tool_calls TEXT")
+    if "post_call_tool_calls" not in existing:
+        cur.execute("ALTER TABLE call_records ADD COLUMN post_call_tool_calls TEXT")
+    if "routing_method" not in existing:
+        cur.execute("ALTER TABLE call_records ADD COLUMN routing_method TEXT")
+    if "voice" not in existing:
+        cur.execute("ALTER TABLE call_records ADD COLUMN voice TEXT")
+    if "voice_source" not in existing:
+        cur.execute("ALTER TABLE call_records ADD COLUMN voice_source TEXT")
+    additive_columns = {
+        "called_number": "TEXT",
+        "external_platform": "TEXT",
+        "external_call_id": "TEXT",
+        "external_direction": "TEXT",
+        "external_disposition": "TEXT",
+        "external_metadata": "TEXT",
+        "call_metadata": "TEXT",
+        "call_metadata_updates": "TEXT",
+        "diagnostics_snapshot": "TEXT",
+    }
+    for name, sql_type in additive_columns.items():
+        if name not in existing:
+            cur.execute(f"ALTER TABLE call_records ADD COLUMN {name} {sql_type}")
+
+
+MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [(1, _migrate_v1)]
+
+
+def current_schema_version(conn: sqlite3.Connection) -> int:
+    """Return zero for an unversioned call history database."""
+    table = conn.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations'"
+    ).fetchone()
+    if table is None:
+        return 0
+    return conn.execute("SELECT COALESCE(MAX(version), 0) FROM schema_migrations").fetchone()[0]
+
+
+@lru_cache(maxsize=128)
+def _warn_newer_schema(db_path: str, version: int, latest: int) -> None:
+    logger.warning(
+        "Call history database %s has a newer schema version (%s) than supported (%s); continuing",
+        db_path, version, latest,
+    )
 
 
 def _calendly_path_present_or_unknown(path: Path) -> bool:
@@ -357,21 +410,24 @@ class CallHistoryStore:
                 Path(db_dir).mkdir(parents=True, exist_ok=True)
             
             with self._lock:
-                conn = self._get_connection()
+                conn = self._get_startup_connection()
                 try:
                     cursor = conn.cursor()
                     cursor.execute("BEGIN IMMEDIATE")
                     cursor.execute(self._CREATE_TABLE_SQL)
                     cursor.execute("CREATE TABLE IF NOT EXISTS pending_calendly_purges (call_id TEXT PRIMARY KEY)")
-                    self._ensure_schema_sync(conn)
                     columns = {row[1] for row in cursor.execute("PRAGMA table_info(call_records)")}
                     if "calendly_erasure_required" not in columns:
                         # SQLite applies the default to existing rows without
                         # copying history. Older writers also retain the prior
                         # unconditional erasure contract if code is rolled back.
-                        # Unlike optional display migrations, failure must close
-                        # history writes/deletion rather than lose privacy work.
+                        # Check on every open so a missing privacy column always
+                        # blocks writes and deletion if its repair fails.
                         cursor.execute("ALTER TABLE call_records ADD COLUMN calendly_erasure_required INTEGER NOT NULL DEFAULT 1")
+                    conn.commit()
+
+                    self._ensure_schema_sync(conn)
+                    cursor.execute("BEGIN IMMEDIATE")
                     for idx_sql in self._CREATE_INDEXES_SQL:
                         cursor.execute(idx_sql)
                     conn.commit()
@@ -383,52 +439,52 @@ class CallHistoryStore:
             logger.error(f"Failed to initialize call history database: {e}", exc_info=True)
             self._enabled = False
 
-    def _ensure_schema_sync(self, conn: sqlite3.Connection) -> None:
-        """
-        Best-effort additive migrations for existing installs.
+    def _get_startup_connection(self) -> sqlite3.Connection:
+        # Concurrent first opens can receive SQLITE_BUSY immediately while changing
+        # journal mode, before SQLite's normal busy timeout takes effect.
+        deadline = time.monotonic() + 30
+        while True:
+            try:
+                return self._get_connection()
+            except sqlite3.OperationalError as exc:
+                if getattr(exc, "sqlite_errorcode", None) != sqlite3.SQLITE_BUSY or time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
 
-        SQLite has limited ALTER TABLE support; we only add nullable columns when
-        missing — never drop or rename. Failures are logged and never block startup.
-        """
-        try:
-            cur = conn.cursor()
-            existing = {str(r[1]) for r in cur.execute("PRAGMA table_info(call_records)").fetchall()}
-            if "pre_call_tool_calls" not in existing:
-                cur.execute("ALTER TABLE call_records ADD COLUMN pre_call_tool_calls TEXT")
-            if "post_call_tool_calls" not in existing:
-                cur.execute("ALTER TABLE call_records ADD COLUMN post_call_tool_calls TEXT")
-            if "routing_method" not in existing:
-                cur.execute("ALTER TABLE call_records ADD COLUMN routing_method TEXT")
-            if "voice" not in existing:
-                cur.execute("ALTER TABLE call_records ADD COLUMN voice TEXT")
-            if "voice_source" not in existing:
-                cur.execute("ALTER TABLE call_records ADD COLUMN voice_source TEXT")
-            additive_columns = {
-                "called_number": "TEXT",
-                "external_platform": "TEXT",
-                "external_call_id": "TEXT",
-                "external_direction": "TEXT",
-                "external_disposition": "TEXT",
-                "external_metadata": "TEXT",
-                "call_metadata": "TEXT",
-                "call_metadata_updates": "TEXT",
-                "diagnostics_snapshot": "TEXT",
-            }
-            for name, sql_type in additive_columns.items():
-                if name not in existing:
-                    cur.execute(f"ALTER TABLE call_records ADD COLUMN {name} {sql_type}")
-        except Exception:
-            logger.debug("call_records schema migration failed (non-fatal)", exc_info=True)
-    
+    def _ensure_schema_sync(self, conn: sqlite3.Connection) -> None:
+        """Serialize concurrent upgrades and commit each version with its DDL."""
+        for version, migrate in MIGRATIONS:
+            with conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS schema_migrations (
+                        version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL
+                    )
+                """)
+                current = current_schema_version(conn)
+                if current > MIGRATIONS[-1][0]:
+                    _warn_newer_schema(self._db_path, current, MIGRATIONS[-1][0])
+                    return
+                if current < version:
+                    migrate(conn)
+                    conn.execute(
+                        "INSERT INTO schema_migrations(version, applied_at) VALUES (?, ?)",
+                        (version, datetime.now(timezone.utc).isoformat()),
+                    )
+
     def _get_connection(self) -> sqlite3.Connection:
         """Get a database connection with WAL mode and busy timeout for multi-process safety."""
         conn = sqlite3.connect(self._db_path, timeout=30.0, check_same_thread=False)  # 30s busy timeout
-        conn.row_factory = sqlite3.Row
-        # Enable WAL mode for better concurrent read/write performance
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=NORMAL;")
-        conn.execute("PRAGMA busy_timeout=30000;")  # 30s in milliseconds
-        conn.execute("PRAGMA foreign_keys=ON;")
+        try:
+            conn.row_factory = sqlite3.Row
+            # Enable WAL mode for better concurrent read/write performance
+            conn.execute("PRAGMA journal_mode=WAL;")
+            conn.execute("PRAGMA synchronous=NORMAL;")
+            conn.execute("PRAGMA busy_timeout=30000;")  # 30s in milliseconds
+            conn.execute("PRAGMA foreign_keys=ON;")
+        except sqlite3.Error:
+            conn.close()
+            raise
         return conn
     
     async def save(self, record: CallRecord) -> bool:
