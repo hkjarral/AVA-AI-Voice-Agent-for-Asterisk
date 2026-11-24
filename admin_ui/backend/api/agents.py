@@ -185,7 +185,14 @@ class AgentOut(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _public_settings(cls, value):
-        return public_agent_row(value) if isinstance(value, dict) else value
+        if not isinstance(value, dict):
+            return value
+        from src.core.agent_text_markers import owns_text
+        row = public_agent_row(value)
+        for field in ("greeting", "prompt"):
+            if not owns_text(value, field):
+                row[field + "_owned_at"] = None
+        return row
 
     avatar_preset: str | None = None
     avatar_image: str | None = None
@@ -710,6 +717,7 @@ def migration_reconcile():
 
 
 def _reconcile_agents(store):
+    from src.core.agent_text_markers import owns_text, text_hash
     merged = merged_effective_contexts(_yaml_path(), _contexts_dir())
     changed = []
     skipped = []
@@ -733,9 +741,12 @@ def _reconcile_agents(store):
             continue
         if existing:
             for field in ("greeting", "prompt"):
-                if existing.get(field + "_owned_at"):
+                released = (not existing.get(field + "_owned_at") and not existing.get(field)
+                            and existing.get(field + "_owned_hash") == text_hash(None))
+                if owns_text(existing, field) or released:
                     fields[field] = existing[field]
-        if not fields["prompt"] and not (existing and existing.get("prompt_owned_at")):
+        if not fields["prompt"] and not (existing and (owns_text(existing, "prompt")
+                                                      or existing.get("prompt_owned_hash") == text_hash(None))):
             skipped.append((slug_key, "missing prompt"))
             continue
         if not _engine_ok(fields["provider"], fields["extra_json"]):

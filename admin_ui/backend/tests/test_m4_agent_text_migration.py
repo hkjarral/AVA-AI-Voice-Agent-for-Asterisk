@@ -270,3 +270,130 @@ def test_reconcile_late_legacy_row_inherits_then_reenters_migration(path, monkey
         row = store.get_by_slug("new")
         assert row["greeting"] == "Hello" and row["greeting_owned_at"]
         assert row["prompt"] == "A public role" and row["prompt_owned_at"] is None
+
+
+def old_write(path, **fields):
+    import runpy
+    from pathlib import Path
+    cls = runpy.run_path(str(Path(__file__).parent / "fixtures/v774_agent_text_writer.py"))["AgentsStore"]
+    writer = cls(path)
+    try:
+        writer.update("desk", **fields)
+    finally:
+        writer.conn.close()
+
+
+@pytest.mark.parametrize("field", ["greeting", "prompt"])
+@pytest.mark.parametrize("event", ["old_clear", "old_edit", "old_noop", "new_clear", "new_edit"])
+def test_versioned_text_edit_lifecycle(path, monkeypatch, field, event):
+    from api import agents
+    from migrations.m4_agent_text import run_pending
+    from services.agent_writes import observe_agents
+    from services.config_actor import SYSTEM
+    from services.config_undo import undo_revision
+    from src.core.agent_text_markers import owns_text, text_hash
+    files(path, monkeypatch)
+    original = agents.create_agent(agents.AgentIn(display_name="desk", provider="desk", prompt="Initial role", greeting="Initial greeting"), None)
+    other = "prompt" if field == "greeting" else "greeting"
+    assert owns_text(original, field) and owns_text(original, other)
+    hist = RevisionStore()
+    observe_agents(hist, db_path=path)
+    if event.startswith("new_"):
+        value = "" if event == "new_clear" else "Edited by the current operator"
+        agents.patch_agent("desk", agents.AgentPatch(**{field: value}))
+    else:
+        replacement = {"old_clear": "", "old_edit": "Updated by the previous writer", "old_noop": original[field]}[event]
+        old_write(path, **{field: replacement})
+        with AgentsStore() as store:
+            unobserved = store.get_by_slug("desk")
+        assert owns_text(unobserved, field) == (event == "old_noop")
+        view = agents.AgentOut.model_validate(unobserved).model_dump()
+        assert bool(view[field + "_owned_at"]) == (event == "old_noop")
+        assert field + "_owned_hash" not in view
+    assert run_pending()
+    with AgentsStore() as store:
+        row = store.get_by_slug("desk")
+    assert owns_text(row, other) and row[other + "_owned_at"] == original[other + "_owned_at"]
+    assert owns_text(row, field) == (event != "old_clear")
+    assert row[field + "_owned_hash"] == text_hash(row[field])
+    if event == "old_clear":
+        assert row[field + "_owned_at"] is None and not row[field]
+    observe_agents(hist, db_path=path)
+    revisions = hist.list(target="agent:desk")
+    if event == "old_noop":
+        assert len(revisions) == 1
+    else:
+        assert len(revisions) == 2
+        newest = revisions[0]
+        if event.startswith("old_"):
+            assert newest.actor_type == "external" and field.capitalize() in newest.summary
+            assert not undo_revision(newest.rev, SYSTEM).ok
+        else:
+            assert undo_revision(newest.rev, SYSTEM).ok
+            with AgentsStore() as store:
+                restored = store.get_by_slug("desk")
+                assert restored[field] == original[field] and owns_text(restored, field)
+    assert run_pending()
+    observe_agents(hist, db_path=path)
+    assert len(hist.list(target="agent:desk")) == len(revisions) + event.startswith("new_")
+
+
+def test_released_choice_survives_reconcile_and_operator_can_reclaim_it(path, monkeypatch):
+    from api import agents
+    from migrations.m4_agent_text import run_pending
+    from src.core.agent_text_markers import owns_text
+    cfg, _ = files(path, monkeypatch)
+    agents.create_agent(agents.AgentIn(display_name="Desk", provider="desk", greeting="Explicit", prompt="Role"), None)
+    old_write(path, greeting="")
+    assert run_pending()
+    cfg.write_text(cfg.read_text() + "\ncontexts:\n  Desk:\n    provider: desk\n    greeting: Legacy context text\n    prompt: Role\n")
+    agents.migration_reconcile()
+    with AgentsStore() as store:
+        row = store.get_by_slug("desk")
+    assert not row["greeting"] and not owns_text(row, "greeting")
+    reclaimed = agents.patch_agent("desk", agents.AgentPatch(greeting="An explicit override"))
+    assert owns_text(reclaimed, "greeting")
+
+
+def test_external_retry_cleans_marker_once_and_never_publishes_unkeyed_fingerprint(path, monkeypatch):
+    import json
+    from api import agents
+    from migrations.m4_agent_text import run_pending
+    from services.agent_writes import observe_agents
+    from src.core.agent_text_markers import text_hash
+    files(path, monkeypatch)
+    row = agents.create_agent(agents.AgentIn(display_name="desk", provider="desk", prompt="Initial", greeting="Hello"), None)
+    original = RevisionStore.finish_many
+    def fail_finish(self, revisions, *, failed=False):
+        if revisions and not failed:
+            raise OSError("fixture")
+        return original(self, revisions, failed=failed)
+    old_write(path, greeting="")
+    with monkeypatch.context() as m:
+        m.setattr(RevisionStore, "finish_many", fail_finish)
+        assert not run_pending()
+    hist = RevisionStore()
+    observe_agents(hist, db_path=path)
+    assert run_pending()
+    revisions = hist.list(target="agent:desk")
+    assert [r.actor_type for r in revisions].count("external") == 1
+    assert all(r.state == "committed" for r in revisions)
+    assert text_hash(row["greeting"]) not in json.dumps([r.changes for r in revisions])
+
+
+def test_wizard_seed_owns_its_text_and_preview_adoption_leaves_other_field_inheriting(path, monkeypatch):
+    from api import agents
+    from starter_agents import seed_starter_agents
+    from src.core.agent_text_markers import owns_text
+    files(path, monkeypatch)
+    with AgentsStore() as store:
+        result = seed_starter_agents(store, provider="desk", assistant_role="gallery docent",
+                                    receptionist_greeting="Welcome to the gallery")
+        assert result["created"] and store.get_default()["greeting"] == "Welcome to the gallery"
+        for slug in result["created"]:
+            row = store.get_by_slug(slug)
+            assert owns_text(row, "greeting") and owns_text(row, "prompt")
+        store.create(display_name="late", provider="desk", greeting=None, prompt="")
+    adopted = agents.patch_agent("late", agents.AgentPatch(greeting="A chosen greeting", prompt=""))
+    assert owns_text(adopted, "greeting")
+    assert not owns_text(adopted, "prompt") and adopted["prompt_owned_hash"] is None

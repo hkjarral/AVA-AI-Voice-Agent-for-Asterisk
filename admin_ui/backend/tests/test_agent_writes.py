@@ -117,7 +117,7 @@ def test_patch_promotes_without_erasing_sibling_notes(stores, monkeypatch):
     assert row['is_active'] == 0 and row['greeting'] == 'Updated'
     assert agents.get_default()['notes'] == 'Keep this note'
     latest = history.last_committed('agent:a')
-    assert {c['path'] for c in latest.changes} == {'is_active', 'is_default', 'greeting', 'greeting_owned_at'}
+    assert {c['path'] for c in latest.changes} == {'is_active', 'is_default', 'greeting', 'greeting_owned_at', 'greeting_owned_hash'}
     assert {r.target for r in history.group(latest.rev)} == {'agent:a', 'agent:b'}
 
 

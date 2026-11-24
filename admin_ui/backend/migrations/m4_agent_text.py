@@ -16,6 +16,7 @@ from services.admin_state_migration import journal_path
 from services.agent_writes import audit_mutation, store_operation
 from services.config_actor import MIGRATION
 from services.config_writers import writer_lock
+from src.core.agent_text_markers import text_hash
 from src.core.agent_text_ownership import assess_agent_text
 
 
@@ -27,7 +28,7 @@ class Edit:
 
 
 def _inheriting(row, field):
-    return not row.get(field + "_owned_at") and not row.get(field)
+    return not row.get(field + "_owned_at") and not row.get(field + "_owned_hash") and not row.get(field)
 
 
 def _private_literals(config):
@@ -80,8 +81,8 @@ def mark_editor_fields(data, submitted, existing=None):
             continue
         if field == "prompt" and value is None:
             data[field] = ""  # 7.7.4's prompt column is NOT NULL.
-        if not existing or not existing.get(field + "_owned_at"):
-            data[field + "_owned_at"] = _now()
+        data[field + "_owned_hash"] = text_hash(data.get(field))
+        data[field + "_owned_at"] = _now()
 
 
 def _exists(path):
@@ -110,6 +111,7 @@ def _apply(make_plan, path):
                 fields = {field: value if field != "prompt" or value is not None else ""
                           for field, value in edit.fields.items()}
                 fields.update({field + "_owned_at": now for field in edit.fields})
+                fields.update({field + "_owned_hash": text_hash(value) for field, value in edit.fields.items()})
                 store_operation(store, "update", edit.slug, fields, preserve_default=True)
                 provenance = ", ".join(f"{field} from {source}" for field, source in edit.sources.items())
                 summaries["agent:" + edit.slug] = "8.0 upgrade: " + provenance
@@ -139,7 +141,7 @@ def _worker(mode, db_path, rows=None):
 
 
 def _classify_from_files(rows):
-    fields = ("slug", "greeting", "prompt", "provider", "greeting_owned_at", "prompt_owned_at")
+    fields = ("slug", "greeting", "prompt", "provider", "greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash")
     inputs = [{key: row.get(key) for key in fields} for row in rows]
     return [Edit(**edit) for edit in _worker("plan", "", inputs)]
 

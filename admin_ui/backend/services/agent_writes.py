@@ -6,7 +6,7 @@ import sqlite3
 import time
 from datetime import datetime
 from itertools import combinations
-from uuid import UUID
+from uuid import UUID, uuid4
 from contextlib import closing, contextmanager, nullcontext
 from pathlib import Path
 
@@ -151,6 +151,78 @@ def _explained_changes(history, records, pending, previous, since, imported):
     return matched
 
 
+def _ownership_repairs(row):
+    from src.core.agent_text_markers import owns_text, text_hash
+
+    fields, reasons = {}, []
+    for field in ("greeting", "prompt"):
+        stamp = field + "_owned_at"
+        fingerprint = field + "_owned_hash"
+        if not row[stamp] and not row[fingerprint]:
+            continue
+        if not row[stamp] and not row[field] and row[fingerprint] == text_hash(None):
+            continue  # A previous release remains deliberately inheriting.
+        if not owns_text(row, field):
+            fields[fingerprint] = text_hash(row[field])
+            if row[field]:
+                fields[stamp] = _now()
+                reasons.append(field.capitalize() + " edited outside 8.0; agent ownership verified")
+            else:
+                # The remaining empty fingerprint distinguishes a released field
+                # from an unprocessed 7.x row. Keep this operator choice on restart.
+                fields[stamp] = None
+                reasons.append(field.capitalize() + " cleared outside 8.0; this agent inherits again")
+    return fields, ". ".join(reasons)
+
+
+def reconcile_text_ownership(history, path, *, slug=None):
+    """Repair legacy writes and journal the observed value/ownership change together."""
+    from services.config_state import observe
+
+    query = """SELECT slug,greeting,prompt,greeting_owned_at,prompt_owned_at,greeting_owned_hash,prompt_owned_hash
+               FROM agents WHERE (greeting_owned_at IS NOT NULL OR prompt_owned_at IS NOT NULL
+                OR greeting_owned_hash IS NOT NULL OR prompt_owned_hash IS NOT NULL)"""
+    with _agent_reader(path) as reader:
+        if reader is None or "greeting_owned_hash" not in {r[1] for r in reader.execute("PRAGMA table_info(agents)")}:
+            return []
+        candidates = [row["slug"] for row in reader.execute(query + (" AND slug=?" if slug else ""),
+                                                             (slug,) if slug else ()) if _ownership_repairs(row)[0]]
+    if not candidates:
+        return []
+    group = uuid4().hex
+    pending = []
+    with closing(sqlite3.connect(Path(path).resolve().as_uri() + "?mode=rw", uri=True)) as db:
+        db.row_factory = sqlite3.Row
+        try:
+            db.execute("BEGIN IMMEDIATE")
+            for key in candidates:
+                row = db.execute("SELECT * FROM agents WHERE slug=?", (key,)).fetchone()
+                if row is None:
+                    continue
+                fields, summary = _ownership_repairs(row)
+                if not fields:
+                    continue
+                target = "agent:" + key
+                previous = _document(row)
+                before_hash = snapshot_hash(previous)
+                if history.baseline(target) is None:
+                    observe(history, target, previous, before_hash)
+                assignments = ", ".join(f"{column}=?" for column in fields)
+                db.execute(f"UPDATE agents SET {assignments} WHERE slug=?", (*fields.values(), key))
+                document = _document({**dict(row), **fields})
+                rev = observe(history, target, document, snapshot_hash(document), summary=summary,
+                              observed_digest=before_hash, prepare=True, group_id=group)
+                if rev is not None:
+                    pending.append(rev)
+            db.commit()
+        except Exception:
+            db.rollback()
+            history.finish_many(pending, failed=True)
+            raise
+    history.finish_many(pending)
+    return pending
+
+
 def observe_agents(history, *, db_path=None):
     """Refresh externally added, edited and deleted agents from one read-only scan."""
     from services.config_state import observe
@@ -170,6 +242,7 @@ def observe_agents(history, *, db_path=None):
             if missing and missing <= agents_store.NULLABLE_MIGRATION_COLUMNS:
                 with AgentsStore(str(path)):
                     pass
+        repaired = reconcile_text_ownership(history, path)
         seen = set()
         pending = {}
         empty_digest = history.document_digest(snapshot_hash({}))
@@ -196,7 +269,7 @@ def observe_agents(history, *, db_path=None):
         for target in sorted(previous.keys() - seen):
             inspect(target, {}, empty_digest)
         explained = _explained_changes(history, records, pending, previous, since, imported)
-        revisions = []
+        revisions = list(repaired)
         for target, (document, digest) in pending.items():
             if scanned and target not in previous:
                 observe(history, target, {}, empty_digest)
@@ -244,6 +317,7 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
         history = None
         try:
             history = RevisionStore(path)
+            reconcile_text_ownership(history, store.db_path, slug=slug)
             scanned_at = history.agent_observed_at()
             if scanned_at is not None and marker.recent_receipts(store.db_path, scanned_at, time.time()):
                 observe_agents(history, db_path=store.db_path)
@@ -403,7 +477,7 @@ def restore_agents(snapshots, *, actor, summary, undo_of, agent_store=None, expe
             for slug, desired in snapshots.items():
                 existing = current[slug]
                 if desired:
-                    if desired.get("slug") != slug or set(desired) | {"greeting_owned_at", "prompt_owned_at"} != set(store.COLUMNS):
+                    if desired.get("slug") != slug or set(desired) | {"greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash"} != set(store.COLUMNS):
                         raise ValueError("incomplete agent row")
                     if existing and existing["id"] != desired["id"]:
                         raise ValueError("agent identity changed")
@@ -426,7 +500,13 @@ def restore_agents(snapshots, *, actor, summary, undo_of, agent_store=None, expe
                 values = {}
                 for key in store.COLUMNS:
                     value = desired.get(key)
-                    if existing and _canonical(value) == _canonical(previous.get(key)):
+                    if key in ("greeting_owned_hash", "prompt_owned_hash"):
+                        from src.core.agent_text_markers import text_hash
+                        field = key.split("_", 1)[0]
+                        value = text_hash(desired.get(field)) if value is True else None
+                        if existing and existing.get(key) == value:
+                            continue
+                    elif existing and _canonical(value) == _canonical(previous.get(key)):
                         continue
                     if key.endswith("_json") and isinstance(value, (dict, list)):
                         value = json.dumps(value, ensure_ascii=False)

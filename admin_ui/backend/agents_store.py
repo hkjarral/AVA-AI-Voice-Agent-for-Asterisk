@@ -10,7 +10,7 @@ _SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
 NULLABLE_MIGRATION_COLUMNS = {
     "email_recipient", "email_from", "email_enabled", "tool_configs_json",
-    "hangup_policy_json", "avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at",
+    "hangup_policy_json", "avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash",
 }
 
 SCHEMA = """
@@ -25,6 +25,8 @@ CREATE TABLE IF NOT EXISTS agents (
     greeting TEXT,
     greeting_owned_at TEXT,
     prompt_owned_at TEXT,
+    greeting_owned_hash TEXT,
+    prompt_owned_hash TEXT,
     prompt TEXT NOT NULL,
     tools_json TEXT,
     tool_configs_json TEXT,             -- v7.4: structured per-agent tool-scope policies
@@ -79,7 +81,7 @@ class AgentsStore:
                "is_operator_managed","is_active","is_default","source_file",
                "created_at","updated_at","notes",
                "email_recipient","email_from","email_enabled","avatar_preset","avatar_image",
-               "greeting_owned_at","prompt_owned_at"]
+               "greeting_owned_at","prompt_owned_at","greeting_owned_hash","prompt_owned_hash"]
 
     def __init__(self, db_path: str = None, *, existing_only: bool = False):
         # Honor AGENTS_DB_PATH so a relocated DB is written/read consistently with
@@ -114,7 +116,7 @@ class AgentsStore:
             existing = {str(r[1]) for r in
                         self.conn.execute("PRAGMA table_info(agents)").fetchall()}
             with self.conn:
-                for column in ("avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at"):
+                for column in ("avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash"):
                     if column not in existing:
                         self.conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
                 if "email_recipient" not in existing:
@@ -257,7 +259,8 @@ class AgentsStore:
                tool_configs_json=None, hangup_policy_json=None, mcp_json=None, audio_profile=None, extra_json=None,
                is_operator_managed=1, source_file=None, notes=None,
                email_recipient=None, email_from=None, email_enabled=None,
-               avatar_preset=None, avatar_image=None, greeting_owned_at=None, prompt_owned_at=None) -> dict:
+               avatar_preset=None, avatar_image=None, greeting_owned_at=None, prompt_owned_at=None,
+               greeting_owned_hash=None, prompt_owned_hash=None) -> dict:
         slug = slug or slugify(display_name)
         if not slug or not _SLUG_RE.sub("", slug) == slug:
             raise ValueError(f"invalid slug: {slug!r}")
@@ -269,12 +272,13 @@ class AgentsStore:
             """INSERT INTO agents (id,slug,display_name,extension,role_label,provider,
                voice,greeting,prompt,tools_json,tool_configs_json,hangup_policy_json,mcp_json,audio_profile,extra_json,
                is_operator_managed,is_active,is_default,source_file,created_at,updated_at,notes,
-               email_recipient,email_from,email_enabled,avatar_preset,avatar_image,greeting_owned_at,prompt_owned_at)
-               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,?,?,?,?,?,?,?,?,?,?,?)""",
+               email_recipient,email_from,email_enabled,avatar_preset,avatar_image,greeting_owned_at,prompt_owned_at,greeting_owned_hash,prompt_owned_hash)
+               VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,1,0,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
             (str(uuid.uuid4()), slug, display_name, extension, role_label, provider,
              voice, greeting, prompt, tools_json, tool_configs_json, hangup_policy_json, mcp_json, audio_profile, extra_json,
              is_operator_managed, source_file, now, now, notes,
-             email_recipient, email_from, email_enabled, avatar_preset, avatar_image, greeting_owned_at, prompt_owned_at))
+             email_recipient, email_from, email_enabled, avatar_preset, avatar_image, greeting_owned_at, prompt_owned_at,
+             greeting_owned_hash, prompt_owned_hash))
         self._ensure_default_invariant()
         return self.get_by_slug(slug)
 

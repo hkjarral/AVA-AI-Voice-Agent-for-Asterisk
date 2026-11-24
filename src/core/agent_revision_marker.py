@@ -22,7 +22,14 @@ def row_document(row):
     """Decode structured fields for field-level auditing with opaque legacy data protected."""
     doc = dict(row or {})
     for key, value in tuple(doc.items()):
-        if value is None and key in ("greeting_owned_at", "prompt_owned_at"):
+        if key in ("greeting_owned_hash", "prompt_owned_hash"):
+            # Journal semantics, not guessable unkeyed fingerprints of operator text.
+            from src.core.agent_text_markers import text_hash
+            if value is None:
+                doc.pop(key)
+            else:
+                doc[key] = value == text_hash(doc.get(key.split("_", 1)[0]))
+        elif value is None and key in ("greeting_owned_at", "prompt_owned_at"):
             # Old snapshots predate these nullable columns. Their absence means inheritance.
             doc.pop(key)
         elif isinstance(value, bytes):

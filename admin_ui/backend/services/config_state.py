@@ -77,10 +77,11 @@ def file_hash(raw):
     return hashlib.sha256(raw).hexdigest()
 
 
-def observe(store, target, document, digest, names=(), *, actor=None, summary=None):
+def observe(store, target, document, digest, names=(), *, actor=None, summary=None,
+            prepare=False, observed_digest=None, group_id=None):
     """Caller holds the writer lock while inspecting the resource and recording it."""
     digest = store.document_digest(digest)
-    store.reconcile_pending(lambda _: digest, target=target)
+    store.reconcile_pending(lambda _: observed_digest if observed_digest is not None else digest, target=target)
     previous = store.baseline(target)
     if previous and previous[0] == digest:
         return None
@@ -105,12 +106,14 @@ def observe(store, target, document, digest, names=(), *, actor=None, summary=No
             left = SECRET if path in old else MISSING
             right = SECRET if path in flat else MISSING
         changes.append({"path":path, "before":left, "after":right})
-    if not changes and (upgraded or target == "yaml:base"):
+    timestamp_only = target.startswith("agent:") and all(change["path"] == "updated_at" for change in changes)
+    if (not changes and (upgraded or target == "yaml:base")) or timestamp_only:
         store.advance_schema_baseline(target, old_hash, digest, flat)
         return None
     changes = redact(changes, target=target, secret_names=names)
     rev = store.begin(target=target, actor=actor or Actor("external","external"), summary=summary or "Changed outside AVA",
                       changes=changes, inverse=invert(changes), base_hash=old_hash, new_hash=digest,
-                      has_secret_change=has_secret_change(changes), checkpoint=flat, secret_names=names)
-    store.commit(rev)
+                      has_secret_change=has_secret_change(changes), checkpoint=flat, secret_names=names, group_id=group_id)
+    if not prepare:
+        store.commit(rev)
     return rev

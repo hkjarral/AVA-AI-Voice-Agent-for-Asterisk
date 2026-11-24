@@ -91,11 +91,13 @@ def _seed_starter_agents(store, provider, pipeline, assistant_name, assistant_ro
         },
     ]
 
+    from migrations.m4_agent_text import mark_editor_fields
     created = []
     for definition in definitions:
         slug = definition.pop("slug")
         fields = dict(definition, provider=effective_provider, tools_json=tools_json, extra_json=extra_json,
                       notes="Created by the v7.4 starter-agent setup")
+        mark_editor_fields(fields, {"greeting", "prompt"})
         row, _ = store_operation(store, "create", slug, fields)
         created.append(row["slug"])
     store_operation(store, "set_default", "receptionist", {})

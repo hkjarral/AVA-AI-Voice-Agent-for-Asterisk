@@ -8,6 +8,7 @@ import sqlite3
 
 import pytest
 
+from services.revisions import RevisionStore
 from tests.test_resolution_snapshot import FIXTURES, RECORDINGS, ROOT, load_install
 from src.core.agent_text_ownership import assess_agent_text
 from src.core.resolution_snapshot import snapshot
@@ -29,7 +30,6 @@ def yaml_contents(directory):
 def test_post_migration_observables_and_audit(recording, tmp_path, monkeypatch):
     import settings
     from migrations.m4_agent_text import plan, run_pending
-    from services.revisions import RevisionStore
 
     fixture = tmp_path / "config"
     shutil.copytree(recording.parent, fixture)
@@ -109,7 +109,6 @@ def test_equivalent_text_really_moves_without_changing_calls(case, expected_fiel
     """Positive controls use distinct routes and agents with a common legacy result."""
     import settings
     from migrations.m4_agent_text import run_pending
-    from services.revisions import RevisionStore
 
     fixture = tmp_path / "config"
     shutil.copytree(ROOT / "tests/fixtures/agent_text_upgrade" / case, fixture)
