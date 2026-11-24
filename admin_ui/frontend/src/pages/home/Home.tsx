@@ -148,7 +148,7 @@ export default function Home() {
             )}
             {config && <AttentionBanner alert={alerts.data?.attention} />}
             {(checklist.data || alerts.data) && config && (
-                <div className="grid gap-4 lg:grid-cols-2">
+                <div className="grid gap-4 lg:grid-cols-2 lg:[&>:only-child]:col-span-2">
                     {checklist.data && (
                         <ChecklistCard
                             value={checklist.data}

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Home gives alerts the full available row on larger screens once the installation checklist closes.
+
 - Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
 
 - Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
