@@ -93,3 +93,45 @@ def test_upgrade_existing_accounts_preserves_users_and_excludes_pin_from_export(
     assert account_backup.export_snapshot() == before and pin.encode() not in before
     with AccountStore().transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM schema_migrations WHERE version=10").fetchone()[0] == 1
+
+
+def test_engine_picker_only_offers_names_of_configured_voice_routes(client, monkeypatch):
+    from api import config
+
+    c, _, _ = client
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "providers": {"openai_realtime": {"api_key":"private-canary"}, "transcriber":{"type":"other"}},
+        "pipelines": {"desk":{"llm":"private-canary"}}})
+    view = c.get("/api/call-ava")
+    assert sorted((option["kind"], option["name"]) for option in view.json()["engine_options"]) == [
+        ("pipeline","desk"), ("provider","openai_realtime")]
+    assert "private-canary" not in view.text
+
+
+@pytest.mark.parametrize("inherit", [True, False])
+def test_hosted_engine_never_becomes_usable_by_selecting_the_default(client, monkeypatch, inherit):
+    from api import config
+    from services import call_ava_routes
+    c, _, state = client
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "providers":{"hosted":{"type":"elevenlabs_agent"}}, "default_provider":"hosted"})
+    monkeypatch.setattr(call_ava_routes, "_default_context", lambda: {"provider":"hosted","pipeline":None})
+    original = c.get("/api/call-ava").json()
+    if not inherit:
+        with sqlite3.connect(state / "accounts.db") as db:
+            db.execute("UPDATE call_ava_settings SET engine=?", (json.dumps({"kind":"provider","name":"hosted"}),))
+    result = c.get("/api/call-ava").json()
+    assert result["engine_options"] == [] and "ElevenLabs" in result["route_reason"]
+    status = call_ava_routes.connection_check()
+    assert status["status"] == "warning" and "on but not usable" in status["message"]
+    assert "ElevenLabs" in status["message"] and original["pin"] not in json.dumps(status)
+
+
+def test_only_hosted_install_without_default_row_explains_restriction(client, monkeypatch):
+    from api import config
+    from services import call_ava_routes
+    c, _, _ = client
+    monkeypatch.setattr(config, "_read_merged_config_dict", lambda: {
+        "providers": {"hosted": {"type":"elevenlabs_agent"}}, "default_provider":"hosted"})
+    assert "ElevenLabs" in c.get("/api/call-ava").json()["route_reason"]
+    assert "ElevenLabs" in call_ava_routes.connection_check()["message"]

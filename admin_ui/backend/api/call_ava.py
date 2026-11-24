@@ -6,7 +6,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator
 
-from services import call_ava
+from services import call_ava, call_ava_routes
 from services.admin_state import AdminStateError
 from services.config_actor import actor_from_principal
 from services.principal import Principal, get_principal
@@ -56,22 +56,21 @@ def get_settings(response: Response, principal: Principal = Depends(get_principa
     response.headers["Cache-Control"] = "no-store"
     own_admin = principal.kind == "user" and principal.is_admin and principal.on_behalf_of is None
     with errors():
-        return call_ava.read(reveal=own_admin)
+        settings = call_ava.read(reveal=own_admin)
+        reason, options = call_ava_routes.describe(settings["engine"], choices=own_admin)
+        settings["route_reason"] = reason
+        if own_admin:
+            settings["engine_options"] = options
+        return settings
 
 
 @router.put("")
 @policy(SESSION_APPROVAL)
 def save_settings(body: Settings, principal: Principal = Depends(get_principal)):
     engine = body.engine
-    if engine is not None:
-        from api.config import _read_merged_config_dict
-        from src.config.provider_instances import is_full_agent_provider
-        config = _read_merged_config_dict()
-        entries = (config or {}).get(engine.kind + "s") or {}
-        if (engine.name not in entries or
-                (engine.kind == "provider" and not is_full_agent_provider(engine.name, entries[engine.name]))):
-            raise HTTPException(422, "Choose a configured voice provider or pipeline.")
     with errors():
+        if engine and call_ava_routes.describe(engine.model_dump(), choices=False)[0]:
+            raise HTTPException(422, "Choose a configured voice provider or pipeline.")
         return call_ava.update(expected=body.expected_version, actor=actor_from_principal(principal),
                                settings=(body.enabled, body.allowlist, engine.model_dump() if engine else None))
 

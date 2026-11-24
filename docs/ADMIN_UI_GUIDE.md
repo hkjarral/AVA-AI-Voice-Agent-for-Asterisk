@@ -241,6 +241,25 @@ The "best-effort" framing is genuine: catalog URL liveness, GGUF magic verificat
 - Path-traversal blocked on every endpoint that touches a model file
 - The `/delete-file` endpoint refuses to act on community-model files (community models must go through `DELETE /api/custom-models/{id}` so JSON and disk stay in sync)
 
+## Call AVA
+
+Open **System → Asterisk → Call AVA** to select the voice engine, set allowed extensions or rotate the six-digit PIN. The default selection follows the active default Agent’s voice engine. The page shows whether an extension is routed. On a split-host installation the phone interface requires a same-host Admin and engine connection. If the page reports a pairing problem, check the trust volume permissions and use **Re-pair phone interface**.
+
+The PIN stays hidden until an administrator selects **Show PIN**. Leaving the allowlist empty asks every caller who reaches the extension for the PIN. Caller ID can be forged on the PBX. Five failed PIN attempts from one extension in fifteen minutes lock that extension for fifteen minutes. Twenty access failures in an hour disable Call AVA until an administrator enables it again. Home reports the lockout. Regenerating the PIN invalidates active grants.
+
+A verified caller can ask for overall health, the number of active calls, call outcomes or recorded failure counts by stage. Time windows range from one hour to seven days. An unavailable source is reported as unavailable.
+
+### Provider restrictions for operator tools and tests
+
+| Feature | Hosted ElevenLabs Agent behavior |
+| --- | --- |
+| Call AVA | AVA refuses the hosted route because its dashboard can run tools outside the phone permission checks. Select a supported provider or pipeline. This also applies when the default Agent selects the hosted route. |
+| Browser **Talk** test | AVA refuses the connection before starting the hosted session. Use **Type**. |
+| **Type** test | AVA can use an explicitly enabled, labelled text stand-in. Without one the test reports that no text path is available. |
+| In-call Knowledge | To use assigned folders, configure a local Agent prompt and declare the client tool `search_knowledge` with the string parameter `question` in the hosted dashboard. Without the local boundary AVA returns no passages. |
+
+A pipeline that uses ElevenLabs only for speech synthesis can still enforce its own tools and instructions.
+
 ## Per-Instance Provider Credentials (v6.5.2)
 
 Full-agent provider forms (Grok, OpenAI Realtime, Deepgram, Google Live, ElevenLabs Agent) include a uniform **Provider Credentials** card. Paste the API key (or upload service-account JSON for Google Vertex) directly into the card; the Admin UI writes it to a per-instance file under `/app/project/secrets/providers/<provider_key>/` on the server (chmod 0600). The provider's `api_key_file` / `agent_id_file` / `credentials_path` field in YAML is updated automatically — no manual editing required, no secrets stored in `.env` or YAML.

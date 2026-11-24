@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- System → Asterisk now shows Call AVA reachability, voice route, PIN, allowed extensions, pairing and lockout controls, including the restriction on hosted Agents that run their own tools.
+
 - Call AVA verifies engine-signed requests on the same host. The updater installs dedicated phone pairing volumes, and administrators can inspect and repair the pairing.
 
 - Browser audio tests negotiate PCM with hosted adapters and pace playback when a provider sends a complete utterance at once. The selected Agent persona and local interruption state stay scoped to the test.

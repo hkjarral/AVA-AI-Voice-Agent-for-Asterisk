@@ -169,7 +169,7 @@ function AccessFrame({ children }: { children: React.ReactNode }) {
 }
 
 export function ApplicationRoutes() {
-    const { isAdmin, capabilities } = useAuth();
+    const { isAdmin, capabilities, user } = useAuth();
     return (
         <QuerySessionBoundary><SettingsNavigationGuard/><Routes>
             <Route path="/login" element={<Suspense fallback={<PageLoader />}><LoginPage /></Suspense>} />
@@ -212,7 +212,7 @@ export function ApplicationRoutes() {
                                 <Route path="/users" element={<UsersPage />} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />
-                                <Route path="/asterisk" element={<AsteriskPage />} />
+                                <Route path="/asterisk" element={<AsteriskPage key={user?.username} isAdmin={isAdmin} />} />
                                 <Route path="/logs" element={<LogsPage />} />
                                 <Route path="/terminal" element={<TerminalPage />} />
                                 <Route path="/models" element={<ModelsPage />} />
