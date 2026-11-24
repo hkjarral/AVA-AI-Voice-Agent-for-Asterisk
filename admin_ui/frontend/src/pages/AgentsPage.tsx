@@ -1,3 +1,4 @@
+import { Field, Select, TextArea, TextInput } from '@/components/ui';
 import {useQuery} from '../lib/query';
 import {Skeleton} from '../components/ui/Skeleton';
 import { useState } from 'react';
@@ -327,15 +328,15 @@ const AgentsPage = () => {
                 <div className="flex flex-wrap items-center gap-3">
                     <div className="relative min-w-0 flex-1 basis-64">
                         <Search className="pointer-events-none absolute left-3 top-3.5 h-4 w-4 text-muted-foreground" />
-                        <input aria-label="Search agents" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents, voices or tools…"
-                            className="h-11 w-full rounded-lg border border-input bg-card pl-10 pr-3 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
+                        <TextInput aria-label="Search agents" value={query} onChange={event => setQuery(event.target.value)} placeholder="Search agents, voices or tools…"
+                            className="h-11 bg-card pl-10 pr-3 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" />
                     </div>
-                    <select aria-label="Filter by status" value={status} onChange={event => setStatus(event.target.value)} className="h-11 rounded-lg border border-input bg-card px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                    <Select aria-label="Filter by status" value={status} onChange={event => setStatus(event.target.value)} className="h-11 bg-card focus-visible:ring-2 focus-visible:ring-ring">
                         <option value="all">All statuses</option><option value="enabled">Enabled</option><option value="disabled">Disabled</option>
-                    </select>
-                    <select aria-label="Filter by engine" value={engine} onChange={event => setEngine(event.target.value)} className="h-11 max-w-full rounded-lg border border-input bg-card px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring">
+                    </Select>
+                    <Select aria-label="Filter by engine" value={engine} onChange={event => setEngine(event.target.value)} className="h-11 max-w-full bg-card focus-visible:ring-2 focus-visible:ring-ring">
                         <option value="all">All engines</option>{engines.map(value => <option key={value}>{value}</option>)}
-                    </select>
+                    </Select>
                     <div className="flex rounded-lg border border-border bg-card p-1" role="group" aria-label="Agent view">
                         <button aria-label="Cards view" aria-pressed={layout === 'cards'} onClick={() => changeLayout('cards')} className={`inline-flex h-11 w-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring ${layout === 'cards' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}><LayoutGrid className="h-4 w-4" /></button>
                         <button aria-label="List view" aria-pressed={layout === 'list'} onClick={() => changeLayout('list')} className={`inline-flex h-11 w-11 items-center justify-center rounded-md focus-visible:ring-2 focus-visible:ring-ring ${layout === 'list' ? 'bg-secondary text-foreground' : 'text-muted-foreground hover:bg-accent'}`}><List className="h-4 w-4" /></button>
@@ -398,16 +399,15 @@ const AgentsPage = () => {
                     <p className="text-sm text-muted-foreground">
                         Clipboard access is unavailable in this browser context. Select the snippet below and copy it manually.
                     </p>
-                    <label htmlFor="manual-dialplan-snippet" className="text-sm font-medium">
-                        Dialplan for {manualDialplan?.slug}
-                    </label>
-                    <textarea
-                        id="manual-dialplan-snippet"
-                        readOnly
-                        value={manualDialplan?.dialplan ?? ''}
-                        onFocus={(event) => event.currentTarget.select()}
-                        className="w-full min-h-64 rounded-md border border-border bg-background p-3 font-mono text-sm leading-6 text-foreground focus:outline-none focus:ring-2 focus:ring-ring"
-                    />
+                    <Field label={<>Dialplan for {manualDialplan?.slug}</>} htmlFor="manual-dialplan-snippet">
+                        <TextArea
+                            id="manual-dialplan-snippet"
+                            readOnly
+                            value={manualDialplan?.dialplan ?? ''}
+                            onFocus={(event) => event.currentTarget.select()}
+                            className="min-h-64 border-border p-3 font-mono leading-6 text-foreground focus:outline-none focus:ring-ring"
+                        />
+                    </Field>
                 </div>
             </Modal>
         </div>

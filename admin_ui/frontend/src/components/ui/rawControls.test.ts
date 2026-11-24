@@ -4,12 +4,7 @@ import ts from 'typescript';
 
 // Every migration removes its entry. Review any new raw HTML control here.
 const RAW_CONTROL_ALLOWLIST: Record<string, number> = {
-    'components/agents/AgentAvatar.tsx': 1,
-    'components/agents/AgentToolPicker.tsx': 1,
-    'components/agents/ResourceAccessEditor.tsx': 2,
-    'components/agents/TransferAccessEditor.tsx': 3,
     'pages/Advanced/RawYamlPage.recovery.test.tsx': 1,
-    'pages/AgentsPage.tsx': 4,
     'pages/ConfigPages.pendingActions.test.tsx': 1,
     'pages/PipelinesPage.tsx': 1,
     'pages/ProvidersPage.tsx': 10,
