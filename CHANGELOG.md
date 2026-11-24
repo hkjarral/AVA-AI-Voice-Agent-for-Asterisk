@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Add a shared settings save bar with unsaved-change confirmation, keyboard shortcuts, revision links and per-service apply advice.
+
 - Add session-scoped Admin page queries with request deduplication, stale-data recovery and invalidation when the signed-in user or grants change.
 
 - Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.

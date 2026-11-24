@@ -1,0 +1,53 @@
+// @vitest-environment jsdom
+import { act, renderHook, waitFor } from '@testing-library/react';
+import { describe,expect,it,vi } from 'vitest';
+import {useSettingsForm} from './useSettingsForm';
+
+describe('shared settings draft', () => {
+    it('tracks edit, revert, reset, failed save and an acknowledged revision', async () => {
+        const load = vi.fn().mockResolvedValue({volume:1});
+        const save = vi.fn().mockRejectedValueOnce(new Error('offline')).mockResolvedValue({revision:14});
+        const form = renderHook(() => useSettingsForm({load,save}));
+        await waitFor(() => expect(form.result.current.value).toEqual({volume:1}));
+        act(() => form.result.current.setValue({volume:2}));
+        expect(form.result.current.dirty).toBe(true);
+        act(() => form.result.current.setValue({volume:1}));
+        expect(form.result.current.dirty).toBe(false);
+        act(() => form.result.current.setValue({volume:2}));
+        await act(async () => {await form.result.current.save();});
+        expect(form.result.current.error).toBeTruthy();
+        expect(form.result.current.dirty).toBe(true);
+        await act(async () => {await form.result.current.save();});
+        expect(save).toHaveBeenLastCalledWith({volume:2});
+        expect(form.result.current.lastResult?.revision).toBe(14);
+        expect(form.result.current.dirty).toBe(false);
+        act(() => {form.result.current.setValue({volume:7});});
+        act(() => {form.result.current.reset();});
+        expect(form.result.current.value).toEqual({volume:2});
+    });
+    it('submits once and retains edits made while the server is saving', async () => {
+        let finish!: () => void;
+        const save = vi.fn(() => new Promise<void>(resolve => { finish=resolve; }));
+        const form = renderHook(() => useSettingsForm({load:async()=>1,save}));
+        await waitFor(() => expect(form.result.current.value).toBe(1));
+        act(() => form.result.current.setValue(2));
+        act(() => {void form.result.current.save(); void form.result.current.save();});
+        act(() => form.result.current.setValue(3));
+        await act(async () => finish());
+        expect(save).toHaveBeenCalledTimes(1);
+        expect(form.result.current.value).toBe(3);
+        expect(form.result.current.dirty).toBe(true);
+    });
+});
+
+it('preserves a cached draft on mount and checks validation before keyboard submission', async()=>{
+    const load=vi.fn(async()=>({value:0}));
+    const save=vi.fn(async()=>{});
+    const form=renderHook(()=>useSettingsForm({load,save,initial:()=>({value:1}),canSave:v=>v.value>0}));
+    expect(form.result.current.value).toEqual({value:1});
+    expect(load).not.toHaveBeenCalled();
+    act(()=>form.result.current.setValue({value:-1}));
+    await act(async()=>{await form.result.current.save();});
+    expect(save).not.toHaveBeenCalled();
+    expect(form.result.current.dirty).toBe(true);
+});
