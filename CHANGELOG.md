@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- When another Slack group member presses a verified control intended for someone else, AVA privately explains how to make their own request.
+
 - Call History retains the destination of a confirmed blind transfer. The call feed distinguishes a transfer request from a PBX-confirmed handoff or an observed answer.
 
 - The call feed sends a daily digest at the linked operator’s chosen time. It reports outcomes, the busiest hour and open follow-ups. Calls during quiet hours appear in the digest.

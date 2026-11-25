@@ -72,6 +72,7 @@ class Transport:
         self.acks = []
         self.writes = []
         self.opened = []
+        self.ephemeral = []
         self.team = INSTALL.team_id
         self.app = INSTALL.app_id
         self.user = INSTALL.bot_user_id
@@ -108,6 +109,11 @@ class Transport:
 
     async def chat_update(self, **params):
         return await self.chat_postMessage(**params)
+
+    async def chat_postEphemeral(self, **params):
+        assert self.acks
+        self.ephemeral.append(params)
+        return Response()
 
     async def conversations_open(self, *, users):
         self.opened.append(users)
@@ -377,6 +383,50 @@ async def test_bounded_controls_keep_native_room_sender_thread_and_exact_card_th
         h.now += 700
         await h.feed(base)
         assert len(h.events) == 3
+    finally:
+        await h.stop()
+
+
+async def test_other_group_member_receives_only_one_fixed_ephemeral_for_their_own_action():
+    h = Harness()
+    await h.start()
+    try:
+        await h.feed(envelope("thread-mention"))
+        original = h.events[-1]
+        card = Card("contacts", (("Secret", "private marker"),), (Button("Select","pick_contact","sensitive-id",1,"a"*64),))
+        await h.channel.reply(original,card)
+        token = next(b["elements"][0]["value"] for b in h.api.writes[0]["blocks"] if "elements" in b)
+        press = envelope("bound-button")
+        payload = press["payload"]
+        payload["actions"][0]["value"] = token
+        payload["message"]["thread_ts"] = original.thread_ts
+        payload["user"]["id"] = "U00000009"
+        for section,key,value in [
+            ("team","id","TFOREIGN"), ("user","team_id","TFOREIGN"),
+            ("container","message_ts","2000.400000"), ("message","bot_id","BOTHER"),
+            ("message","thread_ts","2000.500000"), ("actions","action_ts","10.000000"),
+        ]:
+            forged = copy.deepcopy(press)
+            item = forged["payload"][section]
+            (item[0] if section == "actions" else item)[key] = value
+            await h.feed(forged)
+            assert not h.api.ephemeral
+        await h.feed(press)
+        await h.feed(dict(press,envelope_id="duplicate"))
+        assert h.api.ephemeral == [{"channel": ROOM, "user":"U00000009",
+            "text":"Only the person who requested this can use it. Send your own request in a direct message."}]
+        assert len(h.events)==len(h.api.writes)==1 and not h.api.opened
+        async def unavailable(**params):
+            raise ConnectionError("private hint unavailable")
+        h.api.chat_postEphemeral = unavailable
+        failed = copy.deepcopy(press)
+        failed["payload"]["actions"][0]["action_ts"] = "2002.000001"
+        await h.feed(failed)
+        assert h.channel.health().state == "ready"
+        assert len(h.events) == len(h.api.writes) == 1
+        payload["user"]["id"] = original.user
+        await h.feed(press)
+        assert len(h.events)==2 and len(h.api.ephemeral)==1
     finally:
         await h.stop()
 

@@ -58,6 +58,13 @@ class BoundButton:
     button: Button
 
 
+@dataclass(frozen=True)
+class WrongRecipient:
+    room: str
+    user: str
+    click: str
+
+
 class SlackPeer:
     def __init__(self, installation, clients, clock, capabilities, on_verified):
         self.install = installation
@@ -69,6 +76,7 @@ class SlackPeer:
         self.bound = False
         self.proactive = False
         self.buttons = OrderedDict()
+        self.notified_clicks = OrderedDict()
         self.activation = None
 
     async def connect(self):
@@ -111,6 +119,7 @@ class SlackPeer:
         self.bound = False
         self.capabilities(False)
         self.buttons.clear()
+        self.notified_clicks.clear()
         socket, self.socket = self.socket, None
         self.web = None
         if socket is not None:
@@ -229,10 +238,14 @@ class SlackPeer:
             or bound.expires <= self.clock()
             or bound.ref != SentRef(room, ts)
             or msg.get("thread_ts") != bound.thread_ts
-            or (bound.audience_user is not None and user != bound.audience_user)
         ):
             return
         key = hashlib.sha256("|".join((user, room, ts, at, token)).encode()).hexdigest()
+        if bound.audience_user is not None and user != bound.audience_user:
+            now = self.clock()
+            if _id(room, "CG") and max(self.activation, now - 600) <= float(at) <= now + 60:
+                return WrongRecipient(room, user, key)
+            return
         event = ButtonPress(
             user,
             room,
@@ -267,8 +280,21 @@ class SlackPeer:
                     data = self._message(p)
                 elif frame.get("type") == "interactive":
                     data = self._button(p)
-            if data is None:
+            if data is None or isinstance(data, WrongRecipient):
                 await socket.ack(key)
+                if isinstance(data, WrongRecipient) and data.click not in self.notified_clicks:
+                    self.notified_clicks[data.click] = None
+                    if len(self.notified_clicks) > 512:
+                        self.notified_clicks.popitem(last=False)
+                    try:
+                        async with asyncio.timeout(2):
+                            await self._connected().chat_postEphemeral(
+                                channel=data.room, user=data.user,
+                                text="Only the person who requested this can use it. Send your own request in a direct message.",
+                            )
+                    except Exception:
+                        # A private hint is best-effort; never fall back to posting in the room.
+                        pass
                 continue
             event_id, occurred, event = data
 
