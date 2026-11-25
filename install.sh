@@ -1901,6 +1901,13 @@ bootstrap_ui() {
     fi
     local ui_port
     ui_port="$($COMPOSE exec -T admin_ui python -c 'import os; print(os.environ.get("UVICORN_PORT", "3003"))')" || return 1
+    local import_check import_code=0
+    import_check="$($COMPOSE exec -T -u appuser admin_ui python -m services.knowledge_import_check 2>/dev/null)" || import_code=$?
+    case "$import_code" in
+        0) print_info "$import_check" ;;
+        2) print_warning "$import_check" ;;
+        *) print_warning "Could not check Knowledge file import. Open Knowledge to check again or choose New note to paste text." ;;
+    esac
     print_success "Admin UI is healthy. Open http://<server-ip>:${ui_port:-3003}"
     print_info "Retrieve the one-time password: $COMPOSE logs admin_ui | grep -i password"
     print_info "Complete the Setup Wizard, then start the AI Engine and selected Local AI components. Restrict port 3003 to trusted access."

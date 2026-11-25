@@ -335,6 +335,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Knowledge checks document isolation before accepting an upload. On unsupported hosts, setup, upgrade checks and the Knowledge page explain how to paste a note or enable file import. Missing notes, storage problems and stale edit versions now include a recovery step.
+
 - Calls keep working after a source-only engine update. Connection Check explains how to rebuild an older engine image to enable Knowledge. A call skips a deleted source immediately, and routine pipeline logs omit private tool results and spoken answers.
 
 - AVA warns when Admin and the engine see different Knowledge folders. An unavailable index leaves calls running. A changed, deleted or restored note is checked again before editing; conflicting saves preserve a recoverable copy.

@@ -13,6 +13,7 @@ from src.knowledge import vault
 
 @pytest.fixture
 def editor(tmp_path, monkeypatch):
+    monkeypatch.setattr(knowledge, "import_readiness", lambda: {"status":"ready", "message":"Document import is ready."})
     state = tmp_path / "private"
     state.mkdir(mode=0o700)
     data = tmp_path / "data"
@@ -279,3 +280,40 @@ def test_editor_read_discards_result_if_vault_generation_changed(editor, monkeyp
     result = client.get("tree")
     assert result.status_code == 503
     assert "notes" not in result.json()
+
+
+def test_import_readiness_refuses_before_staging_and_leaves_notes_available(editor, monkeypatch):
+    from services import knowledge_import_check as probe
+    from unittest.mock import AsyncMock
+    client, app, viewer, layout = editor
+    monkeypatch.setattr(knowledge, "import_readiness", lambda: {"status":"unavailable", "message":probe.UNAVAILABLE})
+    stage = AsyncMock()
+    monkeypatch.setattr(knowledge.uploads, "stage", stage)
+    check = client.get("import-check")
+    assert check.status_code == 200 and "Landlock" in check.json()["message"]
+    refused = client.post("uploads", params={"filename":"plain.txt"}, content=b"ordinary text")
+    assert refused.status_code == 503 and "New note" in refused.json()["detail"]
+    stage.assert_not_awaited()
+    assert client.post("notes", json={"path":"Manual.md", "text":"Manually pasted text"}).status_code == 201
+    app.dependency_overrides[get_principal] = lambda: viewer
+    assert client.get("import-check").status_code == 403
+
+
+@pytest.mark.parametrize(("exc","next_step"), [
+    (FileNotFoundError(), "Refresh Knowledge"), (FileExistsError(), "Choose another name"),
+    (OSError(), "storage"), (writes.KnowledgeWriteUnavailable("offline"), "Recovery"),
+])
+def test_storage_failures_offer_an_operator_next_step(exc, next_step):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as err:
+        with knowledge.errors():
+            raise exc
+    assert next_step in err.value.detail and any(word in err.value.detail for word in ("Refresh", "Choose", "Open", "Ask"))
+
+
+@pytest.mark.parametrize(("version","code"), [(None,428),("invalid",400)])
+def test_import_note_version_failure_explains_how_to_retry(version, code):
+    from fastapi import HTTPException
+    with pytest.raises(HTTPException) as err:
+        knowledge.fingerprint(version)
+    assert err.value.status_code == code and "Reopen" in err.value.detail

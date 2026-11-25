@@ -58,3 +58,25 @@ func TestEnginePairingCheckUsesFixedAdminProbeAndHandlesOlderImages(t *testing.T
 		}
 	}
 }
+
+func TestKnowledgeImportReadinessIsAdvisoryDuringUpgrades(t *testing.T) {
+	bin := t.TempDir()
+	script := "#!/bin/sh\nif [ \"$1\" = inspect ]; then echo '[{\"State\":{\"Running\":true}}]'; exit 0; fi\n[ \"$*\" = 'exec -u appuser admin_ui python -m services.knowledge_import_check' ] || exit 9\necho \"$MESSAGE\"; exit \"$CODE\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin)
+	for _, tc := range []struct {
+		code, msg string
+		want      Status
+	}{
+		{"0", "Ready", StatusPass}, {"2", "Use New note", StatusWarn},
+		{"1", "No module named services.knowledge_import_check", StatusSkip}, {"1", "runtime unavailable", StatusWarn},
+	} {
+		t.Setenv("MESSAGE", tc.msg)
+		t.Setenv("CODE", tc.code)
+		if got := (&Runner{}).checkKnowledgeImport(); got.Status != tc.want {
+			t.Fatalf("exit %s: got %+v", tc.code, got)
+		}
+	}
+}

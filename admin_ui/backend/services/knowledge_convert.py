@@ -7,9 +7,10 @@ from pathlib import Path
 import stat
 import sys
 
+from .knowledge_import_check import UNAVAILABLE, WORKER, WORKER_ENV
+
 MAX_UPLOAD = 20 * 1024**2
 TIMEOUT = 60
-WORKER = Path(__file__).resolve().parents[1] / "knowledge_convert_worker.py"
 _CAPACITY = asyncio.Semaphore(2)
 
 
@@ -48,15 +49,14 @@ async def convert_open(source) -> Conversion:
     if info.st_size > MAX_UPLOAD:
         return refused("Upload a file of 20 MiB or less.")
     if sys.platform != "linux":
-        return refused("Conversion requires the Linux Admin image for network isolation and a memory limit.")
+        return refused(UNAVAILABLE)
     if _CAPACITY.locked():
         return refused("Two documents are being converted. Try again shortly.")
     async with _CAPACITY:
         process = await asyncio.create_subprocess_exec(
             sys.executable, "-I", "-B", str(WORKER), stdin=source,
             stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-            cwd="/", env={"PATH": "/usr/bin:/bin", "LANG": "C.UTF-8",
-                          "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1"},
+            cwd="/", env=WORKER_ENV,
         )
         try:
             async with asyncio.timeout(TIMEOUT):
@@ -66,7 +66,10 @@ async def convert_open(source) -> Conversion:
                     if len(chunks) > 8 * 1024**2:
                         return refused("The preview is too large. Split the document and retry.")
                 if await process.wait() == 0:
-                    return Conversion(**json.loads(chunks))
+                    converted = Conversion(**json.loads(chunks))
+                    if converted.kind == "isolation_unavailable":
+                        return refused(UNAVAILABLE)
+                    return converted
             return refused("The conversion worker stopped. Try a smaller document.")
         except TimeoutError:
             return refused("Document conversion timed out. Split the document and retry.")

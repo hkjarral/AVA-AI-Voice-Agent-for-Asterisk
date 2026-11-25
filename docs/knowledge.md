@@ -51,7 +51,7 @@ Choose **Upload a file**, review the converted Markdown and its page, sheet or r
 | DOCX | Converted paragraphs and table structure. Save older binary Word files as DOCX first. |
 | XLSX | Sheet and row attribution, merged headings and saved formula values. Missing cached values appear blank. |
 
-The upload limit is 20 MiB. Office archives may contain up to 5,000 entries and 200 MiB of declared uncompressed data. The converted note must fit within 512 KiB. A spreadsheet may contain up to 100 worksheets, 50,000 rows per sheet and 1,024 columns per row. Conversion runs in a bounded Linux subprocess. If isolation is unavailable, Admin explains the refusal. AVA does not perform OCR, recalculate spreadsheet formulas or fetch linked material during conversion.
+The upload limit is 20 MiB. Office archives may contain up to 5,000 entries and 200 MiB of declared uncompressed data. The converted note must fit within 512 KiB. A spreadsheet may contain up to 100 worksheets, 50,000 rows per sheet and 1,024 columns per row. Before showing the file picker, Admin checks the actual isolated reader. File import requires Linux 5.13 or later with Landlock enabled, including for plain text uploads. On hosts such as stock CentOS 7, choose **New note** and paste the text, or move Admin to a supported Linux host. AVA does not perform OCR, recalculate spreadsheet formulas or fetch linked material during conversion.
 
 ## Verify a caller's sources
 

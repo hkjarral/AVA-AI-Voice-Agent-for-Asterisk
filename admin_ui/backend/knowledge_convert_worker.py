@@ -255,11 +255,16 @@ def convert_document(data):
 
 
 def main():
+    checking = sys.argv[1:] == ["--check"]
     try:
         confine()
     except Exception:
-        print(json.dumps({"status":"refused","refusal":"Linux document isolation is unavailable. Check the Admin runtime."}))
+        if checking:
+            return 2
+        print(json.dumps({"status":"refused","kind":"isolation_unavailable"}))
         return
+    if checking:
+        return 0
     try:
         data = sys.stdin.buffer.read(20*MIB + 1)
         if len(data) > 20*MIB:
@@ -274,4 +279,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

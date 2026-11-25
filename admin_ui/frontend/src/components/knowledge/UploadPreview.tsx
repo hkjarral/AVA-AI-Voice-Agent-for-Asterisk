@@ -1,6 +1,6 @@
 import ReactMarkdown from 'react-markdown';
 import uploadGuide from '../../content/knowledge-upload.md?raw';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, TextInput, TextArea } from '../ui';
 import { api, detail } from './model';
@@ -20,6 +20,18 @@ export function UploadPreview({
     folders: string[];
     onAccepted: (path: string) => void;
 }) {
+    const [check, setCheck] = useState<{ status: string; message: string } | null>(null);
+    const [attempt, setAttempt] = useState(0);
+    useEffect(() => {
+        let current = true;
+        const unknown = { status: 'unknown', message: 'AVA could not check this server for file import. Choose New note to type or paste text, or check again.' };
+        axios.get(api + '/import-check')
+            .then(({ data }) => {
+                if (current) setCheck(data && typeof data.message === 'string' ? data : unknown);
+            })
+            .catch(() => { if (current) setCheck(unknown); });
+        return () => { current = false; };
+    }, [attempt]);
     const [item, setItem] = useState<Preview | null>(null);
     const [text, setText] = useState(''),
         [title, setTitle] = useState(''),
@@ -83,9 +95,17 @@ export function UploadPreview({
                 </div>
             </details>
             {!item && (
+                <p role="status">{check?.message ?? 'Checking whether this server can safely import files…'}</p>
+            )}
+            {!item && check && check.status !== 'ready' && (
+                <Button variant="secondary" onClick={() => { setCheck(null); setAttempt(n => n + 1); }}>
+                    Check again
+                </Button>
+            )}
+            {!item && check?.status === 'ready' && (
                 <Field
                     label="Upload a file"
-                    hint="Up to 20 MiB. Review the converted text before adding it to the vault."
+                    hint="Choose a file of about 20 MB or less. Review the converted text before adding it to the vault."
                 >
                     <TextInput
                         type="file"
@@ -109,8 +129,7 @@ export function UploadPreview({
                     ))}
                     {item.status === 'refused' ? (
                         <p role="alert">
-                            {item.refusal} Try a supported document with selectable text or create a Markdown
-                            note.
+                            {item.refusal || 'AVA could not read this file. Choose New note and paste the text, or try a document with selectable text.'}
                         </p>
                     ) : (
                         <>

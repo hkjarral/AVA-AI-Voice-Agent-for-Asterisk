@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from services import knowledge_adoption as adoption, knowledge_uploads as uploads
 from services.knowledge_convert import MAX_UPLOAD
+from services.knowledge_import_check import readiness as import_readiness
 from services import knowledge_identity as identity
 from services import knowledge_recovery as recovery
 from services import knowledge_agents, knowledge_scan, knowledge_writes as writes
@@ -49,10 +50,10 @@ class Adoption(BaseModel):
 
 def fingerprint(value):
     if value is None:
-        raise HTTPException(428, "Review the current version before making this change.")
+        raise HTTPException(428, "AVA could not confirm which version you reviewed. Reopen the note and review the latest text before trying again.")
     match = re.fullmatch(r'"([a-f0-9]{64})"', value)
     if not match:
-        raise HTTPException(400, "Supply the quoted ETag of the reviewed version.")
+        raise HTTPException(400, "AVA could not recognize this note version. Reopen the note and review the latest text before trying again.")
     return match[1]
 
 
@@ -73,15 +74,15 @@ def errors(path=None):
     except uploads.UploadConflict as exc:
         raise HTTPException(409, str(exc)) from None
     except adoption.StaleVaultPreview:
-        raise HTTPException(409, "The folder changed. Review it again before adopting it.") from None
+        raise HTTPException(409, "The folder changed. Refresh Knowledge and review the new note count before adopting the folder.") from None
     except (identity.VaultIdentityError, writes.KnowledgeWriteUnavailable):
-        raise HTTPException(503, "The knowledge vault is unavailable or needs administrator review.") from None
+        raise HTTPException(503, "AVA cannot verify the knowledge folder. Open Recovery in Knowledge and ask your administrator to check the mounted folder before trying again.") from None
     except FileNotFoundError:
-        raise HTTPException(404, "The requested knowledge item was not found.") from None
+        raise HTTPException(404, "AVA could not find this item. Refresh Knowledge and select it again, or upload the document again if its preview expired.") from None
     except FileExistsError:
-        raise HTTPException(409, "An item with this name already exists.") from None
+        raise HTTPException(409, "An item with this name already exists. Choose another name, or open the existing item to edit it.") from None
     except (OSError, RuntimeError):
-        raise HTTPException(503, "Knowledge storage is unavailable.") from None
+        raise HTTPException(503, "AVA cannot access knowledge storage. Ask your administrator to check the data folder and its permissions, then refresh Knowledge.") from None
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from None
 
@@ -274,6 +275,13 @@ class AcceptUpload(Document):
 _upload_slots = asyncio.Semaphore(2)
 
 
+@router.get("/import-check")
+@policy(ADMIN)
+def import_check(response: Response):
+    response.headers["Cache-Control"] = "no-store"
+    return import_readiness()
+
+
 @router.post("/uploads", status_code=201)
 @policy(ADMIN)
 async def upload(request: Request, filename: str = Query(min_length=1, max_length=vault.MAX_NAME)):
@@ -282,15 +290,18 @@ async def upload(request: Request, filename: str = Query(min_length=1, max_lengt
         if _upload_slots.locked():
             raise HTTPException(429, "Two uploads are in progress. Try again shortly.")
         async with _upload_slots:
+            check = await asyncio.to_thread(import_readiness)
+            if check["status"] != "ready":
+                raise HTTPException(503, check["message"])
             raw = bytearray()
             try:
                 async with asyncio.timeout(60):
                     async for chunk in request.stream():
                         if len(raw) + len(chunk) > MAX_UPLOAD:
-                            raise HTTPException(413, "Upload a file of 20 MiB or less.")
+                            raise HTTPException(413, "This file is too large. Split it into files of about 20 MB or less and upload one at a time.")
                         raw.extend(chunk)
             except TimeoutError:
-                raise HTTPException(408, "Upload timed out.") from None
+                raise HTTPException(408, "The upload took too long. Check the connection and try again with a smaller file.") from None
             return await uploads.stage(filename, raw)
 
 

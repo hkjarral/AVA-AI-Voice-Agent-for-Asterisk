@@ -31,6 +31,7 @@ beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(axios.get).mockImplementation(async url => {
         if (url.endsWith('/tree')) return { data: tree };
+        if (url.endsWith('/import-check')) return { data: { status: 'ready', message: 'Document import is ready.' } };
         if (url.endsWith('/vault-adoption')) return { data: { candidate: null } };
         if (url.endsWith('/api/agents')) return { data: [{ slug: 'desk', display_name: 'Desk agent' }] };
         if (url.includes('/notes/')) return { data: note };
