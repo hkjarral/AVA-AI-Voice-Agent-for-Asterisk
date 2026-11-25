@@ -1,6 +1,11 @@
 {
   "authenticated": [
     "GET /api/chat/me/links",
+    "GET /api/chat/me/reports",
+    "POST /api/chat/me/reports",
+    "PUT /api/chat/me/reports/{handle}",
+    "DELETE /api/chat/me/reports/{handle}",
+    "POST /api/chat/me/reports/{handle}/send",
     "POST /api/chat/me/codes",
     "DELETE /api/chat/me/links/{link_id}",
     "GET /api/auth/me",
@@ -88,6 +93,7 @@
   ],
   "service(chat)": [
     "POST /internal/chat/control",
+    "POST /internal/chat/deliveries",
     "POST /internal/chat/redeem",
     "POST /internal/chat/message"
   ],

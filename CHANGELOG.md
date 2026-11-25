@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Operators can schedule weekday call reports for a linked account or an approved group. Core checks grants at send time, coalesces missed occurrences and records ambiguous sends for review.
+
 - The Channels tab shows Slack permissions, WhatsApp setup and QR pairing, Cloud verification status, and installation-specific Slack group approvals.
 
 - Slack reply approvals and contact choices stay in the message thread where the operator requested them.

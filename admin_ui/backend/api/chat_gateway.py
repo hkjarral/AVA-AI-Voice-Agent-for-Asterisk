@@ -13,7 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ask
-from services import assistant_actions, bot_control, chat_authority, chat_links, contact_candidates
+from services import assistant_actions, bot_control, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -188,3 +188,16 @@ async def control(request: Request):
         raise HTTPException(422,"Invalid bot control operation.") from None
     except (AdminStateError, sqlite3.Error, OSError):
         raise HTTPException(503,"Bot control unavailable.") from None
+
+@router.post("/deliveries")
+@policy(CHAT_SIGNED)
+async def deliveries(request: Request):
+    try:
+        data = await chat_subscriptions.exchange(verified_chat_body(request))
+        return JSONResponse(data, headers={"Cache-Control":"no-store"})
+    except ValidationError:
+        raise HTTPException(422,"Invalid delivery operation.") from None
+    except chat_subscriptions.Conflict:
+        raise HTTPException(409,"Delivery unavailable.") from None
+    except (AdminStateError, sqlite3.Error, OSError):
+        raise HTTPException(503,"Delivery storage unavailable.") from None

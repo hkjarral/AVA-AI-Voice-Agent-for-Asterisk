@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import bot_control, chat_channels, chat_links
+from services import bot_control, chat_channels, chat_links, chat_subscriptions
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -33,6 +33,8 @@ def storage():
         yield
     except chat_links.Refused:
         raise HTTPException(403, "A named operator and a verified channel installation are required.") from None
+    except chat_subscriptions.Conflict:
+        raise HTTPException(409, "The subscription changed or delivery is in progress.") from None
     except chat_links.RateLimited:
         raise HTTPException(429, "Too many linking codes. Try again later.") from None
     except (AdminStateError, sqlite3.Error, OSError):
@@ -161,3 +163,37 @@ def retry_bot(body: RetryInput):
             raise HTTPException(409,"Bot is running or an installation retry is in progress.") from None
         except bot_control.PackageUnavailable:
             raise HTTPException(503,"The optional bot package could not be started.") from None
+
+@router.get("/me/reports")
+@policy(AUTHENTICATED)
+def reports(owner: str = Depends(own)):
+    with storage():
+        return chat_subscriptions.mine(owner)
+
+
+@router.post("/me/reports", status_code=201)
+@policy(AUTHENTICATED)
+def subscribe(body: chat_subscriptions.ReportInput, owner: str = Depends(own)):
+    with storage():
+        return chat_subscriptions.subscribe(owner, body)
+
+
+@router.put("/me/reports/{handle}")
+@policy(AUTHENTICATED)
+def update_report(handle: str, body: chat_subscriptions.ReportChange, owner: str = Depends(own)):
+    with storage():
+        return chat_subscriptions.edit(owner, handle, body)
+
+
+@router.delete("/me/reports/{handle}", status_code=204)
+@policy(AUTHENTICATED)
+def cancel_report(handle: str, version: int, owner: str = Depends(own)):
+    with storage():
+        chat_subscriptions.cancel(owner, handle, version)
+
+
+@router.post("/me/reports/{handle}/send",status_code=204)
+@policy(AUTHENTICATED)
+def send_report(handle: str, owner: str = Depends(own)):
+    with storage():
+        chat_subscriptions.send_now(owner, handle)

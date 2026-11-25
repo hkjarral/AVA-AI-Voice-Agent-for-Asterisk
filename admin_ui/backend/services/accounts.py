@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 20
+_SCHEMA_VERSION = 21
 
 
 class AccountStore:
@@ -317,6 +317,16 @@ class AccountStore:
                 channel TEXT PRIMARY KEY CHECK(channel IN ('telegram','whatsapp','slack')),
                 binding TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(20,?)", (self._now(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_subscriptions(
+                handle TEXT PRIMARY KEY, owner TEXT NOT NULL, link_id TEXT NOT NULL,
+                channel TEXT NOT NULL, binding TEXT NOT NULL, group_id TEXT,
+                weekdays TEXT NOT NULL, local_time TEXT NOT NULL, created INTEGER NOT NULL,
+                paused INTEGER NOT NULL DEFAULT 0, manual INTEGER,
+                last_occurrence INTEGER NOT NULL DEFAULT 0, occurrence INTEGER,
+                state TEXT NOT NULL DEFAULT 'scheduled', reason TEXT, receipt TEXT UNIQUE,
+                lease_end INTEGER, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1)""")
+            db.execute("CREATE INDEX IF NOT EXISTS chat_subscription_channel ON chat_subscriptions(channel,binding)")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(21,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

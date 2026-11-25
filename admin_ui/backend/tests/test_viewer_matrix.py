@@ -25,7 +25,7 @@ def test_mounted_routes_with_session_bearer_phone_and_chat_identities(tmp_path):
     report = json.loads(receipt.read_text())
     assert not report["errors"], "\n".join(report["errors"])
     assert report.get("engine_phone_routes") == ["POST /internal/call-ava/revoke", "POST /internal/call-ava/tools/{name}", "POST /internal/call-ava/verify"]
-    assert report.get("chat_routes") == ["POST /internal/chat/control", "POST /internal/chat/message", "POST /internal/chat/redeem"]
+    assert report.get("chat_routes") == ["POST /internal/chat/control", "POST /internal/chat/deliveries", "POST /internal/chat/message", "POST /internal/chat/redeem"]
     assert report.get("viewer_agent_export") == "/api/agents/row_fixture/export"
     assert result.returncode == 0
     print("Mounted route matrix", json.dumps(report["counts"], sort_keys=True))
