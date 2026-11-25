@@ -509,3 +509,27 @@ async def test_current_core_delivery_admission_is_required_for_private_replies(r
     assert any(body.get("kind") == "check_delivery" for _, body in core.calls) == (
         result == "stale"
     )
+
+
+@pytest.mark.parametrize("notice, expected", [
+    ("That card is not yours or has expired.", "That card is not yours or has expired."),
+    ("Searching contacts by name requires the call content permission.",
+     "Searching contacts by name requires the call content permission."),
+    ("That card is not yours or has expired. Contact: private fixture", "This request is unavailable."),
+])
+async def test_runtime_relays_only_fixed_contact_permission_and_stale_card_notices(notice, expected):
+    core=Core()
+    core.enabled=True
+    post=core.post
+    async def response(path, body):
+        if path.endswith("/message"):
+            return {"kind":"text","text":notice}
+        return await post(path,body)
+    core.post=response
+    r=Runtime(core,make_channel=Channel,clock=lambda:100)
+    await r.refresh()
+    try:
+        await r.channel.handler(Message("12","12",None,"find contact"))
+        assert r.channel.sent==[("12",expected)]
+    finally:
+        await r.close()

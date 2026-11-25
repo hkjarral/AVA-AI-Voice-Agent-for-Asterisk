@@ -266,6 +266,8 @@ class Runtime:
             reason = result.get("text")
             safe_refusals = (
                 NO_ACCESS,
+                "That card is not yours or has expired.",
+                "Searching contacts by name requires the call content permission.",
                 "Too many requests. Please try again later.",
             )
             if result.get("kind") != "text" or reason not in safe_refusals:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AVA Bot explains when a contact card expired or a name search requires call-content permission.
+
 - Unlinked chat traffic updates one bounded daily counter per installation without displacing operator activity. A contact button used by another sender returns a fixed refusal.
 
 - The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
