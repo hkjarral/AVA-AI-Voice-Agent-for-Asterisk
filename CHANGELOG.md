@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Operators can ask for changes in their own words in Ask AVA and direct chat. AVA prepares the draft or confirmation card from the operator’s typed messages and asks for missing details. Personal notes, business profiles, call content and previous bot replies can inform discussion without supplying a change’s target or values.
+
 - Chat action recovery uses sixteen fixed lock files on the validated private Admin volume.
 
 - Linked operators can request a proposal confirmation card. AVA Bot → Operations shows approval permissions, risks and daily usage. Administrators can suspend chat actions, including Undo, while web Change History remains available. Master switch changes appear on Home and in Change History.

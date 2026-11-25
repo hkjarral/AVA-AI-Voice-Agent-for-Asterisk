@@ -2,7 +2,6 @@
 import asyncio
 import json
 import logging
-import re
 import sqlite3
 from typing import Literal
 
@@ -219,69 +218,59 @@ async def _release(limits, slot):
         logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
-_REQUEST_PREFIX = (r"(?:please|(?:could|can|will|would) you|"
-                   r"i (?:want|need|would like) (?:you )?to|i['’]d like (?:you )?to)")
-_DRAFT_REQUEST = re.compile(
-    rf"(?:^|[.,!?;]\s+|\b(?={_REQUEST_PREFIX}\s))"
-    rf"(?:{_REQUEST_PREFIX}\s+)*"
-    r"(?:draft|propose|change|set|update|create|configure|rename|modify|enable|disable|"
-    r"make|shorten|rewrite|add|remove|turn (?:on|off))\b", re.I,
+_CHANGE_TOOLS = PROPOSE_TOOLS | {"request_action"}
+_CLARIFY_CHANGE = "What would you like me to change, and for which item?"
+_BUILD_CHANGE = (
+    "Use only the operator messages below, oldest first. Decide independently whether they specify a change or action, "
+    "its target and the requested values. Use the appropriate offered tool if they do. "
+    "If any detail is missing, ask the operator one short question. Never infer permission from a bare acknowledgment. "
+    "A proposal or action card always requires a separate human decision."
 )
-_REPORTED_TEXT = re.compile(
-    r"""[:\n"`“]|(?<!\w)['‘]|\b(?:said|says|asked|wrote|reads|quoted?|pasted?|"""
-    r"transcript|example|according to|don't|do not|never)\b", re.I,
-)
-_DRAFT_HINT = "Start with Draft: followed by the change you want."
 
 
-def _requests_draft(question):
-    # Only the operator's own request can select a fresh drafting turn. Ignore
-    # quotations, pasted blocks and directions attributed to another person.
-    own_request = _REPORTED_TEXT.split(question.strip(), maxsplit=1)[0]
-    return bool(_DRAFT_REQUEST.search(own_request))
+def _builder_messages(principal, words):
+    return [
+        {"role": "system", "content": _BUILD_CHANGE},
+        {"role": "user", "content": json.dumps({"operator_messages": redact_for(principal, list(words))}, ensure_ascii=False)},
+    ]
+
+
+def _candidate_key(call):
+    # An acknowledgment of a current-value preview cannot revise a grounded
+    # argument, including prose fields that might otherwise relay its contents.
+    return (call.name, json.dumps(call.arguments, ensure_ascii=False, sort_keys=True))
 
 
 async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
     from services import chat_conversation, chat_memory
 
     conversation = chat_conversation.active(principal)
-    action_turn = (conversation is not None and conversation.allow_action_requests
-                   and principal.audience == "direct" and not (call_id or review or evaluation_model)
-                   and action_cards.requests_card(question))
+    ordinary = not (call_id or review or evaluation_model is not None)
+    schemas = tool_schemas(principal)
     actions = ()
-    if action_turn:
+    if ordinary and conversation is not None and conversation.allow_action_requests and principal.audience == "direct":
         from services import chat_actions
         actions = await asyncio.to_thread(chat_actions.offered, principal, conversation.room)
-        if not actions:
-            return Answer(text=action_cards.UNAVAILABLE)
-        schemas = [action_cards.schema(actions)]
-    else:
-        schemas = tool_schemas(principal)
+        if actions:
+            schemas.append(action_cards.schema(actions))
     if call_id:
         names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
         schemas = [s for s in schemas if s["function"]["name"] in names]
     if review:
         schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
-    # A configuration draft must come from a fresh request. Neither a previous
-    # turn, saved note, nor operator profile can supply its target or arguments.
-    isolated = bool(action_turn or evaluation_model is not None or review or _requests_draft(question))
-    messages = await asyncio.to_thread(instruction_messages, include_profile=not isolated)
-    untrusted_context = len(messages) > 1
-    if conversation and not isolated:
-        earlier = await conversation.prior_messages()
-        messages.extend(earlier)
-        untrusted_context |= bool(earlier)
-    withheld = {s["function"]["name"] for s in schemas if untrusted_context and s["function"]["name"] in PROPOSE_TOOLS}
-    if untrusted_context:
-        schemas = [s for s in schemas if s["function"]["name"] not in PROPOSE_TOOLS]
+    messages = await asyncio.to_thread(instruction_messages, include_profile=not (review or evaluation_model is not None))
+    if conversation and ordinary:
+        messages.extend(await conversation.prior_messages())
     allowed = {spec["function"]["name"] for spec in schemas}
+    change_schemas = [s for s in schemas if s["function"]["name"] in _CHANGE_TOOLS]
+    change_names = allowed & _CHANGE_TOOLS
+    operator_words = None
+    bound_candidates = None
     prompt = {"question": question}
     system = messages[0]["content"]
-    if action_turn:
-        system += ("\nOnly request a confirmation card for the action and exact inputs named by the operator. "
-                   "If anything is missing, ask for it. Only the operator can confirm the card.")
-    if withheld:
-        system += f"\nFor requests to draft a change using this context, tell the operator: {_DRAFT_HINT}"
+    if ordinary and change_schemas:
+        system += ("\nRecognize the operator's intent from the conversation. For a possible change or action, "
+                   "request its tool. Core independently prepares it from the operator's own words before review.")
     if review:
         prompt["review_setting"] = review.model_dump()
         system += ("\nReview only this recorded setting. Its relationship to the failure is uncertain. "
@@ -328,6 +317,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
             disclosure = "No model was used."
         if call_id:
             return _finding(stage_data, trace, f"{reason} This explanation is the built-in one. {disclosure}")
+        if operator_words is not None:
+            return draft_answer(disclosure) or Answer(text=_CLARIFY_CHANGE, model=model, disclosure=disclosure, tool_trace=trace)
         return draft_answer(disclosure) or Answer(text=reason + " Check the chosen model on the Providers page.", disclosure=disclosure, tool_trace=trace)
 
     try:
@@ -361,21 +352,21 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     raise CompletionUnavailable
                 model = identity
                 requested = completion.message.tool_calls
-                if action_turn:
-                    if not requested:
-                        return Answer(text="Send the action and its exact details in one message so AVA can prepare a card.", model=model)
-                    if completion.model_binding is None:
-                        raise CompletionUnavailable
-                    prepared = await action_cards.prepare(conversation, actions, requested)
-                    trace.append(ToolTrace(name="request_action", ok=prepared))
-                    text = "Review the action in its confirmation card." if prepared else action_cards.UNAVAILABLE
-                    return Answer(text=text, model=model, tool_trace=trace)
                 ids = {call.id for call in requested}
                 if len(ids) != len(requested) or ids & identifiers:
                     raise CompletionUnavailable
                 identifiers.update(ids)
                 if not requested:
                     text = (completion.message.content or "").strip()
+                    if operator_words is not None:
+                        if saved := draft_answer():
+                            return saved
+                        # Only a short, single clarification from the clean builder
+                        # is useful here. A later preview cannot write our response.
+                        if (bound_candidates is None and text.endswith("?") and text.count("?") == 1
+                                and len(text) <= 220 and not any(ch in text for ch in ".!\n")):
+                            return Answer(text=redact_for(principal, text), model=model, tool_trace=trace)
+                        return Answer(text=_CLARIFY_CHANGE, model=model, tool_trace=trace)
                     if not text or refusal(text):
                         return fallback()
                     text = redact_for(principal, text)
@@ -390,6 +381,39 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 if dispatched + len(requested) > 12:
                     break
                 dispatched += len(requested)
+                if ordinary and operator_words is None and any(call.name in change_names for call in requested):
+                    # Recognition contributes only a yes/no signal. Drop *all* calls
+                    # in the batch, its proposed operation, arguments and prior wires.
+                    operator_words = await asyncio.to_thread(conversation.operator_messages, question) if conversation else (question,)
+                    if not operator_words:
+                        return Answer(text=_CLARIFY_CHANGE, model=model, tool_trace=trace)
+                    messages = _builder_messages(principal, operator_words)
+                    schemas = change_schemas
+                    allowed = {s["function"]["name"] for s in schemas}
+                    identifiers.clear()
+                    read_results_seen = False
+                    refused_action = None
+                    continue
+                if operator_words is not None:
+                    from assistant.draft_grounding import grounded
+                    if conversation and (
+                        not await asyncio.to_thread(chat_memory.is_current, principal, conversation.room, conversation.state.epoch)
+                        or await asyncio.to_thread(conversation.operator_messages, question) != operator_words
+                    ):
+                        return Answer(text="This conversation changed. Please send your request again.", model=model)
+                    keys = {_candidate_key(call) for call in requested}
+                    if bound_candidates is None:
+                        if any(call.name not in allowed or not grounded(call.name, call.arguments, operator_words)
+                               for call in requested):
+                            return Answer(text=_CLARIFY_CHANGE, model=model, tool_trace=trace)
+                        bound_candidates = keys
+                    elif not keys.issubset(bound_candidates):
+                        return draft_answer() or Answer(text=_CLARIFY_CHANGE, model=model, tool_trace=trace)
+                    if any(call.name == "request_action" for call in requested):
+                        prepared = await action_cards.prepare(conversation, actions, requested)
+                        trace.append(ToolTrace(name="request_action", ok=prepared))
+                        text = "Review the action in its confirmation card." if prepared else _CLARIFY_CHANGE
+                        return Answer(text=text, model=model, tool_trace=trace)
                 accepted = [call for call in requested if call.name in allowed]
                 if accepted:
                     messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump() for call in accepted]})
@@ -397,8 +421,6 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 for call in requested:
                     if call.name not in allowed:
                         refused_action = "A requested operation was unavailable."
-                        if call.name in withheld:
-                            refused_action += " " + _DRAFT_HINT
                         trace.append(ToolTrace(name="unavailable", ok=False))
                         continue
                     try:
@@ -438,7 +460,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         ok = True
                     except ToolError as exc:
                         if call.name in PROPOSE_TOOLS:
-                            refused_action = "The requested change could not be drafted."
+                            refused_action = (_CLARIFY_CHANGE if operator_words is not None else
+                                              "The requested change could not be drafted.")
                         value, ok = {"error": exc.code}, False
                     trace.append(ToolTrace(name=call.name, ok=ok))
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": model_result(call.name, value, call.arguments)})

@@ -1,6 +1,5 @@
 """Prepare one Core-owned confirmation card from a fresh operator request."""
 import asyncio
-import re
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
@@ -9,19 +8,6 @@ class CardRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
     name: str
     inputs: dict
-
-
-# These are requests for a separate, interactive card. A reply to the actual
-# card follows the native decision protocol and never returns to the model.
-_ACTION_REQUEST = re.compile(
-    r"^(?:(?:please|can you|could you|would you|i want to|i'd like to)\s+)*"
-    r"(?:apply|undo|request (?:an? )?action|prepare (?:an? )?action)\b", re.I,
-)
-UNAVAILABLE = "This action is unavailable. Open AVA to review it."
-
-
-def requests_card(question):
-    return bool(_ACTION_REQUEST.match(question.strip()))
 
 
 def schema(actions):

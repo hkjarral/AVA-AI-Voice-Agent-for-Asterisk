@@ -1,6 +1,7 @@
 """An application decision must originate in an exact card delivered to this account."""
 
 import hashlib
+import json
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
@@ -480,7 +481,7 @@ def test_signed_handshake_recovers_activity_after_committed_change(draft, signed
     )
 
 
-@pytest.mark.parametrize("reads", [False, True], ids=["qualified-draft", "read-barrier"])
+@pytest.mark.parametrize("reads", [False, True], ids=["qualified-draft", "isolated-after-read"])
 def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, monkeypatch, reads):
     import assistant.settings
     from assistant import runtime, gate, proposals
@@ -506,12 +507,12 @@ def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, 
             "reasons": {"greeting": "Welcome the visitor."},
         },
     }
-    ops = ([{"name": "list_agents", "arguments": {}}] if reads else []) + [update, update, None]
+    ops = ([{"name": "list_agents", "arguments": {}}] if reads else []) + [update, update, update, None]
     seen = []
 
     async def complete(wire):
         _validate(wire)
-        seen.append(wire)
+        seen.append(json.loads(json.dumps(wire)))
         step = ops.pop(0)
         message = (
             {"tool_calls": [dict(step, id="step" + str(len(seen)))]}
@@ -529,27 +530,28 @@ def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, 
     monkeypatch.setattr(runtime, "_complete", complete)
     answer = signed(
         "/internal/chat/message",
-        {**wire(p), "text": "Draft an update for Desk.", "want_receipt": True},
+        {**wire(p), "text": "Make the Desk greeting say Hello there.", "want_receipt": True},
     ).json()
     rows = [r for r in proposals.list() if r["id"] != existing["id"]]
-    assert len(seen) == (4 if reads else 3)
-    if reads:
-        assert answer["kind"] == "text" and not rows
-    else:
-        assert (
-            len(rows) == 1
-            and rows[0]["requested_by"] == p.on_behalf_of.id
-            and rows[0]["requested_via"] == "telegram"
-        )
-        assert "stored" in answer["text"] and "Hello there" not in str(answer)
-        acknowledge(signed, wire(p), answer)
-        answer = review(signed, wire(p), {"id": rows[0]["id"]})
-        assert answer["card"]["buttons"][0]["hash"] == rows[0]["content_hash"]
-        assert any(
-            "Welcome" in v and "Hello there" in v
-            for k, v in answer["card"]["fields"]
-            if k == "greeting"
-        )
+    assert len(seen) == (5 if reads else 4)
+    clean = seen[2 if reads else 1]
+    assert len(clean["messages"]) == 2
+    assert json.loads(clean["messages"][1]["content"])["operator_messages"] == ["Make the Desk greeting say Hello there."]
+    assert not any(message["role"] == "tool" for message in clean["messages"])
+    assert (
+        len(rows) == 1
+        and rows[0]["requested_by"] == p.on_behalf_of.id
+        and rows[0]["requested_via"] == "telegram"
+    )
+    assert "stored" in answer["text"] and "Hello there" not in str(answer)
+    acknowledge(signed, wire(p), answer)
+    answer = review(signed, wire(p), {"id": rows[0]["id"]})
+    assert answer["card"]["buttons"][0]["hash"] == rows[0]["content_hash"]
+    assert any(
+        "Welcome" in v and "Hello there" in v
+        for k, v in answer["card"]["fields"]
+        if k == "greeting"
+    )
 
 
 @pytest.mark.parametrize("reason", ["expired", "edited", "superseded"])

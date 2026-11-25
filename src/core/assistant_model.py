@@ -28,6 +28,7 @@ READ_TOOLS = frozenset({
     "get_agent", "effective_settings", "list_changes", "get_change",
 })
 ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
+_MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action"}
 _MAX_BODY = 128 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 
@@ -101,7 +102,7 @@ def _validate(body):
     limit = body.get("max_tokens", 1024)
     tools = body.get("tools", [])
     messages = body.get("messages")
-    if (type(limit) is not int or not 1 <= limit <= 2000 or not isinstance(tools, list) or len(tools) > len(ASSISTANT_TOOLS)
+    if (type(limit) is not int or not 1 <= limit <= 2000 or not isinstance(tools, list) or len(tools) > len(_MODEL_TOOLS)
             or not isinstance(messages, list) or not 1 <= len(messages) <= 64):
         raise InvalidRequest()
     schemas = {}
@@ -109,16 +110,12 @@ def _validate(body):
         if not isinstance(tool, dict) or tool.get("type", "function") != "function":
             raise InvalidRequest()
         fn = tool.get("function", tool)
-        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or (fn["name"] not in ASSISTANT_TOOLS and fn["name"] != "request_action") or fn["name"] in schemas:
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or fn["name"] not in _MODEL_TOOLS or fn["name"] in schemas:
             raise InvalidRequest()
         params = fn.get("parameters")
         if not isinstance(params, dict) or params.get("type") != "object" or not isinstance(fn.get("description", ""), str):
             raise InvalidRequest()
         schemas[fn["name"]] = {"type":"function","function":{"name":fn["name"],"description":fn.get("description",""),"parameters":params}}
-    # Native confirmations are proposed in an independent chat-only model turn.
-    if "request_action" in schemas and (len(schemas) != 1 or
-            [m.get("role") if isinstance(m, dict) else None for m in messages] != ["system", "user"]):
-        raise InvalidRequest()
     wire = []
     ids = {}
     for msg in messages:

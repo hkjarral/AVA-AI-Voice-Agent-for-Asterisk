@@ -63,6 +63,14 @@ def memory_command(message):
     return None
 
 
+def ordinary_operator_text(message):
+    """Exclude private and command payloads from the isolated change builder."""
+    return (isinstance(message, str) and bool(message.strip())
+            and not message.lstrip().startswith("/")
+            and not memory_command(message)
+            and not chat_memory.contains_sensitive_text(message))
+
+
 def manage(principal, room, message, command):
     op, value = command
     if op == "forget":
@@ -154,6 +162,22 @@ class Conversation:
     allow_action_requests: bool = False
     action_offer: tuple | None = None
     action_name: str | None = None
+
+    def operator_messages(self, current) -> tuple[str, ...]:
+        """Only this sender's confirmed ordinary questions, never model context.
+
+        Shared history has no per-turn sender proof. Pending delivery rows are
+        deliberately absent from a snapshot; expired or forgotten epochs cannot
+        lend operands to a later request.
+        """
+        if not ordinary_operator_text(current):
+            return ()
+        prior = ()
+        if self.actor.group_id is None and chat_memory.is_current(self.actor, self.room, self.state.epoch):
+            prior = tuple(turn["question"] for turn in self.state.turns
+                          if not turn.get("refs") and not turn.get("from_feed")
+                          and ordinary_operator_text(turn.get("question")))
+        return (*prior, current)
 
     def remember_ref(self, kind, identifier):
         if isinstance(identifier, str) and 0 < len(identifier) <= 200:

@@ -410,3 +410,16 @@ async def test_qualified_request_rejects_a_different_endpoint_before_any_adapter
     response = await app._assistant_complete_handler(request({**BODY, "model_binding":"auto", "qualification":expected}))
     assert response.status == 503
     app.pipeline_orchestrator._build_component.assert_not_called()
+
+
+def test_recognition_can_offer_chat_action_and_diagnostic_with_conversation_context():
+    from src.core.assistant_model import ASSISTANT_TOOLS, _validate
+
+    def schema(name):
+        return {"type": "function", "function": {"name": name, "parameters": {"type": "object"}}}
+
+    result = _validate({"tools": [schema(name) for name in sorted(ASSISTANT_TOOLS | {"request_action"})],
+                        "messages": [{"role": "system", "content": "Read operations."},
+                                     {"role": "user", "content": "Prior exchange."},
+                                     {"role": "user", "content": "New question."}]})
+    assert set(result.schemas) == ASSISTANT_TOOLS | {"request_action"}

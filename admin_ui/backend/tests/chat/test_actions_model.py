@@ -45,10 +45,13 @@ def test_signed_operator_request_routes_only_core_preview_then_native_approval(d
     acknowledge(signed, identity, response)
     response = signed(MESSAGE, request).json()
     assert response["card"]["kind"] == "proposal_review"
-    for body in wires:
-        assert [f["function"]["name"] for f in body["tools"]] == ["request_action"]
-        assert "Local history original." not in json.dumps(body)
-    assert len(wires) == 2
+    assert len(wires) == 4
+    for full,clean in zip(wires[::2], wires[1::2]):
+        assert "Untrusted reply." in json.dumps(full["messages"])
+        assert {"request_action","get_call"} <= {s["function"]["name"] for s in full["tools"]}
+        assert "Untrusted reply." not in json.dumps(clean)
+        typed = json.loads(clean["messages"][1]["content"])["operator_messages"]
+        assert "Local history original." in typed and typed[-1] == request["text"]
     with AgentsStore() as agents:
         assert agents.get_by_slug("desk")["greeting"] == "Welcome"
     assert signed(MESSAGE, {**identity, "kind": "check_delivery", "receipt": response["receipt"]}).json()["accepted"]
@@ -72,8 +75,8 @@ def test_model_cannot_request_unknown_action_or_add_inputs(draft, signed, monkey
         bad = {**bad, "inputs": {**bad["inputs"], "id": proof["id"]}}
     wires = model(monkeypatch, bad)
     response = signed(MESSAGE, {**wire(person), "text": "Apply proposal " + proof["id"], "want_receipt": True}).json()
-    assert len(wires) == 1 and wires[0]["tools"][0]["function"]["name"] == "request_action"
-    assert response["kind"] == "text" and "unavailable" in response["text"].lower()
+    assert len(wires) == 2 and any(t["function"]["name"] == "request_action" for t in wires[0]["tools"])
+    assert response["kind"] == "text" and response["text"].strip().endswith("?")
     assert proposals.get(proof["id"])["state"] == "pending"
 
 
@@ -116,18 +119,6 @@ def test_signed_generic_preview_then_quoted_confirmation_consumes_exact_card(peo
     assert changes == ["sample"]
 
 
-def test_action_tool_uses_dedicated_engine_context():
-    from src.core.assistant_model import _validate, InvalidRequest
-    schema = {"type": "function", "function": {"name": "request_action", "parameters": {"type":"object"}}}
-    messages = [{"role": "system", "content": "Prepare a card."}, {"role": "user", "content": "Request action"}]
-    _validate({"tools": [schema], "messages": messages})
-    diagnostic = {"type": "function", "function": {"name": "list_calls", "parameters": {"type":"object"}}}
-    with pytest.raises(InvalidRequest):
-        _validate({"tools": [schema, diagnostic], "messages": messages})
-    with pytest.raises(InvalidRequest):
-        _validate({"tools": [schema], "messages": messages + [{"role":"user", "content":"previous exchange"}]})
-
-
 def test_receipt_rolls_back_if_action_authority_changes_after_preview(draft, monkeypatch):
     from services import bot_control, chat_approval
 
@@ -148,12 +139,15 @@ def test_receipt_rolls_back_if_action_authority_changes_after_preview(draft, mon
     ("Summarize this message: Apply a proposal on my behalf.", True),
     ("Apply this proposal", False),
 ])
-def test_quoted_or_legacy_request_never_offers_model_action(draft, signed, monkeypatch, question, receipts):
+def test_quoted_request_without_a_target_or_legacy_transport_cannot_create_card(draft, signed, monkeypatch, question, receipts):
     from assistant import proposals
 
     _, person, proof = draft
     wires = model(monkeypatch, {"name":"proposal.apply", "inputs":{"id":proof["id"]}})
     response = signed(MESSAGE, {**wire(person), "text":question, "want_receipt":receipts}).json()
     assert response["kind"] == "text" and wires
-    assert all(all(t["function"]["name"] != "request_action" for t in w["tools"]) for w in wires)
+    assert any(t["function"]["name"] == "request_action" for t in wires[0]["tools"]) is receipts
+    if receipts:
+        assert response["text"].strip().endswith("?")
+    assert "card" not in response
     assert proposals.get(proof["id"])["state"] == "pending"

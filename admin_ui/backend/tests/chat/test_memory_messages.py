@@ -78,7 +78,7 @@ async def test_note_commands_are_direct_owned_exact_and_never_replayed_after_del
 
 
 @pytest.mark.asyncio
-async def test_history_is_data_and_cannot_authorize_a_draft(site, monkeypatch):
+async def test_history_stays_user_data_and_granted_change_tools_remain_available(site, monkeypatch):
     from api import chat_gateway as gateway
 
     wires = []
@@ -92,7 +92,9 @@ async def test_history_is_data_and_cannot_authorize_a_draft(site, monkeypatch):
     before = wires[-1]["messages"][:-1]
     assert any(text in m["content"] for m in before if m["role"] == "user")
     assert all(text not in m["content"] for m in before if m["role"] == "system")
-    assert all(not fn["function"]["name"].startswith("propose_") for fn in wires[-1]["tools"])
+    assert any(fn["function"]["name"] == "propose_agent_update" for fn in wires[-1]["tools"])
+    from assistant import proposals
+    assert not proposals.list()
 
 
 @pytest.mark.asyncio
