@@ -319,7 +319,7 @@ class EvolutionPeer:
             context = extended.get("contextInfo") or data.get("contextInfo") or {}
             quoted = context.get("stanzaId") if isinstance(context, dict) else None
             return EventDelivery(
-                room + "/" + mid, at, False, Message(room, room, None, text, quoted), _noop
+                room + "/" + mid, at, False, Message(room, room, None, text, quoted, occurred_at=at), _noop
             )
 
     async def _before_delivery(self):

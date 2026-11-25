@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- WhatsApp direct messages retain their native customer timestamp for Cloud delivery-window checks when delivery to AVA is delayed.
+
 - Telegram, Slack and WhatsApp can now run together with independent verified connections and report workers. Turning one off stops its work and preserves the others.
 
 - Operators can schedule weekday call reports for a linked account or an approved group. Core checks grants at send time, coalesces missed occurrences and records ambiguous sends for review.

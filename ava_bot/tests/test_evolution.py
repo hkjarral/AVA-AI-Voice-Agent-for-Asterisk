@@ -177,7 +177,7 @@ async def test_baileys_dm_filters_echo_group_stale_duplicate_and_other_install(f
     for item in (old, echo, group, wrong, f.payload("hello"), f.payload("hello")):
         await f.emit(item)
     await until(lambda: len(f.received) == 1)
-    assert f.received == [Message(JID, JID, None, "hello")]
+    assert f.received == [Message(JID, JID, None, "hello", occurred_at=f.clock)]
     assert not channel.capabilities.groups and not channel.capabilities.buttons
     await channel.send_text(JID, "reply")
     assert f.messages[-1] == {"number": JID, "text": "reply"}
@@ -224,7 +224,7 @@ async def test_numbered_contact_reply_binds_destination_card_and_version(fixture
     )
     assert f.received == [
         ButtonPress(JID, JID, "choice", 3, "hash", action="pick_contact"),
-        Message(JID, JID, None, "hello"),
+        Message(JID, JID, None, "hello", occurred_at=f.clock),
     ]
 
 
@@ -400,7 +400,7 @@ async def test_expired_number_does_not_select_and_configured_mode_is_public(fixt
     await f.emit(f.payload("1", "after-expiration"))
     await f.emit(f.payload("hello", "sentinel"))
     await until(lambda: bool(f.received))
-    assert f.received == [Message(JID, JID, None, "hello")]
+    assert f.received == [Message(JID, JID, None, "hello", occurred_at=f.clock)]
 
 
 @pytest.mark.asyncio
@@ -415,7 +415,7 @@ async def test_ambiguous_bare_number_cannot_select_a_replacement_card(fixture):
     await f.emit(f.payload("1", "unquoted-ambiguous"))
     await f.emit(f.payload("mark", "sentinel"))
     await until(lambda: any(isinstance(x, Message) for x in f.received))
-    assert f.received == [Message(JID, JID, None, "mark")]
+    assert f.received == [Message(JID, JID, None, "mark", occurred_at=f.clock)]
     assert "reply" in f.messages[-1]["text"].lower()
     selection = f.payload("1", "quoted")
     selection["data"]["message"] = {
@@ -458,3 +458,14 @@ async def test_cloud_never_interprets_linked_device_identity_as_a_phone_number(f
     with pytest.raises(ValueError):
         await c.send_text("12025550199@lid", "never")
     assert not f.messages
+
+
+async def test_delayed_customer_message_keeps_native_timestamp(fixture):
+    f = fixture
+    await f.channel(f.url)
+    await until(lambda: bool(f.paired))
+    original = f.clock
+    f.clock += 180
+    await f.emit(f.payload("delayed fixture", when=original))
+    await until(lambda: bool(f.received))
+    assert f.received[0].occurred_at == original

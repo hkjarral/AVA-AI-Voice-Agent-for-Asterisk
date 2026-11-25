@@ -32,7 +32,7 @@ def native_room(channel, number):
 def native_message(channel, user, room, group, text, reply=None):
     if channel.name == "whatsapp":
         jid = native_room(channel, room)
-        return Message(jid, jid, jid if group else None, text, reply)
+        return Message(jid, jid, jid if group else None, text, reply, occurred_at=100)
     if channel.name == "slack":
         return Message("U" + user, native_room(channel, room),
                        native_room(channel, group) if group else None, text)

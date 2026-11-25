@@ -115,7 +115,7 @@ class ChannelSession:
                     for key in ("url", "mode", "instance", "sending_number", "api_key")
                 },
                 on_verified=self.evolution_connected,
-                on_qr=self.qr
+                on_qr=self.qr,
             )
         channel = self.channel
         await channel.start(lambda event: self._handle(channel, event))
@@ -321,9 +321,15 @@ class ChannelSession:
             sender["thread_ts"] = event.thread_ts
         if event.reply_to is not None:
             sender["reply_to"] = event.reply_to
-        result = await self.runtime.core.post(
-            MESSAGE, {**sender, "text": text, "want_receipt": True}
-        )
+        request = {**sender, "text": text, "want_receipt": True}
+        if (
+            self.name == "whatsapp"
+            and event.group is None
+            and not isinstance(event, ButtonPress)
+            and _timestamp(event.occurred_at)
+        ):
+            request["customer_message_at"] = event.occurred_at
+        result = await self.runtime.core.post(MESSAGE, request)
         if not self.current(authority):
             return
         if not self.runtime._license().allows_messages:

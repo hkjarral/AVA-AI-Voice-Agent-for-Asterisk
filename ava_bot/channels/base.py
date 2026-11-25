@@ -22,6 +22,7 @@ class Message:
     text: str
     reply_to: str | None = None
     thread_ts: str | None = None
+    occurred_at: int | None = None
 
 
 @dataclass(frozen=True)

@@ -236,3 +236,28 @@ async def test_normal_run_polls_verified_installations_independently_and_cancels
         stop.set()
         await asyncio.wait_for(running, 1)
     assert cancellations == {"slack", "whatsapp", "telegram"}
+
+
+async def test_only_whatsapp_customer_message_request_carries_its_native_timestamp():
+    core = Core()
+    b = Builder()
+    r = Runtime(
+        core,
+        make_channel=b.telegram,
+        make_slack=b.slack,
+        make_evolution=b.whatsapp,
+        clock=lambda: 100,
+    )
+    await r.refresh()
+    try:
+        for native in b.adapters.values():
+            await native.connect()
+        for name, native in b.adapters.items():
+            await native.handler(Message("123", "123", None, "hello", occurred_at=90))
+        timestamped = [p for _, p in core.posts if "customer_message_at" in p]
+        assert len(timestamped) == 1 and timestamped[0]["text"] == "hello"
+        assert (
+            timestamped[0]["channel"] == "whatsapp" and timestamped[0]["customer_message_at"] == 90
+        )
+    finally:
+        await r.close()
