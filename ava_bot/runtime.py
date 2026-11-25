@@ -414,6 +414,14 @@ class ChannelSession:
             if result.get("kind") != "text" or reason not in safe_refusals:
                 reason = "This request is unavailable."
             if reason == NO_ACCESS and event.group is None:
+                if self.name == "telegram" and text == "/start":
+                    reason = (
+                        "1. Open AVA in your browser and go to My Chat.\n"
+                        "2. Choose Telegram and select Create linking code.\n"
+                        "3. Select Link in Telegram to open this bot.\n"
+                        "4. Tap Start. Look for the reply that your AVA account is linked. "
+                        "Keep the link and code private."
+                    )
                 self.denied[cache_key] = self.runtime.monotonic() + 5
                 self.denied.move_to_end(cache_key)
                 if len(self.denied) > 4096:

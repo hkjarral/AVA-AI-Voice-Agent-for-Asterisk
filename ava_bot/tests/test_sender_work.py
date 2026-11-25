@@ -70,7 +70,10 @@ async def test_fixed_dm_refusal_is_brief_and_link_redemption_bypasses_it():
     try:
         channel = r.channel
         msg = Message("10", "10", None, "question")
-        await channel.handler(msg)
+        await channel.handler(Message("10", "10", None, "/start"))
+        instructions = channel.sent[-1][1]
+        for step in ("1. Open AVA", "2. Choose Telegram", "3. Select Link in Telegram", "4. Tap Start"):
+            assert step in instructions
         start_len = len(core.calls)
         await channel.handler(msg)
         assert len(core.calls) == start_len and len(channel.sent) == 1
