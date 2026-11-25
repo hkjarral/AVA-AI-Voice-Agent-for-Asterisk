@@ -69,3 +69,19 @@ def test_cannot_issue_for_a_different_account_or_echo_submitted_values(site):
     for _ in range(5):
         assert client.post("/api/chat/me/codes", json={"channel":"telegram"}).status_code == 200
     assert client.post("/api/chat/me/codes", json={"channel":"telegram"}).status_code == 429
+
+
+def test_channel_credentials_require_admin_and_are_hidden_in_every_admin_response(site):
+    client, who, _ = site
+    secret = 'xoxb-synthetic-fixture-token'
+    data = {"expected":0,"enabled":True,"team_id":"T123","app_id":"A234","bot_user_id":"U345",
+            "app_token":"xapp-synthetic-fixture-token","bot_token":secret}
+    endpoint = "/api/chat/bot/channels/slack"
+    for who[0] in ("viewer","api-token","gateway","assistant"):
+        assert client.put(endpoint,json=data).status_code == 403
+    who[0] = "admin"
+    result = client.put(endpoint,json=data)
+    assert result.status_code == 200 and result.json()["bot_token_set"] and secret not in result.text
+    status = client.get("/api/chat/bot")
+    assert status.json()["channels"]["slack"]["generation"] == 1 and secret not in status.text
+    assert client.put(endpoint,json=data).status_code == 409

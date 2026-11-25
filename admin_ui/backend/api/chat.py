@@ -6,7 +6,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import bot_control, chat_links
+from services import bot_control, chat_channels, chat_links
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -125,6 +125,18 @@ def update_bot(body: bot_control.Settings, admin: str = Depends(own)):
             raise HTTPException(409, "Bot settings have changed.") from None
         except ValueError:
             raise HTTPException(422, "Invalid bot settings.") from None
+
+
+@router.put("/bot/channels/{channel}")
+@policy(SESSION_APPROVAL)
+def update_channel(channel: chat_channels.Channel, body: dict, admin: str = Depends(own)):
+    with storage():
+        try:
+            return chat_channels.configure(channel, body, actor=admin)
+        except bot_control.Stale:
+            raise HTTPException(409, "Channel settings have changed.") from None
+        except ValueError:
+            raise HTTPException(422, "Invalid channel settings.") from None
 
 
 class RetryInput(BaseModel):

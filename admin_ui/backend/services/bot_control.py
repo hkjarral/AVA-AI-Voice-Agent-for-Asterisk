@@ -44,6 +44,7 @@ class Settings(Strict):
 
 
 class Handshake(Strict):
+    supported_channels: list[Literal["slack","telegram","whatsapp"]] | None = Field(None, min_length=1, max_length=3)
     op: Literal["handshake"]
     api_version: Count
 
@@ -123,6 +124,7 @@ def home_progress():
 
 def public(account_id=None):
     from api.calls import _get_server_timezone
+    from services import chat_channels
     now = datetime.now(timezone.utc)
     midnight = now.astimezone(_get_server_timezone()).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
     with closing(chat_links._store()._connect()) as db:
@@ -135,7 +137,8 @@ def public(account_id=None):
                                 (account_id,account_id,install["binding"] if install else None)).fetchone()
         today = db.execute("SELECT count(*) FROM assistant_actions WHERE at>=? AND at<=?",
                            (midnight.astimezone(timezone.utc).isoformat(),now.isoformat())).fetchone()[0]
-    return _public(row, total, mine, tests, today, install)
+        channels = chat_channels.public(db)
+    return {**_public(row, total, mine, tests, today, install), "channels":channels}
 
 
 def configure(payload, *, actor, account_id=None):
@@ -179,10 +182,16 @@ def control(payload):
             result = {"compatible":compatible, "api_version":API_VERSION, "core_version":__version__,
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
                       "first_connected_at":row["first_connected_at"]}
-            if compatible and row["enabled"] and row["telegram_token"]:
+            if not compatible:
+                return result
+            supported = cmd.supported_channels or ["telegram"]
+            if "telegram" in supported and row["enabled"] and row["telegram_token"]:
                 result["channels"] = {"telegram":{"token":row["telegram_token"]}}
-                if row["license_key"]:
-                    result["license_key"] = row["license_key"]
+            if cmd.supported_channels:
+                from services import chat_channels
+                result["channels"].update(chat_channels.private(db, supported))
+            if result["channels"] and row["license_key"]:
+                result["license_key"] = row["license_key"]
             return result
         if (cmd.api_version != API_VERSION or cmd.install_id != row["install_id"]
                 or cmd.generation != row["generation"]):

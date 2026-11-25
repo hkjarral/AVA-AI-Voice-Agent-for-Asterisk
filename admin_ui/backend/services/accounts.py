@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 17
+_SCHEMA_VERSION = 18
 
 
 class AccountStore:
@@ -290,6 +290,22 @@ class AccountStore:
                 db.execute("""UPDATE bot_install SET health=NULL,telegram_username=NULL
                     WHERE NOT EXISTS (SELECT 1 FROM active_chat_installations WHERE channel='telegram')""")
                 db.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(17,?)", (self._now(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_channel_settings(
+                channel TEXT PRIMARY KEY CHECK(channel IN ('slack','whatsapp')),
+                enabled INTEGER NOT NULL DEFAULT 0, generation INTEGER NOT NULL DEFAULT 0,
+                settings TEXT NOT NULL DEFAULT '{}', health TEXT, last_seen_at INTEGER,
+                proactive INTEGER NOT NULL DEFAULT 0, template_verified INTEGER NOT NULL DEFAULT 0)""")
+            db.executemany("INSERT OR IGNORE INTO chat_channel_settings(channel) VALUES(?)", [
+                ("slack",), ("whatsapp",),
+            ])
+            db.execute("DROP VIEW IF EXISTS active_chat_installations")
+            db.execute("""CREATE VIEW active_chat_installations AS
+                SELECT i.* FROM chat_installations i JOIN bot_install b ON i.channel='telegram' AND b.id=1
+                WHERE b.enabled=1 AND b.generation=i.generation
+                UNION ALL
+                SELECT i.* FROM chat_installations i JOIN chat_channel_settings c ON i.channel=c.channel
+                WHERE c.enabled=1 AND c.generation=i.generation""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(18,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

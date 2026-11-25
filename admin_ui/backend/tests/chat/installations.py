@@ -11,6 +11,8 @@ def activate(store, *, extra_channels=()):
         "install_id":settings["install_id"], "generation":settings["generation"], "bot_id":"123456789"})
     with store.transaction() as db:
         for channel in extra_channels:
+            db.execute("UPDATE chat_channel_settings SET generation=?,enabled=1 WHERE channel=?",
+                       (settings["generation"],channel))
             db.execute("INSERT INTO chat_installations VALUES(?,?,lower(hex(randomblob(16))),?,1)",
                        (channel, "fixture-installation", settings["generation"]))
 

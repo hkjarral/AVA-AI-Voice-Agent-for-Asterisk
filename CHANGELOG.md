@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Administrators can configure Slack and WhatsApp independently. Credentials are available only to the paired service for an enabled channel, and changing one channel preserves Telegram links.
+- Administrators can configure Slack and WhatsApp independently. The paired service receives only the enabled channels it requests. Changes preserve Telegram links, and WhatsApp linked-device pairing requires explicit acknowledgement from the administrator.
 
 - AVA Bot supports Slack direct messages and mentions over Socket Mode. Replies retain their thread, and proactive direct messages require the additional Slack permission.
 
