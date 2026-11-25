@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The chat guide now explains operational displays, call-read permissions and partial output.
+
 - The extension privacy check now tests every returned text field independently of numeric observation times.
 
 - Enabled Asterisk displays now include installed channel, endpoint and dialplan checks. Call-sensitive reads recheck permissions, and the assistant receives bounded display text with private-looking values masked.

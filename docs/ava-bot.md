@@ -458,10 +458,8 @@ Both display groups start off. They require configuration read permission, and r
 
 ### Checking another Asterisk display
 
-1. In **System → Asterisk → Asterisk status checks**, enable **Other Asterisk displays** and save the display groups.
-2. In Ask AVA or your linked direct chat, include the exact command. For example, ask “What does `core show functions` report?” Your chat provider receives the result when you use chat.
-3. To see a verified excerpt, ask “Show the technical output for `core show functions`.” You can also select **Include a safe excerpt of the technical output** on the Asterisk page.
+1. In **System → Asterisk → Asterisk status checks**, enable **Other Asterisk displays** and save. Existing curated checks keep their own switches.
+2. In Ask AVA or your linked direct chat, include the exact command. For example, ask “How many active channels does `core show channels` report?” Live-channel and named endpoint details require call-read permission. To inspect one dialplan context, use `dialplan show` followed by its exact name.
+3. Ask for the underlying output when you need it, or select **Include the sanitized technical output** on the Asterisk page. Chat sends the bounded operational text to the configured assistant. AVA masks private-looking values and removes authentication sections and channel variables. Operators should treat remaining extension names and routing details as internal.
 
-AVA checks the local system's current command help each time. It accepts complete technical displays and literal options that help lists. Credentials, private configuration, subscriber and call details, and commands that change the phone system are excluded. Existing curated checks keep their own switches.
-
-If the exact display is missing, check the spelling in Asterisk help. If AVA reports only a line count, it could count the response but could not identify a measurement. An unfamiliar layout or missing excerpt is a reason to check the display privately on the PBX.
+AVA checks the command against the current help on this installation. Credential displays and commands that change the phone system are withheld. A partial listing reports the rows that fit. It cannot establish a total, an absent extension, or a successful call. If a display is unavailable, check the exact spelling, access and installed Asterisk modules.
