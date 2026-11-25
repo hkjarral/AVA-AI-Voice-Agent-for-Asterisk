@@ -70,12 +70,14 @@ async def test_dispatcher_backs_off_idle_and_remains_responsive_to_demand(
         observed.append(engine)
         return busy
 
-    async def sleep(seconds):
-        observed.append(seconds)
+    async def wait(awaitable, *, timeout):
+        # W3 waits on a coalesced wake event with the same fallback cadence.
+        awaitable.close()
+        observed.append(timeout)
         raise asyncio.CancelledError()
 
     monkeypatch.setattr(admission, "poll_once", poll)
-    monkeypatch.setattr(admission.asyncio, "sleep", sleep)
+    monkeypatch.setattr(admission.asyncio, "wait_for", wait)
     with pytest.raises(asyncio.CancelledError):
         await admission.run(e)
     assert observed == [e, delay]

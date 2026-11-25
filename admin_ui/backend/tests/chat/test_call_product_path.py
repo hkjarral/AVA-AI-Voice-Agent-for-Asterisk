@@ -15,6 +15,14 @@ def test_signed_call_review_engine_admission_and_original_sender_result(people,s
     from agents_store import AgentsStore
     from services import bot_control,chat_authority,chat_action_settings,oneshot_controls
     from src.core import oneshot_jobs as jobs
+    from services import oneshot_wake
+    wake_states=[]
+    def hint_after_commit():
+        # Separate store read sees the durable approval, before any engine work.
+        with sqlite3.connect(tmp_path/"history.db") as proof:
+            wake_states.append(proof.execute("SELECT state FROM chat_oneshot_jobs").fetchone()[0])
+        return False  # engine unavailable: approval and fallback dispatch survive
+    monkeypatch.setattr(oneshot_wake,"hint",hint_after_commit)
     from src.core.call_history import CallHistoryStore
     from src.core.oneshot_content import TOOLS
     store,(original,other,_)=people
@@ -73,6 +81,7 @@ def test_signed_call_review_engine_admission_and_original_sender_result(people,s
     signed("/internal/chat/proposal-decision",decision)
     job=jobs.get(job_id)
     assert job["state"]=="dispatching" and job["attempt_id"]
+    assert wake_states==["dispatching"]
     agent_bytes=(tmp_path/"agents.db").read_bytes()
     script=r'''
 import asyncio,json,os

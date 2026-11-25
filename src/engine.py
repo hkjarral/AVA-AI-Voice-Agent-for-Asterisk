@@ -22922,6 +22922,10 @@ class Engine:
         from .core.pbx_probe import ARIProbe
         return await self._guarded_admin_request(request, ARIProbe())
 
+    async def _oneshot_wake_handler(self, request):
+        from .core.oneshot_admission import WakeHint
+        return await self._guarded_admin_request(request, WakeHint())
+
     async def _pbx_selftest_handler(self, request):
         return await self._guarded_admin_request(request, self.session_store.pbx_selftests)
 
@@ -22954,6 +22958,7 @@ class Engine:
             from .core.browser_audio_adapters import BrowserAudioAdapter
             register_browser_audio(app, self, lambda subject, key, output: BrowserAudioAdapter(self, subject, key, output))
             app.router.add_post('/pbx/ari-probe', self._pbx_ari_probe_handler)
+            app.router.add_post('/calling/wake', self._oneshot_wake_handler)
             app.router.add_post('/pbx/selftest', self._pbx_selftest_handler)
             app.router.add_get('/pbx/selftest/{id}', self._pbx_selftest_handler)
             app.router.add_get('/mcp/status', self._mcp_status_handler)

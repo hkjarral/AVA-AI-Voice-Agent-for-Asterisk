@@ -185,8 +185,35 @@ async def poll_once(engine):
     return busy
 
 
-async def run(engine):
+def _wake_event(engine):
+    event = getattr(engine, "_oneshot_wake_event", None)
+    if event is None:
+        event = engine._oneshot_wake_event = asyncio.Event()
+    return event
+
+
+def wake(engine):
+    """Coalesce hints on the engine loop; durable jobs remain the only authority."""
+    _wake_event(engine).set()
+
+
+class WakeHint:
+    async def handle(self, engine, request, raw):
+        from aiohttp import web
+
+        if request.method != "POST" or request.raw_path != "/calling/wake" or raw:
+            return web.json_response({"error": "invalid_request"}, status=400)
+        wake(engine)
+        return web.json_response({"accepted": True}, status=202)
+
+
+async def run(engine, *, idle_interval=10, busy_interval=1):
+    event = _wake_event(engine)
     while True:
+        # Clear BEFORE scanning. A hint arriving while a scan is suspended stays
+        # set and forces a further scan, including after pending rows were read.
+        # Clearing after the scan would lose that wake until the idle fallback.
+        event.clear()
         busy = False
         try:
             busy = await poll_once(engine)
@@ -194,7 +221,12 @@ async def run(engine):
             raise
         except Exception:
             logger.warning("One-shot dispatch observation unavailable")
-        await asyncio.sleep(1 if busy else 10)
+        try:
+            await asyncio.wait_for(
+                event.wait(), timeout=busy_interval if busy else idle_interval
+            )
+        except TimeoutError:
+            pass
 
 
 async def start_oneshot(engine, channel, args):

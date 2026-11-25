@@ -266,6 +266,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Approving an outbound call wakes the engine as soon as the approval is saved. The regular poll still picks it up if the wake request cannot be delivered.
+
 - Backup checks leave other configuration saves available. A switch card remains valid for its displayed ten minutes while the provider configuration and health evidence remain current.
 
 - Ordinary calls keep their existing setup path. Only an approved outbound call reads the private, reviewed instructions for its attempt.

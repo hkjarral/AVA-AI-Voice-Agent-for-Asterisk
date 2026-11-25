@@ -151,6 +151,8 @@ def execute(person, inputs):
         )
     except ValueError as exc:
         return Refuse(str(exc))
+    from services.oneshot_wake import hint
+    hint()
     return AwaitingEvidence(
         "Call approved. AVA is waiting for the engine and will report the recorded outcome here."
     )
