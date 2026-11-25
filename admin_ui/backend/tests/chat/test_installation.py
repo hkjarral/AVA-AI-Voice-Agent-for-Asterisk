@@ -96,7 +96,8 @@ async def test_rotation_preserves_verified_identity_and_refuses_stale_deliveries
     assert bot_control.public(account)["my_test_exchange_count"] == 0
 
 
-def test_v16_state_requires_fresh_linking_but_preserves_accounts_and_trial(account):
+@pytest.mark.parametrize("partial", [False, True])
+def test_v16_state_requires_fresh_linking_but_preserves_accounts_and_trial(account, partial):
     store = AccountStore()
     a = connect(configure("111111"), "111111")
     code = chat_links.issue(account, "telegram")["code"]
@@ -112,6 +113,9 @@ def test_v16_state_requires_fresh_linking_but_preserves_accounts_and_trial(accou
             db.execute(f"ALTER TABLE {table} DROP COLUMN installation_binding")
         for field in ("generation", "admitted", "audience", "account_version"):
             db.execute(f"ALTER TABLE bot_exchange_receipts DROP COLUMN {field}")
+        if partial:
+            db.execute("ALTER TABLE chat_groups ADD COLUMN installation_binding TEXT NOT NULL DEFAULT ''")
+            db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
         db.execute("DROP TABLE bot_exchange_counts")
         db.execute("CREATE TABLE bot_exchange_counts(account_id TEXT PRIMARY KEY,delivered INTEGER,tests_delivered INTEGER)")
         db.execute("INSERT INTO bot_exchange_counts VALUES(?,2,1)", (account,))
@@ -147,3 +151,19 @@ async def test_changed_group_audience_withholds_prepared_reply(account, monkeypa
     result = await chat_gateway.handle_message({**body,"text":"how many calls today?", "want_receipt":True})
     chat_links.allow_group("telegram", "-920", owner=account, audience="counts")
     assert not (await chat_gateway.handle_message({**body,"kind":"check_delivery","receipt":result["receipt"]}))["accepted"]
+
+
+def test_replayed_account_migrations_preserve_an_already_verified_installation(account):
+    origin = connect(configure("111111"), "111111")
+    assert chat_links.redeem("telegram", "410", chat_links.issue(account, "telegram")["code"], **origin)
+    principal = chat_authority.resolve("telegram", "410", **origin)
+    issued = bot_control.issue_receipt(principal, "410", setup_test=True)
+    assert bot_control.accept_receipt(principal, "410", issued, check_delivery=True)
+    with AccountStore().transaction() as db:
+        db.execute("DELETE FROM schema_migrations WHERE version>=8")
+        db.execute("PRAGMA user_version=7")
+    assert chat_authority.resolve("telegram", "410", **origin).on_behalf_of.id == account
+    assert bot_control.accept_receipt(principal, "410", issued, check_delivery=False)
+    assert bot_control.public(account)["my_test_exchange_count"] == 1
+    with AccountStore().transaction() as db:
+        assert db.execute("SELECT count(*) FROM schema_migrations WHERE version=17").fetchone()[0] == 1

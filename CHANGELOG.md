@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Replaying account migrations preserves chat grants and pending deliveries already bound to a verified installation.
+
 - Optional bot install, stop and retry use the active Compose project, including installations with a custom project name.
 
 - Core binds chat links, group approvals, one-time codes and reply delivery to the verified Telegram bot. Earlier unbound installations require fresh links and group approval after reconnecting. Rotating a token for the same bot preserves its links.

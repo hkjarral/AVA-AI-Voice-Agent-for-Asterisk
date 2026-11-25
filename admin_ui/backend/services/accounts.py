@@ -254,25 +254,41 @@ class AccountStore:
                 account_id TEXT PRIMARY KEY, delivered INTEGER NOT NULL, tests_delivered INTEGER NOT NULL)""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(16,?)", (self._now(),))
             if not db.execute("SELECT 1 FROM schema_migrations WHERE version=17").fetchone():
-                # Earlier chat records have no authenticated adapter identity to migrate.
-                for table in ("chat_link_codes", "chat_links", "chat_groups", "bot_exchange_receipts"):
-                    db.execute(f"DELETE FROM {table}")
-                    db.execute(f"ALTER TABLE {table} ADD COLUMN installation_binding TEXT NOT NULL DEFAULT ''")
-                db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN generation INTEGER NOT NULL DEFAULT 0")
-                db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN admitted INTEGER NOT NULL DEFAULT 0")
-                db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN audience TEXT NOT NULL DEFAULT ''")
-                db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN account_version INTEGER NOT NULL DEFAULT 0")
-                db.execute("DROP TABLE bot_exchange_counts")
-                db.execute("""CREATE TABLE bot_exchange_counts(
-                    account_id TEXT NOT NULL, installation_binding TEXT NOT NULL,
-                    delivered INTEGER NOT NULL, tests_delivered INTEGER NOT NULL,
-                    PRIMARY KEY(account_id,installation_binding))""")
-                db.execute("UPDATE bot_install SET health=NULL,telegram_username=NULL")
-                db.execute("""CREATE TABLE chat_installations(channel TEXT PRIMARY KEY, identity TEXT NOT NULL,
-                    binding TEXT NOT NULL UNIQUE, generation INTEGER NOT NULL, epoch INTEGER NOT NULL)""")
-                db.execute("""CREATE VIEW active_chat_installations AS
+                db.execute("""CREATE TABLE IF NOT EXISTS chat_installations(channel TEXT PRIMARY KEY,
+                    identity TEXT NOT NULL, binding TEXT NOT NULL UNIQUE, generation INTEGER NOT NULL,
+                    epoch INTEGER NOT NULL)""")
+                db.execute("""CREATE VIEW IF NOT EXISTS active_chat_installations AS
                     SELECT i.* FROM chat_installations i JOIN bot_install b ON b.id=1
                     WHERE b.enabled=1 AND b.generation=i.generation""")
+                # Ledger replays may encounter current tables. Keep grants with a known installation.
+                for table in ("chat_link_codes", "chat_links", "chat_groups", "bot_exchange_receipts"):
+                    columns = {r["name"] for r in db.execute(f"PRAGMA table_info({table})")}
+                    if "installation_binding" not in columns:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN installation_binding TEXT NOT NULL DEFAULT ''")
+                    db.execute(f"""DELETE FROM {table} WHERE NOT EXISTS (
+                        SELECT 1 FROM chat_installations i
+                        WHERE i.channel={table}.channel AND i.binding={table}.installation_binding)""")
+                receipt_columns = {r["name"] for r in db.execute("PRAGMA table_info(bot_exchange_receipts)")}
+                for field, definition in (("generation", "INTEGER NOT NULL DEFAULT 0"),
+                                          ("admitted", "INTEGER NOT NULL DEFAULT 0"),
+                                          ("audience", "TEXT NOT NULL DEFAULT ''"),
+                                          ("account_version", "INTEGER NOT NULL DEFAULT 0")):
+                    if field not in receipt_columns:
+                        db.execute(f"ALTER TABLE bot_exchange_receipts ADD COLUMN {field} {definition}")
+                count_schema = db.execute("PRAGMA table_info(bot_exchange_counts)").fetchall()
+                if [r["name"] for r in count_schema if r["pk"]] != ["account_id", "installation_binding"]:
+                    db.execute("ALTER TABLE bot_exchange_counts RENAME TO unscoped_bot_exchange_counts")
+                    db.execute("""CREATE TABLE bot_exchange_counts(
+                        account_id TEXT NOT NULL, installation_binding TEXT NOT NULL,
+                        delivered INTEGER NOT NULL, tests_delivered INTEGER NOT NULL,
+                        PRIMARY KEY(account_id,installation_binding))""")
+                    if "installation_binding" in {r["name"] for r in count_schema}:
+                        db.execute("""INSERT INTO bot_exchange_counts SELECT c.account_id,c.installation_binding,
+                            c.delivered,c.tests_delivered FROM unscoped_bot_exchange_counts c
+                            JOIN chat_installations i ON i.binding=c.installation_binding""")
+                    db.execute("DROP TABLE unscoped_bot_exchange_counts")
+                db.execute("""UPDATE bot_install SET health=NULL,telegram_username=NULL
+                    WHERE NOT EXISTS (SELECT 1 FROM active_chat_installations WHERE channel='telegram')""")
                 db.execute("INSERT INTO schema_migrations(version,applied_at) VALUES(17,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
