@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Chat alerts now include the measured wait, registration outage duration, or call counts recorded at the time of the alert. Delayed notices retain their original measurements.
+
 - Caller-wait alerts now cover AVA-owned ringing transfers, calls awaiting handoff, and selected live-agent destinations with a confirmed availability problem.
 
 - Administrators can schedule a daily health notice. AVA sends it once per local date when the monitored checks have fresh positive evidence and no unresolved warnings or critical alerts.

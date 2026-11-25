@@ -383,6 +383,8 @@ In a linked administrator’s direct chat, send `/alerts` to see the available a
 
 When calls are failing, a current direct-chat notice can offer **Review backup engine** for that Agent or **Review AI engine restart**. Each button prepares a separate confirmation card under your current permissions and Operations settings. A resolved incident or an expired notice asks you to check Home.
 
+A notice delayed by quiet hours shows the measurement from the time printed on it. A later recovery can arrive as a separate message. Repeated-caller alerts give the observed count and time window. Volume alerts compare the recorded hour with the median of the comparable days.
+
 **Caller waiting** shows how long AVA has continuously observed a caller in a queue or waiting on a transfer it controls. It can also tell you when a live-agent request has no configured destination, when the selected endpoint is offline, or when a recent device check found it busy. If monitoring is interrupted, AVA needs fresh observations before it can report a duration again. A missing check leaves the outcome unknown.
 
 To receive **Daily checks passed**, choose a local time under **AVA Bot → Alerts** and enable the check. AVA looks for fresh evidence during the next five minutes. A missing daylight-saving time is skipped, and a repeated hour can yield one notice for the day. AVA needs a current PBX connection, positive registration and selected-extension checks, recent ordinary call evidence, and current serviceability of the agents’ providers. A configured provider name alone cannot prove serviceability. If any required check lacks evidence, or a warning or critical alert is open, AVA withholds the message. The schedule creates no provider traffic.

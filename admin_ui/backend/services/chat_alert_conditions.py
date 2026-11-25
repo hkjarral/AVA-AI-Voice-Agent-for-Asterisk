@@ -179,13 +179,23 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
             if evidence.state=='good':memory=replace(memory,was_online=True)
             if evidence.state=='bad' and not memory.was_online:return finish(missed=missed)
         desired=evidence.state=='bad'
-        if desired and memory.bad_since is None:memory=replace(memory,bad_since=stamp)
-        if not desired:memory=replace(memory,bad_since=None)
+        if desired and (memory.bad_since is None or memory.pending is False):
+            memory = replace(memory, bad_since=stamp)
         hold=settings.recovery_hold if not desired else settings.line_hold if isinstance(evidence,Line) else settings.offline_hold
+        # Keep the last continuously observed down interval through the recovery
+        # hold. It ends at the first good sample, even when notification is later.
+        duration = None
+        if memory.bad_since is not None:
+            if desired:
+                duration = stamp - memory.bad_since
+            elif memory.active:
+                end = memory.pending_since if memory.pending is False else stamp
+                if end is not None:
+                    duration = end - memory.bad_since
         condition,memory=_held(memory,desired,stamp,hold)
-        # Duration refers only to continuously observed down evidence, never to
-        # the whole episode across gaps, and never estimates missed calls.
-        return finish(condition,stamp-memory.bad_since if desired else None,missed)
+        if not desired and not memory.active:
+            memory = replace(memory, bad_since=None)
+        return finish(condition,duration,missed)
     if isinstance(evidence,Failures):
         rows={}
         for call in evidence.calls:

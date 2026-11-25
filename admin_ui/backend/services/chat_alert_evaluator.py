@@ -2,7 +2,7 @@
 import asyncio
 from dataclasses import asdict,replace
 import json,secrets,time,math
-from services import alerts
+from services import alerts, chat_alert_facts
 from services import chat_alert_conditions as rules
 from services import chat_alert_sources as sources
 
@@ -31,6 +31,8 @@ def _tables(db):
             "INSERT INTO chat_alert_transitions(alert_id,phase,at) SELECT alert_id,phase,at FROM chat_alert_transitions_legacy ORDER BY rowid"
         )
         db.execute("DROP TABLE chat_alert_transitions_legacy")
+    if "facts" not in {col[1] for col in db.execute("PRAGMA table_info(chat_alert_transitions)")}:
+        db.execute("ALTER TABLE chat_alert_transitions ADD COLUMN facts TEXT")
     db.execute(
         "CREATE TABLE IF NOT EXISTS chat_alert_meta(name TEXT PRIMARY KEY,value BLOB)"
     )
@@ -93,7 +95,8 @@ def _apply_one(db,observation,now,thresholds):
     elif old is not None and new['id']==old['id'] and new['state']=='resolved':phase='resolved'
     else:return
     # The episode and unique transition commit in the same SQLite transaction.
-    db.execute('INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at) VALUES(?,?,?)',(new['id'],phase,now))
+    facts = chat_alert_facts.capture(observation, result, phase, thresholds or rules.Thresholds(), now)
+    db.execute('INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at,facts) VALUES(?,?,?,?)',(new['id'],phase,now,facts))
     if observation.driver == "history_saved_volume":
         from statistics import median
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (
@@ -102,7 +105,7 @@ def _apply_one(db,observation,now,thresholds):
             f"{median(evidence.baseline):g}.", new["id"],
         ))
     if observation.driver == "history_repeat" and phase == "opened":
-        count = len({call.id for call in evidence.calls})
+        count = json.loads(facts)["count"]
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (
             f"One caller number appears in at least {count} distinct saved calls in the selected window. "
             "Open Call History to review.", new["id"],

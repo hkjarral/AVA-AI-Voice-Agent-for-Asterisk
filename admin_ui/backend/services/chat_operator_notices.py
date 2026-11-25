@@ -8,7 +8,7 @@ import re
 import sqlite3
 import time
 
-from services import alerts, chat_authority, chat_links
+from services import alerts, chat_alert_facts, chat_authority, chat_links
 
 KIND = "operator_notice"
 LABELS = {
@@ -275,8 +275,10 @@ def _scan(db, row, now, occurrence=None):
                     (identity, cursor, _anchor(prior), row["link_id"], kind),
                 )
             condition = "t.seq=?" if occurrence is not None else "t.seq>?"
+            has_facts = any(col[1] == "facts" for col in source.execute("PRAGMA table_info(chat_alert_transitions)"))
+            facts_column = "CASE WHEN length(t.facts)<=256 THEN t.facts END" if has_facts else "NULL"
             item = source.execute(
-                f"""SELECT t.seq,t.alert_id,t.phase,t.at,a.kind
+                f"""SELECT t.seq,t.alert_id,t.phase,t.at,a.kind,{facts_column} AS facts
                 FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id
                 WHERE {condition} AND a.kind=? AND t.at>=? AND t.at>=? AND t.at<=?
                   AND (a.kind!='daily_all_is_well' OR t.phase='opened')
@@ -291,7 +293,9 @@ def _scan(db, row, now, occurrence=None):
             ).fetchone()
             if not item or _anchor(item) is None:
                 return None
+            measurements = chat_alert_facts.read(item["facts"], kind, item["phase"])
             return {
+                **({"facts": measurements} if measurements else {}),
                 "source_id": identity,
                 "seq": item["seq"],
                 "anchor": _anchor(item),
@@ -400,7 +404,9 @@ def text(spec):
     stamp = datetime.fromtimestamp(proof["at"], timezone.utc).strftime(
         "%Y-%m-%d %H:%M UTC"
     )
-    scope = ""
+    scope = chat_alert_facts.describe(proof.get("facts"), proof["alert_kind"], proof["phase"])
+    if proof["alert_kind"] == "phone_line_down" and proof["phase"] == "resolved" and not scope:
+        scope = "A complete outage duration and missed-call count could not be verified. "
     if proof["alert_kind"] == "daily_all_is_well":
         scope = (
             "At the recorded check time, fresh evidence covered the engine and PBX, "
