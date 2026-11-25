@@ -47,6 +47,10 @@ describe('Pushover in the existing tool editor', () => {
             );
             fireEvent.click(screen.getByRole('button', { name: 'Add Tool' }));
             fireEvent.change(screen.getByLabelText('Tool type'), { target: { value: 'pushover' } });
+            const guide=screen.getByText('Set up Pushover notifications',{selector:'summary'}).closest('details');
+            expect(guide?.querySelectorAll('ol > li')).toHaveLength(6);
+            expect(guide?.textContent).toContain('User Key');
+            expect(guide?.textContent).toContain('Send test to');
             expect(screen.queryByLabelText('URL')).not.toBeInTheDocument();
             let defaultBody = 'Caller: {caller_number}\nCall: {call_id}';
             if (phase === 'post_call') defaultBody += '\nOutcome: {outcome}';

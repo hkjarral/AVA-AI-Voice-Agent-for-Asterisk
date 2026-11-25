@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Pushover and both email tools include setup steps for recipient keys, SMTP relays and Resend sender domains. Each guide explains how to verify delivery with a designated recipient. Existing mail configurations now display their environment selector or the engine’s Resend default.
+
 - Modular speech and local server fields now show service-specific credential instructions, including CAMB AI, Google Cloud Text-to-Speech and the shared Local AI Server token.
 
 - Modular provider settings explain how to obtain credentials for DeepSeek, Telnyx, MiniMax, Google Cloud speech and operator-managed inference endpoints. Setup follows the configured endpoint even when an instance is renamed.

@@ -1,3 +1,4 @@
+import { ExternalToolSetupGuide } from './ExternalToolSetupGuide';
 import { Field } from '@/components/ui/Field';
 import { TextArea } from '@/components/ui';
 import { useState } from 'react';
@@ -99,6 +100,7 @@ export function PushoverToolFields({
     };
     return (
         <fieldset disabled={busy} className="min-w-0 space-y-3">
+            <ExternalToolSetupGuide title="Set up Pushover notifications"/>
             {value.phase === 'in_call' && (
                 <div>
                     <Field label="Tool description / when to use" htmlFor="pushover-description" help="The AI sees this description. Explain when to invoke this named tool; the agent prompt can add instructions.">

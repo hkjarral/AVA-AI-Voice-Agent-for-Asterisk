@@ -7,7 +7,7 @@ from api import docs
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE_GUIDES = {
-    "provider-credentials.md", "configuration-backup.md", "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
+    "tool-integration-setup.md", "provider-credentials.md", "configuration-backup.md", "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
     "Appointment-booking-providers.md", "Calendly-calendar-tool.md", "In-Call-Summaries.md", "AGENTS.md",
     "ARI-Endpoint-Discovery.md", "Microsoft-teams-verification.md",
     "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
@@ -43,3 +43,7 @@ def test_backup_guide_matches_raw_yaml_help():
 
 def test_provider_setup_guide_matches_the_provider_forms():
     assert (ROOT / "docs/provider-credentials.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/provider-credentials.md").read_bytes()
+
+
+def test_external_tool_guide_matches_the_packaged_application():
+    assert (ROOT / "docs/tool-integration-setup.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/tool-integration-setup.md").read_bytes()
