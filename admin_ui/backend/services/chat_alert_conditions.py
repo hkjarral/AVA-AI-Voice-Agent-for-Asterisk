@@ -86,6 +86,7 @@ class Activity(Evidence):
     calls:Annotated[tuple[Call,...],Field(max_length=10000)]
     baseline:Annotated[tuple[Count,...],Field(max_length=30)]=()
     comparable:bool=False
+    counts_complete:bool=True
     period_start:Seconds
 
 class Daily(Evidence):
@@ -125,7 +126,7 @@ class Evaluation:
     memory:Memory
 
 _KINDS={Line:'phone_line_down',Extension:'extension_offline',Failures:'agent_failing',Transfer:'unanswered_transfer',Waiter:'caller_waiting',Callback:'callback_requested',Activity:'unusual_activity',Daily:'daily_all_is_well'}
-_SOURCES={Extension:'configured transfer endpoint reachability',Failures:'distinct call records with verified stage',Transfer:'definitive structured transfer outcome',Waiter:'continuously observed queue/ringing or structured no-destination outcome',Activity:'complete call counts in a defined comparison interval',Daily:'complete fresh health evidence and active-alert count'}
+_SOURCES={Extension:'configured transfer endpoint reachability',Failures:'distinct call records with verified stage',Transfer:'definitive structured transfer outcome',Waiter:'continuously observed queue/ringing or structured no-destination outcome',Activity:'verified distinct ordinary call records in a defined interval',Daily:'complete fresh health evidence and active-alert count'}
 
 def _held(memory,desired,stamp,hold):
     if desired==memory.active:
@@ -227,8 +228,10 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
         start=max(evidence.period_start,stamp-settings.repeat_window) if evidence.mode=='repeat' else evidence.period_start
         if evidence.mode=='repeat' and (not evidence.subject.startswith('party:') or any(call.party!=evidence.subject for call in evidence.calls)):return finish()
         rows={call.id for call in evidence.calls if start<=call.at<=stamp}
-        if evidence.mode=='repeat':desired=len(rows)>=settings.repeat_count
-        elif not evidence.comparable or len(evidence.baseline)<settings.baseline_samples:return finish()
+        if evidence.mode=='repeat':
+            desired=len(rows)>=settings.repeat_count
+            if not desired and not evidence.counts_complete:return finish()
+        elif not evidence.counts_complete or not evidence.comparable or len(evidence.baseline)<settings.baseline_samples:return finish()
         else:desired=len(rows)>=settings.volume_min and len(rows)>=settings.volume_ratio*median(evidence.baseline)
     else:
         # A scheduling decision or an observation gap is not an all-clear and

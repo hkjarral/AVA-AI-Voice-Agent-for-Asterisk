@@ -159,6 +159,20 @@ def _history(now,roster,key,failure_window=300):
     return tuple(observations),complete
 
 
+def _activity(now, key, policy=None):
+    if os.getenv("CALL_HISTORY_ENABLED", "true").lower() not in {"1", "yes", "true"}:
+        return ()
+    if policy is not None and not policy["enabled"].get("unusual_activity", False):
+        return ()
+    from services import chat_activity_source
+
+    thresholds = rules.Thresholds(**(policy.get("thresholds", {}) if policy else {}))
+    path = Path(os.getenv("CALL_HISTORY_DB_PATH") or "/app/data/call_history.db")
+    snapshot = chat_activity_source.read_history(path, now=now, key=key)
+    repeats = chat_activity_source.repeat_evidence(snapshot, now=now, thresholds=thresholds)
+    return tuple(Observation(event, "history_repeat") for event in repeats)
+
+
 def _local(now,key,policy=None):
     roster=_roster();targets=None
     try:targets=_extension_targets(roster) if roster is not None else None
@@ -166,7 +180,7 @@ def _local(now,key,policy=None):
     try:history,_=_history(now,roster,key,policy["thresholds"]["failure_window"] if policy is not None else 300)
     except (sqlite3.Error,OSError,ValueError,TypeError):
         history=tuple(Observation(rules.Failures(subject=r['slug'],observed_at=now,known=False,calls=()),'history_agent') for r in roster or ())
-    return targets,history
+    return targets, history + _activity(now, key, policy)
 
 async def _bounded_local(now,key,policy=None):
     if not _io.acquire(blocking=False):return None,()

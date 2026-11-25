@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Administrators can enable repeat-caller alerts. AVA counts distinct saved ordinary calls and keeps phone numbers out of alert history.
+
 - Administrators can choose alert types, transfer extensions and thresholds under AVA Bot → Alerts. The page also controls whether AVA can read local Asterisk registrations. Saved settings apply to running checks.
 - AVA can monitor outbound registrations on a local Asterisk once per minute. A loss of registration on a previously registered line opens an alert. A missing observation or a stopped registration leaves the outcome unknown.
 - Home flags an attended transfer when Asterisk releases the destination leg before answer or its dial deadline expires. Multiple attempts on one call retain their separate outcomes.

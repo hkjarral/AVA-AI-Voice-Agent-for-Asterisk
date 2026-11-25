@@ -14,7 +14,7 @@ KINDS={
  'extension_offline':('Extension offline',True,'Selected configured transfer destinations only. Defaults: offline for 60 seconds; recover after 60 healthy seconds.'),
  'caller_waiting':('Caller waiting',True,'Default: 60 seconds in a continuously observed queue. A reconnect snapshot without elapsed time cannot start an alert.'),
  'callback_requested':('Callback requested',True,'An in-call tool records the caller’s callback request in a shared note. Marking that request done resolves it.'),
- 'unusual_activity':('Unusual activity',False,'Comparable hourly baselines and verified repeat-caller grouping are not connected yet.'),
+ 'unusual_activity':('Unusual activity',True,'Counts repeated calls from the same caller number in saved history. Anonymous calls are excluded. Incomplete history cannot confirm a return to normal. Hourly volume comparisons are unavailable.'),
  'daily_all_is_well':('Daily all is well',False,'Complete health coverage and the selected-time schedule are not connected yet.'),
 }
 
@@ -25,7 +25,7 @@ class OperatorThresholds(Thresholds):
 
 class Policy(Strict):
     registration_reads: bool = Field(default_factory=lambda: os.getenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "").lower() == "true")
-    enabled:dict[Kind,bool]=Field(default_factory=lambda:{k:v[1] and k != "phone_line_down" for k,v in KINDS.items()})
+    enabled:dict[Kind,bool]=Field(default_factory=lambda:{k:v[1] and k not in {"phone_line_down", "unusual_activity"} for k,v in KINDS.items()})
     selected_extensions:list[str]=Field(default_factory=list,max_length=500)
     thresholds:OperatorThresholds=Field(default_factory=OperatorThresholds)
     @model_validator(mode='after')
