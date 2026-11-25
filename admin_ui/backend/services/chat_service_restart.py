@@ -110,26 +110,37 @@ def precheck(person, inputs):
     return None
 
 
-def execute(person, inputs):
+def execute(person, inputs, *, on_refusal=None):
     from api import system
     from services.chat_action_dispatch import AwaitingEvidence
 
-    if precheck(person, inputs) is not None:
-        return None
-    if inputs.service == "ai_engine":
-        system._validate_websocket_restart_environment(recreate=False)
-
-    # The web route uses this same unforced SDK operation. Chat deliberately
-    # excludes the web recovery fallback that can create/build missing services.
     def idle_at_restart():
-        if precheck(person, inputs) is not None:
-            raise ValueError("Restart safety conditions changed before dispatch")
+        checked = precheck(person, inputs)
+        if isinstance(checked, Defer):
+            raise system.RestartRefused("Nothing was restarted. Active calls are in progress. Request a new card after they finish.")
+        if isinstance(checked, Refuse):
+            reason = checked.text
+            if "nothing was restarted" not in reason.lower():
+                reason = "Nothing was restarted. " + reason
+            raise system.RestartRefused(reason)
 
-    result = system._restart_via_sdk(
-        inputs.service,
-        expected_identity=(inputs.container_id, inputs.started),
-        before_restart=idle_at_restart,
-    )
+    try:
+        idle_at_restart()
+        if inputs.service == "ai_engine":
+            try:
+                system._validate_websocket_restart_environment(recreate=False)
+            except Exception:
+                return Refuse("Nothing was restarted. Open Audio Transport and check the engine’s media settings before trying again.")
+        # Both entry points use the same unforced SDK operation. Only the web
+        # recovery route can create or rebuild a service.
+        result = system._restart_via_sdk(
+            inputs.service,
+            expected_identity=(inputs.container_id, inputs.started),
+            before_restart=idle_at_restart,
+            on_refusal=on_refusal,
+        )
+    except system.RestartRefused as exc:
+        return Refuse(str(exc))
     if not isinstance(result, dict) or result.get("status") != "success":
         return None
     return AwaitingEvidence(
@@ -207,5 +218,6 @@ def actions():
             prepare=prepare,
             bound_inputs=BoundRestart,
             observe=observe,
+            reports_delayed_refusal=True,
         )
     }

@@ -74,7 +74,9 @@ def test_busy_execute_never_reaches_route(monkeypatch, bound):
     route = Mock()
     monkeypatch.setattr(system, "_restart_via_sdk", route)
     monkeypatch.setattr(restart, "_calls", lambda: {"active_calls": 2})
-    assert restart.execute(None, bound) is None
+    result = restart.execute(None, bound)
+    assert isinstance(result, Refuse)
+    assert "nothing was restarted" in result.text.lower() and "active calls" in result.text.lower()
     route.assert_not_called()
 
 
@@ -141,9 +143,11 @@ def test_admin_rechecks_idle_in_delayed_callback(monkeypatch, bound):
         container.attrs = {"State": {"StartedAt": bound.started, "Running": True}}
     monkeypatch.setattr(system, "docker", docker)
     monkeypatch.setattr(system.threading, "Timer", Timer)
-    restart.execute(None, bound)
+    refusals = []
+    restart.execute(None, bound, on_refusal=refusals.append)
     monkeypatch.setattr(restart, "_calls", lambda: {"active_calls": 1})
     timers[0]()
+    assert len(refusals) == 1 and "nothing was restarted" in refusals[0].lower()
     for container in containers:
         container.restart.assert_not_called()
 
@@ -172,7 +176,7 @@ def test_two_admin_intents_cannot_queue_or_dispatch_same_incarnation(monkeypatch
     monkeypatch.setattr(system.threading, "Timer", Timer)
     args = {"expected_identity": (bound.container_id, bound.started)}
     system._restart_via_sdk("admin_ui", **args)
-    with pytest.raises(BlockingIOError):
+    with pytest.raises(system.RestartRefused, match="already in progress"):
         system._restart_via_sdk("admin_ui", **args)
     assert len(callbacks) == 1
     callbacks[0]()
@@ -182,3 +186,26 @@ def test_two_admin_intents_cannot_queue_or_dispatch_same_incarnation(monkeypatch
     with pytest.raises(ValueError, match="already"):
         system._restart_via_sdk("admin_ui", **args)
     assert len(callbacks) == 1
+
+
+@pytest.mark.parametrize("failure,expected", [("inspect", Refuse), ("dispatch", RuntimeError)])
+def test_restart_only_claims_refusal_before_docker_command(monkeypatch, bound, failure, expected):
+    from api import system
+    from unittest.mock import MagicMock
+    value = bound.model_copy(update={"service": "local_ai_server"})
+    client = MagicMock()
+    container = client.containers.get.return_value
+    container.id = value.container_id
+    container.attrs = {"State": {"StartedAt": value.started, "Running": True}}
+    failing = container.reload if failure == "inspect" else container.restart
+    failing.side_effect = RuntimeError("synthetic Docker transport failure")
+    monkeypatch.setattr(system.docker, "from_env", lambda **kwargs: client)
+    if expected is Refuse:
+        result = restart.execute(None, value)
+        assert isinstance(result, Refuse) and "nothing was restarted" in result.text.lower()
+        container.restart.assert_not_called()
+    else:
+        # The dispatcher persists unknown when the transport may have accepted it.
+        with pytest.raises(expected):
+            restart.execute(None, value)
+        container.restart.assert_called_once()

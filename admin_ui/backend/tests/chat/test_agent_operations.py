@@ -236,3 +236,13 @@ def test_conflicting_or_cancelled_agent_intent_cannot_issue_card(agents,monkeypa
     monkeypatch.setitem(chat_actions.ACTIONS,"agent.set_enabled",actions()["agent.set_enabled"])
     assert not grounded("request_action",{"name":"agent.set_enabled","inputs":{"slug":"reception","enabled":False},
                                          "operator_evidence":words},(words,))
+
+def test_default_refusal_explains_each_recovery_step(agents):
+    for slug, expected in [("missing", "choose an existing agent"), ("paused", "enable")]:
+        _, response = prepare(agents, "agent.set_default", slug=slug)
+        assert isinstance(response, Refuse) and expected in response.text.lower()
+    with AgentsStore() as db:
+        db.conn.execute("UPDATE agents SET is_default=0")
+        db.conn.commit()
+    _, response = prepare(agents, "agent.set_default", slug="sales")
+    assert isinstance(response, Refuse) and "check which active agent" in response.text.lower()

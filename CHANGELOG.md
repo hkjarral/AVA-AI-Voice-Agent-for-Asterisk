@@ -7,798 +7,163 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Linked administrators can enable reviewed chat actions for service restarts, backup-engine switches, agent availability and outbound calls. Each confirmation rechecks current permissions and the exact draft. Long call instructions can be reviewed page by page in chat or in full on the Calling page. Web and chat approvals share one dispatch and one quota charge.
-
-- Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.
-
-- AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.
-
-- Proposal reviews can show the operator’s quoted wording alongside the proposed change. Editing the proposal invalidates its earlier evidence and approval proof.
-
-- The engine can originate a single approved outbound attempt through Asterisk. It verifies the answered leg, applies the reviewed instructions and tool scope to that call, and reconciles uncertain outcomes against channel and history evidence.
-
-- Added a durable outbound call draft and attempt store. It binds approved wording to the selected agent, enforces calling hours, suppression and per-account limits, and prevents reissuing a claimed attempt after a restart.
-
-- Chat can switch from one agent to another in a conversation and accept a one-word clarification. A name inside a replacement greeting stays part of the greeting. AVA asks for the missing agent or wording when a request is incomplete.
-- A bare confirmation cannot turn a setting on or off. Operators can ask to clear an optional field in ordinary language and review the proposed change before applying it.
-
-- Direct-chat action requests explain when an authorized administrator must request the card. Suspended cards give their original approver web Undo guidance, and safe operator-typed draft requests remain available for follow-ups while bot replies stay neutral.
-
-- Operators can shorten or translate a named Agent greeting or prompt without typing its replacement. AVA reads only the named current text, isolates the rewrite from other context and tools, and checks the field is still current before saving a draft for human approval. These drafts use the same reviewed proposal writer as other agent edits.
-
-- Operators can ask for changes in their own words in Ask AVA and direct chat. AVA prepares the draft or confirmation card from the operator’s typed messages and asks for missing details. Personal notes, business profiles, call content and previous bot replies can inform discussion without supplying a change’s target or values.
-
-- Chat action recovery uses sixteen fixed lock files on the validated private Admin volume.
-
-- Linked operators can request a proposal confirmation card. AVA Bot → Operations shows approval permissions, risks and daily usage. Administrators can suspend chat actions, including Undo, while web Change History remains available. Master switch changes appear on Home and in Change History.
-
-- Core checks the exact native card and current access before applying a change. Waiting actions have a time limit, and an interrupted dispatch reports an uncertain outcome without repeating the operation.
-
-- Operators can save flight, room and parts references in chat notes. AVA checks IBAN check digits and recognizes labeled Social Security numbers.
-
-- Incoming call cards keep a separate bounded history, so a burst of calls leaves the operator’s last ten typed exchanges available. AVA protects credential-like notes and lists older sensitive notes under their original deletion numbers.
-- Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
-
-- The chat memory notice explains when AVA shares recent context and personal notes with the configured assistant model.
-
-- My Chat and AVA Bot → People let operators view and delete their own notes. Administrators can customize AVA’s name, tone and business details under AVA Bot → Profile, preview the greeting, and undo edits from Change History.
-
-- Linked chats resolve prior calls under current grants, including follow-up counts for yesterday. Core remembers a call card after its native delivery is confirmed. The assistant uses explicitly saved notes and business context with separate authorization for changes.
-
-- Core keeps up to ten recent operator chat exchanges and private, explicitly saved notes. Idle conversations expire after 24 hours. Access changes discard affected history, and unlinking the last chat or deleting the account removes personal notes. The private Admin volume backup includes this state.
-
-- AI call summaries keep a caller’s report of an earlier home internet outage and omit statements that someone rang off, ended the call or hung up on someone.
-
-- AI call summaries describe the caller’s request and the agent’s response. The display filter removes claims about disconnection or transfer, including English and Spanish hangup wording, and instructions addressed to the reader.
-
-- Call cards and transcript replies distinguish the recorded outcome from the AI-written summary. New recipients see how to read both fields.
-
-- Call cards keep useful sentences about failed payments, missed deliveries and the advice given during a call. If AVA removes every sentence, the card explains what happened and links the operator to the transcript. Appointment times and titles such as “Dr. Smith” stay together.
-
-- If Asterisk greeting playback evidence cannot be read, the engine warns once per connection. Diagnostic logs identify the failing code without including call content.
-
-- Call cards summarize the redacted conversation with the configured assistant. Separate outcome and tool-warning lines keep a handled call out of the failed-call digest when an optional tool fails. Prices and times keep their original notation when links are removed. Missing call details include a next step.
-
-- Switching from a daily digest to individual call cards starts at the current call. Busy chat installations give waiting recipients a turn, and the next card or digest explains how to recover updates whose delivery could not be confirmed. Existing linked chats receive a welcome with their first card.
-
-- Late Asterisk greeting and hangup events stay bound to the original call after cleanup. Reconnecting or reusing a channel cannot attach an old greeting to a new call card.
-
-- Call History records who completed a follow-up and when. Chat accepts extra spaces between note command words and preserves the text of the note.
-
-- Reusing a chat note form saves exactly once. A changed submission opens a recovery instruction, while an exact retry preserves any later edits made in Call History.
-
-- Recording links from chat now recheck access after audio preparation. A revoked link, expired ticket or removed call stops playback before any audio is sent.
-
-- Call cards identify a greeting interrupted by a remote release when Asterisk observed the greeting playing and then failing on the same caller channel.
-
-- Viewers with an explicit call content grant can choose to receive the feed from their direct chat. Losing that grant cancels the opt-in. Telegram also gives the Call History playback path if an audio upload cannot be confirmed.
-
-- High-volume call feeds now group exact call lists by recipient and pace delivery across each channel. Operators can reopen an unconfirmed update from their direct chat for seven days.
-
-- Call cards open transcripts, recordings and notes from the linked direct chat. The bot explains chat-provider storage before sharing call content and confirms that the current account may receive each reply.
-
-- Authorized call-feed recipients can read bounded transcript pages and a call overview, receive a small WAV in private Telegram, or listen through an expiring recording link bound to their AVA login.
-
-- Call History now distinguishes notes, follow-ups and call-back requests. Operators can record a callback number and a due time. The call digest counts open requests by type without including numbers or note text. Existing notes and completion states are preserved.
-
-- When another Slack group member presses a verified control intended for someone else, AVA privately explains how to make their own request.
-
-- Call History retains the destination of a confirmed blind transfer. The call feed distinguishes a transfer request from a PBX-confirmed handoff or an observed answer.
-
-- The call feed sends a daily digest at the linked operator’s chosen time. It reports outcomes, the busiest hour and open follow-ups. Calls during quiet hours appear in the digest.
-
-- Slack reconnects and restarts can resume scheduled direct messages after verifying the configured workspace, bot user and app on the new connection. Incoming events still undergo their own authorization checks.
-
-- My Chat and the setup wizard close a linking code automatically when that exact attempt succeeds. Other links and concurrent attempts leave the displayed code available.
-
-- WhatsApp forwards ordinary numbers to Core and explains expired or invalid card choices. A new outbound message closes the earlier numbered selection in that conversation.
-
-- Chat reports accept ordinary scheduling phrases like every weekday at 6pm. Chat now explains how to recover from an expired card, a missing subscription or an incomplete model reply.
-
-- Linked administrators can receive a scoped call card through the existing signed chat delivery scheduler. Call details are projected again just before sending.
-
-- Call feed cards show the recorded outcome, local time, agent, and duration. Caller details and optional model-selected topic summaries follow the linked chat’s permissions. Missed-call filters read the recorded verdict without loading caller identity or transcript columns.
-
-- Operators with call content access can add notes and track follow-ups on ordinary calls. Authors and named administrators can edit notes, and call retention removes them with the parent record.
-
-- Call History now retains a durable feed reference for each new completed ordinary call. Calls ending in the same second remain individually available to the feed.
-
-- Call History shows operator notes on each call. Named accounts with call-content access can add notes, track open follow-ups and edit notes Core permits. Conflicting edits keep the local draft for comparison. Internal Call AVA records omit notes. Calls with 100 notes explain how to edit an existing note. Storage errors point to the shared call history connection in System.
-
-- The operator call feed stores a separate level, digest time and quiet-hours choice for each linked administrator. The /feed command explains and updates those choices.
-
-- The System connection list checks whether Admin and the engine can read the same mounted call history database. It identifies missing or mismatched stores without creating files or reading call records.
-
-- Chat approvals invalidate stale review grants after account or link changes, recover interrupted decisions, and show the daily limit on the fifth successful approval in Home. The bot guide explains signing-key protection and daily slot exhaustion.
-
-- My Chat enables code creation after Core confirms the current channel can accept links. Both the wizard and account page recheck automatically and explain how to renew expired codes.
-
-- Linked chats can answer Calls today, Live calls and System status without an assistant model. Greetings list those options, and daily counts accept ordinary punctuation. Replies explain where operators can check a failed history or engine connection.
-
-- My Chat and the setup wizard show each Telegram linking step separately, with a primary bot link, a copyable private code and its expiry time. Done refreshes the connected account list.
-
-- My Chat now explains how to recover when code creation fails. Telegram setup shows when linking is ready, and chat settings identify the next step when a change cannot be confirmed.
-
-- Administrators can control chat approval on the AVA Bot page, make an exact proposal available to their own linked direct chat, and review chat revisions and Undo from Home.
-
-- Telegram now gives numbered account-linking steps the first time an unlinked operator sends /start in a direct chat.
-
-- Chat proposal reviews require an exact conversation or an administrator’s explicit browser invitation. Core warns before sharing the first diff, limits successful chat applies to five per installation per UTC day, and records refused decisions without message content.
-
-- Added installation-wide chat approval settings and durable Home notifications for revisions applied or undone from chat.
-
-- AVA Bot now shows dated, numbered instructions beside Slack, WhatsApp, group, account linking and license controls, using the same steps as the operator guide.
-
-- Added archive privacy checks for all three chat channels across configuration backups and support downloads.
-
-- Scheduled chat reports include call counts by Agent. Named operators can open their own held WhatsApp Cloud report from Reports while the delivery window is closed.
-
-- Home shows when WhatsApp is holding a report for a customer reply or an approved template, and resolves the alert when delivery can resume.
-
-- Telegram setup now walks operators from verified BotFather through account linking and a confirmed test reply, using the same instructions as the operator manual.
-
-- Linked administrators can review an exact configuration diff in a direct chat, apply its confirmed card once, and undo the resulting revision. Activity records the decision and other subscribed administrators receive a revision alert.
-
-- Linked operators can subscribe to filtered after-call posts and quiet-hour alerts from chat. Deliveries group call bursts, check the recipient’s current permissions and use configured model highlights only for eligible scheduled reports.
-
-- My Chat and AVA Bot reports now support filtered after-call summaries and direct alerts with optional quiet hours in the installation time zone.
-
-- Changing the Evolution server or instance now requires its corresponding API key before WhatsApp can reconnect.
-
-- Operators can host a dedicated linked-device WhatsApp instance with the optional Compose profile and select it in AVA Bot Channels.
-
-- License extension requests open a draft to the published support address with the installation ID and Core version.
-
-- The copyable MCP client URL uses the shared accessible form control in Settings.
-
-- Added private, expiring records that bind chat approval cards to the linked administrator, installation, conversation and confirmed native message.
-
-- WhatsApp Cloud settings accept a preapproved static notification template and language, with explicit confirmation that the template takes no variables.
-
-- Named operators can schedule their own chat reports in My Chat, view held or uncertain outcomes, update a schedule and request an immediate delivery.
-
-- Scheduled WhatsApp Cloud reports use each linked customer’s verified 24-hour reply window. Outside it, AVA holds the report or sends a configured static notice, then waits for a reply before delivering report content.
-
-- WhatsApp direct messages retain their native customer timestamp for Cloud delivery-window checks when delivery to AVA is delayed.
-
-- Telegram, Slack and WhatsApp can now run together with independent verified connections and report workers. Turning one off stops its work and preserves the others.
-
-- Operators can schedule weekday call reports for a linked account or an approved group. Core checks grants at send time, coalesces missed occurrences and records ambiguous sends for review.
-
-- The Channels tab shows Slack permissions, WhatsApp setup and QR pairing, Cloud verification status, and installation-specific Slack group approvals.
-
-- Slack reply approvals and contact choices stay in the message thread where the operator requested them.
-
-- The bot scheduler sends the latest report authorized by Core after rechecking its recipient and permissions. An ambiguous channel acknowledgement marks the occurrence uncertain. Verified WhatsApp Cloud deliveries can use the configured notification template with no customer content.
-
-- AVA Bot explains when a contact card expired or a name search requires call-content permission.
-
-- Unlinked chat traffic updates one bounded daily counter per installation without displacing operator activity. A contact button used by another sender returns a fixed refusal.
-
-- The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
-
-- Confirmed answers observed before bridge registration transfer to the call session or its early hangup record. Pending observations expire and have a fixed capacity.
-
-- Chat contact search requires call-content access. Only administrators in direct messages can search outbound leads. Call-content groups cannot use configuration or log tools.
-
-- Slack links follow the verified workspace and app. WhatsApp links follow the verified Evolution instance, mode and sending number. Administrators can retrieve a short-lived linked-device pairing image after acknowledging the pairing risk. The image expires after 45 seconds and is kept only in memory.
-
-- Chat adapters now serve up to four distinct senders concurrently, retain order per sender, and briefly suppress repeated direct requests from an unlinked sender.
-
-- The signed bot handshake returns the latest time Core has observed, including after a restart or a backward host-clock adjustment.
-
-- AVA Bot can verify installation-specific extensions with the offline issuer’s public key.
-
-- Added a WhatsApp direct-message adapter for Evolution API 2.3.8. Linked-device mode supports QR pairing and numbered contact choices. Official Cloud mode waits for a verified inbound message and has only been exercised with synthetic services.
-
-- Administrators can configure Slack and WhatsApp independently. The paired service receives only the enabled channels it requests. Changes preserve Telegram links, and WhatsApp linked-device pairing requires explicit acknowledgement from the administrator.
-
-- AVA Bot supports Slack direct messages and mentions over Socket Mode. Replies retain their thread, and proactive direct messages require the additional Slack permission.
-
-- Replaying account migrations preserves chat grants and pending deliveries already bound to a verified installation.
-
-- Optional bot install, stop and retry use the active Compose project, including installations with a custom project name.
-
-- Core binds chat links, group approvals, one-time codes and reply delivery to the verified Telegram bot. Earlier unbound installations require fresh links and group approval after reconnecting. Rotating a token for the same bot preserves its links.
-
-- AVA Bot verifies the Telegram bot ID on connection and obtains fresh delivery approval from Core before sending protected replies. Replacing a bot requires new chat links.
-
-- The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
-
-- Assistant call counts retain their numeric values during redaction. Contact search returns reviewed opaque choices for the current conversation.
-
-- The v1 call statistics API retains its required rolling window and adds confirmed-answer and unknown-answer counts. Chat can report the current calendar day.
-
-- Screen-reader navigation on AVA Bot uses the single main landmark provided by the application shell.
-
-- Chat contact searches exclude records from the reserved Call AVA route.
-
-- Administrators can manage Telegram group audiences, reconnect a configured channel, and retry installation of the optional bot package when it is offline.
-
-- After a verified first call, administrators can link Telegram in the wizard and confirm a delivered test reply. Home includes a separately dismissible chat setup card and an optional checklist item.
-
-- Stopping AVA Bot cancels an in-flight Core control request and disconnects Telegram promptly.
-
-- The AVA Bot page provides Telegram setup, linked people, activity and license status. Operators can open the verified Telegram bot directly from their linking code.
-
-- The paired local bot can read enabled adapter settings and report health. Administrators see credential presence and can verify a chat reply was delivered to their own account.
-
-- AVA Bot polls the paired local Core for enabled Telegram settings. It starts the install-bound trial after a verified channel connection, forwards linked chats and contact selections, and records successful deliveries.
-
-- The Telegram adapter uses outbound long polling, direct messages and message-bound inline buttons. Core checks group access for every delivery.
-
-- Linked chat users can look up a name from call history and outbound leads, then confirm their choice on a private contact card. The model receives opaque choices and source metadata.
-
-- Install and update the optional AVA Bot separately from Core. Its idle process has its own signing state and bridge address, and the installer can retry an unavailable image.
-
-- Chat records a bounded activity outcome for each handled message and answers the daily call count directly from authorized history. Revoked links and group access withhold the reply.
-
-- Call statistics support the local calendar day and distinguish confirmed caller answers from calls with unknown answer status.
-
-- The optional chat bot verifies install-bound, signed license keys offline and tracks 30-day trial and seven-day grace boundaries.
-
-- Administrators can review chat activity in Change History. Message text capture is off by default, and disabling it removes previously captured text.
-
-- Named operators can link their own chat accounts from My chat, see existing links and confirm removal. Linking codes expire after ten minutes.
-
-- Existing chat links retain their account association when the request-limits schema is installed.
-
-- Chat requests resolve the linked operator and group audience before each reply. Counts-only groups receive aggregate call and health information.
-
-- The Admin backend verifies signed chat requests against the paired bot and its configured network peer. Legacy gateway bearers can no longer select an acting user or access assistant tools.
-
-- Named operators can issue single-use chat linking codes and remove their links. Administrators can manage group audiences and revoke links.
-
-- AVA Bot signs requests to Core with its own Ed25519 identity, with shared wire examples for independent verification.
-
-- AVA Bot has a separately licensed channel interface, an offline development adapter and shared delivery and reconnect tests.
-- MCP clients connect at `/api/v1/mcp`. Users & Roles shows the full URL to copy. The existing `/mcp` settings page opens directly and survives a refresh with protocol access enabled or disabled.
-
-- Home call trends, latency by stack and the first-call checklist use customer calls when reporting activity or proving a provider route.
-
-- Call AVA distinguishes empty PIN entries from failed guesses, lets administrators clear an individual extension lock, and revokes a call-bound grant at hangup.
-
-- Browser audio tests close the upstream socket when provider shutdown stalls and report provider setup and audio-format failures. Admin limits WebSocket messages to 96 KiB during receipt.
-
-- MCP initialization and tool discovery use the same limits as token reads. Failed credentials are audited by class, and repeated rate-limit responses retain a single audit entry per identity per minute.
-
-- Call AVA refuses Grok routes configured with server-side tools before connection. Unexpected phone-pairing failures leave the engine available for ordinary calls.
-
-- Browser audio tests retain up to one minute of queued replies and notify the operator when new audio exceeds that limit.
-
-- Call statistics and failure-stage counts exclude internal Call AVA attempts. Those attempts remain available in Call History.
-
-- Administrators can review and install a dedicated Call AVA extension alongside an ordinary Agent extension. Asterisk settings verifies the loaded route and offers a manual dialplan for plain or remote PBXs.
-
-- Call History labels built-in phone assistant calls in both the list and the call detail.
-
-- Call AVA requires a local PIN grant before connecting a voice model. The built-in phone assistant can read system health and call counts, and records its calls separately from managed Agents.
-
-- System → Asterisk now shows Call AVA reachability, voice route, PIN, allowed extensions, pairing and lockout controls, including the restriction on hosted Agents that run their own tools.
-
-- Call AVA verifies engine-signed requests on the same host. The updater installs dedicated phone pairing volumes, and administrators can inspect and repair the pairing.
-
-- Browser audio tests negotiate PCM with hosted adapters and pace playback when a provider sends a complete utterance at once. The selected Agent persona and local interruption state stay scoped to the test.
-
-- Call AVA grants access to four audited phone reads for system health, active calls, call outcomes and recorded stage failures.
-
-- Call AVA checks allowed callers and PINs, issues call-bound grants, and posts durable alerts for repeated access failures.
-
-- Administrators can configure Call AVA and rotate its private per-installation PIN. Viewers see whether a PIN is set, and changes appear in history without the credential.
-
-- Administrators can talk to a saved or draft Agent from its existing test modal over a same-origin audio WebSocket. The modal shows microphone level, elapsed time, timing and simulated actions.
-
-- Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
-
-- Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
-- Asterisk setup recognizes FreePBX 17 module template links and explains when it must verify custom files through Asterisk after applying them.
-
-- Administrators can preview and assign an optional internal test extension to an active Agent. Setup checks the loaded dialplan for collisions, preserves the extension on repeat setup and can remove it through the same reviewed workflow.
-
-- The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.
-
-- PBX recovery stops the interrupted run’s writing helper, verifies its removal and cleans the exact staging files recorded before publication.
-
-- Require the administrator’s own session for Asterisk plan creation. Setup and host status now distinguish a busy operation from an abandoned CLI run, and show private manual recovery steps when the journal is damaged.
-
-- The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
-
-- Asterisk setup undo removes unchanged setup credentials, preserves later operator edits and reports when previous values were replaced.
-
-- A failed engine recreation can roll back on an idle PBX when Docker confirms the engine has exited. Recovery reports live calls and unverifiable activity separately.
-
-- The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.
-
-- Add a local Asterisk route and audio self-test for active Agents, with a separate administrator confirmation of two-way audio. The diagnostic checks the loaded routes and idle state before originating, and reports route, returned audio and cleanup independently.
-
-- The wizard and Asterisk page share a consent-based setup panel with guided instructions, verified progress, journal recovery and ownership-bound undo. Route, test audio and human two-way audio confirmation have separate results. Configuration viewers can read the connection checks.
-
-- Administrators can reopen the verified recovery file list and instructions after refreshing the Asterisk page.
-
-- The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.
-
-- The host CLI can inspect, apply, and undo managed Asterisk setup with the same confirmation and recovery checks as Admin.
-
-- Admin shows guided configuration, managed targets, and interrupted setup. Applying, recovering, or undoing a reviewed change requires an administrator session.
-
-- Asterisk setup binds approval to a specific preview, verifies each applied change and can recover or undo it from a private local journal.
-
-- The privileged Asterisk console has a distinct system identity for its audit receipts.
-
-- Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
-
-- Asterisk setup distinguishes verified stale or busy rejections from a failed connection after a write.
-
-- Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.
-
-- Interrupted Asterisk setup can identify the committed Change History receipt for its exact run.
-
-- Record managed PBX paths, file hashes and masked configuration in Change History, link reversal to Asterisk setup, and exclude private rollback files from downloads.
-
-- PBX diagnostics can verify the selected agent route and a returned audio marker over AudioSocket or supported RTP. The preview identifies removed agent routes before application.
-
-- PBX setup now checks candidate ARI credentials against the engine’s configured endpoint through a signed, loopback-only Admin request. The five-second check leaves the live ARI session untouched and distinguishes a refused login from an unavailable PBX.
-
-- Preview managed PBX configuration changes, preserve operator edits for explicit confirmation, and mask credentials before displaying the plan.
-
-- Connection checks can report a recently observed managed dialplan block for the same Asterisk target without launching a helper on dashboard refresh. Other workers and stale observations remain unknown.
-
-- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
-
-- If syncing the directory fails after an atomic replacement, the helper reports the published hash and uncertain durability. Reload and read-back failures preserve the same rollback evidence.
-
-- The wizard detection service discovers Asterisk’s reported config directory and returns automatic or guided eligibility with a specific reason. Saved credentials require independently verified engine login.
-
-- The isolated helper identifies Asterisk configuration through its control socket, reports expected permissions, checks effective access after consent, and restores approved blocks using privately journalled pre-images.
-
-- PBX discovery refuses to bind the Docker control socket or a configuration directory containing the Admin socket source, including installations with custom socket paths.
-
-- Connection checks now distinguish listener, login and reachability observations, and identify checks that still need PBX evidence. The dashboard checklist preserves successful calls separately from the PBX self-test.
-
-- PBX helper requests use the running Admin image, a fixed isolated entrypoint and an attached private stream. Detection mounts configuration read-only and helper logging is disabled.
-
-- Bound Asterisk control-socket operations and verify their replies with command-specific parsers.
-
-- Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
-- Ask AVA, typed Agent tests and connection checks explain the loopback requirement on split-host installations. Admin restores its existing public key on an empty replacement trust volume. Agent file imports now require the ETag from the reviewed preview.
-
-- Signed Admin requests now authenticate the body fingerprint before accepting uploads. The engine rejects pre-start timestamps and verifies IPv4-mapped loopback connections.
-
-- Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
-
-- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
-
-- New installations give only Admin write access to the engine trust volume. Administrators can inspect and restore pairing under System → Docker.
-
-- Admin now provisions the engine signing pair on startup while retaining access to system settings if pairing is unavailable.
-
-- Packaged engine control requests fail closed when the verifier volume is absent, writable, or contains a key other identities can edit.
-
-- Assistant completions and typed tests use the installation’s private Admin signer with loopback-only delivery and recoverable key rotation.
-
-- The engine checks an installation signature, timestamp and single-use nonce before running an assistant completion or typed Agent test.
-
-- The internal setting review rechecks its recorded evidence while preserving the existing call stages API and read-tool response for integrations.
-
-- Administrators can review two specific recorded failures in a fresh assistant request. The assistant sees the affected setting and its current values before proposing a change, and each proposal still requires approval.
-
-- Pending proposals from a different installation or an unverified pre-release journal are superseded with a visible reason. Concurrent expiry and rejection preserve a single terminal decision.
-
-- Portable agent export preserves ordinary prose or gives a field-specific refusal. Import shows every applied tool and policy setting and asks for a fresh review when the prepared configuration changes.
-
-- Typed tests now refuse a modular component used as a standalone agent engine before selecting a provider or generating a greeting.
-
-- Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
-
-- The proposal card displays objects containing a missing field as ordinary JSON unless they exactly match the server’s unset marker.
-
-- Startup now defers external environment history while YAML needs repair. Explicit recovery edits can still preserve or remove private values through the editor.
-
-- Protect structural environment aliases, legacy tool policies and saved credentials when editing configuration. Tool previews mask credentials before shortening their output.
-
-- Proposal approval regression coverage now exercises issued credentials, competing server processes, and restart after the agent write commits.
-
-- Password re-entry tracks the verified session across equivalent tokens. Login throttling derives bounded account and network labels once per request, and export logs encode control characters.
-
-- Agent creation proposals show and bind activation and default routing before approval. Revisions record their editor, reject unchanged edits and preserve accepted decisions through expiration.
-
-- Check the reviewed revision inside the agent write transaction, recheck administrator authority before applying, and omit rejected input values from proposal errors.
-
-- Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.
-
-- Show the field-level diff and apply advice in Ask, with revision-bound decisions and links to Undo after approval.
-
-- Review and edit a described agent before creation, or start from a manual template and test the draft.
-
-- List only confirmed pending proposal IDs and bound duplicate and distinct drafts within each Ask request.
-
-- Use bounded scans for credential-bearing tokens, keyed login-throttle indices and single-field export audit labels.
-
-- Allow an authorized administrator to request an agent or settings draft from a qualified model and inspect each proposed field.
-
-- Bind approval to the displayed version and content hash, apply through Change History, and reconcile interrupted decisions without repeating an edit.
-
-- Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
-
-- Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
-
-- Retain the explicit built-in text choice when importing an agent with an empty greeting or prompt.
-
-- Return a value-free error for agent file operations when the installed configuration cannot be read.
-
-- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
-
-- Resolve inherited text through an available standalone engine and apply editor email validation to portable agent imports.
-
-- Verify administrator and viewer responses for portable agent files, typed tests and model qualification in the release checks.
-
-- Export a portable agent file and preview its configuration before importing it as a new inactive agent.
-
-- Open a keyboard-accessible typed agent test from the editor or agent list and inspect proposed tool actions.
-
-- Test agent replies and preview tool requests with a bounded text-only turn from the configured provider.
-
-- Recognize the OpenAI gpt-6-luna qualification after all 36 synthetic explanation cases passed.
-
-- Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
-- API tokens with an MCP grant can use approved read tools over stateless HTTP. MCP and the read API now share token limits and bounded, value-free access records.
-
-- Administrators can enable or disable read-only MCP access from API tokens. Changes persist with an actor and timestamp in change history.
-
-- Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
-
-- Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
-
-- Preserve caller-specific templates, channel overrides and outbound context in route previews, and verify their text against actual engine selection and provider configuration.
-
-- Keep the agent database available during startup while configuration is assessed, and recheck concurrent edits before migrations write.
-
-- Show the full dotted setting name when an agent overrides a legacy configuration value.
-
-- Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
-
-- Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.
-
-- Keep local model chat formatting and the voice preamble editable on LLM Defaults while retaining existing custom values and masked credentials.
-
-- Point the Telnyx provider setup guide to the current official model catalog.
-
-- Preserve quotes, backslashes and delimiters in installer persona settings and carry them through repeat setup to the new default agent.
-
-- Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
-
-- Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
-
-- Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
-
-- Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
-
-- Reconcile old agent edits by field fingerprint, preserve deliberate external clears and record them in Change History while retaining undo for normal operator edits.
-
-- Document agent text ownership, conditional inheritance and rollback, and update operator-facing links to relocated reference material.
-
-- Show route-dependent agent text before adoption, keep inherited legacy settings editable where used, and put provider keys, ARI access and agent inactivity settings at their editing locations.
-
-- Report deprecated call configuration at engine startup, preserve legacy provider VAD and Telnyx alias behavior, and remove obsolete settings guidance.
-
-- Honor field clears performed during rollback before the Admin service reconciles changes, while distinguishing intentional empty greetings and prompts saved by current editors.
-
-- Expose agent text usage to administrators, retain hidden YAML values on structured saves, and apply first-install wizard text to starter agents.
-
-- Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
-
-- Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.
-
-- Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
-
-- Omit credential fields from agent recovery YAML by default. Use --include-secrets for full recovery, with a warning on standard error.
-
-- Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.
-
-- Home offers recovery controls after a ten-second health timeout, retries on demand and shows a visible keyboard focus outline on Live System Topology.
-
-- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
-
-- Home gives alerts the full available row on larger screens once the installation checklist closes.
-
-- Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
-
-- Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
-
-- Restart events stay visible until acknowledgment or 24 hours. Provider alerts follow deployed routes and resolve on removal. Reading alerts uses stored observations while the background evaluator refreshes them.
-
-- Long configuration paths and conflicting values now wrap inside the Change History panel at mobile widths.
-
-- Home and the command palette always link to Live System Topology. Administrators can reach the existing guarded recovery actions when the health request fails.
-
-- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
-
-- Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
-
-- Keep system metrics readable on narrow screens and let keyboard users scroll the complete topology diagram.
-
-- Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
-
-- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
-
-- Home distinguishes verified provider credentials from throttling and denied access, including when the setup Wizard runs with Pydantic 1.
-
-- If a proxy returns a sign-in page or an endpoint returns an incomplete response, Home keeps the other sections visible and offers a retry.
-
-- Ask AVA opens from the header and preserves questions entered through search. Viewer Home and topology tests cover the exact read-only requests.
-
-- Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
-
-- Frontend lint checks cover the settings action inventory and MCP status refresh.
-
-- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
-
-- Keep Call History, scheduling, Docker, logs and models usable at narrow viewport widths.
-
-- An earlier rejected write no longer reports an error on a newly opened resource.
-
-- Open tabs now pick up account switches and logouts. A late rejection from the previous login leaves the current session intact.
-
-- A temporarily missing agent database or call history keeps the current health alert open until fresh evidence arrives.
-
-- Regression checks inventory the settings editors and their separate apply, create and account actions.
-
-- Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.
-
-- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
-
-- Audio profile cards keep names, badges and touch actions visible on narrow screens.
-
-- Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
-
-- Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
-
-- Environment settings preserve multiline prompts and TLS verification values when edited through the shared controls.
-
-- Improve accessibility for campaign and tool labels, agent editor labels and creation, template editor contrast and raw YAML recovery controls.
-
-- Home exposes one main landmark when opened in the navigation shell.
-
-- Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
-
-- Provider settings retain edits during background refresh, show the registered revision on save, and warn when another edit has changed the saved provider.
-
-- Audio profile editing retains the draft on failure, checks the saved profile before writing, and links the confirmed revision after saving.
-
-- Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
-
-- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.
-
-- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
-
-- LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
-
-- Home brings active alerts, call trends, agent health, recent calls and a live setup checklist into one view. Provider readiness uses fresh validation evidence, and missing observations remain visible. The existing topology view is still available.
-
-- Preserve request payloads while updating the controls for model settings, log filters and call scheduling.
-
-- Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
-
-- Use shared form controls in Tool settings, HTTP tools, Calendly, remote agent tools, Pushover, transfer announcements and the setup wizard.
-
-- Cached Agents, Call History and Change History reads retain the last successful result during a refresh failure. Settings saves can require confirmation and replace the local draft with its persisted representation.
-
-- The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
-
-- Audio Transport keeps the saved and edited transport settings distinct and blocks invalid WebSocket edits before saving.
-
-- Use shared labelled controls for provider settings including Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama, OpenAI, OpenAI Realtime, Telnyx, connection recovery, output resampling, provider credentials.
-
-- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
-
-- Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
-
-- Update the Admin navigation for desktop, keyboard and mobile use while preserving existing routes. The command palette offers the assistant alongside matching pages.
-
-- Track recurring Home alerts as distinct episodes and share them with the system health API. An unavailable status source keeps an incident open until a later observation confirms recovery.
-
-- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
-
-- Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
-
-- Add a shared settings save bar with unsaved-change confirmation, keyboard shortcuts, revision links and per-service apply advice.
-
-- Add session-scoped Admin page queries with request deduplication, stale-data recovery and invalidation when the signed-in user or grants change.
-
-- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
-
-- Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
-
-- Add contrast-tested brand, surface and status colors for light and dark themes.
-- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
-
-- Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
-
-- Operators can explain a call when the assistant is off, its quota is exhausted or its ledger is unavailable. Stage observations retain their call-relative times in model requests.
-
-- Moving admin state preserves recent assistant requests and active reservations. Local assistant usage files are excluded from Git and the container build context.
-
-- After the recovery password changes, the UI clears the revoked session, explains the next sign-in and returns to the login screen. Named accounts retain their renewed session.
-
-- Failed logins now share a response and throttle behavior when the host recovery store is unreadable. Valid named accounts retain access.
-
-- Admin tests isolate generated first-run passwords and local account state in a disposable directory.
-
-- Ask AVA requires an administrator-selected provider and enforces per-user and installation-wide limits. Explain Call keeps the observed finding and discloses what reached the provider. Read tools preserve call IDs and report transcript windows, omitted items and shortened fields.
-
-- Suspend scoped tokens when their issuer loses access. Password changes end recovery sessions, account restores require fresh authentication, and change history distinguishes the recovery administrator from named operators by immutable identity.
-
-- Preserve named accounts and service credentials when a direct installation enables private Admin storage. Verify live-status push credentials in constant time. Pin the access matrix and the original v1 schema so future changes must preserve their contracts.
-
-- Detect stale access edits when multiple operators manage an account. Retrying an old form cannot silently undo a later change to grants, login status or password.
-
-- Password-confirmed credential backups can restore named accounts and scoped API tokens in one recoverable import. Restoring access ends prior named sessions, issues fresh service credentials and records grouped changes.
-
-- Move revision history and login origins into private Admin storage on upgrade. Interrupted moves resume after verification. Lost journal keys produce an audit entry and prevent unsafe historical undo. Engine migration markers no longer need a journal key.
-
-- Store new Admin credentials on an Admin-only Compose volume. Installation, preflight and connection checks identify a missing mount or incorrect permissions.
-
-- Administrator protection now counts usable logins when a legacy name shadows a named account. Users shows the recovery login’s enabled state.
-
-- Closing Ask AVA cancels its outstanding work. Explanations require evidence from the selected call, and subsequent rounds keep the original provider, model and endpoint.
-
-- Limit viewer and delegated reads to published routing and revision metadata, including filters and pagination. Explicitly granted call content and administrator detail stay available.
-
-- Dedicated speech and engine endpoints refuse issued AVA credentials at principal resolution with HTTP 403 while continuing to accept their existing configured keys.
-
-- Add viewer navigation, read-only call inspection and Ask AVA. Operators can see the evidence and limitations behind a call explanation when a model is unavailable.
-
-- Enforce access policy on every Admin route, including service-only tools and administrator documentation. Viewer reads expose limited call and configuration metadata; per-call logs require content access.
-
-- Give the assistant and gateway separate, rotatable local credentials. Gateway tools recheck the delegated account; live status streams recheck session grants.
-
-- Add a versioned, read-only API with scoped call and configuration endpoints, capability-filtered OpenAPI and a generated integration guide.
-
-- Administrators can issue, rotate by replacement, and revoke scoped API credentials in Users. Retrying a password reset preserves subsequent password changes.
-
-- Add typed, read-only assistant tools for Agent inventory, health, effective runtime settings and revision history. Older engines and stale health readings return an explicit unavailable result.
-
-- Add the read-tool HTTP adapter for authenticated assistant and gateway services and a contributor guide for registering and testing typed tools.
-
-### Security
-
-- Mask numeric credential echoes in HTTP tool tests, short Bearer credentials in templates, and embedded credentials shared through YAML aliases. MCP password rotation can retain other credentials for the same command.
-
-- Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
-
-- Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
-- Complete the call-history schema read before competing startup migrations open their write transactions.
-
-- Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.
-
-- Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
-
-### Fixed
-
-- Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.
-
-- Administrators can accept the current files after a failed backup restore. Change History preserves the failed import and records recovery outcomes. Once missing history is reconciled, the warning clears and a permanent gap entry records the interval. Base-file formatting changes no longer create an empty revision.
-
-- Confirm file playback from Asterisk before reporting greeting or reply audio, distinguish non-failing tool outcomes, and forward configured proxy and certificate settings to MCP stdio servers.
-
-- Save call records even when turn data or optional diagnostics are malformed. Isolate individual reporting failures from a database outage and apply PostgreSQL timeouts on poolers that reject connection options.
-
-- Change History preserves YAML-native values, reports journal gaps without losing normal saves, records the effective apply advice, and observes changes to the base configuration. Grouped backup imports recover after an interrupted write and report the file state of each target.
-- Protect revision fingerprints with an installation key, restrict database file permissions, and refuse undo when a list has changed or a revision belongs to a migration.
-
-- Preserve the operator identity when setup and repair jobs write configuration from worker threads. Configuration reads and writes no longer block the asynchronous Admin handlers on their journal lock.
-
-- Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.
-- Call export quarantines individual invalid records, bounds database waits, and preserves call history during queue failures. MCP subprocesses inherit launch settings and explicitly configured variables. Masked reporting retains at most two digits of short telephone numbers.
-
-### Security
-
-- Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
-- Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
-- Local AI connection checks report model readiness without returning the WebSocket URL or provider-supplied text.
-
-- Preserve stored Agent credentials when a malformed JSON edit contains an escaped placeholder. Keep existing call metadata names compatible, mask sensitive names on reads, and record the call even when an enrichment field is rejected.
-
-- Protect stored Agent credentials across reads, edits and support downloads. Editors retain unchanged values and preserve older opaque settings. The recovery YAML command now accepts `--redact` and warns before exporting credentials.
-- Mask connection passwords and provider query values, protect campaign media URLs, and mask secret fields in lead and call metadata on operator reads and exports. Calendar discovery errors expose diagnostic categories without echoing provider inputs.
-
-- Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.
-
-- Retained provider and MCP credentials are bound to the saved endpoint or stdio command. Destination-change errors identify the credential fields to replace.
-
-- Treat stored webhook and tool URLs as complete credentials. Retained secrets require the same scheme, host and port. Templates and arguments use structural redaction while ordinary prose and public environment values remain visible.
-
-- Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
-
-- After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
-
-- When redirects are enabled for Admin UI HTTP tool tests, check the scheme, hostname and effective port of every hop before forwarding the request.
-
-- Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
-
-- Mask embedded credentials in URLs, templates, headers, provider settings and tool previews. Signed placeholders preserve secrets when settings move to the same destination. Credential file paths stay editable, and deleting an environment credential requires JSON null.
-
-- Mask inline credentials in the YAML editor and structured configuration responses. Saving a placeholder preserves the stored value at its original location.
-- Environment, wizard and tool responses hide stored credentials, including webhook URLs and operator-named credential variables.
-- Protect login attempts by account and client address without locking a known operator out because of failures elsewhere. Backup password checks have a separate session budget. Configure trusted reverse proxies with `AAVA_TRUSTED_PROXIES`.
-- Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
-
 ### Added
 
+- Linked administrators can enable reviewed chat actions for service restarts, backup-engine switches, agent availability and outbound calls. Each confirmation rechecks current permissions and the exact draft. Long call instructions can be reviewed page by page in chat or in full on the Calling page. Web and chat approvals share one dispatch and one quota charge.
+- AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.
+- Proposal reviews can show the operator’s quoted wording alongside the proposed change. Editing the proposal invalidates its earlier evidence and approval proof.
+- The engine can originate a single approved outbound attempt through Asterisk. It verifies the answered leg, applies the reviewed instructions and tool scope to that call, and reconciles uncertain outcomes against channel and history evidence.
+- Added a durable outbound call draft and attempt store. It binds approved wording to the selected agent, enforces calling hours, suppression and per-account limits, and prevents reissuing a claimed attempt after a restart.
+- Operators can shorten or translate a named Agent greeting or prompt without typing its replacement. AVA reads only the named current text, isolates the rewrite from other context and tools, and checks the field is still current before saving a draft for human approval. These drafts use the same reviewed proposal writer as other agent edits.
+- Operators can ask for changes in their own words in Ask AVA and direct chat. AVA prepares the draft or confirmation card from the operator’s typed messages and asks for missing details. Personal notes, business profiles, call content and previous bot replies can inform discussion without supplying a change’s target or values.
+- Linked operators can request a proposal confirmation card. AVA Bot → Operations shows approval permissions, risks and daily usage. Administrators can suspend chat actions, including Undo, while web Change History remains available. Master switch changes appear on Home and in Change History.
+- Operators can save flight, room and parts references in chat notes. AVA checks IBAN check digits and recognizes labeled Social Security numbers.
+- My Chat and AVA Bot → People let operators view and delete their own notes. Administrators can customize AVA’s name, tone and business details under AVA Bot → Profile, preview the greeting, and undo edits from Change History.
+- Linked chats resolve prior calls under current grants, including follow-up counts for yesterday. Core remembers a call card after its native delivery is confirmed. The assistant uses explicitly saved notes and business context with separate authorization for changes.
+- Core keeps up to ten recent operator chat exchanges and private, explicitly saved notes. Idle conversations expire after 24 hours. Access changes discard affected history, and unlinking the last chat or deleting the account removes personal notes. The private Admin volume backup includes this state.
+- Call cards summarize the redacted conversation with the configured assistant. Separate outcome and tool-warning lines keep a handled call out of the failed-call digest when an optional tool fails. Prices and times keep their original notation when links are removed. Missing call details include a next step.
+- Call History records who completed a follow-up and when. Chat accepts extra spaces between note command words and preserves the text of the note.
+- Call cards identify a greeting interrupted by a remote release when Asterisk observed the greeting playing and then failing on the same caller channel.
+- High-volume call feeds now group exact call lists by recipient and pace delivery across each channel. Operators can reopen an unconfirmed update from their direct chat for seven days.
+- Call cards open transcripts, recordings and notes from the linked direct chat. The bot explains chat-provider storage before sharing call content and confirms that the current account may receive each reply.
+- Authorized call-feed recipients can read bounded transcript pages and a call overview, receive a small WAV in private Telegram, or listen through an expiring recording link bound to their AVA login.
+- Call History now distinguishes notes, follow-ups and call-back requests. Operators can record a callback number and a due time. The call digest counts open requests by type without including numbers or note text. Existing notes and completion states are preserved.
+- Call History retains the destination of a confirmed blind transfer. The call feed distinguishes a transfer request from a PBX-confirmed handoff or an observed answer.
+- The call feed sends a daily digest at the linked operator’s chosen time. It reports outcomes, the busiest hour and open follow-ups. Calls during quiet hours appear in the digest.
+- Linked administrators can receive a scoped call card through the existing signed chat delivery scheduler. Call details are projected again just before sending.
+- Call feed cards show the recorded outcome, local time, agent, and duration. Caller details and optional model-selected topic summaries follow the linked chat’s permissions. Missed-call filters read the recorded verdict without loading caller identity or transcript columns.
+- Operators with call content access can add notes and track follow-ups on ordinary calls. Authors and named administrators can edit notes, and call retention removes them with the parent record.
+- Call History now retains a durable feed reference for each new completed ordinary call. Calls ending in the same second remain individually available to the feed.
+- Call History shows operator notes on each call. Named accounts with call-content access can add notes, track open follow-ups and edit notes Core permits. Conflicting edits keep the local draft for comparison. Internal Call AVA records omit notes. Calls with 100 notes explain how to edit an existing note. Storage errors point to the shared call history connection in System.
+- The operator call feed stores a separate level, digest time and quiet-hours choice for each linked administrator. The /feed command explains and updates those choices.
+- The System connection list checks whether Admin and the engine can read the same mounted call history database. It identifies missing or mismatched stores without creating files or reading call records.
+- Linked chats can answer Calls today, Live calls and System status without an assistant model. Greetings list those options, and daily counts accept ordinary punctuation. Replies explain where operators can check a failed history or engine connection.
+- Administrators can control chat approval on the AVA Bot page, make an exact proposal available to their own linked direct chat, and review chat revisions and Undo from Home.
+- Added installation-wide chat approval settings and durable Home notifications for revisions applied or undone from chat.
+- AVA Bot now shows dated, numbered instructions beside Slack, WhatsApp, group, account linking and license controls, using the same steps as the operator guide.
+- Home shows when WhatsApp is holding a report for a customer reply or an approved template, and resolves the alert when delivery can resume.
+- Telegram setup now walks operators from verified BotFather through account linking and a confirmed test reply, using the same instructions as the operator manual.
+- Linked administrators can review an exact configuration diff in a direct chat, apply its confirmed card once, and undo the resulting revision. Activity records the decision and other subscribed administrators receive a revision alert.
+- Linked operators can subscribe to filtered after-call posts and quiet-hour alerts from chat. Deliveries group call bursts, check the recipient’s current permissions and use configured model highlights only for eligible scheduled reports.
+- Operators can host a dedicated linked-device WhatsApp instance with the optional Compose profile and select it in AVA Bot Channels.
+- Added private, expiring records that bind chat approval cards to the linked administrator, installation, conversation and confirmed native message.
+- Named operators can schedule their own chat reports in My Chat, view held or uncertain outcomes, update a schedule and request an immediate delivery.
+- Scheduled WhatsApp Cloud reports use each linked customer’s verified 24-hour reply window. Outside it, AVA holds the report or sends a configured static notice, then waits for a reply before delivering report content.
+- Telegram, Slack and WhatsApp can now run together with independent verified connections and report workers. Turning one off stops its work and preserves the others.
+- Operators can schedule weekday call reports for a linked account or an approved group. Core checks grants at send time, coalesces missed occurrences and records ambiguous sends for review.
+- The Channels tab shows Slack permissions, WhatsApp setup and QR pairing, Cloud verification status, and installation-specific Slack group approvals.
+- AVA Bot can verify installation-specific extensions with the offline issuer’s public key.
+- Added a WhatsApp direct-message adapter for Evolution API 2.3.8. Linked-device mode supports QR pairing and numbered contact choices. Official Cloud mode waits for a verified inbound message and has only been exercised with synthetic services.
+- Administrators can configure Slack and WhatsApp independently. The paired service receives only the enabled channels it requests. Changes preserve Telegram links, and WhatsApp linked-device pairing requires explicit acknowledgement from the administrator.
+- AVA Bot supports Slack direct messages and mentions over Socket Mode. Replies retain their thread, and proactive direct messages require the additional Slack permission.
+- AVA Bot verifies the Telegram bot ID on connection and obtains fresh delivery approval from Core before sending protected replies. Replacing a bot requires new chat links.
+- Administrators can manage Telegram group audiences, reconnect a configured channel, and retry installation of the optional bot package when it is offline.
+- After a verified first call, administrators can link Telegram in the wizard and confirm a delivered test reply. Home includes a separately dismissible chat setup card and an optional checklist item.
+- The AVA Bot page provides Telegram setup, linked people, activity and license status. Operators can open the verified Telegram bot directly from their linking code.
+- The paired local bot can read enabled adapter settings and report health. Administrators see credential presence and can verify a chat reply was delivered to their own account.
+- AVA Bot polls the paired local Core for enabled Telegram settings. It starts the install-bound trial after a verified channel connection, forwards linked chats and contact selections, and records successful deliveries.
+- The Telegram adapter uses outbound long polling, direct messages and message-bound inline buttons. Core checks group access for every delivery.
+- Linked chat users can look up a name from call history and outbound leads, then confirm their choice on a private contact card. The model receives opaque choices and source metadata.
+- Install and update the optional AVA Bot separately from Core. Its idle process has its own signing state and bridge address, and the installer can retry an unavailable image.
+- Chat records a bounded activity outcome for each handled message and answers the daily call count directly from authorized history. Revoked links and group access withhold the reply.
+- Call statistics support the local calendar day and distinguish confirmed caller answers from calls with unknown answer status.
+- The optional chat bot verifies install-bound, signed license keys offline and tracks 30-day trial and seven-day grace boundaries.
+- Administrators can review chat activity in Change History. Message text capture is off by default, and disabling it removes previously captured text.
+- Named operators can link their own chat accounts from My chat, see existing links and confirm removal. Linking codes expire after ten minutes.
+- Named operators can issue single-use chat linking codes and remove their links. Administrators can manage group audiences and revoke links.
+- AVA Bot has a separately licensed channel interface, an offline development adapter and shared delivery and reconnect tests.
+- MCP clients connect at `/api/v1/mcp`. Users & Roles shows the full URL to copy. The existing `/mcp` settings page opens directly and survives a refresh with protocol access enabled or disabled.
+- Home call trends, latency by stack and the first-call checklist use customer calls when reporting activity or proving a provider route.
+- Browser audio tests retain up to one minute of queued replies and notify the operator when new audio exceeds that limit.
+- Call statistics and failure-stage counts exclude internal Call AVA attempts. Those attempts remain available in Call History.
+- Administrators can review and install a dedicated Call AVA extension alongside an ordinary Agent extension. Asterisk settings verifies the loaded route and offers a manual dialplan for plain or remote PBXs.
+- System → Asterisk now shows Call AVA reachability, voice route, PIN, allowed extensions, pairing and lockout controls, including the restriction on hosted Agents that run their own tools.
+- Browser audio tests negotiate PCM with hosted adapters and pace playback when a provider sends a complete utterance at once. The selected Agent persona and local interruption state stay scoped to the test.
+- Call AVA grants access to four audited phone reads for system health, active calls, call outcomes and recorded stage failures.
+- Administrators can configure Call AVA and rotate its private per-installation PIN. Viewers see whether a PIN is set, and changes appear in history without the credential.
+- Administrators can talk to a saved or draft Agent from its existing test modal over a same-origin audio WebSocket. The modal shows microphone level, elapsed time, timing and simulated actions.
+- Administrators can preview and assign an optional internal test extension to an active Agent. Setup checks the loaded dialplan for collisions, preserves the extension on repeat setup and can remove it through the same reviewed workflow.
+- Asterisk setup undo removes unchanged setup credentials, preserves later operator edits and reports when previous values were replaced.
+- Add a local Asterisk route and audio self-test for active Agents, with a separate administrator confirmation of two-way audio. The diagnostic checks the loaded routes and idle state before originating, and reports route, returned audio and cleanup independently.
+- The wizard and Asterisk page share a consent-based setup panel with guided instructions, verified progress, journal recovery and ownership-bound undo. Route, test audio and human two-way audio confirmation have separate results. Configuration viewers can read the connection checks.
+- Administrators can reopen the verified recovery file list and instructions after refreshing the Asterisk page.
+- The host CLI can inspect, apply, and undo managed Asterisk setup with the same confirmation and recovery checks as Admin.
+- Admin shows guided configuration, managed targets, and interrupted setup. Applying, recovering, or undoing a reviewed change requires an administrator session.
+- Record managed PBX paths, file hashes and masked configuration in Change History, link reversal to Asterisk setup, and exclude private rollback files from downloads.
+- PBX diagnostics can verify the selected agent route and a returned audio marker over AudioSocket or supported RTP. The preview identifies removed agent routes before application.
+- Preview managed PBX configuration changes, preserve operator edits for explicit confirmation, and mask credentials before displaying the plan.
+- The wizard detection service discovers Asterisk’s reported config directory and returns automatic or guided eligibility with a specific reason. Saved credentials require independently verified engine login.
+- The isolated helper identifies Asterisk configuration through its control socket, reports expected permissions, checks effective access after consent, and restores approved blocks using privately journalled pre-images.
+- Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
+- Administrators can review two specific recorded failures in a fresh assistant request. The assistant sees the affected setting and its current values before proposing a change, and each proposal still requires approval.
+- Agent creation proposals show and bind activation and default routing before approval. Revisions record their editor, reject unchanged edits and preserve accepted decisions through expiration.
+- Show the field-level diff and apply advice in Ask, with revision-bound decisions and links to Undo after approval.
+- Review and edit a described agent before creation, or start from a manual template and test the draft.
+- Allow an authorized administrator to request an agent or settings draft from a qualified model and inspect each proposed field.
+- Export a portable agent file and preview its configuration before importing it as a new inactive agent.
+- Open a keyboard-accessible typed agent test from the editor or agent list and inspect proposed tool actions.
+- Test agent replies and preview tool requests with a bounded text-only turn from the configured provider.
+- Add an administrator-run check with a disclosed provider request budget, private per-model results, and an evaluation gate for assistant proposals.
+- API tokens with an MCP grant can use approved read tools over stateless HTTP. MCP and the read API now share token limits and bounded, value-free access records.
+- Administrators can enable or disable read-only MCP access from API tokens. Changes persist with an actor and timestamp in change history.
+- Document agent text ownership, conditional inheritance and rollback, and update operator-facing links to relocated reference material.
+- Show route-dependent agent text before adoption, keep inherited legacy settings editable where used, and put provider keys, ARI access and agent inactivity settings at their editing locations.
+- Expose agent text usage to administrators, retain hidden YAML values on structured saves, and apply first-install wizard text to starter agents.
+- Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.
+- Home offers recovery controls after a ten-second health timeout, retries on demand and shows a visible keyboard focus outline on Live System Topology.
+- Ask AVA opens from the header and preserves questions entered through search. Viewer Home and topology tests cover the exact read-only requests.
+- Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.
+- Home brings active alerts, call trends, agent health, recent calls and a live setup checklist into one view. Provider readiness uses fresh validation evidence, and missing observations remain visible. The existing topology view is still available.
+- Update the Admin navigation for desktop, keyboard and mobile use while preserving existing routes. The command palette offers the assistant alongside matching pages.
+- Track recurring Home alerts as distinct episodes and share them with the system health API. An unavailable status source keeps an incident open until a later observation confirms recovery.
+- Add a shared settings save bar with unsaved-change confirmation, keyboard shortcuts, revision links and per-service apply advice.
+- Add session-scoped Admin page queries with request deduplication, stale-data recovery and invalidation when the signed-in user or grants change.
+- Add shared keyboard-accessible form, navigation and table components with accessibility checks in both themes.
+- Add contrast-tested brand, surface and status colors for light and dark themes.
+- Operators can explain a call when the assistant is off, its quota is exhausted or its ledger is unavailable. Stage observations retain their call-relative times in model requests.
+- Password-confirmed credential backups can restore named accounts and scoped API tokens in one recoverable import. Restoring access ends prior named sessions, issues fresh service credentials and records grouped changes.
+- Add viewer navigation, read-only call inspection and Ask AVA. Operators can see the evidence and limitations behind a call explanation when a model is unavailable.
+- Add a versioned, read-only API with scoped call and configuration endpoints, capability-filtered OpenAPI and a generated integration guide.
+- Administrators can issue, rotate by replacement, and revoke scoped API credentials in Users. Retrying a password reset preserves subsequent password changes.
+- Add typed, read-only assistant tools for Agent inventory, health, effective runtime settings and revision history. Older engines and stale health readings return an explicit unavailable result.
+- Add the read-tool HTTP adapter for authenticated assistant and gateway services and a contributor guide for registering and testing typed tools.
 - Add a bounded, read-only call assistant with evidence links, a tool trace and a deterministic explanation when a model is unavailable.
-
 - Add administrator management of named operators and explicit grants, with durable audit records for account and password changes.
-
 - Add explicit route policies for administrators, capabilities, service identities and dedicated integration credentials.
-
 - Named users can sign in, see their current capabilities and change their own passwords. Disabled accounts and old sessions after a password reset are refused on the next request. Existing recovery sessions remain compatible.
-
 - Add a private SQLite store for named operator accounts, explicit capability grants and revocable sessions. The existing recovery administrator stays in the host credentials file.
-
 - Add read tools for call stages, history, active sessions, comparisons, statistics, latency and scoped logs.
-
 - Add a bounded assistant text-completion endpoint and authenticated reads of selected running voice settings on the engine health server.
-
 - Add a typed registry for read-only assistant tools, with capability checks, response bounds and credential redaction.
-
 - Verify recovery after an hour-long reporting outage with new calls, a post-call update and redacted remote rows.
-
 - Verify that two operators can undo separate agent fields and see who made a conflicting edit.
-
 - Extend the configuration write-path checks to direct imports of the private file persistence helpers.
-
 - Undo changes from the history detail screen, see which revisions belong together, and inspect the conflicting fields when another edit intervenes.
-
 - Restore individual configuration fields through authenticated Change History endpoints. Conflicts identify later edits, grouped agent updates reverse together, and secret changes explain why undo is unavailable.
-
 - Preserve the distinction between an absent environment variable, a bare name, and an empty or quoted value when undoing a change.
-
 - Check new Admin write paths in CI so direct YAML, environment and agent writes cannot silently bypass revision history.
-
 - The configuration backup endpoints record imports and successful exports in Change History. Each imported file has its own revision.
-
 - Journal agent changes, including default reassignment, starter agents and legacy imports. Change History recognizes engine migrations from content-free receipts.
-
 - Record redacted environment revisions from setup, model management and settings. Failed rebuilds restore their settings while preserving concurrent edits.
-
 - Record YAML saves and manual configuration edits, preserve override backups, and detect secret rotations with a keyed fingerprint kept on the host.
-
 - Journal configuration writes before persistence and group related agent updates under a single operation.
-
 - Compare individual configuration fields and mask private values in both directions of a change.
-
 - Carry the authenticated operator identity into configuration changes handled by background threads.
-
 - Compare a call with the same agent’s most recent confirmed successful conversation within 30 days, including redacted configuration changes and links to revisions.
-
 - Added a Change History page under System for browsing configuration revisions and viewing redacted field changes.
-
 - Added local storage for configuration revisions with monotonic IDs, terminal states and recovery of interrupted writes from target hashes.
-
 - Detect and reconcile reporting queue gaps from older call-history writers, including calls with backdated timestamps.
-
 - Configure, test and monitor the optional reporting database in System settings. Administrators can backfill a date range and track privacy re-export progress.
-
 - View observed call stages and explanations in Call History and support bundles. The latency endpoint aggregates measured turn timings by stack.
-
 - Explain nine call stages from stored observations. Older calls show the evidence available, including the difference between a transfer request, a PBX handoff and a confirmed answer.
-
 - Run optional database deliveries away from call processing, retain outstanding keys across failures, and report delivery status through the protected engine API.
-
 - Export call records, per-turn timings and observed events to PostgreSQL or MySQL/MariaDB using versioned updates, per-installation identities and configurable transcript and phone-number handling.
-
 - Queue an explicit time range of call history using the authenticated CLI command `agent export backfill`. The command reports how many records it enqueued.
-
 - Show authenticated call-stage observations above the CLI troubleshooting report and document how providers report stage events. Offline troubleshooting still works.
-
 - Report how many calls have been queued during a privacy re-export, including progress after a restart.
-
 - Queue versioned call-history changes and deletions for opt-in database export, with resumable replay, gap reporting and re-export when privacy settings tighten.
-
 - Record bounded per-turn call timings and track revisions to call history as post-call results arrive.
-
 - Call history now records observed call stages, including validated caller audio, attributed output writes, tool results, PBX transfer acknowledgements, and hangup evidence when available.
-
 - Shared, sourced provider model/voice catalogs with generated Admin UI data,
   lifecycle labels and a deterministic CI gate covering runtime defaults,
   sample configuration, model/voice compatibility and catalog drift.
@@ -808,16 +173,82 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.
+- Chat action recovery uses sixteen fixed lock files on the validated private Admin volume.
+- Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
+- The chat memory notice explains when AVA shares recent context and personal notes with the configured assistant model.
+- Call cards and transcript replies distinguish the recorded outcome from the AI-written summary. New recipients see how to read both fields.
+- If Asterisk greeting playback evidence cannot be read, the engine warns once per connection. Diagnostic logs identify the failing code without including call content.
+- Viewers with an explicit call content grant can choose to receive the feed from their direct chat. Losing that grant cancels the opt-in. Telegram also gives the Call History playback path if an audio upload cannot be confirmed.
+- Scheduled chat reports include call counts by Agent. Named operators can open their own held WhatsApp Cloud report from Reports while the delivery window is closed.
+- AVA Bot explains when a contact card expired or a name search requires call-content permission.
+- The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
+- Chat adapters now serve up to four distinct senders concurrently, retain order per sender, and briefly suppress repeated direct requests from an unlinked sender.
+- The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
+- Call History labels built-in phone assistant calls in both the list and the call detail.
+- Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
+- Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
+- The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.
+- The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
+- The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.
+- The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.
+- Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
+- Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.
+- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
+- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
+- Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
+- Proposal approval regression coverage now exercises issued credentials, competing server processes, and restart after the agent write commits.
+- Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
+- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
+- Portable agent files, typed tests and model checks respect administrator and viewer permissions.
+- OpenAI gpt-6-luna is available for call explanations and reviewable assistant proposals on the qualified provider configuration.
+- Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
+- Show the full dotted setting name when an agent overrides a legacy configuration value.
+- Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
+- Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
+- Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
+- Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
+- Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
+- Report deprecated call configuration at engine startup, preserve legacy provider VAD and Telnyx alias behavior, and remove obsolete settings guidance.
+- Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
+- Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
+- Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.
+- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
+- Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
+- Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
+- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
+- Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
+- Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
+- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
+- Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
+- Frontend lint checks cover the settings action inventory and MCP status refresh.
+- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
+- Regression checks inventory the settings editors and their separate apply, create and account actions.
+- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
+- Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
+- Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
+- Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
+- Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
+- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.
+- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
+- LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
+- Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
+- Use shared form controls in Tool settings, HTTP tools, Calendly, remote agent tools, Pushover, transfer announcements and the setup wizard.
+- The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
+- Use shared labelled controls for provider settings including Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama, OpenAI, OpenAI Realtime, Telnyx, connection recovery, output resampling, provider credentials.
+- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
+- Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
+- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
+- Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
+- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
+- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
+- Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
+- Admin tests isolate generated first-run passwords and local account state in a disposable directory.
 - Show the origin of a stored tool URL and provide a Replace control for supplying a new complete destination. Agent and setup forms identify where to store credentials.
-
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
-
 - Restored same-host proxy support for Admin UI HTTPS redirects and access logs. Login uses the socket peer unless the operator explicitly trusts its proxy chain.
-
 - Recover damaged local configuration overrides in the YAML editor. The editor validates replacement settings and backs up the original file, with revision checks for concurrent edits.
-
 - Begin loading the Providers page when its sidebar link receives pointer or keyboard focus.
-
 - Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
 - The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.
 - `GET /api/config/env` returns `{"set": true}` for a stored credential and `{"set": false}` for an empty one. Omit untouched credentials on save. See the [Admin API migration notes](docs/MIGRATION.md#upcoming-admin-api-changes).
@@ -829,6 +260,197 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   credentials; disabled or invalid role blocks cannot inherit a shared
   full-provider adapter. ElevenLabs output choices match implemented decoders.
 
+### Fixed
+
+- Chat reports when a safety check stops a restart before it is sent. Call settings and default-agent messages explain which permission, agent or setting to check.
+- Chat can switch from one agent to another in a conversation and accept a one-word clarification. A name inside a replacement greeting stays part of the greeting. AVA asks for the missing agent or wording when a request is incomplete.
+- Direct-chat action requests explain when an authorized administrator must request the card. Suspended cards give their original approver web Undo guidance, and safe operator-typed draft requests remain available for follow-ups while bot replies stay neutral.
+- Incoming call cards keep a separate bounded history, so a burst of calls leaves the operator’s last ten typed exchanges available. AVA protects credential-like notes and lists older sensitive notes under their original deletion numbers.
+- AI call summaries keep a caller’s report of an earlier home internet outage and omit statements that someone rang off, ended the call or hung up on someone.
+- AI call summaries describe the caller’s request and the agent’s response. The display filter removes claims about disconnection or transfer, including English and Spanish hangup wording, and instructions addressed to the reader.
+- Call cards keep useful sentences about failed payments, missed deliveries and the advice given during a call. If AVA removes every sentence, the card explains what happened and links the operator to the transcript. Appointment times and titles such as “Dr. Smith” stay together.
+- Switching from a daily digest to individual call cards starts at the current call. Busy chat installations give waiting recipients a turn, and the next card or digest explains how to recover updates whose delivery could not be confirmed. Existing linked chats receive a welcome with their first card.
+- Late Asterisk greeting and hangup events stay bound to the original call after cleanup. Reconnecting or reusing a channel cannot attach an old greeting to a new call card.
+- Reusing a chat note form saves exactly once. A changed submission opens a recovery instruction, while an exact retry preserves any later edits made in Call History.
+- Recording links from chat now recheck access after audio preparation. A revoked link, expired ticket or removed call stops playback before any audio is sent.
+- When another Slack group member presses a verified control intended for someone else, AVA privately explains how to make their own request.
+- Slack reconnects and restarts can resume scheduled direct messages after verifying the configured workspace, bot user and app on the new connection. Incoming events still undergo their own authorization checks.
+- My Chat and the setup wizard close a linking code automatically when that exact attempt succeeds. Other links and concurrent attempts leave the displayed code available.
+- WhatsApp forwards ordinary numbers to Core and explains expired or invalid card choices. A new outbound message closes the earlier numbered selection in that conversation.
+- Chat reports accept ordinary scheduling phrases like every weekday at 6pm. Chat now explains how to recover from an expired card, a missing subscription or an incomplete model reply.
+- Chat approvals invalidate stale review grants after account or link changes, recover interrupted decisions, and show the daily limit on the fifth successful approval in Home. The bot guide explains signing-key protection and daily slot exhaustion.
+- My Chat enables code creation after Core confirms the current channel can accept links. Both the wizard and account page recheck automatically and explain how to renew expired codes.
+- My Chat and the setup wizard show each Telegram linking step separately, with a primary bot link, a copyable private code and its expiry time. Done refreshes the connected account list.
+- My Chat now explains how to recover when code creation fails. Telegram setup shows when linking is ready, and chat settings identify the next step when a change cannot be confirmed.
+- Telegram now gives numbered account-linking steps the first time an unlinked operator sends /start in a direct chat.
+- My Chat and AVA Bot reports now support filtered after-call summaries and direct alerts with optional quiet hours in the installation time zone.
+- Changing the Evolution server or instance now requires its corresponding API key before WhatsApp can reconnect.
+- License extension requests open a draft to the published support address with the installation ID and Core version.
+- The copyable MCP client URL uses the shared accessible form control in Settings.
+- WhatsApp direct messages retain their native customer timestamp for Cloud delivery-window checks when delivery to AVA is delayed.
+- Slack reply approvals and contact choices stay in the message thread where the operator requested them.
+- The bot scheduler sends the latest report authorized by Core after rechecking its recipient and permissions. An ambiguous channel acknowledgement marks the occurrence uncertain. Verified WhatsApp Cloud deliveries can use the configured notification template with no customer content.
+- Unlinked chat traffic updates one bounded daily counter per installation without displacing operator activity. A contact button used by another sender returns a fixed refusal.
+- Confirmed answers observed before bridge registration transfer to the call session or its early hangup record. Pending observations expire and have a fixed capacity.
+- Slack links follow the verified workspace and app. WhatsApp links follow the verified Evolution instance, mode and sending number. Administrators can retrieve a short-lived linked-device pairing image after acknowledging the pairing risk. The image expires after 45 seconds and is kept only in memory.
+- Replaying account migrations preserves chat grants and pending deliveries already bound to a verified installation.
+- Optional bot install, stop and retry use the active Compose project, including installations with a custom project name.
+- Assistant call counts retain their numeric values during redaction. Contact search returns reviewed opaque choices for the current conversation.
+- The v1 call statistics API retains its required rolling window and adds confirmed-answer and unknown-answer counts. Chat can report the current calendar day.
+- Screen-reader navigation on AVA Bot uses the single main landmark provided by the application shell.
+- Chat contact searches exclude records from the reserved Call AVA route.
+- Stopping AVA Bot cancels an in-flight Core control request and disconnects Telegram promptly.
+- Existing chat links retain their account association when the request-limits schema is installed.
+- Call AVA distinguishes empty PIN entries from failed guesses, lets administrators clear an individual extension lock, and revokes a call-bound grant at hangup.
+- Browser audio tests close the upstream socket when provider shutdown stalls and report provider setup and audio-format failures. Admin limits WebSocket messages to 96 KiB during receipt.
+- MCP initialization and tool discovery use the same limits as token reads. Failed credentials are audited by class, and repeated rate-limit responses retain a single audit entry per identity per minute.
+- Call AVA refuses Grok routes configured with server-side tools before connection. Unexpected phone-pairing failures leave the engine available for ordinary calls.
+- Asterisk setup recognizes FreePBX 17 module template links and explains when it must verify custom files through Asterisk after applying them.
+- PBX recovery stops the interrupted run’s writing helper, verifies its removal and cleans the exact staging files recorded before publication.
+- A failed engine recreation can roll back on an idle PBX when Docker confirms the engine has exited. Recovery reports live calls and unverifiable activity separately.
+- Asterisk setup distinguishes verified stale or busy rejections from a failed connection after a write.
+- Interrupted Asterisk setup can identify the committed Change History receipt for its exact run.
+- PBX setup now checks candidate ARI credentials against the engine’s configured endpoint through a signed, loopback-only Admin request. The five-second check leaves the live ARI session untouched and distinguishes a refused login from an unavailable PBX.
+- Connection checks can report a recently observed managed dialplan block for the same Asterisk target without launching a helper on dashboard refresh. Other workers and stale observations remain unknown.
+- If syncing the directory fails after an atomic replacement, the helper reports the published hash and uncertain durability. Reload and read-back failures preserve the same rollback evidence.
+- PBX discovery refuses to bind the Docker control socket or a configuration directory containing the Admin socket source, including installations with custom socket paths.
+- Connection checks now distinguish listener, login and reachability observations, and identify checks that still need PBX evidence. The dashboard checklist preserves successful calls separately from the PBX self-test.
+- Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.
+- Pending proposals from a different installation or an unverified pre-release journal are superseded with a visible reason. Concurrent expiry and rejection preserve a single terminal decision.
+- Portable agent export preserves ordinary prose or gives a field-specific refusal. Import shows every applied tool and policy setting and asks for a fresh review when the prepared configuration changes.
+- Typed tests now refuse a modular component used as a standalone agent engine before selecting a provider or generating a greeting.
+- The proposal card displays objects containing a missing field as ordinary JSON unless they exactly match the server’s unset marker.
+- Startup now defers external environment history while YAML needs repair. Explicit recovery edits can still preserve or remove private values through the editor.
+- Password re-entry tracks the verified session across equivalent tokens. Login throttling derives bounded account and network labels once per request, and export logs encode control characters.
+- Check the reviewed revision inside the agent write transaction, recheck administrator authority before applying, and omit rejected input values from proposal errors.
+- Preserve the first owning-leg hangup signal so a later cleanup cannot claim an already-ending call.
+- List only confirmed pending proposal IDs and bound duplicate and distinct drafts within each Ask request.
+- Retain the explicit built-in text choice when importing an agent with an empty greeting or prompt.
+- Resolve inherited text through an available standalone engine and apply editor email validation to portable agent imports.
+- Keep untouched blank agent fields inheriting and identify legacy text from disabled providers in the editor.
+- Preserve caller-specific templates, channel overrides and outbound context in route previews, and verify their text against actual engine selection and provider configuration.
+- Keep the agent database available during startup while configuration is assessed, and recheck concurrent edits before migrations write.
+- Verify that external edits made during a rollback appear in authenticated Change History after re-upgrade.
+- Keep local model chat formatting and the voice preamble editable on LLM Defaults while retaining existing custom values and masked credentials.
+- Point the Telnyx provider setup guide to the current official model catalog.
+- Preserve quotes, backslashes and delimiters in installer persona settings and carry them through repeat setup to the new default agent.
+- Reconcile old agent edits by field fingerprint, preserve deliberate external clears and record them in Change History while retaining undo for normal operator edits.
+- Honor field clears performed during rollback before the Admin service reconciles changes, while distinguishing intentional empty greetings and prompts saved by current editors.
+- Home gives alerts the full available row on larger screens once the installation checklist closes.
+- Restart events stay visible until acknowledgment or 24 hours. Provider alerts follow deployed routes and resolve on removal. Reading alerts uses stored observations while the background evaluator refreshes them.
+- Long configuration paths and conflicting values now wrap inside the Change History panel at mobile widths.
+- Home and the command palette always link to Live System Topology. Administrators can reach the existing guarded recovery actions when the health request fails.
+- Keep system metrics readable on narrow screens and let keyboard users scroll the complete topology diagram.
+- Home distinguishes verified provider credentials from throttling and denied access, including when the setup Wizard runs with Pydantic 1.
+- If a proxy returns a sign-in page or an endpoint returns an incomplete response, Home keeps the other sections visible and offers a retry.
+- Keep Call History, scheduling, Docker, logs and models usable at narrow viewport widths.
+- An earlier rejected write no longer reports an error on a newly opened resource.
+- Open tabs now pick up account switches and logouts. A late rejection from the previous login leaves the current session intact.
+- A temporarily missing agent database or call history keeps the current health alert open until fresh evidence arrives.
+- Audio profile cards keep names, badges and touch actions visible on narrow screens.
+- Environment settings preserve multiline prompts and TLS verification values when edited through the shared controls.
+- Improve accessibility for campaign and tool labels, agent editor labels and creation, template editor contrast and raw YAML recovery controls.
+- Home exposes one main landmark when opened in the navigation shell.
+- Provider settings retain edits during background refresh, show the registered revision on save, and warn when another edit has changed the saved provider.
+- Audio profile editing retains the draft on failure, checks the saved profile before writing, and links the confirmed revision after saving.
+- Preserve request payloads while updating the controls for model settings, log filters and call scheduling.
+- Cached Agents, Call History and Change History reads retain the last successful result during a refresh failure. Settings saves can require confirmation and replace the local draft with its persisted representation.
+- Audio Transport keeps the saved and edited transport settings distinct and blocks invalid WebSocket edits before saving.
+- Moving admin state preserves recent assistant requests and active reservations. Local assistant usage files are excluded from Git and the container build context.
+- After the recovery password changes, the UI clears the revoked session, explains the next sign-in and returns to the login screen. Named accounts retain their renewed session.
+- Preserve named accounts and service credentials when a direct installation enables private Admin storage. Verify live-status push credentials in constant time. Pin the access matrix and the original v1 schema so future changes must preserve their contracts.
+- Detect stale access edits when multiple operators manage an account. Retrying an old form cannot silently undo a later change to grants, login status or password.
+- Administrator protection now counts usable logins when a legacy name shadows a named account. Users shows the recovery login’s enabled state.
+- Closing Ask AVA cancels its outstanding work. Explanations require evidence from the selected call, and subsequent rounds keep the original provider, model and endpoint.
+- Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.
+- Administrators can accept the current files after a failed backup restore. Change History preserves the failed import and records recovery outcomes. Once missing history is reconciled, the warning clears and a permanent gap entry records the interval. Base-file formatting changes no longer create an empty revision.
+- Confirm file playback from Asterisk before reporting greeting or reply audio, distinguish non-failing tool outcomes, and forward configured proxy and certificate settings to MCP stdio servers.
+- Save call records even when turn data or optional diagnostics are malformed. Isolate individual reporting failures from a database outage and apply PostgreSQL timeouts on poolers that reject connection options.
+- Change History preserves YAML-native values, reports journal gaps without losing normal saves, records the effective apply advice, and observes changes to the base configuration. Grouped backup imports recover after an interrupted write and report the file state of each target.
+- Protect revision fingerprints with an installation key, restrict database file permissions, and refuse undo when a list has changed or a revision belongs to a migration.
+- Preserve the operator identity when setup and repair jobs write configuration from worker threads. Configuration reads and writes no longer block the asynchronous Admin handlers on their journal lock.
+- Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.
+- Call export quarantines individual invalid records, bounds database waits, and preserves call history during queue failures. MCP subprocesses inherit launch settings and explicitly configured variables. Masked reporting retains at most two digits of short telephone numbers.
+- Persist confirmed VICIdial terminal results before retrying a late Call History write. Clearing the log file path while file logging is enabled restores the standard path.
+- The setup wizard resolves environment references in the ARI port and preserves credential edits made while saving. SMTP verification accepts equivalent numeric ports.
+- Open call history off the async event loop. If an optional upgrade fails, continue recording in the existing schema while retaining required erasure protections.
+- The raw YAML editor reports the location of malformed configuration and reloads after on-disk repairs. A failed read cannot overwrite the file with a blank editor.
+- Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
+  caller utterances for OpenAI REST transcription and clean up playback
+  when a pipeline greeting fails before or during audio.
+- Handle Deepgram Flux v2 final turn messages and reasoning-model Think
+  settings. Complete queued Google Extended Thinking audio at interaction
+  IDLE without ending an interaction on an intermediate utterance.
+
+### Security
+
+- Setting changes show the operator’s quoted words on the review card. Operators can ask to clear an optional field before applying the change.
+- Core checks the exact native card and current access before applying a change. Waiting actions have a time limit, and an interrupted dispatch reports an uncertain outcome without repeating the operation.
+- Chat proposal reviews require an exact conversation or an administrator’s explicit browser invitation. Core warns before sharing the first diff, limits successful chat applies to five per installation per UTC day, and records refused decisions without message content.
+- Added archive privacy checks for all three chat channels across configuration backups and support downloads.
+- WhatsApp Cloud settings accept a preapproved static notification template and language, with explicit confirmation that the template takes no variables.
+- Chat contact search requires call-content access. Only administrators in direct messages can search outbound leads. Call-content groups cannot use configuration or log tools.
+- The signed bot handshake returns the latest time Core has observed, including after a restart or a backward host-clock adjustment.
+- Core binds chat links, group approvals, one-time codes and reply delivery to the verified Telegram bot. Earlier unbound installations require fresh links and group approval after reconnecting. Rotating a token for the same bot preserves its links.
+- Chat requests resolve the linked operator and group audience before each reply. Counts-only groups receive aggregate call and health information.
+- The Admin backend verifies signed chat requests against the paired bot and its configured network peer. Legacy gateway bearers can no longer select an acting user or access assistant tools.
+- AVA Bot signs requests to Core with its own Ed25519 identity, with shared wire examples for independent verification.
+- Call AVA requires a local PIN grant before connecting a voice model. The built-in phone assistant can read system health and call counts, and records its calls separately from managed Agents.
+- Call AVA verifies engine-signed requests on the same host. The updater installs dedicated phone pairing volumes, and administrators can inspect and repair the pairing.
+- Call AVA checks allowed callers and PINs, issues call-bound grants, and posts durable alerts for repeated access failures.
+- Require the administrator’s own session for Asterisk plan creation. Setup and host status now distinguish a busy operation from an abandoned CLI run, and show private manual recovery steps when the journal is damaged.
+- Asterisk setup binds approval to a specific preview, verifies each applied change and can recover or undo it from a private local journal.
+- The privileged Asterisk console has a distinct system identity for its audit receipts.
+- PBX helper requests use the running Admin image, a fixed isolated entrypoint and an attached private stream. Detection mounts configuration read-only and helper logging is disabled.
+- Bound Asterisk control-socket operations and verify their replies with command-specific parsers.
+- Ask AVA, typed Agent tests and connection checks explain the loopback requirement on split-host installations. Admin restores its existing public key on an empty replacement trust volume. Agent file imports now require the ETag from the reviewed preview.
+- Signed Admin requests now authenticate the body fingerprint before accepting uploads. The engine rejects pre-start timestamps and verifies IPv4-mapped loopback connections.
+- New installations give only Admin write access to the engine trust volume. Administrators can inspect and restore pairing under System → Docker.
+- Admin now provisions the engine signing pair on startup while retaining access to system settings if pairing is unavailable.
+- Packaged engine control requests fail closed when the verifier volume is absent, writable, or contains a key other identities can edit.
+- Assistant completions and typed tests use the installation’s private Admin signer with loopback-only delivery and recoverable key rotation.
+- The engine checks an installation signature, timestamp and single-use nonce before running an assistant completion or typed Agent test.
+- The internal setting review rechecks its recorded evidence while preserving the existing call stages API and read-tool response for integrations.
+- Protect structural environment aliases, legacy tool policies and saved credentials when editing configuration. Tool previews mask credentials before shortening their output.
+- Use bounded scans for credential-bearing tokens, keyed login-throttle indices and single-field export audit labels.
+- Bind approval to the displayed version and content hash, apply through Change History, and reconcile interrupted decisions without repeating an edit.
+- Store the proposed field changes, reasons and base revision in private Admin history, and invalidate pending drafts when their target changes.
+- Return a value-free error for agent file operations when the installed configuration cannot be read.
+- Omit credential fields from agent recovery YAML by default. Use --include-secrets for full recovery, with a warning on standard error.
+- Failed logins now share a response and throttle behavior when the host recovery store is unreadable. Valid named accounts retain access.
+- Ask AVA requires an administrator-selected provider and enforces per-user and installation-wide limits. Explain Call keeps the observed finding and discloses what reached the provider. Read tools preserve call IDs and report transcript windows, omitted items and shortened fields.
+- Suspend scoped tokens when their issuer loses access. Password changes end recovery sessions, account restores require fresh authentication, and change history distinguishes the recovery administrator from named operators by immutable identity.
+- Move revision history and login origins into private Admin storage on upgrade. Interrupted moves resume after verification. Lost journal keys produce an audit entry and prevent unsafe historical undo. Engine migration markers no longer need a journal key.
+- Store new Admin credentials on an Admin-only Compose volume. Installation, preflight and connection checks identify a missing mount or incorrect permissions.
+- Limit viewer and delegated reads to published routing and revision metadata, including filters and pagination. Explicitly granted call content and administrator detail stay available.
+- Dedicated speech and engine endpoints refuse issued AVA credentials at principal resolution with HTTP 403 while continuing to accept their existing configured keys.
+- Enforce access policy on every Admin route, including service-only tools and administrator documentation. Viewer reads expose limited call and configuration metadata; per-call logs require content access.
+- Give the assistant and gateway separate, rotatable local credentials. Gateway tools recheck the delegated account; live status streams recheck session grants.
+- Mask numeric credential echoes in HTTP tool tests, short Bearer credentials in templates, and embedded credentials shared through YAML aliases. MCP password rotation can retain other credentials for the same command.
+- Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
+- Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
+- Complete the call-history schema read before competing startup migrations open their write transactions.
+- Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.
+- Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
+- Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
+- Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
+- Local AI connection checks report model readiness without returning the WebSocket URL or provider-supplied text.
+- Preserve stored Agent credentials when a malformed JSON edit contains an escaped placeholder. Keep existing call metadata names compatible, mask sensitive names on reads, and record the call even when an enrichment field is rejected.
+- Protect stored Agent credentials across reads, edits and support downloads. Editors retain unchanged values and preserve older opaque settings. The recovery YAML command now accepts `--redact` and warns before exporting credentials.
+- Mask connection passwords and provider query values, protect campaign media URLs, and mask secret fields in lead and call metadata on operator reads and exports. Calendar discovery errors expose diagnostic categories without echoing provider inputs.
+- Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.
+- Retained provider and MCP credentials are bound to the saved endpoint or stdio command. Destination-change errors identify the credential fields to replace.
+- Treat stored webhook and tool URLs as complete credentials. Retained secrets require the same scheme, host and port. Templates and arguments use structural redaction while ordinary prose and public environment values remain visible.
+- Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
+- After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
+- When redirects are enabled for Admin UI HTTP tool tests, check the scheme, hostname and effective port of every hop before forwarding the request.
+- Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
+- Mask embedded credentials in URLs, templates, headers, provider settings and tool previews. Signed placeholders preserve secrets when settings move to the same destination. Credential file paths stay editable, and deleting an environment credential requires JSON null.
+- Mask inline credentials in the YAML editor and structured configuration responses. Saving a placeholder preserves the stored value at its original location.
+- Environment, wizard and tool responses hide stored credentials, including webhook URLs and operator-named credential variables.
+- Protect login attempts by account and client address without locking a known operator out because of failures elsewhere. Backup password checks have a separate session budget. Configure trusted reverse proxies with `AAVA_TRUSTED_PROXIES`.
+- Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
+
 ### Performance
 
 - Load Admin UI pages on demand, show navigation while checking setup, compress large responses, and cache fingerprinted build assets across visits.
@@ -836,23 +458,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 
 - Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
-
-### Fixed
-
-- Persist confirmed VICIdial terminal results before retrying a late Call History write. Clearing the log file path while file logging is enabled restores the standard path.
-
-- The setup wizard resolves environment references in the ARI port and preserves credential edits made while saving. SMTP verification accepts equivalent numeric ports.
-
-- Open call history off the async event loop. If an optional upgrade fails, continue recording in the existing schema while retaining required erasure protections.
-
-- The raw YAML editor reports the location of malformed configuration and reloads after on-disk repairs. A failed read cannot overwrite the file with a blank editor.
-
-- Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
-  caller utterances for OpenAI REST transcription and clean up playback
-  when a pipeline greeting fails before or during audio.
-- Handle Deepgram Flux v2 final turn messages and reasoning-model Think
-  settings. Complete queued Google Extended Thinking audio at interaction
-  IDLE without ending an interaction on an intermediate utterance.
 
 ## [7.7.4] - 2026-11-22
 

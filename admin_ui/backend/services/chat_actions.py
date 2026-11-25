@@ -29,6 +29,7 @@ class Action:
     bound_inputs: type[BaseModel] | None = None
     observe: Callable | None = None
     observation_timeout: int = 300
+    reports_delayed_refusal: bool = False
 
 
 class ProposalInput(BaseModel):

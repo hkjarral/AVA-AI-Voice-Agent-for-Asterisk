@@ -308,6 +308,16 @@ def _execution_lock(ident):
         os.close(fd)
 
 
+def _record_delayed_refusal(store, ident, message):
+    """The service worker can prove it stopped before sending the side effect."""
+    if not _text(message):
+        return
+    with store.transaction() as db:
+        row = db.execute("SELECT * FROM chat_action_intents WHERE id=?", (ident,)).fetchone()
+        if row and row["state"] in {"dispatching", "observing"}:
+            _finish(db, row, "refused", message, notify=True)
+
+
 def _dispatch(ident, *, background=False):
     """Action callbacks must enforce a bounded external I/O timeout in their own client."""
     store = chat_links._store()
@@ -362,6 +372,9 @@ def _dispatch(ident, *, background=False):
             except Exception:
                 message = None
             with store.transaction() as db:
+                latest = db.execute("SELECT * FROM chat_action_intents WHERE id=?", (ident,)).fetchone()
+                if latest and latest["state"] == "refused":
+                    return _card(latest)
                 if isinstance(message, Unknown) and _text(message.text):
                     return _finish(db, row, "unknown", message.text, notify=True)
                 if isinstance(message, Refuse) and _text(message.text):
@@ -370,10 +383,17 @@ def _dispatch(ident, *, background=False):
                     return _finish(db, row, "done", message, notify=True)
                 return _await_evidence(db, row, "AVA is checking the result. Look on Home for its status.")
         try:
-            result = action.execute(person, inputs)
+            if action.reports_delayed_refusal:
+                result = action.execute(person, inputs, on_refusal=lambda text: _record_delayed_refusal(store, ident, text))
+            else:
+                result = action.execute(person, inputs)
         except Exception:
             result = None
         with store.transaction() as db:
+            if action.reports_delayed_refusal:
+                latest = db.execute("SELECT * FROM chat_action_intents WHERE id=?", (ident,)).fetchone()
+                if latest and latest["state"] == "refused":
+                    return _card(latest)
             if isinstance(result, AwaitingEvidence) and action.observe and _text(result.text):
                 return _await_evidence(db, row, result.text)
             if isinstance(result, Refuse) and _text(result.text):

@@ -30,7 +30,7 @@ it('edits do-not-call through a versioned request and refreshes after uncertain 
     vi.mocked(axios.get).mockResolvedValue({data:snapshot});
     vi.mocked(axios.put).mockRejectedValue(new Error('lost response'));
     render(<MemoryRouter><CallingControls/></MemoryRouter>);
-    fireEvent.change(await screen.findByLabelText('Number to suppress'),{target:{value:'+15559999999'}});
+    fireEvent.change(await screen.findByLabelText('Phone number'),{target:{value:'+15559999999'}});
     fireEvent.click(screen.getByRole('button',{name:'Add to do-not-call'}));
     expect(await screen.findByRole('alert')).toHaveTextContent(/Refresh Calling/);
     expect(axios.put).toHaveBeenCalledWith('/api/chat/calling/suppression',{number:'+15559999999',expected:1,remove:false});

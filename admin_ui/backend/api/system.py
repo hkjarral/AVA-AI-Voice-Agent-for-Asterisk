@@ -839,46 +839,58 @@ async def restart_container(container_id: str, force: bool = False, recreate: bo
         raise HTTPException(status_code=500, detail="Failed to restart container")
 
 
+class RestartRefused(ValueError):
+    """The requested Docker restart has definitely not been sent."""
+
+
 def _restart_claim(container_name, identity):
     """Serialize chat effects across workers; retain uncertain incarnation claims."""
     if container_name not in {"ai_engine", "admin_ui", "local_ai_server"}:
-        raise ValueError("Unsupported service")
+        raise RestartRefused("Nothing was restarted. Choose an AVA service in Docker Services.")
     import fcntl
     import hashlib
     from services.admin_state import validate_admin_state
     directory = validate_admin_state()
     if directory is None:
-        raise ValueError("Private Admin storage is required for a restart")
+        raise RestartRefused("Nothing was restarted. Check that private Admin storage is available.")
     digest = hashlib.sha256(repr(identity).encode()).hexdigest().encode()
     fd = os.open(directory / f".chat-restart-{container_name}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
-        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise RestartRefused("Another restart is already in progress. This request did not restart the service again.") from None
         if os.read(fd, 128) == digest:
-            raise ValueError("This service incarnation already has a dispatched restart")
+            raise RestartRefused("This service already has a restart request. This request did not restart it again.")
         return fd, digest
     except BaseException:
         os.close(fd)
         raise
 
 
-def _restart_via_sdk(container_name: str, *, expected_identity=None, before_restart=None):
+def _restart_via_sdk(container_name: str, *, expected_identity=None, before_restart=None, on_refusal=None):
     """Shared restart operation; chat binds an existing container and never recovers via Compose."""
     if container_name not in {"ai_engine", "admin_ui", "local_ai_server"} and expected_identity is not None:
-        raise ValueError("Unsupported service")
-    claim = _restart_claim(container_name, expected_identity) if expected_identity is not None else None
+        raise RestartRefused("Nothing was restarted. Choose an AVA service in Docker Services.")
+    try:
+        claim = _restart_claim(container_name, expected_identity) if expected_identity is not None else None
+    except OSError:
+        raise RestartRefused("Nothing was restarted. Check that private Admin storage is available.") from None
 
     def release():
         if claim is not None:
             os.close(claim[0])
 
     def restart_now():
-        client = docker.from_env(timeout=15)
+        request_sent = False
+        client = None
         try:
+            client = docker.from_env(timeout=15)
             container = client.containers.get(container_name)
             if expected_identity is not None:
                 state = container.attrs.get("State", {})
                 if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
-                    raise ValueError("Service changed before restart")
+                    raise RestartRefused("Nothing was restarted by this request. The service changed. Request a fresh card.")
             if before_restart is not None:
                 before_restart()
             if expected_identity is not None:
@@ -887,16 +899,27 @@ def _restart_via_sdk(container_name: str, *, expected_identity=None, before_rest
                 container.reload()
                 state = container.attrs.get("State", {})
                 if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
-                    raise ValueError("Service changed during restart checks")
+                    raise RestartRefused("Nothing was restarted by this request. The service changed during the checks. Request a fresh card.")
             if claim is not None:
                 fd, digest = claim
                 os.lseek(fd, 0, os.SEEK_SET)
                 os.write(fd, digest)
                 os.ftruncate(fd, len(digest))
                 os.fsync(fd)
+            request_sent = True
             container.restart(timeout=10)
+        except RestartRefused:
+            raise
+        except Exception:
+            if expected_identity is not None and not request_sent:
+                raise RestartRefused("Nothing was restarted. AVA could not check the service. Open Docker Services before requesting another restart.") from None
+            raise
         finally:
-            client.close()
+            if client is not None:
+                try:
+                    client.close()
+                except Exception:
+                    logger.warning("Could not close Docker client after restart handling.")
 
     if container_name == "admin_ui":
         # Check the bound incarnation before scheduling, and again in the timer.
@@ -906,7 +929,13 @@ def _restart_via_sdk(container_name: str, *, expected_identity=None, before_rest
                     container = client.containers.get(container_name)
                     state = container.attrs.get("State", {})
                     if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
-                        raise ValueError("Service changed before restart")
+                        raise RestartRefused("Nothing was restarted by this request. The service changed. Request a fresh card.")
+            except RestartRefused:
+                release()
+                raise
+            except Exception:
+                release()
+                raise RestartRefused("Nothing was restarted. Open Docker Services and check that Admin is available.") from None
             except BaseException:
                 release()
                 raise
@@ -914,6 +943,11 @@ def _restart_via_sdk(container_name: str, *, expected_identity=None, before_rest
         def delayed():
             try:
                 restart_now()
+            except RestartRefused as exc:
+                if on_refusal is not None:
+                    on_refusal(str(exc))
+                else:
+                    logger.info("Scheduled Admin restart was refused before dispatch.")
             except Exception:
                 logger.error("Failed to restart admin_ui via Docker SDK", exc_info=True)
             finally:

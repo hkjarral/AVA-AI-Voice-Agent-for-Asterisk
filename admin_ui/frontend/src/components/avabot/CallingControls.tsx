@@ -45,7 +45,7 @@ export default function CallingControls(){
     const draftId=new URLSearchParams(window.location.search).get('draft');
     return <div className="space-y-4">{draftId&&<CallDraftReview draftId={draftId}/>}<section className="space-y-5 rounded-lg border bg-card p-4" aria-labelledby="calling-title">
         <h2 id="calling-title" className="text-lg font-semibold">Calling controls</h2>
-        <p>Chat calling is off for every account until an administrator grants outbound.call in <a className="underline" href="/users">Users</a>. Calls require a reviewed confirmation card.</p>
+        <p>An administrator can enable “Place calls from chat” for an operator in <a className="underline" href="/users">Users</a>. The operator reviews and approves each call before AVA dials.</p>
         <p>Defaults are 5 calls per account each day, 25 seconds to ring, and 180 connected seconds. These limits keep accidental use small while allowing a short conversation.</p>
         {form.loading&&<p role="status">Loading Calling…</p>}
         {value&&<>
@@ -58,18 +58,18 @@ export default function CallingControls(){
                 {([['daily_cap','Default daily cap',1,50],['ring_timeout_seconds','Ring timeout (seconds)',5,60],['connected_cap_seconds','Connected-call limit (seconds)',15,600]] as const).map(([key,label,min,max])=><label key={key}>{label}<TextInput type="number" min={min} max={max} aria-label={label} className="mt-1" value={value.settings[key]} disabled={form.saving||dncBusy} onChange={e=>change(key,Number(e.target.value))}/></label>)}
             </div>
             <p>Calling hours apply every day in the saved time zone. An end earlier than the start continues into the next day. Each account’s daily cap resets at midnight in that zone.</p>
-            <p>Only active, non-default agents with the fixed outbound tool scope and selected transfer and calendar destinations are eligible.</p>
+            <p>Choose an active agent other than the default. For outgoing calls, the agent must be set up only to check extensions, transfer calls, use the calendar and hang up. Select its transfer and calendar destinations in Agents.</p>
             <p>Caller ID is fixed by the engine’s outbound configuration and cannot be supplied from chat.</p>
             <h3 className="font-semibold">Accounts allowed to request calls</h3>
-            {!value.accounts.length&&<p>No accounts have outbound.call. Grant it to a named operator in <a href="/users" className="underline">Users</a>.</p>}
+            {!value.accounts.length&&<p>No one has permission to place calls from chat yet. Choose an operator in <a href="/users" className="underline">Users</a>.</p>}
             {value.accounts.map(account=><label className="block" key={account.id}>{account.name} daily cap<TextInput type="number" min={1} max={50} aria-label={account.name+' daily cap'} className="ml-2" value={account.daily_cap} disabled={form.saving||dncBusy} onChange={e=>form.setValue(old=>({...old,accounts:old.accounts.map(row=>row.id===account.id?{...row,daily_cap:Number(e.target.value)}:row)}))}/></label>)}
             <SaveBar dirty={form.dirty} saving={form.saving} disabled={!value.settings.window_start||!value.settings.window_end||value.settings.window_start===value.settings.window_end} error={form.error} lastResult={form.lastResult} onSave={()=>void form.save()} onReset={form.reset}/>
             <h3 className="font-semibold">System do-not-call list</h3>
-            <p>Every chat call checks this list immediately before admission. Save or discard limit edits before changing the list.</p>
-            <label>Number to suppress<TextInput aria-label="Number to suppress" className="ml-2" value={number} onChange={e=>setNumber(e.target.value)} disabled={dncBusy}/></label>
+            <p>AVA checks this list before it dials. Save or discard changes to the calling limits before editing the list.</p>
+            <label>Phone number<TextInput aria-label="Phone number" className="ml-2" value={number} onChange={e=>setNumber(e.target.value)} disabled={dncBusy}/></label>
             <Button disabled={!number||form.dirty||form.saving||dncBusy} onClick={()=>void suppress(number)}>Add to do-not-call</Button>
             <Button variant="secondary" disabled={!number||form.dirty||form.saving||dncBusy} onClick={()=>void suppress(number,true)}>Remove from do-not-call</Button>
-            {!value.suppressed.length&&<p>No numbers are suppressed.</p>}
+            {!value.suppressed.length&&<p>Your do-not-call list is empty.</p>}
             <ul className="space-y-2">{value.suppressed.map(item=><li key={item}>{item} <Button variant="secondary" disabled={form.dirty||form.saving||dncBusy} onClick={()=>void suppress(item,true)}>Remove {item}</Button></li>)}</ul>
             {(value.suppressed_total??0)>value.suppressed.length&&<p>Showing the first {value.suppressed.length} of {value.suppressed_total} numbers. Enter a number above to manage it directly.</p>}
         </>}

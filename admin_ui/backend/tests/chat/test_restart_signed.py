@@ -1,10 +1,13 @@
 """Natural restart request through real signed ingress and inert service fixtures."""
+import pytest
+
 from .test_apply import people, signed, wire, acknowledge
 from .test_actions_model import model
 from .installations import source
 
 
-def test_signed_restart_waits_dispatches_once_and_delivers_verified_result(people, signed, monkeypatch):
+@pytest.mark.parametrize("refusal_time", [None, "immediate", "delayed"])
+def test_signed_restart_waits_dispatches_once_and_delivers_verified_result(people, signed, monkeypatch, refusal_time):
     from api import system
     from services import chat_actions, chat_service_restart as restart, chat_action_dispatch as dispatch
     store, (person, _, __) = people
@@ -18,7 +21,12 @@ def test_signed_restart_waits_dispatches_once_and_delivers_verified_result(peopl
     monkeypatch.setattr(restart, "_calls", lambda: dict(counts))
     monkeypatch.setattr(restart, "_ready", lambda service, observed: observed["healthy"])
     calls = []
-    def native(service, *, expected_identity, before_restart):
+    refusal_reports = []
+    reason = "Nothing was restarted. Active calls are in progress."
+    def native(service, *, expected_identity, before_restart, on_refusal):
+        refusal_reports.append(on_refusal)
+        if refusal_time == "immediate":
+            on_refusal(reason)
         before_restart()
         calls.append((service, expected_identity))
         return {"status": "success"}
@@ -45,6 +53,8 @@ def test_signed_restart_waits_dispatches_once_and_delivers_verified_result(peopl
     dispatch.recover()
     signed("/internal/chat/proposal-decision", decision)
     assert calls == [("admin_ui", ("prior", "2026-11-24T10:00:00Z"))]
+    if refusal_time == "delayed":
+        refusal_reports[0](reason)
     state["started"] = "2026-11-24T10:01:00Z"
     now[0] += dispatch.RETRY_SECONDS
     dispatch.recover()
@@ -52,11 +62,11 @@ def test_signed_restart_waits_dispatches_once_and_delivers_verified_result(peopl
     assert len(calls) == 1
     with store.transaction() as db:
         intent = db.execute("SELECT id,state FROM chat_action_intents WHERE name=?", (action.name,)).fetchone()
-        assert intent["state"] == "done"
+        assert intent["state"] == ("refused" if refusal_time else "done")
     exchange = lambda **cmd: signed("/internal/chat/deliveries", {"channel":"telegram", **source(), **cmd}).json()
     assert intent["id"] in [item["handle"] for item in exchange(op="list")["items"]]
     claim = exchange(op="claim", handle=intent["id"])
     message = exchange(op="attempt", receipt=claim["receipt"])
     assert message["destination"] == person.external_id
-    assert "restart verified" in str(message["card"])
+    assert (reason if refusal_time else "restart verified") in str(message["card"])
     assert exchange(op="finish", receipt=claim["receipt"], outcome="sent") == {"state":"sent"}

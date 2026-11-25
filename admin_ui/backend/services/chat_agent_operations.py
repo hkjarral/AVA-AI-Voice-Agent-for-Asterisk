@@ -59,16 +59,16 @@ def _fingerprint(rows):
 def _plan(rows, slug, enabled):
     target = next((row for row in rows if row["slug"] == slug), None)
     if target is None:
-        return None
+        return Refuse("AVA could not find that agent. Open Agents and choose an existing agent.")
     active = [row for row in rows if row["is_active"]]
     defaults = [row for row in rows if row["is_default"]]
     if len(defaults) != bool(active) or any(not row["is_active"] for row in defaults):
-        return None
+        return Refuse("Open Agents and check which active agent is the default, then request this change again.")
     previous = defaults[0]["slug"] if defaults else None
     desired = {row["slug"]: {"is_active": bool(row["is_active"]), "is_default": False} for row in rows}
     if enabled is None:
         if not target["is_active"]:
-            return None
+            return Refuse("This agent is turned off. Enable it in Agents before making it the default.")
         following = slug
     else:
         desired[slug]["is_active"] = enabled
@@ -96,10 +96,8 @@ def _prepare(person, inputs, *, enabled):
         store.conn.execute("BEGIN")
         rows = _rows(store)
         plan = _plan(rows, inputs.slug, enabled)
-    if plan is None:
-        return Refuse(
-            "That agent is unavailable, inactive for a default change, or its default state needs attention in AVA."
-        )
+    if isinstance(plan, Refuse):
+        return plan
     target, previous, following, _ = plan
     if (enabled is None and previous == inputs.slug) or (
         enabled is not None and bool(target["is_active"]) == enabled
@@ -134,7 +132,7 @@ def _bound_plan(store, inputs):
         return None
     plan = _plan(rows, inputs.slug, inputs.enabled)
     if (
-        plan is None
+        isinstance(plan, Refuse)
         or plan[0]["id"] != inputs.target_id
         or plan[1] != inputs.default_before
         or plan[2] != inputs.default_after
