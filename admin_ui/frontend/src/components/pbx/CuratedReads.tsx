@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, Toggle, TextInput, Select} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -18,6 +18,7 @@ const groups: { key: Key; label: string; command: string }[] = [
     { key: 'contacts', label: 'Contact display counts', command: 'pjsip show contacts' },
     { key: 'uptime', label: 'System uptime', command: 'core show uptime' },
     { key: 'channels', label: 'Channel counts', command: 'core show channels count' },
+    { key: 'modules', label: 'Module inventory', command: 'module show' },
     { key: 'pjsip_module', label: 'PJSIP module', command: 'module show like res_pjsip.so' },
 ];
 const mediaForms = [
@@ -42,6 +43,13 @@ function detail(key: Key, value: Observation) {
         }
     }
     const data = value.data;
+    if (key === 'modules') {
+        if (data.state) {
+            if (data.state === 'not_loaded') return 'The exact requested module was not listed. This does not establish phone-line health.';
+            return `The exact requested module is ${data.state === 'running' ? 'running' : 'not running'}. Its use count is ${data.use_count}. This is not a phone-line health check.`;
+        }
+        return `Asterisk listed ${data.observed_modules} modules: ${data.running_modules} running and ${data.not_running_modules} not running. Names and descriptions are not shared.`;
+    }
     if (key === 'media_inventory') {
         if ('registered_channeltypes' in data) return `Asterisk listed ${data.registered_channeltypes} registered channel drivers. Registration does not establish readiness.`;
         if ('registered_file_formats' in data) return `Asterisk listed ${data.registered_file_formats} registered file formats. Registration does not establish usable media.`;
@@ -73,6 +81,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
     const [mediaForm, setMediaForm] = useState('core show codecs');
     const [versionForm, setVersionForm] = useState('core show version');
+    const [module, setModule] = useState('');
+    const moduleValid = module === '' || /^[A-Za-z][A-Za-z0-9_-]{0,59}\.so$/.test(module);
     const [queue, setQueue] = useState('');
     const queueValid = queue === '' || (/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(queue) && queue.toLowerCase() !== 'rules');
     const [reading, setReading] = useState(false);
@@ -101,6 +111,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     async function read(key: Key, command: string) {
         if (key === 'media_inventory') command = mediaForm;
         if (key === 'version') command = versionForm;
+        if (key === 'modules' && !moduleValid) return;
+        if (key === 'modules' && module !== '') command = `module show like ${module}`;
         if (key === 'queues' && !queueValid) return;
         if (key === 'queues' && queue !== '') command = `queue show ${queue}`;
         setReading(true);
@@ -162,6 +174,12 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                 Enable {group.label}
                             </label>
                         )}
+                        {group.key === 'modules' && <label className="w-full space-y-1">
+                            <span>One exact module file (optional)</span>
+                            <TextInput aria-label="One exact module file (optional)" value={module} maxLength={63} disabled={busy || !settings.enabled.modules}
+                                onChange={event => {setModule(event.target.value);setResults(previous => ({...previous,modules:undefined}));}} />
+                            <span className="block text-sm">Leave blank for module counts. Use one exact .so file; substring or ambiguous matches stay unknown. The res_pjsip.so command keeps the separate PJSIP module switch below. Module names and descriptions are not shared.</span>
+                        </label>}
                         {group.key === 'queues' && <label className="w-full space-y-1">
                             <span>One exact queue (optional)</span>
                             <TextInput aria-label="One exact queue (optional)" value={queue} maxLength={64} disabled={busy || !settings.enabled.queues}
@@ -185,7 +203,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                         </label>}
                         <Button variant="secondary"
                             type="button"
-                            disabled={busy || !settings.enabled[group.key] || (group.key === 'queues' && !queueValid)}
+                            disabled={busy || !settings.enabled[group.key] || (group.key === 'queues' && !queueValid) || (group.key === 'modules' && !moduleValid)}
                             onClick={() => read(group.key, group.command)}
                         >
                             Read {group.label}

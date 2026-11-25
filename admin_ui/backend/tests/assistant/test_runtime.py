@@ -443,6 +443,10 @@ async def test_release_error_keeps_completed_call_explanation(fixture_call, monk
     ("queue show Reception", "Check reception.", False),
     ("queue show Reception", "Check Reception-East.", False),
     ("queue show Reception", "Please check Reception.", True),
+    ("module show like chan_Test-2.so", "Which modules are loaded?", False),
+    ("module show like chan_Test-2.so", "Check chan_Test-2.so.", True),
+    ("module show like chan_Test-2.so", "Check chan_Test-2.so.disabled.", False),
+    ("module show like res_pjsip.so", "Is the PJSIP module running?", True),
 ])
 async def test_named_pbx_read_target_must_come_from_operator_words(monkeypatch, command, question, expected):
     from assistant import runtime

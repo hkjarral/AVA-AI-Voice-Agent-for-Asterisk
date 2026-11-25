@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Administrators can separately enable module inventory counts and exact module-file status checks. Substring or ambiguous matches remain unknown, names and descriptions stay out of results, and existing PJSIP module permission does not widen.
+
 - When the assistant requests a named PBX display, it asks for the exact target if the operator has not supplied its name.
 
 - The Operations and Alerts settings explain where to configure plain Asterisk and how the wait threshold applies to queues and transfers.

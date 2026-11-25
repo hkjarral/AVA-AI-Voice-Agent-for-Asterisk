@@ -32,6 +32,8 @@ class Command(Enum):
     ENDPOINTS = "pjsip show endpoints"
     CONTACTS = "pjsip show contacts"
     UPTIME = "core show uptime"
+    MODULES = "module show"
+    MODULE_EXACT = "module show like {module}"
     PJSIP_MODULE = "module show like res_pjsip.so"
     PJSIP_RELOAD = "module reload res_pjsip.so"
     ENDPOINT_QUALIFY = "pjsip qualify"
@@ -68,7 +70,11 @@ def run(command: Command, arg: str | dict[str, str] | None = None, *, timeout_s:
     if not isinstance(command, Command):
         raise ValueError("invalid_command")
     member_line = None
-    if command is Command.MEMBER_CHANNELS:
+    if command is Command.MODULE_EXACT:
+        from .catalog_modules import valid_module
+        if not valid_module(arg):raise ValueError("invalid_argument")
+        member_line=command.value.format(module=arg)
+    elif command is Command.MEMBER_CHANNELS:
         if arg is not None:raise ValueError("unexpected_argument")
         member_line = command.value
     elif command is Command.MEMBER_HANGUP:

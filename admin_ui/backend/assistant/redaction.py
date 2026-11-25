@@ -71,7 +71,7 @@ def field_kind(path):
         "observed_queues", "queued_callers", "observed_members", "observed_endpoints",
         "unavailable_endpoints", "observed_contacts", "available_contacts", "inventory_complete",
         "schema_version", "not_in_use_endpoints", "listed_contacts", "nonqualified_contacts", "unavailable_contacts", "max_active_calls",
-        "observed_codecs", "audio_codecs", "video_codecs", "image_codecs", "text_codecs", "registered_channeltypes", "registered_file_formats", "registered_image_formats"
+        "observed_modules", "running_modules", "not_running_modules", "observed_codecs", "audio_codecs", "video_codecs", "image_codecs", "text_codecs", "registered_channeltypes", "registered_file_formats", "registered_image_formats"
     }:
         return "value"
     if key in _NUMERIC_KEYS or key in _FLAG_KEYS:

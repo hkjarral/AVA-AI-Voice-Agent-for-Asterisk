@@ -39,6 +39,8 @@ def validate(key, data, *, listing_schema=1):
     if type(data) is not dict:
         raise ValueError()
     expected = {
+        "modules": {"observed_modules", "running_modules", "not_running_modules"},
+        "module": {"state", "use_count"},
         "queues": {
             "observed_queues",
             "queued_callers",
@@ -93,7 +95,11 @@ def validate(key, data, *, listing_schema=1):
             if type(value) is not int or not 0 <= value <= 500:
                 raise ValueError()
         elif name == "state":
-            if value not in ("running", "not_loaded"):
+            if value not in (
+                ("running", "not_loaded", "not_running")
+                if key == "module"
+                else ("running", "not_loaded")
+            ):
                 raise ValueError()
         elif type(value) is not int or not 0 <= value <= (
             2**53 - 1 if name in {"uptime_seconds", "reload_seconds"} else 2**31 - 1
@@ -107,7 +113,7 @@ def validate(key, data, *, listing_schema=1):
     if key == "channels" and data["active_calls"] > data["active_channels"]:
         raise ValueError()
     if (
-        key == "pjsip_module"
+        key in {"pjsip_module", "module"}
         and data["state"] == "not_loaded"
         and data["use_count"] != 0
     ):
@@ -126,10 +132,16 @@ def validate(key, data, *, listing_schema=1):
         data["queued_callers"] != 0 or data["observed_queues"] == 0
     ):
         raise ValueError()
+    if key == "modules" and (
+        any(type(v) is not int or not 0 <= v <= 500 for v in data.values())
+        or data["running_modules"] + data["not_running_modules"]
+        != data["observed_modules"]
+    ):
+        raise ValueError()
     return data
 
 
-async def _observe(key, *, queue=None, listing_schema=1):
+async def _observe(key, *, queue=None, module=None, listing_schema=1):
     try:
         if not await pbx_commands._local():
             return unknown("remote_host")
@@ -140,6 +152,8 @@ async def _observe(key, *, queue=None, listing_schema=1):
         request = {"op": "catalog_read", "check": key}
         if key == "queue":
             request["queue"] = queue
+        if key == "module":
+            request["module"] = module
         if listing_schema == 2:
             request["listing_schema"] = 2
         reply = await pbx_launcher.run_helper(
@@ -168,7 +182,7 @@ async def _observe(key, *, queue=None, listing_schema=1):
         return unknown("unavailable")
 
 
-async def read(principal, key, *, queue=None, listing_schema=1):
+async def read(principal, key, *, queue=None, module=None, listing_schema=1):
     global _pending
     if (
         principal.kind != "user"
@@ -195,6 +209,12 @@ async def read(principal, key, *, queue=None, listing_schema=1):
         key != "queue" and queue is not None
     ):
         raise HTTPException(400, "Unreviewed display form.")
+    from pbx_helper.catalog_modules import valid_module
+
+    if (key == "module" and not valid_module(module)) or (
+        key != "module" and module is not None
+    ):
+        raise HTTPException(400, "Unreviewed display form.")
     if not await asyncio.to_thread(enabled, key):
         return unknown("disabled")
     if _pending is not None and not _pending.done():
@@ -202,6 +222,8 @@ async def read(principal, key, *, queue=None, listing_schema=1):
     projection = {"listing_schema": 2} if listing_schema == 2 else {}
     if key == "queue":
         projection["queue"] = queue
+    if key == "module":
+        projection["module"] = module
     observation = _observe(key, **projection)
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)

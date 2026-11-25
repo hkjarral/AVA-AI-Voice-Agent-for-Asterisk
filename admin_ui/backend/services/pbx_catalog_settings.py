@@ -10,7 +10,8 @@ from services import account_audit, chat_links
 LEGACY_GROUPS = ("uptime", "channels", "pjsip_module")
 PREVIOUS_GROUPS = (*LEGACY_GROUPS, "queues", "endpoints", "contacts")
 VERSION_GROUPS = (*PREVIOUS_GROUPS, "version")
-GROUPS = (*VERSION_GROUPS, "media_inventory")
+MEDIA_GROUPS = (*VERSION_GROUPS, "media_inventory")
+GROUPS = (*MEDIA_GROUPS, "modules")
 
 
 class Policy(BaseModel):
@@ -25,6 +26,7 @@ class Policy(BaseModel):
             "contacts",
             "version",
             "media_inventory",
+            "modules",
         ],
         StrictBool,
     ]
@@ -75,7 +77,12 @@ def read_in(db):
             and set(document) == {"enabled"}
             and type(document["enabled"]) is dict
             and set(document["enabled"])
-            in (set(LEGACY_GROUPS), set(PREVIOUS_GROUPS), set(VERSION_GROUPS))
+            in (
+                set(LEGACY_GROUPS),
+                set(PREVIOUS_GROUPS),
+                set(VERSION_GROUPS),
+                set(MEDIA_GROUPS),
+            )
         ):
             document = {"enabled": {**defaults()["enabled"], **document["enabled"]}}
         return {

@@ -70,5 +70,5 @@ async def read(
         raise HTTPException(400, {"reason": str(error)}) from None
     projection = {"listing_schema": 2} if body.listing_schema == 2 else {}
     if queue is not None:
-        projection["queue"] = queue
+        projection["module" if key == "module" else "queue"] = queue
     return await catalog.read(principal, key, **projection)

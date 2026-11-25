@@ -4,6 +4,8 @@ import re
 from . import ctl
 
 COMMANDS = {
+    "modules": ctl.Command.MODULES,
+    "module": ctl.Command.MODULE_EXACT,
     "codecs": ctl.Command.CODECS,
     "codecs_audio": ctl.Command.CODECS_AUDIO,
     "codecs_video": ctl.Command.CODECS_VIDEO,
@@ -50,6 +52,8 @@ GROUP_FOR.update(
     }
 )
 GROUP_FOR["pjsip_version"] = "version"
+
+GROUP_FOR["module"] = "modules"
 
 
 class Refused(ValueError):
@@ -118,6 +122,18 @@ def valid_queue(value):
 
 
 def resolve_request(text):
+    if type(text) is str:
+        from .catalog_modules import valid_module
+
+        match = re.fullmatch(
+            r"(?i:module +show +like) +([A-Za-z][A-Za-z0-9_-]{0,59}\.so)", text
+        )
+        if match and valid_module(match[1]) and match[1] != "res_pjsip.so":
+            return "module", match[1]
+        if re.match(r"(?i:module +show +like)(?: |$)", text) and not (
+            match and match[1] == "res_pjsip.so"
+        ):
+            raise Refused("unreviewed_form")
     if type(text) is str and len(text) <= 128:
         match = re.fullmatch(
             r"(?i:queue +show) +([A-Za-z0-9_][A-Za-z0-9_-]{0,63})", text
@@ -156,14 +172,23 @@ def _duration(text):
     return result
 
 
-def parse(key, text, *, queue=None, listing_schema=1):
+def parse(key, text, *, queue=None, module=None, listing_schema=1):
+    if module is not None and (key != "module" or listing_schema != 1):
+        raise ctl.UnrecognisedOutput()
     if type(listing_schema) is not int or listing_schema not in {1, 2}:
         raise ctl.UnrecognisedOutput()
     if listing_schema == 2:
         from . import catalog_pjsip
+
         if queue is not None:
             raise ctl.UnrecognisedOutput()
         return catalog_pjsip.parse(key, text)
+    if key in {"modules", "module"}:
+        from . import catalog_modules
+
+        if queue is not None or (key == "module") != (module is not None):
+            raise ctl.UnrecognisedOutput()
+        return catalog_modules.parse(text, module)
     if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
         raise ctl.UnrecognisedOutput()
     if key in {

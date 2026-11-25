@@ -16,6 +16,7 @@ def test_default_off_and_strict():
             "contacts": False,
             "version":False,
             "media_inventory":False,
+            "modules":False,
         },
     }
     for bad in (
@@ -29,6 +30,7 @@ def test_default_off_and_strict():
             "contacts": False,
             "version":False,
             "media_inventory":False,
+            "modules":False,
         },
     ):
         with pytest.raises(ValueError):

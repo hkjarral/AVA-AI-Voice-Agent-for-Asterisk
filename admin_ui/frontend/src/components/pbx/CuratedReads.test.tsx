@@ -6,6 +6,7 @@ import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
+    modules:false,
     media_inventory: false,
     version: false,
     uptime: false,
@@ -225,4 +226,18 @@ it('reports the Unavail qualifier count without claiming carrier health', async 
     render(<CuratedReads canManage={false}/>);
     fireEvent.click(await screen.findByRole('button',{name:'Read Contact display counts'}));
     expect(await screen.findByText('Asterisk listed 1 contacts: 0 marked Avail, 0 marked NonQual and 1 marked Unavail. NonQual reachability is unknown.')).toBeVisible();
+});
+
+it('groups optional exact-module checks with aggregate inventory and refuses extra operands', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,modules:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{state:'not_running',use_count:2}}});
+    render(<CuratedReads canManage={false}/>);
+    const operand=await screen.findByRole('textbox',{name:'One exact module file (optional)'});
+    fireEvent.change(operand,{target:{value:'app_queue.so extra'}});
+    expect(screen.getByRole('button',{name:'Read Module inventory'})).toBeDisabled();
+    fireEvent.change(operand,{target:{value:'app_queue.so'}});
+    fireEvent.click(screen.getByRole('button',{name:'Read Module inventory'}));
+    await screen.findByText('The exact requested module is not running. Its use count is 2. This is not a phone-line health check.');
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'module show like app_queue.so'});
+    expect(screen.queryByText(/Synthetic queue description/)).not.toBeInTheDocument();
 });

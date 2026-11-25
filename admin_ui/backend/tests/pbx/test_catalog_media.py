@@ -149,7 +149,6 @@ def test_unverified_extra_inconsistent_and_malformed_evidence_is_unknown(key, te
         "core show codecs audio extra",
         "core show codec 1",
         "pjsip show version; quit",
-        "module show",
         "core show channeltype PrivateDriver",
     ],
 )
@@ -163,7 +162,7 @@ def test_single_media_group_default_off_and_old_maps_preserved():
     for groups in [
         settings.LEGACY_GROUPS,
         settings.PREVIOUS_GROUPS,
-        tuple(k for k in settings.GROUPS if k != "media_inventory"),
+        settings.VERSION_GROUPS,
     ]:
         db = sqlite3.connect(":memory:")
         settings.create_tables(db)
