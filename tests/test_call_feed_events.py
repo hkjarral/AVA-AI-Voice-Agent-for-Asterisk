@@ -39,7 +39,7 @@ async def test_upgraded_feed_starts_with_new_calls_after_v8(tmp_path, monkeypatc
     from src.core import call_history
 
     with monkeypatch.context() as prior:
-        prior.setattr(call_history, "MIGRATIONS", call_history.MIGRATIONS[:-1])
+        prior.setattr(call_history, "MIGRATIONS", [migration for migration in call_history.MIGRATIONS if migration[0] <= 8])
         store = CallHistoryStore(str(tmp_path / "calls.db"))
     moment = datetime(2026, 1, 1, 20, tzinfo=timezone.utc)
     assert await store.save(CallRecord(id="history", call_id="old-call", start_time=moment, end_time=moment))

@@ -76,6 +76,7 @@ def test_note_lifecycle_with_live_edit_permissions_and_versions(notes):
         "created_at",
         "updated_at",
         "can_edit",
+        "kind", "origin", "due_at", "callback_number",
         "version",
     }
     assert (
@@ -238,10 +239,14 @@ def test_signed_chat_action_returns_acknowledgment_only_and_refuses_groups(notes
     actor = chat_authority.resolve("telegram", "4101", **source())
     for _ in range(2):
         response = call_notes.add_chat_note(
-            actor, "one", "private new note", follow_up=True, request_id="inbound-2"
+            actor, "one", "private new note", kind="call_back", callback_number="+12025550123",
+            due_at="2026-11-26T07:00:00Z", request_id="inbound-2"
         )
         assert response == {"saved": True}
-    assert len(client.get("/api/calls/one/notes").json()["notes"]) == 2
+    saved = client.get("/api/calls/one/notes").json()["notes"]
+    assert len(saved) == 2
+    callback, = [note for note in saved if note["kind"] == "call_back"]
+    assert callback["origin"] == "operator" and callback["callback_number"] == "+12025550123"
     with pytest.raises(call_notes.Forbidden):
         call_notes.add_chat_note(
             replace(actor, group_id="fixture-room", audience="call_content"),
@@ -289,3 +294,45 @@ def test_concurrent_edits_compare_versions_and_limit_does_not_discard_existing_n
     response = client.post("/api/calls/one/notes", json={"text": "past limit"})
     assert response.status_code == 409 and "100 notes" in response.json()["detail"]
     assert len(client.get("/api/calls/one/notes").json()["notes"]) == 100
+
+
+def test_typed_callbacks_preserve_legacy_flags_and_count_only_open_items(notes):
+    from services import call_notes
+    client, _, users, _, _ = notes
+    url = '/api/calls/one/notes'
+    data = {"text":"Private fixture", "kind":"call_back","callback_number":"+12025550110",
+            "due_at":"2026-11-26T08:30:00-08:00"}
+    row = client.post(url,json=data).json()["notes"][0]
+    assert (row["kind"], row["origin"], row["follow_up"], row["callback_number"], row["due_at"]) == (
+        "call_back", "operator", True, "+12025550110","2026-11-26T16:30:00+00:00")
+    client.post(url,json={"text":"legacy", "follow_up":True}).raise_for_status()
+    tally = lambda: call_notes.open_followups(users["author"],include_types=True)
+    assert tally()["total"] == 1 and tally()["by_type"] == {"follow_up":1,"call_back":1}
+    assert "Private fixture" not in repr(tally()) and "+1202" not in repr(tally())
+    endpoint = url + "/" + row["id"]
+    def edit(version, **changes):
+        result = client.patch(endpoint,json={"expected_version":version,**changes})
+        result.raise_for_status()
+        return next(r for r in result.json()["notes"] if r["id"] == row["id"])
+    assert edit(1,text="Legacy client",follow_up=True)["kind"] == "call_back"
+    assert edit(2,done=True)["done"] and tally()["by_type"]["call_back"] == 0
+    assert edit(3,done=False)["kind"] == "call_back"
+    plain = edit(4,kind="note")
+    assert plain["callback_number"] is None and plain["due_at"] is None and not plain["follow_up"]
+
+
+@pytest.mark.parametrize("changes", [
+    {"kind":"call_back", "callback_number":"x-private-number"},
+    {"kind":"call_back", "callback_number":"+1\n2055"},
+    {"kind":"follow_up", "callback_number":"+12025550110"},
+    {"kind":"note", "due_at":"2026-11-26T00:00:00Z"},
+    {"kind":"follow_up", "due_at":"2026-11-26T00:00:00"},
+    {"kind":"call_back", "due_at":"2026-13-26T05:10:00Z"},
+    {"kind":"call_back", "follow_up":False},
+    {"kind":"call_back", "origin":"agent"},
+])
+def test_invalid_or_forged_followup_metadata_is_not_echoed(notes, changes):
+    client, *_ = notes
+    result=client.post('/api/calls/one/notes',json={"text":"private-canary",**changes})
+    assert result.status_code == 422 and "private-canary" not in result.text
+    assert "x-private-number" not in result.text and "+12025550110" not in result.text

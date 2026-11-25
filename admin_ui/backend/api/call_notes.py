@@ -1,5 +1,6 @@
 from contextlib import contextmanager
 import sqlite3
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,6 +17,9 @@ class CreateNote(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     text: str
     follow_up: bool = False
+    kind: Literal["note", "follow_up", "call_back"] = "note"
+    callback_number: str | None = None
+    due_at: str | None = None
 
 
 class EditNote(BaseModel):
@@ -24,6 +28,9 @@ class EditNote(BaseModel):
     text: str | None = None
     follow_up: bool | None = None
     done: bool | None = None
+    kind: Literal["note", "follow_up", "call_back"] | None = None
+    callback_number: str | None = None
+    due_at: str | None = None
 
 
 @contextmanager
@@ -51,7 +58,8 @@ def result(response, principal):
         ) from None
     except call_notes.Invalid:
         raise HTTPException(
-            422, "Use 1 to 2000 characters. Only follow-ups can be marked done."
+            422, "Use 1 to 2000 characters. For a call back, use an international number. "
+            "Due times must include the time zone. Only follow-ups and call backs can be marked done."
         ) from None
     except (OSError, sqlite3.Error, AdminStateError):
         raise HTTPException(
@@ -78,7 +86,7 @@ def create_note(
 ):
     with result(response, principal):
         return call_notes.add_note(
-            principal, record_id, body.text, follow_up=body.follow_up
+            principal, record_id, **body.model_dump(exclude_unset=True)
         )
 
 

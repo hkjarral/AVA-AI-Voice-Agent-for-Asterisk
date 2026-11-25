@@ -312,7 +312,7 @@ describe('CallHistoryPage deep links', () => {
         await screen.findByRole('link', { name: /Provider setting updated/ });
         await screen.findByLabelText('New note');
         const controls = dialog.querySelectorAll<HTMLElement>(
-            'button:not([disabled]), a[href], summary, input:not([disabled]), textarea:not([disabled])'
+            'button:not([disabled]), a[href], summary, input:not([disabled]), textarea:not([disabled]), select:not([disabled])'
         );
         const firstButton = controls[0];
         const lastButton = controls[controls.length - 1];

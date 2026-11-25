@@ -69,11 +69,17 @@ def render(actor, after, occurrence, zone):
             peak = min(hours, key=lambda h: (-hours[h], h))
             lines.append(f"Busiest hour began at {peak:02}:00.")
         if actor.has("calls.content"):
-            total = call_notes.open_followups(actor)["total"]
+            work = call_notes.open_followups(actor, include_types=True)
+            total = work["total"]
             if total == 1:
                 lines.append("1 call has open follow-ups.")
             else:
                 lines.append(f"{total} calls have open follow-ups.")
+            if total:
+                tasks = work["by_type"]["follow_up"]
+                callbacks = work["by_type"]["call_back"]
+                lines.append(f"{tasks} follow-up{'s' if tasks != 1 else ''} and "
+                             f"{callbacks} call-back request{'s' if callbacks != 1 else ''} remain open.")
         lines.append("Open AVA Call History to review calls and follow-ups. Send /feed to change digest time.")
         if chat_authority.current(actor):
             return "\n".join(lines)

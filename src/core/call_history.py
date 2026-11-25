@@ -167,11 +167,34 @@ def _migrate_v8(conn: sqlite3.Connection) -> None:
     END""")
 
 
+def _migrate_v10(conn: sqlite3.Connection) -> None:
+    columns = {r[1] for r in conn.execute("PRAGMA table_info(call_notes)")}
+    if "kind" not in columns:
+        conn.execute("ALTER TABLE call_notes ADD COLUMN kind TEXT NOT NULL DEFAULT 'note' "
+                     "CHECK(kind IN ('note','follow_up','call_back'))")
+    if "origin" not in columns:
+        conn.execute("ALTER TABLE call_notes ADD COLUMN origin TEXT NOT NULL DEFAULT 'operator' "
+                     "CHECK(origin IN ('operator','agent'))")
+    for column in ("callback_number", "due_at"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE call_notes ADD COLUMN {column} TEXT")
+
+    conn.execute("UPDATE call_notes SET kind='follow_up' WHERE follow_up=1 AND kind='note'")
+    # Older writers supply only follow_up. Keep typed reads coherent during rollback and upgrade.
+    for event, suffix in (("INSERT", "insert"), ("UPDATE OF follow_up", "update")):
+        conn.execute(f"""CREATE TRIGGER IF NOT EXISTS call_notes_legacy_{suffix} AFTER {event} ON call_notes
+            WHEN (NEW.follow_up=0 AND NEW.kind!='note') OR (NEW.follow_up=1 AND NEW.kind='note')
+            BEGIN
+              UPDATE call_notes SET kind=CASE WHEN NEW.follow_up=1 THEN 'follow_up' ELSE 'note' END,
+                                    callback_number=NULL, due_at=NULL WHERE id=NEW.id;
+            END""")
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
     (7, _migrate_v7), (8, _migrate_v8),
-    (9, call_feed_events.migrate),
+    (9, call_feed_events.migrate), (10, _migrate_v10),
 ]
 
 

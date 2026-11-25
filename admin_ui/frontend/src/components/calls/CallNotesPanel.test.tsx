@@ -27,10 +27,10 @@ describe('Call notes for a named operator', () => {
         fireEvent.change(input, {target:{value:'  '}});
         expect(screen.getByRole('button', {name:'Add note'})).toBeDisabled();
         fireEvent.change(input, {target:{value:'  Check opening hours  '}});
-        fireEvent.click(screen.getByRole('checkbox', {name:'Needs follow-up'}));
+        fireEvent.change(screen.getByLabelText('Entry type'), {target:{value:'follow_up'}});
         fireEvent.click(screen.getByRole('button', {name:'Add note'}));
         expect(await screen.findByText('Open follow-up')).toBeVisible();
-        expect(axios.post).toHaveBeenCalledWith(url,{text:original.text, follow_up:true},expect.anything());
+        expect(axios.post).toHaveBeenCalledWith(url,{text:original.text, kind:'follow_up', callback_number:null, due_at:null},expect.anything());
         expect(input).toHaveValue('');
         fireEvent.click(screen.getByRole('button', {name:'Mark done'}));
         expect(await screen.findByText('Follow-up complete')).toBeVisible();
@@ -38,6 +38,31 @@ describe('Call notes for a named operator', () => {
         fireEvent.click(screen.getByRole('button', {name:'Reopen'}));
         expect(await screen.findByText('Open follow-up')).toBeVisible();
         expect(axios.patch).toHaveBeenCalledWith(url+'/n1',{done:false, expected_version:2},expect.anything());
+    });
+
+    it('stores a typed call-back request with an optional number and local due time', async () => {
+        vi.mocked(axios.get).mockResolvedValue({data:{notes:[]}});
+        const local='2026-11-26T10:30';
+        const due = new Date(local).toISOString();
+        const row = {...original, kind:'call_back', origin:'operator', callback_number:'+12025550110', due_at:due};
+        vi.mocked(axios.post).mockResolvedValue({data:{notes:[row]}});
+        render(<CallNotesPanel recordId="record-1"/>);
+        await screen.findByText('No notes on this call yet.');
+        fireEvent.change(screen.getByLabelText('Entry type'), {target:{value:'call_back'}});
+        fireEvent.change(screen.getByLabelText('Callback number (optional)'), {target:{value:'+12025550110'}});
+        fireEvent.change(screen.getByLabelText('Due time (optional)'), {target:{value:local}});
+        fireEvent.change(screen.getByLabelText('New note'), {target:{value:original.text}});
+        fireEvent.click(screen.getByRole('button', {name:'Add note'}));
+        expect(await screen.findByText('Open call-back request')).toBeVisible();
+        expect(screen.getByText('+12025550110')).toBeVisible();
+        expect(screen.queryByRole('link')).toBeNull();
+        expect(axios.post).toHaveBeenCalledWith(url,{text:original.text, kind:'call_back', callback_number:'+12025550110', due_at:due},expect.anything());
+        fireEvent.click(screen.getByRole('button',{name:'Edit'}));
+        expect(screen.getByLabelText('Due time (optional)')).toHaveValue(local);
+        expect(screen.getByLabelText('Callback number (optional)')).toHaveValue('+12025550110');
+        fireEvent.change(screen.getByLabelText('Entry type'), {target:{value:'note'}});
+        expect(screen.queryByLabelText('Callback number (optional)')).toBeNull();
+        expect(screen.queryByLabelText('Due time (optional)')).toBeNull();
     });
 
     it('displays text literally and provides edit controls only when Core permits', async () => {
@@ -71,7 +96,7 @@ describe('Call notes for a named operator', () => {
         fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
         expect(await screen.findByText('My draft')).toBeVisible();
         expect(axios.patch).toHaveBeenLastCalledWith(url+'/n1',
-            {expected_version:2,text:'My draft',follow_up:true},expect.anything());
+            {expected_version:2,text:'My draft',kind:'follow_up',callback_number:null,due_at:null},expect.anything());
     });
 
     it('distinguishes a full call from an edit conflict and keeps a draft while reloading the current count', async () => {

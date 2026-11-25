@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call History now distinguishes notes, follow-ups and call-back requests. Operators can record a callback number and a due time. The call digest counts open requests by type without including numbers or note text. Existing notes and completion states are preserved.
+
 - When another Slack group member presses a verified control intended for someone else, AVA privately explains how to make their own request.
 
 - Call History retains the destination of a confirmed blind transfer. The call feed distinguishes a transfer request from a PBX-confirmed handoff or an observed answer.

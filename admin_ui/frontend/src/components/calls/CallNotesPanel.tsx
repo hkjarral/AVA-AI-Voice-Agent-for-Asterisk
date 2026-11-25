@@ -1,12 +1,17 @@
 import axios from 'axios';
 import { useEffect, useId, useRef, useState } from 'react';
-import { Button, Field, TextArea, Toggle } from '../ui';
+import { Button, Field, Select, TextArea, TextInput } from '../ui';
 
+type Kind = 'note' | 'follow_up' | 'call_back';
 type Note = {
     id: string;
     author: string;
     text: string;
     follow_up: boolean;
+    kind?: Kind;
+    origin?: 'operator' | 'agent';
+    callback_number?: string | null;
+    due_at?: string | null;
     done: boolean;
     created_at: string;
     updated_at: string;
@@ -14,8 +19,19 @@ type Note = {
     version: number;
 };
 type Snapshot = {notes: Note[]};
-type Draft = {id?: string; text: string; follow_up: boolean};
-const emptyDraft: Draft = {text:'', follow_up:false};
+type Draft = {id?: string; text: string; kind: Kind; number: string; due: string};
+const emptyDraft: Draft = {text:'', kind:'note', number:'', due:''};
+
+function noteKind(note: Note): Kind {
+    return note.kind ?? (note.follow_up ? 'follow_up' : 'note');
+}
+
+function localInput(stamp?: string | null) {
+    if (!stamp) return '';
+    const date = new Date(stamp);
+    if (!Number.isFinite(date.getTime())) return '';
+    return new Date(date.getTime() - date.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+}
 
 function formatTime(stamp: Note['updated_at']) {
     const date = new Date(stamp);
@@ -51,7 +67,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
             setError('AVA could not access the notes. Ask an administrator to check the shared call history connection in System, then select Refresh notes.');
         } else if (status === 422) {
             setNeedsRefresh(false);
-            setError('Check the note text and use 1 to 2000 characters. Select Save changes or Add note to try again.');
+            setError('Check the note text (1 to 2000 characters), the international callback number and the due time, then save again.');
         } else {
             setError(operation !== 'load'
                 ? 'AVA could not confirm the change. Refresh notes to see what was saved before trying again.'
@@ -86,7 +102,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
         };
     }, [url, refresh]);
 
-    async function save(body: Partial<Pick<Note, 'text'|'follow_up'|'done'>>, note?: Note) {
+    async function save(body: Partial<Pick<Note, 'text'|'kind'|'callback_number'|'due_at'|'done'>>, note?: Note) {
         if (request.current || needsRefresh || !notes || (note && !note.can_edit)) return;
         const controller = new AbortController();
         request.current = controller;
@@ -113,6 +129,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
 
     const editing = notes?.find(note => note.id === draft.id);
     const locked = busy || needsRefresh;
+    const hasDraft = !!draft.id || !!draft.text || draft.kind !== 'note';
     const atCapacity = !editing && notes !== null && notes.length >= 100;
     return <section aria-labelledby={title} className="space-y-3 rounded-lg border p-4">
         <h3 id={title} className="font-semibold">Call notes</h3>
@@ -129,13 +146,23 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
                 {notes.map(note => <li key={note.id} className="space-y-1.5 py-2">
                     <div className="flex flex-wrap items-center gap-2 text-sm">
                         <span className="font-medium">{note.author}</span>
-                        <span className="text-muted-foreground">{formatTime(note.updated_at)}</span>
-                        {note.follow_up && <span>{note.done ? 'Follow-up complete' : 'Open follow-up'}</span>}
+                        <time className="text-muted-foreground" dateTime={note.created_at}>{formatTime(note.created_at)}</time>
+                        {note.updated_at !== note.created_at && <span className="text-muted-foreground">
+                            Updated <time dateTime={note.updated_at}>{formatTime(note.updated_at)}</time>
+                        </span>}
+                        <span>{note.origin === 'agent' ? 'From agent' : 'From operator'}</span>
+                        {noteKind(note) === 'call_back' && <span>{note.done ? 'Call-back complete' : 'Open call-back request'}</span>}
+                        {noteKind(note) === 'follow_up' && <span>{note.done ? 'Follow-up complete' : 'Open follow-up'}</span>}
                     </div>
                     <p className="whitespace-pre-wrap break-words">{note.text}</p>
+                    {noteKind(note) === 'call_back' && note.callback_number &&
+                        <p className="text-sm">Callback number <span>{note.callback_number}</span></p>}
+                    {noteKind(note) !== 'note' && note.due_at &&
+                        <p className="text-sm">Due <time dateTime={note.due_at}>{formatTime(note.due_at)}</time></p>}
                     {note.can_edit && <div className="flex flex-wrap gap-2">
-                        <Button size="sm" variant="secondary" disabled={locked || !!draft.id || !!draft.text || draft.follow_up}
-                            onClick={() => setDraft({id:note.id,text:note.text,follow_up:note.follow_up})}>Edit</Button>
+                        <Button size="sm" variant="secondary" disabled={locked || hasDraft}
+                            onClick={() => setDraft({id:note.id,text:note.text,kind:noteKind(note),
+                                number:note.callback_number ?? '',due:localInput(note.due_at)})}>Edit</Button>
                         {note.follow_up && <Button size="sm" variant="secondary" disabled={locked || !!draft.id}
                             onClick={() => void save({done:!note.done},note)}>{note.done ? 'Reopen' : 'Mark done'}</Button>}
                     </div>}
@@ -145,23 +172,48 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
                 event.preventDefault();
                 const text = draft.text.trim();
                 if (!text || text.length > 2000 || atCapacity || (draft.id && !editing)) return;
-                void save({text,follow_up:draft.follow_up},editing);
+                let due = editing?.due_at ?? null;
+                if (draft.due !== localInput(due)) {
+                    const date = new Date(draft.due);
+                    if (draft.due && (!Number.isFinite(date.getTime()) || localInput(date.toISOString()) !== draft.due)) {
+                        setError('Choose a valid local date and time, then save again.');
+                        return;
+                    }
+                    due = draft.due ? date.toISOString() : null;
+                }
+                void save({text,kind:draft.kind, callback_number:draft.kind === 'call_back' ? draft.number.trim() || null : null,
+                    due_at:draft.kind === 'note' ? null : due},editing);
             }}>
                 {atCapacity && <p role="status">This call has 100 notes. Edit an existing note if you have permission.</p>}
                 <Field label={draft.id ? 'Edit note' : 'New note'}>
                     <TextArea maxLength={2000} value={draft.text} disabled={busy || atCapacity}
                         onChange={event => setDraft({...draft,text:event.target.value})}/>
                 </Field>
-                <label className="flex items-center gap-2 text-sm">
-                    <Toggle role="checkbox" checked={draft.follow_up} disabled={busy || atCapacity}
-                        onChange={event => setDraft({...draft,follow_up:event.target.checked})}/>
-                    Needs follow-up
-                </label>
+                <Field label="Entry type">
+                    <Select value={draft.kind} disabled={busy || atCapacity}
+                        onChange={event => {
+                            const kind = event.target.value as Kind;
+                            setDraft({...draft,kind,number:kind === 'call_back' ? draft.number : '',due:kind === 'note' ? '' : draft.due});
+                        }}>
+                        <option value="note">Note</option>
+                        <option value="follow_up">Follow-up</option>
+                        <option value="call_back">Call back</option>
+                    </Select>
+                </Field>
+                {draft.kind === 'call_back' && <Field label="Callback number (optional)"
+                    hint="Include the country code, for example +12025550110. An operator handles the request.">
+                    <TextInput type="tel" pattern="[+][1-9][0-9]{1,14}" maxLength={16} value={draft.number}
+                        disabled={busy || atCapacity} onChange={event => setDraft({...draft,number:event.target.value})}/>
+                </Field>}
+                {draft.kind !== 'note' && <Field label="Due time (optional)" hint="Use your local date and time.">
+                    <TextInput type="datetime-local" value={draft.due} disabled={busy || atCapacity}
+                        onChange={event => setDraft({...draft,due:event.target.value})}/>
+                </Field>}
                 <div className="flex gap-2">
                     <Button size="sm" type="submit" disabled={locked || atCapacity || !draft.text.trim()}>
                         {draft.id ? 'Save changes' : 'Add note'}
                     </Button>
-                    {(draft.id || draft.text || draft.follow_up) && <Button size="sm" variant="secondary" disabled={busy}
+                    {hasDraft && <Button size="sm" variant="secondary" disabled={busy}
                         onClick={() => setDraft(emptyDraft)}>{draft.id ? 'Cancel edit' : 'Clear draft'}</Button>}
                 </div>
             </form>

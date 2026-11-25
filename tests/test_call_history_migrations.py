@@ -272,3 +272,24 @@ def test_upgrade_from_seven_keeps_calls_and_prunes_notes_for_an_older_writer(db_
         db.execute("DELETE FROM call_records WHERE id='old'")
         assert db.execute("SELECT count(*) FROM call_notes").fetchone() == (0,)
     assert history.CallHistoryStore(db_path)._initialized
+
+
+def test_v10_upgrades_preexisting_notes_and_accepts_legacy_writers(db_path, monkeypatch):
+    migrations = history.MIGRATIONS
+    with monkeypatch.context() as legacy:
+        legacy.setattr(history, "MIGRATIONS", [item for item in migrations if item[0] <= 9])
+        assert history.CallHistoryStore(db_path)._initialized
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("INSERT INTO call_records(id,call_id,start_time,end_time) VALUES('one','one','old','old')")
+        sql = """INSERT INTO call_notes(id,record_id,author_id,author_name,text,follow_up,done,
+                 created_at,updated_at,version) VALUES(?,'one','a','A','existing',?,?,'old','old',2)"""
+        db.executemany(sql, [('old-note',0,0),('old-task',1,1)])
+    assert history.CallHistoryStore(db_path)._initialized
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute(sql,('older-writer',1,0))
+        assert db.execute("SELECT id,kind,done,origin,due_at,callback_number FROM call_notes ORDER BY id").fetchall()==[
+            ('old-note','note',0,'operator',None,None),('old-task','follow_up',1,'operator',None,None),
+            ('older-writer','follow_up',0,'operator',None,None)]
+        db.execute("UPDATE call_notes SET kind='call_back',callback_number='+12025550100' WHERE id='older-writer'")
+        db.execute("UPDATE call_notes SET follow_up=0 WHERE id='older-writer'")
+        assert db.execute("SELECT kind,callback_number FROM call_notes WHERE id='older-writer'").fetchone()==('note',None)

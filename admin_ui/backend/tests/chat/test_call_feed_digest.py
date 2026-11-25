@@ -1,5 +1,4 @@
 from datetime import datetime, timedelta, timezone
-from unittest.mock import Mock
 
 import pytest
 
@@ -32,15 +31,18 @@ async def test_digest_uses_saved_outcomes_and_local_hour_without_private_text(si
             id=ident, call_id=ident, start_time=time, end_time=time,
             outcome=outcome, routing_method=routing, caller_name="Synthetic private caller"
         ))
-    notes = Mock(return_value={"total": 2, "record_ids": ["Synthetic private note"]})
-    monkeypatch.setattr(call_notes, "open_followups", notes)
+    for record_id in ("handled01", "missed001"):
+        call_notes.add_note(actor.on_behalf_of, record_id, "Synthetic private note", kind="follow_up")
+    call_notes.add_note(actor.on_behalf_of, "handled01", "Synthetic private callback",
+                        kind="call_back", callback_number="+12025550110", due_at="2026-11-26T10:00:00Z")
     text = chat_call_digest.render(actor, int(end.replace(hour=15).timestamp()), int(end.timestamp()), "America/Los_Angeles")
     assert "3 calls" in text
     assert "1 handled, 1 missed, 1 failed" in text
     assert "09:00" in text
     assert "2 calls have open follow-ups" in text
+    assert "2 follow-ups and 1 call-back request" in text
     assert "Synthetic private" not in text
-    notes.assert_called_once()
+    assert "+12025550110" not in text and "2026-11-26" not in text
     assert chat_authority.current(actor)
 
 
