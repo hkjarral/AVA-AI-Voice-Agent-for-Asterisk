@@ -105,7 +105,7 @@ const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stal
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
   Boolean(job?.pre_update_branch) &&
-  Boolean(job?.backup_dir_rel);
+  Boolean(job?.backup_dir_rel) && job?.rollback_source?.available === true;
 
 const UpdatesPage = () => {
   const { confirm } = useConfirmDialog();
@@ -343,15 +343,22 @@ const UpdatesPage = () => {
     const shQuote = (value: unknown) => `'${String(value ?? '').replace(/'/g, "'\\''")}'`;
     const composeTargets = job?.include_ui ? 'ai_engine local_ai_server admin_ui' : 'ai_engine local_ai_server';
     const repoRoot = job?.repo_root || job?.plan?.repo_root || '/root/Asterisk-AI-Voice-Agent';
-    const text = [
-      '# Roll back to pre-update code + restore operator config',
+    const recovery = [
+      '(',
+      'set -e',
+      '# Roll back only to the verified recorded source + restore operator config',
       '# NOTE: this restores code + config only. It does NOT restore agents.db or call_history.db.',
       '# Restore DB snapshots manually only when you are sure newer call/agent data can be discarded.',
       `REPO=${shQuote(repoRoot)}`,
       'cd "$REPO"',
-      'git config --global --add safe.directory "$REPO"',
+      'git() { command git -c safe.directory="$REPO" "$@"; }',
       '',
-      `git checkout ${shQuote(preBranch)}`,
+      `EXPECTED_SHA=${shQuote(job?.pre_update_sha || '')}`,
+      `case "$EXPECTED_SHA" in ''|*[!0-9a-f]*) echo 'Missing or malformed rollback source; manual verification required.' >&2; exit 2;; esac`,
+      `[ "${'$'}{#EXPECTED_SHA}" -eq 40 ] || { echo 'Missing or malformed rollback source; manual verification required.' >&2; exit 2; }`,
+      `[ "$(git rev-parse --verify ${shQuote(`refs/heads/${preBranch}^{commit}`)})" = "$EXPECTED_SHA" ] || { echo 'Rollback source has moved or is unavailable; stop and manually verify the source/offline snapshot.' >&2; exit 2; }`,
+      `git checkout --no-guess ${shQuote(preBranch)}`,
+      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; config not restored.' >&2; exit 2; }`,
       '',
       `cp -- ${shQuote(`${backupRel}/.env`)} .env`,
       `cp -- ${shQuote(`${backupRel}/config/ai-agent.yaml`)} config/ai-agent.yaml`,
@@ -359,7 +366,19 @@ const UpdatesPage = () => {
       `cp -- ${shQuote(`${backupRel}/config/users.json`)} config/users.json`,
       `rm -rf config/contexts && cp -r -- ${shQuote(`${backupRel}/config/contexts`)} config/contexts`,
       '',
+      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; services not changed.' >&2; exit 2; }`,
       `docker compose up -d --build ${composeTargets}`,
+      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; recovery is unverified.' >&2; exit 2; }`,
+      ')',
+    ].join('\n');
+
+    const text = canRollbackJob(job) ? recovery : [
+      '# Automatic rollback is unavailable. Keep this historical backup.',
+      '# Manually verify the recorded source or offline snapshot before restoring code/config.',
+      '# These commands only inspect the named branch. No checkout, configuration or service changes.',
+      `cd ${shQuote(repoRoot)} || exit 2`,
+      `git rev-parse --verify ${shQuote(`refs/heads/${preBranch}^{commit}`)}`,
+      `printf '%s\\n' ${shQuote(job?.pre_update_sha || 'No recorded pre-update SHA; offline source verification required')}`,
     ].join('\n');
 
     try {
@@ -426,15 +445,15 @@ const UpdatesPage = () => {
     actionLock.current = true;
     setActionPending(true);
     const owner = jobView;
-    const { job_id: fromJobId, pre_update_branch: preBranch, backup_dir_rel: backupRel } = sourceJob;
+    const { job_id: fromJobId, pre_update_branch: preBranch, backup_dir_rel: backupRel, pre_update_sha: preSha } = sourceJob;
     const stillOwned = () => mounted.current && activeJobView.current === owner &&
       historyRef.current.some(item => item.job_id === fromJobId && canRollbackJob(item) &&
-        item.pre_update_branch === preBranch && item.backup_dir_rel === backupRel);
+        item.pre_update_branch === preBranch && item.backup_dir_rel === backupRel && item.pre_update_sha === preSha);
     let submitted = false;
     try {
       const accepted = await confirm({
         title: 'Start Rollback?',
-        description: `Source job: ${fromJobId}\nPre-update branch: ${preBranch}\nBackup: ${backupRel}\n\nThis will checkout the pre-update branch and restore operator config from the backup. Services may rebuild/restart.\n\nNote: this restores code + config only — it does NOT touch agents.db. To revert the YAML->agents.db migration too, see docs/OPERATOR_MIGRATION.md (Rollback).`,
+        description: `Source job: ${fromJobId}\nPre-update branch: ${preBranch}\nVerified source: ${preSha}\nBackup: ${backupRel}\n\nThis will checkout the pre-update branch and restore operator config from the backup. Services may rebuild/restart.\n\nNote: this restores code + config only — it does NOT touch agents.db. To revert the YAML->agents.db migration too, see docs/OPERATOR_MIGRATION.md (Rollback).`,
         confirmText: 'Start Rollback', variant: 'destructive',
       });
       if (!accepted || !stillOwned()) return;
@@ -1182,22 +1201,24 @@ const UpdatesPage = () => {
                             disabled={actionPending || running}
                             className="px-2 py-1 text-xs rounded-md border border-border hover:bg-accent disabled:opacity-50"
                           >Follow job</button>
-                        ) : canRollbackJob(h, st) ? (
-                          <div className="inline-flex items-center gap-2">
-                            <button
+                        ) : h.pre_update_branch && h.backup_dir_rel ? (
+                          <div className="flex flex-wrap items-center gap-2">
+                            {canRollbackJob(h, st) ? <button
                               onClick={() => rollbackFromJob(h)}
                               disabled={actionPending || running}
                               className="px-2 py-1 text-xs rounded-md bg-primary text-primary-foreground hover:bg-primary/90 transition-colors"
                               title="Rollback using this job's backup"
                             >
                               Rollback
-                            </button>
+                            </button> : <span className="text-xs text-muted-foreground">
+                              {h.rollback_source?.reason || 'Rollback source is not verified. Keep this backup; manually verify the recorded source or offline snapshot before recovery.'}
+                            </span>}
                             <button
                               onClick={() => copyRecoveryCommands(h)}
                               className="px-2 py-1 text-xs rounded-md border border-border hover:bg-accent transition-colors"
-                              title="Copy rollback commands"
+                              title={canRollbackJob(h, st) ? "Copy guarded rollback commands" : "Copy source verification commands"}
                             >
-                              {copiedJobId === h.job_id ? 'Copied' : 'Copy'}
+                              {copiedJobId === h.job_id ? 'Copied' : canRollbackJob(h, st) ? 'Copy' : 'Copy verification'}
                             </button>
                           </div>
                         ) : (

@@ -544,6 +544,30 @@ run_plan() {
   exec "${AGENT_BIN}" update --self-update=false --plan --plan-json --remote="${REMOTE}" --ref="${REF}" --checkout="${CHECKOUT}" --include-ui="${INCLUDE_UI}" --local-changes="${LOCAL_CHANGES}"
 }
 
+# Check the recorded immutable commit, never merely a still-existing branch name.
+verify_rollback_source() {
+  local branch="$1" expected="$2" require_head="${3:-false}" actual head
+  local guidance="Keep the backup; manually verify the recorded source or offline snapshot before recovery."
+  if ! [[ "${expected}" =~ ^[0-9a-f]{40}$ ]] \
+    || ! [[ "${branch}" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$ ]] \
+    || ! git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" check-ref-format "refs/heads/${branch}" >/dev/null 2>&1; then
+    echo "ERR: rollback source provenance is missing or malformed. ${guidance}" >&2
+    return 2
+  fi
+  actual="$(git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" rev-parse --verify "refs/heads/${branch}^{commit}" 2>/dev/null)" || actual=""
+  if [ "${actual}" != "${expected}" ]; then
+    echo "ERR: rollback source branch has moved or cannot be verified against recorded commit ${expected}. ${guidance}" >&2
+    return 2
+  fi
+  if [ "${require_head}" = "true" ]; then
+    head="$(git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" rev-parse --verify HEAD 2>/dev/null)" || head=""
+    if [ "${head}" != "${expected}" ]; then
+      echo "ERR: rollback source HEAD does not match recorded commit ${expected}; rollback is not verified. ${guidance}" >&2
+      return 2
+    fi
+  fi
+}
+
 run_update() {
   if [ -z "${JOB_ID}" ]; then
     echo "ERR: AAVA_UPDATE_JOB_ID is required for run mode" >&2
@@ -723,6 +747,7 @@ run_rollback() {
     exit 2
   fi
 
+  pre_sha="$(jq -r '.pre_update_sha // empty' "${src_state}" 2>/dev/null || true)"
   pre_branch="$(jq -r '.pre_update_branch // empty' "${src_state}" 2>/dev/null || true)"
   backup_rel="$(jq -r '.backup_dir_rel // empty' "${src_state}" 2>/dev/null || true)"
   src_include_ui="$(jq -r '.include_ui // empty' "${src_state}" 2>/dev/null || true)"
@@ -735,6 +760,11 @@ run_rollback() {
 
   if [ -z "${pre_branch}" ] || [ -z "${backup_rel}" ]; then
     echo "ERR: source job missing rollback metadata (pre_update_branch/backup_dir_rel)" >&2
+    write_job_state "failed" "2"
+    exit 2
+  fi
+
+  if ! verify_rollback_source "${pre_branch}" "${pre_sha}"; then
     write_job_state "failed" "2"
     exit 2
   fi
@@ -780,6 +810,7 @@ run_rollback() {
     --arg ref "${pre_branch}" \
     --arg backup_dir_rel "${backup_rel}" \
     --arg pre_update_branch "${pre_branch}" \
+    --arg pre_update_sha "${pre_sha}" \
     --arg include_ui "${include_ui_effective}" \
     --argjson pre_update_running_services "${pre_update_running_services_json}" \
     --argjson plan "${plan_patch}" \
@@ -789,6 +820,7 @@ run_rollback() {
       ref: $ref,
       backup_dir_rel: $backup_dir_rel,
       pre_update_branch: $pre_update_branch,
+      pre_update_sha: $pre_update_sha,
       include_ui: ($include_ui == "true"),
       pre_update_running_services: $pre_update_running_services,
       plan: $plan
@@ -872,6 +904,8 @@ run_rollback() {
       guard_rollback_active_calls "${rollback_changes_local_ai}"
     fi
 
+    verify_rollback_source "${pre_branch}" "${pre_sha}"
+
     # Best-effort: preserve any current local changes before switching branches.
     if [ -n "$(git -c safe.directory="${PROJECT_ROOT}" status --porcelain --untracked-files=no 2>/dev/null || true)" ]; then
       echo "==> Working tree is dirty; stashing changes (best-effort)" >&2
@@ -892,6 +926,8 @@ run_rollback() {
       fi
     fi
     rm -f "${checkout_error}"
+
+    verify_rollback_source "${pre_branch}" "${pre_sha}" true
 
     if [ -f "${PROJECT_ROOT}/${backup_rel}/.env" ]; then
       cp -f "${PROJECT_ROOT}/${backup_rel}/.env" "${PROJECT_ROOT}/.env"
@@ -999,6 +1035,7 @@ run_rollback() {
     if [ "${rollback_touches_calls}" = "true" ]; then
       guard_rollback_active_calls "${rollback_changes_local_ai}"
     fi
+    verify_rollback_source "${pre_branch}" "${pre_sha}" true
     if [ "${compose_changed}" = "true" ] && [ "${#targets[@]}" -gt 0 ]; then
       docker compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
     fi
@@ -1012,6 +1049,8 @@ run_rollback() {
         docker compose restart "${svc}" || docker compose up -d --no-build --pull never "${svc}"
       done
     fi
+
+    verify_rollback_source "${pre_branch}" "${pre_sha}" true
 
     # Successful rollback supersedes forward-update intent. Archive rather
     # than replaying (or deleting) that journal after the old code is restored.
@@ -1029,6 +1068,11 @@ run_rollback() {
   if [ "${code}" -eq 0 ]; then
     # Keep logs on success so operators can review full output after the fact.
     sync_agent_cli || true
+    if ! verify_rollback_source "${pre_branch}" "${pre_sha}" true; then
+      code=2
+    fi
+  fi
+  if [ "${code}" -eq 0 ]; then
     write_job_state "success" "${code}"
   else
     write_job_state "failed" "${code}"

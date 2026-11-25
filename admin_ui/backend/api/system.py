@@ -5886,6 +5886,64 @@ async def updates_run(body: UpdateRunRequest):
     return UpdateRunResponse(job_id=job_id)
 
 
+def _rollback_source_status(job: dict) -> dict:
+    """Verify this job's immutable source against its exact local branch (no fetch)."""
+    manual = " Keep this backup; manually verify the recorded source or offline snapshot before recovery."
+    sha = job.get("pre_update_sha")
+    branch = job.get("pre_update_branch")
+    if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
+        return {
+            "available": False,
+            "reason": "Rollback source provenance is missing or malformed." + manual,
+        }
+    result = {"available": False, "expected_sha": sha}
+    if not isinstance(branch, str) or not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}", branch
+    ):
+        return {
+            **result,
+            "reason": "Rollback source branch is missing or malformed." + manual,
+        }
+    root = os.getenv("PROJECT_ROOT", "/app/project")
+    command = ["git", "-c", f"safe.directory={root}", "-C", root]
+    try:
+        valid = subprocess.run(
+            command + ["check-ref-format", f"refs/heads/{branch}"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        if valid.returncode:
+            raise ValueError("invalid branch")
+        proc = subprocess.run(
+            command + ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+            capture_output=True,
+            text=True,
+            timeout=1.5,
+        )
+        actual = (proc.stdout or "").strip()
+        if proc.returncode or not re.fullmatch(r"[0-9a-f]{40}", actual):
+            raise ValueError("unavailable branch")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return {
+            **result,
+            "reason": "Rollback source cannot be verified locally." + manual,
+        }
+    if actual != sha:
+        return {
+            **result,
+            "actual_sha": actual,
+            "reason": "Rollback source branch has moved from its recorded commit."
+            + manual,
+        }
+    return {
+        **result,
+        "available": True,
+        "actual_sha": actual,
+        "reason": "Source matches the recorded pre-update commit; the runner will verify it again.",
+    }
+
+
 class UpdateRollbackRequest(BaseModel):
     from_job_id: str
     force_active_calls: bool = False
@@ -5931,9 +5989,14 @@ async def updates_rollback(body: UpdateRollbackRequest):
     except Exception:
         src_job = {}
 
+    if not isinstance(src_job, dict):
+        src_job = {}
+
     include_ui = bool(src_job.get("include_ui"))
-    pre_update_branch = (src_job.get("pre_update_branch") or "").strip() or None
-    backup_dir_rel = (src_job.get("backup_dir_rel") or "").strip() or None
+    pre_update_branch = src_job.get("pre_update_branch")
+    pre_update_branch = pre_update_branch.strip() if isinstance(pre_update_branch, str) else None
+    backup_dir_rel = src_job.get("backup_dir_rel")
+    backup_dir_rel = backup_dir_rel.strip() if isinstance(backup_dir_rel, str) else None
     update_cli_host = bool(src_job.get("update_cli_host", True))
     cli_install_path = _validate_cli_install_path(src_job.get("cli_install_path"))
     force_active_calls = bool(body.force_active_calls)
@@ -5947,6 +6010,9 @@ async def updates_rollback(body: UpdateRollbackRequest):
                 status_code=409,
                 detail=f"Another update job is already running: {active_job.get('job_id') or 'unknown'}",
             )
+        source_status = await asyncio.to_thread(_rollback_source_status, src_job)
+        if not source_status["available"]:
+            raise HTTPException(status_code=409, detail=source_status["reason"])
         try:
             log_path = os.path.join(jobs_dir, f"{job_id}.log")
             payload = {
@@ -5967,6 +6033,7 @@ async def updates_rollback(body: UpdateRollbackRequest):
             if pre_update_branch:
                 payload["ref"] = pre_update_branch
                 payload["pre_update_branch"] = pre_update_branch
+                payload["pre_update_sha"] = source_status["expected_sha"]
             if backup_dir_rel:
                 payload["backup_dir_rel"] = backup_dir_rel
             _write_update_job_marker(job_id, payload)
@@ -6131,7 +6198,10 @@ async def updates_history(limit: int = 10):
         items.append((ts, job))
 
     items.sort(key=lambda x: x[0], reverse=True)
-    return UpdateHistoryResponse(jobs=[j for _, j in items[:limit]])
+    selected = [j for _, j in items[:limit]]
+    for job in selected:
+        job["rollback_source"] = await asyncio.to_thread(_rollback_source_status, job)
+    return UpdateHistoryResponse(jobs=selected)
 
 
 @router.get("/updates/jobs/{job_id}", response_model=UpdateJobResponse)
@@ -6156,6 +6226,7 @@ async def updates_job(job_id: str):
     if os.path.exists(log_path):
         tail = _tail_text_file(log_path, max_lines=250)
 
+    job["rollback_source"] = await asyncio.to_thread(_rollback_source_status, job)
     return UpdateJobResponse(job=job, log_tail=tail)
 
 

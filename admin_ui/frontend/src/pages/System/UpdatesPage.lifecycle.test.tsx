@@ -19,7 +19,7 @@ const plan = (ref: string): Reply => ({ data: { plan: {
   ref, relation: 'behind', dirty: false, active_calls: 0, active_calls_reachable: true,
   services_rebuild: [`synthetic-${ref}`], services_restart: [], changed_file_count: 1,
 } } });
-const failedJob = { job_id: 'old-job', status: 'failed', pre_update_branch: 'synthetic-backup', backup_dir_rel: 'synthetic-backup-dir' };
+const failedJob = { pre_update_sha: 'a'.repeat(40), rollback_source: { available: true, expected_sha: 'a'.repeat(40), actual_sha: 'a'.repeat(40) }, job_id: 'old-job', status: 'failed', pre_update_branch: 'synthetic-backup', backup_dir_rel: 'synthetic-backup-dir' };
 let loadPlan: (config?: AxiosRequestConfig) => Promise<Reply>;
 let loadJob: (id: string) => Promise<Reply>;
 let loadFullLog: () => Promise<Reply>;
@@ -648,5 +648,47 @@ describe('uncertain submission recovery', () => {
     expect(screen.getByRole('button', { name: 'Rollback' })).toBeEnabled();
     expect(screen.queryByText('Synthetic full browser cache')).not.toBeInTheDocument();
     expect(proceed()).toBeEnabled();
+  });
+});
+
+
+describe('immutable rollback source', () => {
+  it.each(['moved', 'missing provenance'])('keeps the %s backup visible with manual verification instead of Rollback', async kind => {
+    const reason = `Rollback source ${kind}. Keep this backup; manually verify the source or offline snapshot before recovery.`;
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, rollback_source: { available: false, reason } }] } });
+    render(<UpdatesPage />);
+    await check();
+    expect(screen.queryByRole('button', { name: 'Rollback' })).not.toBeInTheDocument();
+    expect(screen.getByText(reason)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Copy verification' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy verification' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const text = writeText.mock.calls[0][0] as string;
+    expect(text).toContain('Manually verify');
+    expect(text).not.toMatch(/git checkout|cp --|docker compose/);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+  it('fails closed with an older server lacking source verification', async () => {
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, rollback_source: undefined }] } });
+    render(<UpdatesPage />);
+    await check();
+    expect(screen.queryByRole('button', { name: 'Rollback' })).not.toBeInTheDocument();
+    expect(screen.getByText(/manually verify the recorded source/i)).toBeInTheDocument();
+  });
+  it('copies source and HEAD guards before configuration or services', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<UpdatesPage />);
+    await check();
+    fireEvent.click(screen.getByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalled());
+    const script = writeText.mock.calls[0][0] as string;
+    expect(script).toContain('set -e');
+    expect(script).toContain('refs/heads/synthetic-backup^{commit}');
+    expect(script.indexOf('Rollback source has moved')).toBeLessThan(script.indexOf('git checkout'));
+    expect(script.indexOf('Rollback HEAD mismatch')).toBeLessThan(script.indexOf('cp --'));
+    expect(script).toContain('a'.repeat(40));
   });
 });
