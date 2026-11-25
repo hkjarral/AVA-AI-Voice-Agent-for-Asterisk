@@ -499,3 +499,17 @@ def test_home_dismissal_read_performs_no_ddl_or_filesystem_creation(setup):
     assert svc._home_dismissals() == {"chat"}
     with closing(sqlite3.connect(_path())) as db:
         assert db.execute("PRAGMA schema_version").fetchone() == before
+
+
+def test_checking_for_a_completed_call_only_creates_storage_with_evidence(setup):
+    from services.alerts import _path
+    svc, _, _ = setup
+    assert not _path().exists()
+    assert svc._completed(None, None) == (False, None)
+    assert not _path().exists()
+    svc.dismiss("chat")
+    with closing(sqlite3.connect(_path())) as db:
+        schema = db.execute("PRAGMA schema_version").fetchone()
+    assert svc._completed("local", None) == (False, None)
+    with closing(sqlite3.connect(_path())) as db:
+        assert db.execute("PRAGMA schema_version").fetchone() == schema

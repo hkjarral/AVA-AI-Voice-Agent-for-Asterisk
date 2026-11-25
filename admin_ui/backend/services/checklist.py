@@ -174,10 +174,14 @@ def _completed(route, denied_at):
     """Remember a successful call after retention, without storing a call ID or raw route."""
     path = Path(os.getenv("CALL_HISTORY_DB_PATH") or "/app/data/call_history.db")
     route_key = hmac.digest(_key(), b"home-completed-route-v1\0" + route.encode(), "sha256").hex() if route else None
-    with _db() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS checklist_completions (scope TEXT PRIMARY KEY, finished REAL NOT NULL)")
-        saved = dict(db.execute("SELECT scope, finished FROM checklist_completions WHERE scope IN ('install', ?)",
-                                (route_key,)))
+    from services.alerts import _path
+    saved = {}
+    store = _path()
+    if store.is_file():
+        with closing(sqlite3.connect(store.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='checklist_completions'").fetchone():
+                saved = dict(db.execute("SELECT scope, finished FROM checklist_completions WHERE scope IN ('install', ?)",
+                                        (route_key,)))
     last = saved.get(route_key)
     if "install" in saved and (not route or (last is not None and (denied_at is None or last > denied_at))):
         return True, last
@@ -197,6 +201,7 @@ def _completed(route, denied_at):
         pass
     if found:
         with _db() as db:
+            db.execute("CREATE TABLE IF NOT EXISTS checklist_completions (scope TEXT PRIMARY KEY, finished REAL NOT NULL)")
             db.executemany("""INSERT INTO checklist_completions VALUES(?,?)
                               ON CONFLICT(scope) DO UPDATE SET finished=MAX(finished, excluded.finished)""",
                            found.items())
