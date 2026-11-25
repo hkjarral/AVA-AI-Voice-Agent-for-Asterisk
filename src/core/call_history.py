@@ -148,10 +148,29 @@ def _migrate_v7(conn: sqlite3.Connection) -> None:
     conn.execute(f"CREATE INDEX IF NOT EXISTS idx_call_records_end_second ON call_records({CALL_END_SECOND})")
 
 
+def _migrate_v8(conn: sqlite3.Connection) -> None:
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS call_notes (
+            id TEXT PRIMARY KEY,
+            record_id TEXT NOT NULL REFERENCES call_records(id) ON DELETE CASCADE,
+            author_id TEXT NOT NULL, author_name TEXT NOT NULL, text TEXT NOT NULL,
+            follow_up INTEGER NOT NULL, done INTEGER NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL, version INTEGER NOT NULL,
+            request_key TEXT UNIQUE
+        )
+    """)
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_notes_record ON call_notes(record_id, created_at, id)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_call_notes_open ON call_notes(record_id) WHERE follow_up=1 AND done=0")
+    # A supported older writer may prune a parent with foreign key enforcement disabled.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS prune_call_notes AFTER DELETE ON call_records BEGIN
+        DELETE FROM call_notes WHERE record_id=OLD.id;
+    END""")
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
-    (7, _migrate_v7),
+    (7, _migrate_v7), (8, _migrate_v8),
 ]
 
 

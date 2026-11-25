@@ -251,3 +251,24 @@ def test_writer_commit_between_schema_inspection_and_startup_write(db_path, monk
     assert reopened._has_call_turns
     with closing(sqlite3.connect(db_path)) as conn:
         assert current(conn) == history.MIGRATIONS[-1][0]
+
+
+def test_upgrade_from_seven_keeps_calls_and_prunes_notes_for_an_older_writer(db_path, monkeypatch):
+    migrations = history.MIGRATIONS
+    monkeypatch.setattr(history, "MIGRATIONS", [m for m in migrations if m[0] <= 7])
+    assert history.CallHistoryStore(db_path)._initialized
+    with closing(sqlite3.connect(db_path)) as db, db:
+        db.execute("INSERT INTO call_records(id, call_id, start_time, end_time) VALUES('old', 'ari', '2026', '2026')")
+        assert not db.execute("SELECT 1 FROM sqlite_schema WHERE name='call_notes'").fetchone()
+    monkeypatch.setattr(history, "MIGRATIONS", migrations)
+    assert history.CallHistoryStore(db_path)._initialized
+    with closing(sqlite3.connect(db_path)) as db, db:
+        assert db.execute("SELECT id FROM call_records").fetchall() == [('old',)]
+        assert db.execute("SELECT count(*) FROM schema_migrations WHERE version=8").fetchone() == (1,)
+        db.execute("""INSERT INTO call_notes
+            (id,record_id,author_id,author_name,text,follow_up,done,created_at,updated_at,version)
+            VALUES('note','old','operator','Operator','synthetic',1,0,'2026','2026',1)""")
+        db.execute("PRAGMA foreign_keys=OFF")
+        db.execute("DELETE FROM call_records WHERE id='old'")
+        assert db.execute("SELECT count(*) FROM call_notes").fetchone() == (0,)
+    assert history.CallHistoryStore(db_path)._initialized
