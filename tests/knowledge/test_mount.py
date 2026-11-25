@@ -124,3 +124,12 @@ def test_mount_recovery_messages_use_operator_language():
         message=compare_mounts(admin,engine)['message']
         assert 'data folder' in message and 'Connection Check' in message
         assert 'shared data mount' not in message and 'identity markers' not in message
+
+
+def test_different_knowledge_folders_give_an_operator_recheck_step():
+    message = compare_mounts(
+        {"state": "ready", "identity": "folder-a"},
+        {"state": "ready", "identity": "folder-b"},
+    )["message"]
+    assert "different" in message and "same data folder" in message
+    assert "Connection Check" in message

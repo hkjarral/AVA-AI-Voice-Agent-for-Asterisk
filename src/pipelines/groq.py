@@ -459,8 +459,9 @@ class GroqTTSAdapter(TTSComponent):
             request_id=request_id,
             model=payload["model"],
             voice=payload["voice"],
-            text_preview=text[:64],
+            text_length=len(text),
         )
+        logger.debug("Groq TTS text preview", call_id=call_id, text_preview=text[:64])
 
         started_at = time.perf_counter()
         async with self._session.post(

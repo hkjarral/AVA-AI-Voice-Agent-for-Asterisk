@@ -79,7 +79,7 @@ def compare_mounts(admin, engine):
         elif engine["state"] != "ready":
             message = "The AI Engine cannot read the Knowledge folder. Check that Admin and the AI Engine use the same data folder, then run Connection Check."
         elif admin["identity"] != engine.get("identity"):
-            message = "Admin and engine see different knowledge directories. Mount the same data directory in both services."
+            message = "Admin and the AI Engine are using different Knowledge folders. Configure both services to use the same data folder, then run Connection Check again."
         else:
             status, message = "ok", "Admin and engine have access to the same knowledge directory."
     return {"id":"knowledge_mount", "blocking":False, "status":status, "message":message, "action":None}

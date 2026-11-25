@@ -1,6 +1,8 @@
 """Actual adapter calls and structlog events, with only synthetic transports."""
 
+import ast
 import json
+from pathlib import Path
 from types import SimpleNamespace as Obj
 from unittest.mock import AsyncMock
 import pytest
@@ -46,6 +48,8 @@ class Session:
 @pytest.mark.parametrize(
     "kind,tools",
     [
+        ("minimax", True),
+        ("minimax", False),
         ("ollama", False),
         ("telnyx", False),
         ("telnyx", True),
@@ -72,7 +76,25 @@ async def test_response_metadata_at_info_content_only_at_debug(
                 "function": {"name": "hangup_call", "arguments": "{}"},
             }
         ]
-    if kind == "ollama":
+    if kind == "minimax":
+        from tests.test_pipeline_minimax_adapter import (
+            _build_app_config as minimax_config,
+            _FakeSession,
+        )
+        from src.config import MiniMaxLLMProviderConfig
+        from src.pipelines.minimax import MiniMaxLLMAdapter
+
+        config = minimax_config()
+        session = _FakeSession(json.dumps(body).encode())
+        adapter = MiniMaxLLMAdapter(
+            "minimax_llm",
+            config,
+            MiniMaxLLMProviderConfig(**config.providers["minimax_llm"]),
+            {},
+            session_factory=lambda: session,
+        )
+        await adapter.start()
+    elif kind == "ollama":
         from src.pipelines.ollama import OllamaLLMAdapter
 
         adapter = OllamaLLMAdapter(Obj())
@@ -168,3 +190,18 @@ async def test_response_metadata_at_info_content_only_at_debug(
         for e in info
     )
     assert PRIVATE in json.dumps([e for e in events if e["log_level"] == "debug"])
+
+
+def test_pipeline_tts_previews_are_only_emitted_at_debug():
+    pipelines = Path(__file__).resolve().parents[1] / "src" / "pipelines"
+    violations = []
+    for file in sorted(pipelines.glob("*.py")):
+        for node in ast.walk(ast.parse(file.read_text())):
+            if not isinstance(node, ast.Call) or not isinstance(
+                node.func, ast.Attribute
+            ):
+                continue
+            if node.func.attr in {"info", "warning", "error", "critical", "exception"}:
+                if any(field.arg == "text_preview" for field in node.keywords):
+                    violations.append(f"{file.name}:{node.lineno}")
+    assert not violations, violations

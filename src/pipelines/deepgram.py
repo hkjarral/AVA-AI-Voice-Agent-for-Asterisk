@@ -682,10 +682,11 @@ class DeepgramTTSAdapter(TTSComponent):
             "Deepgram TTS synthesis started",
             call_id=call_id,
             request_id=request_id,
-            text_preview=text[:64],
+            text_length=len(text),
             url=url,
             params=params,
         )
+        logger.debug("Deepgram TTS text preview", call_id=call_id, text_preview=text[:64])
 
         payload = {"text": text}
         headers = {

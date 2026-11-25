@@ -425,8 +425,9 @@ class MiniMaxLLMAdapter(LLMComponent):
                         call_id=call_id,
                         model=payload.get("model"),
                         tool_calls=len(parsed_tool_calls),
-                        preview=(content or "")[:80],
+                        response_length=len(content or ""),
                     )
+                    logger.debug("MiniMax chat completion preview", call_id=call_id, preview=(content or "")[:80])
                     return LLMResponse(
                         text=content or "",
                         tool_calls=parsed_tool_calls,
@@ -437,8 +438,9 @@ class MiniMaxLLMAdapter(LLMComponent):
                     "MiniMax chat completion received",
                     call_id=call_id,
                     model=payload.get("model"),
-                    preview=(content or "")[:80],
+                    response_length=len(content or ""),
                 )
+                logger.debug("MiniMax chat completion preview", call_id=call_id, preview=(content or "")[:80])
                 return LLMResponse(text=content or "", tool_calls=[], metadata=metadata)
 
         return ""

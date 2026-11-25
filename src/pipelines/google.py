@@ -687,8 +687,9 @@ class GoogleTTSAdapter(TTSComponent):
             call_id=call_id,
             request_id=request_id,
             latency_ms=round(latency_ms, 2),
-            text_preview=text[:64],
+            text_length=len(text),
         )
+        logger.debug("Google TTS text preview", call_id=call_id, text_preview=text[:64])
 
         chunk_value = merged.get("chunk_size_ms")
         chunk_ms = int(chunk_value if chunk_value is not None else self._default_chunk_ms)

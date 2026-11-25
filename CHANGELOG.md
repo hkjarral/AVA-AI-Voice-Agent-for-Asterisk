@@ -274,6 +274,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- MiniMax reply previews and speech-synthesis text previews now appear only at DEBUG. Routine pipeline events keep the text length and request metadata. Connection Check explains how to reconnect two different Knowledge folders.
+
 - If syncing the directory fails after an atomic replacement, the helper reports the published hash and uncertain durability. Reload and read-back failures preserve the same rollback evidence.
 
 - Preserve unrelated dialplan text, line endings and file permissions when replacing or removing a managed Asterisk block.

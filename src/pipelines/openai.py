@@ -1141,8 +1141,9 @@ class OpenAITTSAdapter(TTSComponent):
             call_id=call_id,
             model=payload["model"],
             voice=payload["voice"],
-            text_preview=text[:64],
+            text_length=len(text),
         )
+        logger.debug("OpenAI TTS text preview", call_id=call_id, text_preview=text[:64])
 
         async def _post_tts(req_payload: Dict[str, Any]) -> tuple[int, bytes, str]:
             async with self._session.post(url, json=req_payload, headers=headers, timeout=merged["timeout_sec"]) as resp:
