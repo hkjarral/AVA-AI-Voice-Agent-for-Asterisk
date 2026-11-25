@@ -648,6 +648,9 @@ run_update() {
     failure_status="failed"
     failure_stage="update"
     failure_reason="update command failed"
+    # Earlier warnings can be recovered. The CLI prints the terminal error last.
+    local terminal_error
+    terminal_error="$(tail -c 8192 "${JOB_LOG_PATH}" | awk 'NF { last=$0 } END { print last }')"
     if grep -q "Check: FAIL" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_status="validation_failed"
       failure_stage="post_update_check"
@@ -655,7 +658,7 @@ run_update() {
     elif grep -qi "cannot fast-forward" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_stage="diverged_branch"
       failure_reason="local branch diverged from target"
-    elif grep -qi "stash pop failed" "${JOB_LOG_PATH}" 2>/dev/null; then
+    elif [[ "${terminal_error}" == "stash pop failed and automatic recovery failed;"* ]]; then
       failure_stage="stash_conflict"
       failure_reason="local changes require manual stash conflict resolution"
     elif grep -qi "local-change policy\\|local changes.*--local-changes\\|re-run with --local-changes" "${JOB_LOG_PATH}" 2>/dev/null; then
@@ -664,6 +667,14 @@ run_update() {
     elif grep -qi "failed to parse.*ai-agent.*yaml\\|parse existing config/ai-agent.local.yaml" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_stage="config_parse_error"
       failure_reason="configuration YAML could not be parsed during migration"
+    elif [[ "${terminal_error}" == "docker compose up --build failed:"* ||
+            "${terminal_error}" == "docker compose build failed:"* ||
+            "${terminal_error}" == "compose build failed; pending Docker actions retained for retry:"* ]]; then
+      failure_stage="docker_failure"
+      failure_reason="An image build failed. Open the update log for the build error."
+      if grep -Eqi 'fatal error: Killed signal terminated program (cc1|cc1plus)' "${JOB_LOG_PATH}"; then
+        failure_reason="An image build failed because the compiler was killed. Check available memory and swap before retrying."
+      fi
     elif grep -qi "docker compose .*failed\\|failed to restart" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_stage="docker_failure"
       failure_reason="docker compose operation failed"

@@ -244,6 +244,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 ### Fixed
 
+- Update status identifies an image build that failed after AVA recovered the operator configuration. When the build log reports a killed compiler, the status directs the operator to check memory and swap.
+
 - Approving an outbound call wakes the engine as soon as the approval is saved. The regular poll still picks it up if the wake request cannot be delivered.
 
 - Backup checks leave other configuration saves available. A switch card remains valid for its displayed ten minutes while the provider configuration and health evidence remain current.

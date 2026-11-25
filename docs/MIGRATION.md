@@ -166,6 +166,13 @@ records the later tag authorization and artifact verification.
 
 ## Upgrading from 7.x to 8.0
 
+### If an older Web updater reports a stash conflict during an image build
+
+1. Open the failed job in **Updates** and read the end of its log. Older versions can report a stash conflict after they have already restored the operator configuration. If the log shows recovery succeeded and then a Docker build failed, preserve the stash and use the build error to guide recovery.
+2. On the Docker host, run `docker system df` and `free -h` before retrying. A selected local provider can trigger a Local AI image build even when that service has never run. In one ARM64 rehearsal the compiler was killed with 4 GiB of RAM and no swap. The same workload completed with 4 GiB of RAM plus 6 GiB of swap. Disk and memory requirements vary with the selected images, architecture and build cache. Keep enough free space for the running images and the rollback backup.
+3. If the Web request fails before a job appears, check whether the Admin process and the updater's checkout owner can both create and rename a file in `.agent/updates/jobs`. A rootless installation can map these to different host users. Repair only the affected job directory for those two identities, then retry after confirming that no job is running.
+4. After a failed build, check `git rev-parse HEAD`, `docker compose ps` and the image IDs of the running Admin and engine. The checkout can already be at the target while the old containers still serve traffic. Before rollback, compare the selected job's recorded pre-update commit with its backup branch and your off-checkout backup. Recheck the commit, service health, Agents and Call History after recovery.
+
 ### Agent greeting and prompt
 
 Open **Agents** and select the Agent to change its greeting or conversation instructions. The upgrade evaluates the greeting and prompt independently. It copies an inherited value onto the Agent only when it would produce the same text for every eligible provider, pipeline and caller, including under a 7.7.4 rollback. A provider can send braces literally while an Agent text template substitutes caller details. A dialplan `AI_PROVIDER` override can also select different text. Those fields continue to inherit at call time. Hosted persona text can remain managed in the provider’s own dashboard.
