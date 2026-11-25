@@ -1,6 +1,7 @@
 """All vaults, questions, model replies and credentials below are invented fixtures."""
 
 import json
+from types import SimpleNamespace
 from pathlib import Path
 import pytest
 
@@ -167,7 +168,7 @@ async def test_a_model_can_decline_to_search_and_cannot_invoke_another_tool(tmp_
         skipped = await gate.turn(q, tool, Model())
         assert skipped["lookups"] == [] and skipped["answer"] == "No knowledge found."
         refused = await gate.turn(q, tool, Other())
-        assert refused["status"] == "invalid_tool_request" and not refused["lookups"]
+        assert refused["status"] == "incomplete" and refused["failure"]["class"] == "invalid_tool_request" and not refused["lookups"]
 
 
 @pytest.mark.asyncio
@@ -245,26 +246,62 @@ async def test_exclusive_private_record_and_offline_grading_from_a_fresh_synthet
 
 
 @pytest.mark.asyncio
-async def test_partial_runs_are_preserved_stopped_and_never_gradable(tmp_path):
+async def test_failed_turn_is_recorded_and_later_questions_continue(tmp_path):
     source, q = inputs(tmp_path)
-
+    other = gate.Question("other", "Another fixture?", None, None)
     class Broken:
         calls = 0
-
         async def reply(self, messages, schemas):
             self.calls += 1
-            raise RuntimeError("invented sensitive provider reply")
-
+            if self.calls == 1:
+                raise RuntimeError("invented sensitive provider reply")
+            return SimpleNamespace(text="Unknown.",tool_calls=[],metadata={})
     model = Broken()
-    path = tmp_path / "partial.jsonl"
-    with pytest.raises(ValueError):
-        await gate.record_run("google", "fixture", model, source, [q, q], ["Desk"], [], path)
-    assert model.calls == 1
-    assert (
-        "provider_error" in path.read_text() and "sensitive provider reply" not in path.read_text()
-    )
-    with pytest.raises(ValueError):
-        gate.read_run(path)
+    path = tmp_path / "turns.jsonl"
+    await gate.record_run("google", "fixture", model, source, [q, other], ["Desk"], [], path)
+    first, second = gate.read_run(path)["turns"]
+    assert model.calls == 2 and first["status"] == "incomplete" and second["status"] == "ok"
+    assert first["failure"]["class"] == "RuntimeError"
+    assert "sensitive provider reply" not in path.read_text()
+
+
+@pytest.mark.asyncio
+async def test_transient_retries_share_the_turn_budget_and_first_google_503_stops(tmp_path,monkeypatch):
+    source,q = inputs(tmp_path)
+    async def no_wait(_): pass
+    monkeypatch.setattr(gate,"_backoff",no_wait)
+    class Unavailable:
+        calls = 0
+        async def reply(self, messages, schemas):
+            self.calls += 1
+            raise gate.ProviderFailure("http_error", status=503, body_class="UNAVAILABLE",
+                                       stop=self.calls==1 and self.stop)
+    for fatal in (False, True):
+        model = Unavailable()
+        model.stop = fatal
+        path = tmp_path / f"case-{fatal}.jsonl"
+        if fatal:
+            with pytest.raises(gate.RunStopped):
+                await gate.record_run("google","fixture",model,source,[q],["Desk"],[],path)
+            assert model.calls == 1 and '"body_class": "UNAVAILABLE"' in path.read_text()
+        else:
+            await gate.record_run("openai","fixture",model,source,[q],["Desk"],[],path)
+            turn = gate.read_run(path)["turns"][0]
+            assert turn["status"] == "incomplete" and model.calls == 4
+            assert turn["failure"]["status"] == 503 and len(turn["errors"]) == 4
+
+
+@pytest.mark.parametrize("missing,void", [(6,False),(7,True)])
+def test_frozen_incomplete_scoring_skips_unknowns_and_counts_answerable_misses(missing,void):
+    qs = [gate.Question(str(i),f"fixture {i}", None if i==0 else "f.md", None if i==0 else "f") for i in range(122)]
+    rows = [{"id":q.id,"question":q.text,"elapsed_ms":1,"status":"incomplete" if i<missing else "ok",
+             "answer":None if i<missing else "fixture","lookups":[{"lookup_ms":1,"result":{"passages":[{"note":"f.md","section":"f"}]}}]}
+            for i,q in enumerate(qs)]
+    run={"provider":"google","model":"fixture","rubric":gate.RUBRIC,"vault_hash":"v","questions_hash":gate.question_hash(qs),"turns":rows}
+    report=gate.grade(run,qs,[])
+    assert report["void"] is void and report["incomplete"] == missing
+    assert report["retrieved_expected"] == 122-missing and report["answerable"] == 121
+    assert report["unanswerable"] == 1 and report["graded_unanswerable"] == 0
 
 
 def test_release_summary_requires_distinct_providers_same_frozen_inputs_and_local_lookup_bar():
@@ -341,3 +378,41 @@ async def test_scoped_retry_uses_new_keywords_before_answer_or_abstention(tmp_pa
         row = await gate.turn(question, tool, Script())
     assert row["status"] == "ok" and row["answer"] == answer
     assert [lookup["query"] for lookup in row["lookups"]] == queries
+
+
+@pytest.mark.parametrize(("body","expected"), [
+    (b"<html>temporarily unavailable</html>", "invalid_json"),
+    (b'{"error":{"status":"UNAVAILABLE","message":"do not retain this"}}', "UNAVAILABLE"),
+    (b'{"choices":[{"message":{"refusal":"do not retain this"}}]}', "refusal"),
+    (b'{"choices":[{"message":{"tool_calls":[{"function":{"arguments":"not-json"}}]}}]}', "malformed_tool_call"),
+    (b'{"candidates":[{"finishReason":"MAX_TOKENS"}]}', "output_limited"),
+])
+def test_private_failures_record_body_class_without_provider_text(body, expected):
+    from tests.knowledge.provider_diagnostics import classify
+    assert classify(body) == expected
+
+
+@pytest.mark.asyncio
+async def test_real_google_adapter_first_503_preserves_status_and_error_class(tmp_path):
+    source, q = inputs(tmp_path)
+    class Response:
+        status = 503
+        async def __aenter__(self): return self
+        async def __aexit__(self, *args): pass
+        @property
+        def content(self): return self
+        async def iter_chunked(self,n):
+            yield b'{"error":{"status":"UNAVAILABLE","message":"private upstream diagnostic"}}'
+    class Session:
+        closed = False
+        def post(self,*args,**kwargs): return Response()
+        async def close(self): self.closed = True
+    model = gate.TypedProvider("google","fixture","fictional",session_factory=Session)
+    out = tmp_path/"stopped.jsonl"
+    with pytest.raises(gate.RunStopped):
+        await gate.record_run("google","fixture",model,source,[q],["Desk"],[],out)
+    assert model.requests == 1
+    text = out.read_text()
+    row = json.loads(text.splitlines()[1])["turn"]
+    assert row["failure"] == {"class":"http_error","status":503,"body_class":"UNAVAILABLE"}
+    assert "private upstream diagnostic" not in text

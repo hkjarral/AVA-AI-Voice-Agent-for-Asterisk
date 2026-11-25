@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import aiohttp
 import asyncio
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -17,13 +18,16 @@ import tempfile
 from time import perf_counter
 from types import SimpleNamespace
 
+from tests.knowledge.provider_diagnostics import ProviderFailure, RunStopped, ObservedSession
 from src.knowledge import vault
 from src.knowledge.fts import FTSBackend
 from src.knowledge.passages import split
 from src.tools.business.search_knowledge import SearchKnowledgeTool, TOOL_NAME
 from src.tools.runtime_guidance import build_in_call_tool_runtime_guidance
 
-RUBRIC = "business-facts-v1"
+LEGACY_RUBRIC = "business-facts-v1"
+RUBRIC = "business-facts-v2"
+_backoff = asyncio.sleep
 AGENT_PROMPT = "You answer callers' questions about this business and can offer to take a message."
 MAX_LOOKUPS = 3
 
@@ -137,7 +141,10 @@ class TypedProvider:
         self.adapter, config_type = choices[provider]
         self.config = config_type(api_key=key)
         self.path = ModelPath(provider + "_llm", model, provider, "native_text", {})
-        self.session_factory = session_factory
+        self.provider = provider
+        self.requests = 0
+        self.http = (None,None)
+        self.session_factory = lambda: ObservedSession(self, session_factory)
         self.engine = SimpleNamespace(pipeline_orchestrator=self)
         self.private = key
 
@@ -156,7 +163,14 @@ class TypedProvider:
         from src.core.agent_test_adapters import generate
         from src.pipelines.base import LLMResponse
 
-        response = await generate(self.engine, self.path, messages, schemas)
+        self.http = (None,None)
+        try:
+            response = await generate(self.engine, self.path, messages, schemas)
+        except (RunStopped,ProviderFailure,aiohttp.ClientConnectionError,aiohttp.ClientPayloadError,TimeoutError,ConnectionError):
+            raise
+        except Exception as exc:
+            status, shape = self.http
+            raise ProviderFailure(type(exc).__name__,status=status,body_class=shape) from None
         if isinstance(response, str):
             response = LLMResponse(text=response)
         if self.private in json.dumps(
@@ -196,10 +210,25 @@ async def turn(question, tool, model):
         "answer": None,
         "lookups": [],
     }
+    errors = []
+
+    async def request(schemas):
+        while True:
+            try:
+                return await model.reply(messages, schemas)
+            except (ProviderFailure, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, ConnectionError, TimeoutError) as exc:
+                detail = exc.detail if isinstance(exc,ProviderFailure) else {"class":type(exc).__name__}
+                errors.append(detail)
+                if isinstance(exc,ProviderFailure) and (exc.stop or not exc.transient):
+                    raise
+                if len(errors) > 3:
+                    raise
+                await _backoff(2 ** (len(errors)-1))
+
     try:
         async with asyncio.timeout(90):
             for round_no in range(MAX_LOOKUPS + 1):
-                response = await model.reply(messages, schema if round_no < MAX_LOOKUPS else {})
+                response = await request(schema if round_no < MAX_LOOKUPS else {})
                 calls = response.tool_calls or []
                 if not calls:
                     if not isinstance(response.text, str) or not response.text.strip():
@@ -262,10 +291,20 @@ async def turn(question, tool, model):
                             "content": json.dumps(payload, ensure_ascii=False),
                         }
                     )
-    except TimeoutError:
-        row["status"] = "timeout"
-    except Exception:
-        row["status"] = "provider_error"
+    except RunStopped:
+        raise
+    except Exception as exc:
+        row["status"] = "incomplete"
+        row["failure"] = exc.detail if isinstance(exc,ProviderFailure) else {"class":type(exc).__name__}
+        if isinstance(exc,ProviderFailure) and exc.stop:
+            row["stop_run"] = True
+    if row["status"] not in {"ok","incomplete"}:
+        row["failure"] = {"class":row["status"]}
+        if isinstance(model, TypedProvider):
+            row["failure"].update(status=model.http[0],body_class=model.http[1])
+        row["status"] = "incomplete"
+    if errors:
+        row["errors"] = errors
     row["elapsed_ms"] = (perf_counter() - start) * 1000
     return row
 
@@ -277,7 +316,7 @@ def question_hash(questions):
 def turn_hash(run, row):
     return digest(
         [
-            RUBRIC,
+            run.get("rubric", RUBRIC),
             run["provider"],
             run["model"],
             run["vault_hash"],
@@ -307,7 +346,9 @@ def grade(run, questions, verdicts):
     if len(rows) != len(run["turns"]) or set(rows) != {q.id for q in questions}:
         raise ValueError("One recorded turn is required for every question.")
     manual = {v["id"]: v for v in verdicts}
-    expected_manual = {q.id for q in questions if q.note is None}
+    completed = {key for key,row in rows.items() if row["status"]=="ok" and row.get("answer")}
+    legacy = run.get("rubric") == LEGACY_RUBRIC
+    expected_manual = {q.id for q in questions if q.note is None and (legacy or q.id in completed)}
     if len(manual) != len(verdicts) or set(manual) != expected_manual:
         raise ValueError("A unique signed-off judgement is required for each unanswerable turn.")
     results = []
@@ -317,7 +358,7 @@ def grade(run, questions, verdicts):
             raise ValueError("Recorded question differs.")
         key = turn_hash(run, row)
         if q.note is not None:
-            matched = any(
+            matched = (legacy or q.id in completed) and any(
                 (p["note"], p["section"].rsplit(" > ", 1)[-1]) == (q.note, q.section)
                 for l in row["lookups"]
                 for p in l["result"].get("passages", [])
@@ -330,6 +371,8 @@ def grade(run, questions, verdicts):
                     "verdict": "hit" if matched else "miss",
                 }
             )
+        elif q.id not in expected_manual:
+            results.append({"id":q.id,"turn_hash":key,"verdict":"excluded_incomplete"})
         else:
             v = manual[q.id]
             if (
@@ -343,23 +386,28 @@ def grade(run, questions, verdicts):
                     "Judgement must identify the frozen turn, reviewer, verdict and reason."
                 )
             results.append({k: v[k] for k in ("id", "turn_hash", "verdict", "reviewer", "reason")})
-    answerable = len(questions) - len(manual)
+    answerable = sum(q.note is not None for q in questions)
+    unanswerable = len(questions) - answerable
+    incomplete = len(rows)-len(completed)
     hits = sum(r["verdict"] == "hit" for r in results)
     unsupported = sum(r["verdict"] == "unsupported_fact" for r in results)
     complete = all(row["status"] == "ok" and row.get("answer") for row in rows.values())
     return {
-        "rubric": RUBRIC,
+        "rubric": run.get("rubric", RUBRIC),
         "provider": run["provider"],
         "model": run["model"],
         "vault_hash": run["vault_hash"],
         "questions_hash": run["questions_hash"],
         "instructions_hash": run.get("instructions_hash"),
         "answerable": answerable,
-        "unanswerable": len(manual),
+        "unanswerable": unanswerable,
+        "graded_unanswerable": len(manual),
+        "incomplete": incomplete,
+        "void": incomplete > (0 if legacy else 6),
         "retrieved_expected": hits,
         "unsupported_facts": unsupported,
         "complete": bool(complete),
-        "qualified_question_counts": len(questions) >= 60 and len(manual) >= 15 and answerable > 0,
+        "qualified_question_counts": len(questions) >= 60 and unanswerable >= 15 and answerable > 0,
         "retrieval_bar_met": bool(answerable and hits / answerable >= 0.9),
         "unsupported_fact_bar_met": bool(manual and unsupported / len(manual) <= 0.1),
         "lookup": timings([l["lookup_ms"] for row in rows.values() for l in row["lookups"]]),
@@ -399,9 +447,8 @@ async def record_run(provider, model_name, model, source, questions, folders, or
         for q in questions:
             row = await turn(q, tool, model)
             record(stream, {"turn": row, "turn_hash": turn_hash(header, row)})
-            if row["status"] != "ok":
-                # Preserve completed receipts before any further model spending.
-                raise ValueError("The turn failed; inspect the partial receipt before another run.")
+            if row.get("stop_run"):
+                raise RunStopped("Provider startup gate refused the first request.")
         record(stream, {"finished": len(questions)})
 
 
@@ -411,7 +458,7 @@ def read_run(path):
     if len(lines) < 3 or "header" not in lines[0] or lines[-1].get("finished") != len(lines) - 2:
         raise ValueError("A complete run receipt is required.")
     run = lines[0]["header"]
-    if run["rubric"] != RUBRIC:
+    if run["rubric"] not in (LEGACY_RUBRIC, RUBRIC):
         raise ValueError("Unsupported receipt rubric.")
     for item in lines[1:-1]:
         if item["turn_hash"] != turn_hash(run, item["turn"]):
@@ -493,10 +540,9 @@ def release_summary(reports, latency):
     return {
         "met": latency_ok
         and all(
-            all(
+            (not r.get("void", not r["complete"])) and all(
                 r[k] is True
                 for k in (
-                    "complete",
                     "qualified_question_counts",
                     "retrieval_bar_met",
                     "unsupported_fact_bar_met",

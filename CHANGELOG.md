@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The offline Knowledge evaluation harness records incomplete turns, retries temporary provider errors within each question’s limits and reports when there is insufficient evidence for a release measurement.
+
 - Knowledge search recognizes spoken English quantities, inflections, compounds and optional note aliases. It weights terms by rarity within the Agent’s assigned folders and guides a caller-facing Agent to try different wording after a miss.
 
 - The Knowledge evaluation matches the expected note and its final section heading when a recorded passage includes the full heading trail.
