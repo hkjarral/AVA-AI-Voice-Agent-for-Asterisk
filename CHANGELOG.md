@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A backup interrupted before service resumption can be retried after equivalent containers have been recreated, with explicit selection of the verified recovery record. Backup and restore previews explain which services will stay stopped, what an absent optional image means, and how to maintain the terminal session.
+
 - Backup resume and restore back-out protect their Docker subprocesses against a second terminal interrupt. If back-out cannot be verified, the restore reports how to retry it from the saved recovery record.
 
 - The setup wizard and service settings pages show the reason for a refused restart and how to inspect the service. Upgrading a standard installation also handles older containers that record the default environment file implicitly alongside newer containers that name it explicitly.

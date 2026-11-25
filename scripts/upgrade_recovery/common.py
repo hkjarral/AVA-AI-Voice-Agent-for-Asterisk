@@ -1095,3 +1095,94 @@ def validate_restore_environment(source, manifest):
         raise Refused(
             "The project environment selects custom Compose files, profiles or project identity; this installation needs a separately verified persistent restart plan."
         )
+
+
+def prove_no_updaters(
+    docker, install, expected_daemon, job_id=None, authoritative_install=None
+):
+    """Bounded read-only runner proof shared by explicit recovery exceptions."""
+    if job_id is not None and not re.fullmatch(r"[0-9a-f]{32}", job_id):
+        raise Refused("The selected update job identity is invalid.")
+    expected = expected_daemon
+    refusal = (
+        "No stale job was accepted."
+        if job_id is not None
+        else "No interrupted backup selection was accepted."
+    )
+
+    def _read_json(raw):
+        try:
+            return json.loads(raw.decode("utf-8"))
+        except (ValueError, UnicodeError, AttributeError) as error:
+            raise Refused("Updater-container evidence is unrecognized.") from error
+
+    roots = {str(install), str(authoritative_install or install)}
+    if _read_json(docker("info", "--format", "{{json .}}")).get("ID") != expected:
+        raise Refused("The Docker daemon changed; " + refusal)
+    ids = docker("ps", "-aq", "--no-trunc").decode().split()
+    if len(ids) > 1000 or any(not re.fullmatch(r"[0-9a-f]{12,64}", cid) for cid in ids):
+        raise Refused("The complete updater-container observation is unverified.")
+    rows = _read_json(docker("inspect", *ids)) if ids else []
+    if not isinstance(rows, list) or len(rows) != len(ids):
+        raise Refused("Docker did not return every container; " + refusal)
+    observed_ids = [row.get("Id") if isinstance(row, dict) else None for row in rows]
+    if any(not isinstance(value, str) for value in observed_ids) or len(
+        set(observed_ids)
+    ) != len(ids):
+        raise Refused("The updater-container identity set is incomplete.")
+    for row in rows:
+        if (
+            not isinstance(row, dict)
+            or not isinstance(row.get("Id"), str)
+            or not any(row["Id"].startswith(cid) for cid in ids)
+        ):
+            raise Refused("Container identity is incomplete; " + refusal)
+        name = row.get("Name")
+        if not isinstance(name, str) or not name:
+            raise Refused("Container names are unverified; " + refusal)
+        values = {}
+        for value in (row.get("Config") or {}).get("Env") or []:
+            if not isinstance(value, str) or "=" not in value:
+                raise Refused("Container runner metadata is unverified.")
+            key, content = value.split("=", 1)
+            if key in values:
+                raise Refused("Container runner metadata is ambiguous.")
+            values[key] = content
+        exact = job_id is not None and (
+            values.get("AAVA_UPDATE_JOB_ID") == job_id
+            or name.lstrip("/")
+            in {
+                "aava-update-" + job_id[:12],
+                "aava-rollback-" + job_id[:12],
+            }
+        )
+        runner = name.lstrip("/").startswith(
+            ("aava-update-", "aava-rollback-")
+        ) or values.get("AAVA_UPDATE_MODE") in {"run", "rollback"}
+        shared_mount = any(
+            mount.get("Type") == "bind"
+            and mount.get("RW") is not False
+            and isinstance(mount.get("Source"), str)
+            and os.path.isabs(mount["Source"])
+            and any(
+                os.path.commonpath([mount["Source"], root]) == mount["Source"]
+                for root in roots
+            )
+            for mount in row.get("Mounts") or []
+        )
+        if (
+            exact
+            or runner
+            and (
+                values.get("PROJECT_ROOT") is None
+                or values.get("PROJECT_ROOT") in roots
+                or shared_mount
+            )
+        ):
+            raise Refused(
+                "Docker still has a matching or potentially live updater, including a stopped container that could restart. "
+                + refusal
+                + " Inspect that exact job in Recent Runs."
+            )
+    if _read_json(docker("info", "--format", "{{json .}}")).get("ID") != expected:
+        raise Refused("The Docker daemon changed during the check.")

@@ -4,6 +4,7 @@ import argparse
 from contextlib import contextmanager
 from datetime import datetime, timezone
 import json
+import hashlib
 import http.client
 import struct
 import os
@@ -449,6 +450,9 @@ class Runtime:
             raise common.Refused(
                 "The exact original image set is unavailable locally; no pull is permitted."
             )
+        plan["interrupted_backup_binding"] = _interrupted_binding(
+            plan, config, containers, entries, image_rows
+        )
         plan["source_bytes"] = sum(entry.get("size", 0) for entry in entries)
         plan["required_bytes"] = (
             2 * plan["source_bytes"]
@@ -559,6 +563,13 @@ class Runtime:
                 "Calls, playbacks or provider sessions are active. Keep new calls blocked, let them finish and plan again."
             )
         return values
+
+    def prove_interrupted_selection(self, plan):
+        return common.prove_no_updaters(
+            self.docker,
+            Path(plan["installation"]["path"]),
+            plan["installation"]["daemon_id"],
+        )
 
     def stop(self, plan):
         self.assert_idle(plan)
@@ -1055,6 +1066,54 @@ def check_host_storage(install):
             )
 
 
+TERMINAL_SESSION_ADVICE = (
+    "Use tmux or screen on the Docker host before --apply. On Debian/Ubuntu, "
+    "install tmux from a root shell: apt-get update && apt-get install tmux. "
+    "For the standard root installation, run sudo -i, then tmux new -s ava-upgrade; "
+    "after reconnecting, run sudo -i, then tmux attach -t ava-upgrade. "
+    "For rootless Docker, stay in the original Docker user's account and keep its socket; "
+    "do not switch to root. Alternative: screen -S ava-upgrade, then screen -r ava-upgrade."
+)
+
+
+def operator_notices(plan):
+    running = set(plan["prior_running"])
+    configured = set(row["name"] for row in plan["services"])
+    configured.update(row["service"] for row in plan.get("compose_images", []))
+    not_running = sorted(configured - running)
+    service_notice = (
+        "Backup and restore resume only the services running at backup: "
+        + ", ".join(sorted(running))
+        + ". This does not prove call readiness."
+    )
+    if not_running:
+        service_notice += " Not running at backup: " + ", ".join(not_running) + "."
+    if "ai_engine" not in running:
+        service_notice += " ai_engine was not running; restore will not start it. This is not an engine-ready recovery point."
+    absent = [
+        {"service": row["service"], "image_name": row["image_name"]}
+        for row in plan.get("compose_images", [])
+        if row["image_id"] is None
+    ]
+    image_notice = None
+    if absent:
+        image_notice = (
+            "Configured images absent at backup: "
+            + ", ".join(
+                row["service"] + " (" + row["image_name"] + ")" for row in absent
+            )
+            + ". If these image names exist later, restore will refuse before changing the installation. "
+            "AVA will not delete or substitute those newer images. Arrange a separately verified image recovery plan before upgrading."
+        )
+    return {
+        "engine_running_at_backup": "ai_engine" in running,
+        "not_running_at_backup": not_running,
+        "service_restore_notice": service_notice,
+        "absent_configured_images": absent,
+        "image_recovery_limit": image_notice,
+    }
+
+
 def preview(plan, target):
     installation = {
         key: value
@@ -1072,11 +1131,7 @@ def preview(plan, target):
         "startup_order": plan.get("startup_order", []),
         "named_volumes": len(plan["volumes"]),
         "configured_image_references": plan.get("compose_images", []),
-        "image_recovery_limit": (
-            "An image recorded as absent must still be absent at restore. AVA never deletes or substitutes a newer optional image automatically."
-            if any(row["image_id"] is None for row in plan.get("compose_images", []))
-            else None
-        ),
+        **operator_notices(plan),
         "preserved_stopped_services": [
             {
                 "name": row["name"],
@@ -1095,6 +1150,145 @@ def preview(plan, target):
     }
 
 
+def _private_fingerprint(value):
+    return hashlib.sha256(
+        json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    ).hexdigest()
+
+
+def _interrupted_binding(plan, config, containers, entries, images):
+    """Private configuration proof; never store resolved values in the marker."""
+    install = Path(plan["installation"]["path"])
+    info = install.stat()
+    settings = {".env"} | set(plan["installation"]["compose_files"])
+    configuration = [
+        entry
+        for entry in entries
+        if entry["path"] in settings
+        or entry["path"] == "config"
+        or entry["path"].startswith("config/")
+    ]
+    selected = {row["container_id"]: row["name"] for row in plan["services"]}
+    runtime = {}
+    for row in containers:
+        if row["Id"] not in selected:
+            continue
+        actual = dict(row.get("Config") or {})
+        # Docker assigns this default from the new ID, not from operator settings.
+        if actual.get("Hostname") == row["Id"][:12]:
+            actual.pop("Hostname")
+        runtime[selected[row["Id"]]] = _private_fingerprint(
+            {
+                "config": actual,
+                "host_config": row.get("HostConfig"),
+                "mounts": sorted(
+                    row.get("Mounts") or [],
+                    key=lambda mount: mount.get("Destination", ""),
+                ),
+            }
+        )
+    image_tags = {}
+    references = {row["image_name"] for row in plan["services"]}
+    references.update(row["image_name"] for row in plan.get("compose_images", []))
+    for reference in references:
+        normalized = reference
+        if "@" not in reference and ":" not in reference.rsplit("/", 1)[-1]:
+            normalized += ":latest"
+        matches = [
+            row["Id"]
+            for row in images
+            if reference == row.get("Id")
+            or normalized in (row.get("RepoTags") or [])
+            or reference in (row.get("RepoDigests") or [])
+        ]
+        image_tags[reference] = matches[0] if len(matches) == 1 else None
+    return {
+        "installation": plan["installation"],
+        "directory": [info.st_dev, info.st_ino],
+        "config_sha256": _private_fingerprint(
+            {"model": config, "files": configuration}
+        ),
+        "runtime_sha256": runtime,
+        "image_tags": image_tags,
+    }
+
+
+def _replacement_witness(plan):
+    proof = plan.get("interrupted_backup_binding")
+    if not isinstance(proof, dict):
+        return None
+    names = {row["name"] for row in plan["services"]}
+    try:
+        info = Path(plan["installation"]["path"]).stat()
+    except OSError:
+        return None
+    expected_tags = {row["image_name"]: row["image_id"] for row in plan["services"]}
+    for row in plan.get("compose_images", []):
+        reference = row["image_name"]
+        if reference in expected_tags and expected_tags[reference] != row["image_id"]:
+            return None
+        expected_tags[reference] = row["image_id"]
+    if (
+        proof.get("installation") != plan["installation"]
+        or proof.get("directory") != [info.st_dev, info.st_ino]
+        or not isinstance(proof.get("config_sha256"), str)
+        or not re.fullmatch(r"[0-9a-f]{64}", proof["config_sha256"])
+        or not isinstance(proof.get("runtime_sha256"), dict)
+        or set(proof["runtime_sha256"]) != names
+        or any(
+            not isinstance(value, str) or not re.fullmatch(r"[0-9a-f]{64}", value)
+            for value in proof["runtime_sha256"].values()
+        )
+        or proof.get("image_tags") != expected_tags
+    ):
+        return None
+    return {
+        "installation": plan["installation"],
+        "services": [
+            {key: value for key, value in row.items() if key != "container_id"}
+            for row in plan["services"]
+        ],
+        "volumes": plan["volumes"],
+        "preserved_stopped": plan.get("preserved_stopped", []),
+        "compose_images": plan.get("compose_images", []),
+        "proof": proof,
+    }
+
+
+def _same_original_services(original, plan):
+    current = _service_witness(plan)
+    if not isinstance(original, dict) or set(original) != set(current):
+        return False
+    services = original.get("services")
+    if not isinstance(services, dict) or set(services) != set(current["services"]):
+        return False
+    for name, row in services.items():
+        if (
+            not isinstance(row, list)
+            or len(row) != 3
+            or not isinstance(row[0], str)
+            or not re.fullmatch(r"[0-9a-f]{64}", row[0])
+            or type(row[2]) is not bool
+            or row[1:] != current["services"][name][1:]
+        ):
+            return False
+    return (
+        original["source"] == current["source"]
+        and original["daemon"] == current["daemon"]
+    )
+
+
+def _backup_service_record(plan):
+    equivalence = _replacement_witness(plan)
+    if equivalence is None:
+        return _service_witness(plan)
+    return {
+        "schema_version": 2,
+        "original": _service_witness(plan),
+        "equivalence": equivalence,
+    }
+
+
 def _service_witness(plan):
     return {
         "source": plan["installation"]["source_sha"],
@@ -1106,11 +1300,17 @@ def _service_witness(plan):
     }
 
 
-def _check_interrupted_backup(install, plan):
+def _check_interrupted_backup(
+    install, plan, accept_interrupted_backup=None, runtime=None
+):
     path = common.recovery_lock_path(install)
     try:
         fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
     except FileNotFoundError:
+        if accept_interrupted_backup is not None:
+            raise common.Refused(
+                "The selected interrupted backup record is missing. Preview without the option."
+            )
         return
     except OSError as error:
         raise common.Refused(
@@ -1129,22 +1329,89 @@ def _check_interrupted_backup(install, plan):
         if len(raw) > 1024 * 1024:
             raise common.Refused("The previous backup service record is too large.")
     if not raw:
+        if accept_interrupted_backup is not None:
+            raise common.Refused(
+                "The selected interrupted backup record is no longer present. Preview without the option."
+            )
         return
+    selected = hashlib.sha256(raw).hexdigest()
     try:
-        matches = json.loads(raw) == _service_witness(plan)
+        recorded = json.loads(raw)
     except (ValueError, UnicodeError):
-        matches = False
-    if not matches:
+        recorded = None
+    original = (
+        recorded.get("original")
+        if isinstance(recorded, dict) and recorded.get("schema_version") == 2
+        else recorded
+    )
+    if accept_interrupted_backup is not None:
+        if (
+            not re.fullmatch(r"[0-9a-f]{64}", accept_interrupted_backup)
+            or accept_interrupted_backup != selected
+        ):
+            raise common.Refused(
+                "The explicitly selected interrupted backup record changed or does not match. Preview its exact current record again."
+            )
+        equivalence = _replacement_witness(plan)
+        if (
+            not isinstance(recorded, dict)
+            or recorded.get("schema_version") != 2
+            or equivalence is None
+        ):
+            raise common.Refused(
+                "This historical record cannot prove the original settings and image tags. Keep calls paused; verify and restore the original recorded containers, or obtain a separately reviewed recovery plan. Do not delete the record."
+            )
+        if (
+            not _same_original_services(original, plan)
+            or recorded.get("equivalence") != equivalence
+        ):
+            raise common.Refused(
+                "The interrupted backup's installation, settings, images, storage or original running/stopped service set differs. Keep calls paused and restore that exact recorded configuration; no replacement is authorized."
+            )
+        common.check_no_active_updates(install)
+        if runtime is None:
+            raise common.Refused(
+                "Live idle proof is required for recreated service selection."
+            )
+        runtime.prove_interrupted_selection(plan)
+        runtime.assert_idle(plan)
+        return
+    if original != _service_witness(plan) and (
+        not isinstance(recorded, dict) or recorded.get("schema_version") != 2
+    ):
         raise common.Refused(
-            "An interrupted backup has a different original service set. Keep calls paused. Contact AVA support with the private backup path before taking another copy."
+            "An interrupted backup has a different original service set, but this historical record "
+            "does not prove its settings and image tags. Keep calls paused; restore the exact original "
+            "recorded containers or obtain a separately reviewed recovery plan. Do not delete the record."
+        )
+    expected_record = (
+        _backup_service_record(plan)
+        if isinstance(recorded, dict) and recorded.get("schema_version") == 2
+        else _service_witness(plan)
+    )
+    if recorded != expected_record:
+        raise common.Refused(
+            "An interrupted backup has a different original service set. Keep calls paused. "
+            "Do not delete the record. After independently restoring the same settings, images and running/stopped services, "
+            "preview with --accept-interrupted-backup "
+            + selected
+            + ". Only a record with complete historical configuration proof can admit recreated IDs."
         )
 
 
-def run(install, backup, apply=False, runtime=None, prompt=input, interactive=None):
+def run(
+    install,
+    backup,
+    apply=False,
+    runtime=None,
+    prompt=input,
+    interactive=None,
+    accept_interrupted_backup=None,
+):
     install, target = common.checked_paths(install, backup)
     runtime = runtime or Runtime()
     plan = runtime.observe(install)
-    _check_interrupted_backup(install, plan)
+    _check_interrupted_backup(install, plan, accept_interrupted_backup, runtime)
     common.validate_restore_contract(install, target, plan)
     if not apply:
         return preview(plan, target)
@@ -1157,7 +1424,9 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
         )
     if (
         prompt(
-            "First block new calls using the PBX routing controls and let every current call finish. Type CALLS BLOCKED AND FINISHED: "
+            operator_notices(plan)["service_restore_notice"]
+            + "\n"
+            + "First block new calls using the PBX routing controls and let every current call finish. Type CALLS BLOCKED AND FINISHED: "
         )
         != "CALLS BLOCKED AND FINISHED"
     ):
@@ -1182,13 +1451,14 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
             "helper_image_id",
             "preserved_stopped",
             "compose_images",
+            "interrupted_backup_binding",
         )
         if any(refreshed.get(key) != plan.get(key) for key in identity_keys):
             raise common.Refused(
                 "Installation changed after review. Plan again before stopping anything."
             )
         plan = refreshed
-        _check_interrupted_backup(install, plan)
+        _check_interrupted_backup(install, plan, accept_interrupted_backup, runtime)
         common.validate_restore_contract(install, target, plan)
         required = plan.get("required_bytes", 0)
         if shutil.disk_usage(str(target.parent)).free < required:
@@ -1205,7 +1475,7 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
                 marker.seek(0)
                 marker.truncate()
                 marker.write(
-                    json.dumps(_service_witness(plan), sort_keys=True).encode()
+                    json.dumps(_backup_service_record(plan), sort_keys=True).encode()
                 )
                 marker.flush()
                 os.fsync(marker.fileno())
@@ -1291,13 +1561,20 @@ def main(argv=None):
         action="store_true",
         help="Read-only plan, no source/backup writes (default).",
     )
+    parser.add_argument(
+        "--accept-interrupted-backup",
+        metavar="RECORD_SHA256",
+        help="Explicitly select one interrupted record; equivalent recreated services still require live proof.",
+    )
     args = parser.parse_args(argv)
+    selection = (
+        {"accept_interrupted_backup": args.accept_interrupted_backup}
+        if args.accept_interrupted_backup is not None
+        else {}
+    )
     try:
+        print(TERMINAL_SESSION_ADVICE, file=sys.stderr)
         if args.apply:
-            print(
-                "Use tmux or screen on the Docker host so a disconnected terminal can be reattached.",
-                file=sys.stderr,
-            )
 
             def interrupted(signum, frame):
                 raise common.Refused(
@@ -1305,9 +1582,17 @@ def main(argv=None):
                 )
 
             with common.handling_interrupts(interrupted):
-                result = run(args.install, args.backup, apply=True)
+                result = run(args.install, args.backup, apply=True, **selection)
         else:
-            result = run(args.install, args.backup, apply=False)
+            result = run(args.install, args.backup, apply=False, **selection)
+    except KeyboardInterrupt:
+        message = (
+            "Backup dry run cancelled. No installation changes were made by this dry run."
+            if not args.apply
+            else "Backup interrupted. Keep calls blocked and check the original services before retrying."
+        )
+        print(message, file=sys.stderr)
+        return 2
     except (common.Refused, OSError, ValueError) as exc:
         print("Stop: " + str(exc), file=sys.stderr)
         return 2
@@ -1319,6 +1604,10 @@ def main(argv=None):
                         database["path"], table, count
                     )
                 )
+        notices = operator_notices(result)
+        print(notices["service_restore_notice"])
+        if notices["image_recovery_limit"]:
+            print(notices["image_recovery_limit"])
         summary_file = Path(args.backup) / "operator-summary.json"
         print("Operator summary (counts and image IDs): " + str(summary_file))
         print(json.dumps(common.read_json(summary_file), indent=2, sort_keys=True))

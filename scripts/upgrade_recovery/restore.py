@@ -822,74 +822,16 @@ class Runtime:
                 os.close(fd)
 
     def _prove_no_updaters(self, install, job_id, authoritative_install=None):
-        expected = self.manifest["installation"]["daemon_id"]
-        roots = {str(install), str(authoritative_install or install)}
-        if _json(self.docker("info", "--format", "{{json .}}")).get("ID") != expected:
-            raise Refused("The Docker daemon changed; no stale job was accepted.")
-        ids = self.docker("ps", "-aq", "--no-trunc").decode().split()
-        if len(ids) > 1000 or any(
-            not re.fullmatch(r"[0-9a-f]{12,64}", cid) for cid in ids
-        ):
-            raise Refused("The complete updater-container observation is unverified.")
-        rows = _json(self.docker("inspect", *ids)) if ids else []
-        if not isinstance(rows, list) or len(rows) != len(ids):
-            raise Refused(
-                "Docker did not return every container; no stale job was accepted."
+        try:
+            return common.prove_no_updaters(
+                self.docker,
+                install,
+                self.manifest["installation"]["daemon_id"],
+                job_id=job_id,
+                authoritative_install=authoritative_install,
             )
-        for row in rows:
-            if (
-                not isinstance(row, dict)
-                or not isinstance(row.get("Id"), str)
-                or not any(row["Id"].startswith(cid) for cid in ids)
-            ):
-                raise Refused(
-                    "Container identity is incomplete; no stale job was accepted."
-                )
-            name = row.get("Name")
-            if not isinstance(name, str) or not name:
-                raise Refused(
-                    "Container names are unverified; no stale job was accepted."
-                )
-            values = {}
-            for value in (row.get("Config") or {}).get("Env") or []:
-                if not isinstance(value, str) or "=" not in value:
-                    raise Refused("Container runner metadata is unverified.")
-                key, content = value.split("=", 1)
-                if key in values:
-                    raise Refused("Container runner metadata is ambiguous.")
-                values[key] = content
-            exact = values.get("AAVA_UPDATE_JOB_ID") == job_id or name.lstrip("/") in {
-                "aava-update-" + job_id[:12],
-                "aava-rollback-" + job_id[:12],
-            }
-            runner = name.lstrip("/").startswith(
-                ("aava-update-", "aava-rollback-")
-            ) or values.get("AAVA_UPDATE_MODE") in {"run", "rollback"}
-            shared_mount = any(
-                mount.get("Type") == "bind"
-                and mount.get("RW") is not False
-                and isinstance(mount.get("Source"), str)
-                and os.path.isabs(mount["Source"])
-                and any(
-                    os.path.commonpath([mount["Source"], root]) == mount["Source"]
-                    for root in roots
-                )
-                for mount in row.get("Mounts") or []
-            )
-            if (
-                exact
-                or runner
-                and (
-                    values.get("PROJECT_ROOT") is None
-                    or values.get("PROJECT_ROOT") in roots
-                    or shared_mount
-                )
-            ):
-                raise Refused(
-                    "Docker still has a matching or potentially live updater, including a stopped container that could restart. No stale job was accepted. Inspect that exact job in Recent Runs."
-                )
-        if _json(self.docker("info", "--format", "{{json .}}")).get("ID") != expected:
-            raise Refused("The Docker daemon changed during the check.")
+        except common.Refused as error:
+            raise Refused(str(error)) from error
 
     def _check_update_journal(
         self, install, locks_held=False, authoritative_install=None
@@ -2246,11 +2188,12 @@ def main(argv=None):
         if args.check_restored:
             print(json.dumps(check_restored(args.install, args.backup), indent=2))
             return 0
+        if __package__:
+            from .backup import TERMINAL_SESSION_ADVICE
+        else:
+            from backup import TERMINAL_SESSION_ADVICE
+        print(TERMINAL_SESSION_ADVICE, file=sys.stderr)
         if args.apply:
-            print(
-                "Use tmux or screen on the Docker host so a disconnected terminal can be reattached.",
-                file=sys.stderr,
-            )
             with common.handling_interrupts(_interrupt):
                 report = restore(
                     args.install,
@@ -2276,9 +2219,15 @@ def main(argv=None):
     ) as error:
         print(
             (
-                str(error)
-                if isinstance(error, (Refused, common.Refused))
-                else "Recovery refused: local paths or backup could not be verified."
+                "Restore dry run cancelled. No installation changes were made by this dry run."
+                if isinstance(error, KeyboardInterrupt)
+                and not args.apply
+                and not args.check_restored
+                else (
+                    str(error)
+                    if isinstance(error, (Refused, common.Refused))
+                    else "Recovery refused: local paths or backup could not be verified."
+                )
             ),
             file=sys.stderr,
         )
