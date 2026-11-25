@@ -10,6 +10,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from services.chat_operator_cards import Supported as OperatorButtons
 from services import chat_authority, chat_call_feed, chat_feed_pacing, chat_links, chat_operator_notices
 
 
@@ -80,6 +81,7 @@ class Claim(Scope):
 
 
 class Attempt(Scope):
+    operator_buttons: OperatorButtons = Field(default_factory=list)
     op: Literal["attempt"]
     receipt: Receipt
 
@@ -577,7 +579,7 @@ async def _report_text(principal, occurrence):
     return text
 
 
-def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None, batch_handle=None, source_available=True):
+def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None, batch_handle=None, source_available=True, wait_text=None):
     # Projection can perform I/O. Check the same lease, identity and current grants afterwards.
     store = chat_links._store()
     with store.transaction() as db:
@@ -621,10 +623,31 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
             if kind == chat_operator_notices.KIND and mode['mode']=='text':
                 if not chat_operator_notices.authorize(db,store,row,actor,occurrence,now,_zone(),consume=True):
                     return _held(db,row,now,"operator_notice_changed")
-                from services import chat_notice_actions
-                card = chat_notice_actions.card(db, actor, spec["notice"], now, text)
+                from services import chat_notice_actions, chat_wait_details
+                if (spec["notice"]["alert_kind"] == "caller_waiting"
+                        and spec["notice"]["phase"] == "opened"):
+                    card = chat_wait_details.card(actor, spec["notice"], text)
+                    if (card is not None
+                            and isinstance(wait_text, chat_wait_details.PrivateText)
+                            and now - 5 <= wait_text.observed_at <= now + 2
+                            and actor.has("calls.content")
+                            and chat_wait_details.disclosed_in(db, actor)):
+                        text += " " + wait_text
+                        card["fields"] = [["Caller waiting", text]]
+                elif (spec["notice"]["alert_kind"] in {"callback_requested", "unanswered_transfer"}
+                        and "call_alert_details" not in cmd.operator_buttons):
+                    # Do not mint a History reference a legacy bot cannot offer.
+                    card = None
+                else:
+                    card = chat_notice_actions.card(db, actor, spec["notice"], now, text)
                 if card is not None:
-                    text = None
+                    from services import chat_operator_cards
+                    if chat_operator_cards.supports(card, cmd.operator_buttons):
+                        text = None
+                    else:
+                        if spec["notice"]["alert_kind"] == "caller_waiting":
+                            text += " To view details in this direct chat, send " + chat_wait_details.command(actor, spec["notice"]) + "."
+                        card = None
             if feed:
                 individual = kind == chat_call_feed.EVENT_KIND and batch is None and mode["mode"] == "text"
                 if not chat_feed_pacing.reserve(db, row, now, individual=individual):
@@ -665,12 +688,17 @@ async def exchange(payload):
     if isinstance(prepared,dict):
         return prepared
     actor, occurrence, receipt, mode, spec, after = prepared
-    text = card = None
+    text = card = wait_text = None
     source_available = True
     if mode["mode"]=="text":
         kind = spec.get("kind", "scheduled")
         if kind == chat_operator_notices.KIND:
             text = chat_operator_notices.text(spec)
+            if (cmd.op == "attempt"
+                    and spec["notice"].get("alert_kind") == "caller_waiting"
+                    and spec["notice"].get("phase") == "opened"):
+                from services import chat_wait_details
+                wait_text = await chat_wait_details.private_text(actor, spec["notice"])
         elif kind == chat_call_feed.EVENT_KIND:
             if cmd.op == "attempt":
                 if "batch" in spec:
@@ -695,7 +723,7 @@ async def exchange(payload):
             from services.chat_report_events import project_event
             text = await project_event(actor,spec,after=after,occurrence=occurrence)
     return await asyncio.to_thread(
-        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings"), spec.get("batch"), source_available
+        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings"), spec.get("batch"), source_available, wait_text
     )
 
 

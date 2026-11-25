@@ -22946,6 +22946,10 @@ class Engine:
             return web.json_response({"error": exc.code}, status=exc.status)
         return await service.handle(self, request, raw_body)
 
+    async def _pbx_wait_details_handler(self, request):
+        from .core.wait_details import WaitDetails
+        return await self._guarded_admin_request(request, WaitDetails())
+
     async def _pbx_state_handler(self, request):
         return await self._guarded_admin_request(request, self.pbx_observation)
 
@@ -22980,6 +22984,7 @@ class Engine:
             app.router.add_get('/ready', self._ready_handler)
             app.router.add_get('/health', self._health_handler)
             app.router.add_get('/pbx/state', self._pbx_state_handler)
+            app.router.add_post('/pbx/wait-details', self._pbx_wait_details_handler)
             app.router.add_get('/metrics', self._metrics_handler)
             from .core.phone_pairing_control import register as register_phone_pairing
             register_phone_pairing(app, self)

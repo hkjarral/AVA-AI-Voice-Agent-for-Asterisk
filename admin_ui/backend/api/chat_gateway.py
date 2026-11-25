@@ -15,6 +15,7 @@ from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
 from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands, chat_operator_notices
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
+from services.chat_operator_cards import Supported as OperatorButtons
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -108,6 +109,7 @@ class Delivery(Sender):
 
 
 class Message(Sender):
+    operator_buttons: OperatorButtons = Field(default_factory=list)
     customer_message_at: int | None = Field(default=None, gt=0, lt=2**53)
 
     @model_validator(mode="after")
@@ -208,6 +210,9 @@ async def handle_message(payload):
             return {"accepted":False}
         sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
                                          generation=event.generation, installation_binding=event.installation_binding)
+        from services import chat_wait_details
+        wait_validation = (await chat_wait_details.validate_pending(sender, event.delivery_room, event.receipt)
+                           if sender and event.kind == "check_delivery" else None)
         accepted = bool(
             sender
             and await asyncio.to_thread(
@@ -217,6 +222,7 @@ async def handle_message(payload):
                 event.receipt,
                 check_delivery=event.kind == "check_delivery",
                 native_ref=event.native_ref,
+                wait_validation=wait_validation,
             )
         )
         response={"accepted":accepted}
@@ -248,7 +254,9 @@ async def handle_message(payload):
     feed_protection = None
     feed_welcome = False
     memory_welcome = False
-    feed_action = call_feed_actions.is_command(body.text)
+    from services import chat_wait_details
+    wait_action = chat_wait_details.is_command(body.text)
+    feed_action = call_feed_actions.is_command(body.text) or wait_action
     command = chat_conversation.memory_command(body.text)
     conversation = None
     private_call = False
@@ -352,7 +360,12 @@ async def handle_message(payload):
         if feed_action:
             if not body.want_receipt:
                 return await finish("withheld", TRY_AGAIN)
-            offered = await call_feed_actions.dispatch(principal, body.text)
+            if wait_action:
+                offered = await chat_wait_details.dispatch(
+                    principal, body.text, supported=body.operator_buttons
+                )
+            else:
+                offered = await call_feed_actions.dispatch(principal, body.text)
             if not await asyncio.to_thread(chat_authority.current, principal):
                 return await finish("withheld", UNLINKED)
             feed_protection = offered.protection

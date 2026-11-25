@@ -8,9 +8,10 @@ from .base import Button, Card
 
 
 _COMMANDS = {
+    "wait_details": "/waitdetails",
+    "call_alert_details": "/call details",
     "alert_switch": "/alertreview switch",
     "alert_restart": "/alertreview restart",
-    "call_alert_details": "/call details",
     "call_transcript": "/call transcript",
     "call_listen": "/call listen",
     "call_note": "/call note",
@@ -24,13 +25,19 @@ _SETTINGS = {
     "feed_quiet": "/feed quiet hours",
 }
 _ACTIONS = {
-    "operator_alert": {"alert_switch", "alert_restart", "call_alert_details"},
+    "operator_alert": {"alert_switch", "alert_restart", "wait_details", "call_alert_details"},
     "call_feed": {"call_transcript", "call_listen", "call_note"},
     "feed_overflow": {"feed_list"},
     "feed_settings": set(_SETTINGS),
-    "feed_disclosure": {"call_share"},
+    "feed_disclosure": {"call_share", "wait_details", "call_alert_details"},
 }
 KINDS = frozenset(_ACTIONS)
+
+
+def operator_buttons():
+    """Exact presentation actions implemented by this bot build."""
+    version_one = {"alert_switch", "alert_restart", "wait_details", "call_alert_details"}
+    return sorted(_ACTIONS["operator_alert"] & version_one)
 
 
 def command_for(button):

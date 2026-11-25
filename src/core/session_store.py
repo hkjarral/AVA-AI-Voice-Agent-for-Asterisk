@@ -807,6 +807,22 @@ class SessionStore:
                 return None
             return tuple(self._sessions_by_call_id.values())
 
+    async def pbx_wait_details(
+        self, monitor, subject, *, evidence_snapshot=None, **evidence
+    ):
+        """Project exact current wait ownership and identity under the store lock."""
+        from .wait_details import project
+
+        async with self._lock:
+            sessions = (
+                tuple(self._sessions_by_call_id.values())
+                if len(self._sessions_by_call_id) <= 500
+                else None
+            )
+            if evidence_snapshot is not None:
+                evidence = evidence_snapshot()
+            return project(sessions, monitor, subject, **evidence)
+
     async def get_all_sessions(self) -> List[CallSession]:
         """Get all active sessions."""
         async with self._lock:

@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Caller-wait notices can privately show caller ID, the observed duration and reason to currently authorized linked administrators after the chat disclosure. Pending details are withheld if the live call, ownership or visibility changes before the send check.
+
+- Core and the bot negotiate supported operator-alert buttons. Older peers receive text rather than unsupported controls, preserving existing API version compatibility.
+
 - Linked administrators can optionally review a named-channel hangup or an explicit queue-interface pause/unpause. Both begin disabled, bind the reviewed target and check the resulting state without automatically retrying an uncertain request.
 
 - Linked administrators can review an optional local dialplan reload, PJSIP reload or endpoint qualify. Each operation starts disabled and reports the evidence available after dispatch.

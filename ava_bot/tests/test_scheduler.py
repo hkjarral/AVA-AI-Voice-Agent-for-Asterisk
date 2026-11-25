@@ -397,3 +397,22 @@ async def test_deferred_action_result_delivers_only_to_original_slack_room_and_t
         assert core.state == "sent" and channel.calls[-1] == ("result", "D1234", "123.000456", "action_result")
     else:
         assert core.state == "held" and all(call[0] != "result" for call in channel.calls)
+
+@pytest.mark.asyncio
+async def test_operator_button_capability_is_only_on_attempt_and_optional():
+    for supported in ((), ("wait_details",)):
+        core, channel = Core(), Channel()
+        await DeliveryScheduler(core).poll(
+            channel,
+            AUTH,
+            current=lambda: True,
+            licensed=lambda: True,
+            operator_buttons=supported,
+        )
+        attempts = [body for body in core.ops if body["op"] == "attempt"]
+        assert attempts and ("operator_buttons" in attempts[0]) == bool(supported)
+        assert all(
+            "operator_buttons" not in body
+            for body in core.ops
+            if body["op"] != "attempt"
+        )

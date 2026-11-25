@@ -66,3 +66,41 @@ async def test_boot_id_is_sent_only_after_core_feature_negotiation(advertised):
             assert health[-1]["boot_id"]==runtime.boot_id
     finally:
         await runtime.close()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("advertised", [False, True])
+async def test_operator_button_list_only_after_core_negotiation(advertised):
+    core = Core()
+    core.enabled = True
+    baseline = core.post
+
+    async def post(path, payload):
+        if path == MESSAGE and not advertised:
+            assert "operator_buttons" not in payload
+        result = await baseline(path, payload)
+        if payload.get("op") == "handshake" and advertised:
+            result["features"] = ["operator_alert_buttons_v1"]
+        return result
+
+    core.post = post
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    try:
+        await runtime.channel.handler(Message("11", "11", None, "hello"))
+        requests = [
+            payload
+            for path, payload in core.calls
+            if path == MESSAGE and "text" in payload
+        ]
+        assert requests and all(
+            ("operator_buttons" in p) == advertised for p in requests
+        )
+        if advertised:
+            assert requests[-1]["operator_buttons"] == [
+                "alert_restart",
+                "alert_switch",
+                "call_alert_details",
+                "wait_details",
+            ]
+    finally:
+        await runtime.close()

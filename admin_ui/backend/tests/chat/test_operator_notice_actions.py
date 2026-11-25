@@ -12,8 +12,9 @@ from .test_operator_alert_delivery import claim_one, exchange
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("supported", [False, True])
 async def test_failure_buttons_open_scoped_review_only_for_current_recipient(
-    site, monkeypatch
+    site, monkeypatch, supported
 ):
     from services import chat_actions, chat_notice_actions
 
@@ -38,7 +39,16 @@ async def test_failure_buttons_open_scoped_review_only_for_current_recipient(
             (incident, "opened", now - 1),
         )
     claim = await claim_one()
-    attempted = await exchange("attempt", receipt=claim["receipt"])
+    attempted = await exchange(
+        "attempt",
+        receipt=claim["receipt"],
+        **(
+            {"operator_buttons": ["alert_switch", "alert_restart"]} if supported else {}
+        ),
+    )
+    if not supported:
+        assert "card" not in attempted and "Agent calls failing" in attempted["text"]
+        return
     card = attempted["card"]
     assert card["kind"] == "operator_alert" and "text" not in attempted
     assert {b["action"] for b in card["buttons"]} == {"alert_restart", "alert_switch"}
@@ -171,6 +181,7 @@ async def test_native_scheduler_delivers_review_card_once(
             {"channel": channel, **source(channel)},
             current=lambda: True,
             licensed=lambda: True,
+            operator_buttons=["alert_switch", "alert_restart"],
         )
     assert len(delivered) == 1
     room, card = delivered[0]

@@ -55,7 +55,7 @@ class DeliveryScheduler:
         self.clock = clock
         self._active = set()
 
-    async def poll(self, channel, authority, *, current, licensed):
+    async def poll(self, channel, authority, *, current, licensed, operator_buttons=()):
         """Run one bounded tick. The runtime supplies live binding and license predicates."""
         if channel.name not in {"slack", "telegram", "whatsapp"} or not current():
             return
@@ -89,7 +89,7 @@ class DeliveryScheduler:
                     continue
                 seen.add(handle)
                 try:
-                    await self._deliver(channel, scope, handle, current, licensed)
+                    await self._deliver(channel, scope, handle, current, licensed, operator_buttons)
                 except (ConnectionError, TimeoutError):
                     # Core settles an expired lease according to whether it recorded an attempt.
                     continue
@@ -98,7 +98,7 @@ class DeliveryScheduler:
         finally:
             self._active.discard(key)
 
-    async def _deliver(self, channel, scope, handle, current, licensed):
+    async def _deliver(self, channel, scope, handle, current, licensed, operator_buttons=()):
         deadline = self.clock() + 60
         claim = await self.core.post(PATH, {**scope, "op": "claim", "handle": handle})
         receipt = claim.get("receipt")
@@ -110,7 +110,10 @@ class DeliveryScheduler:
         confirmation = {}
         outcome = "held"
         if licensed() and eligible:
-            fresh = await self.core.post(PATH, {**scoped, "op": "attempt"})
+            presentation = {"operator_buttons": list(operator_buttons)} if operator_buttons else {}
+            fresh = await self.core.post(
+                PATH, {**scoped, "op": "attempt", **presentation}
+            )
             if fresh.get("receipt") != receipt or not current():
                 return
 

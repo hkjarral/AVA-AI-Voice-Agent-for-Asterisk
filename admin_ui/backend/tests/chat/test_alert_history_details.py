@@ -13,8 +13,9 @@ from .test_operator_alert_delivery import claim_one, exchange
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("kind", ["callback_requested", "unanswered_transfer"])
+@pytest.mark.parametrize("supported", [False, True])
 async def test_recipient_details_follow_the_live_history_row_and_grants(
-    site, tmp_path, monkeypatch, kind
+    site, tmp_path, monkeypatch, kind, supported
 ):
     from src.core.call_history import CallRecord, CallHistoryStore
 
@@ -76,8 +77,22 @@ async def test_recipient_details_follow_the_live_history_row_and_grants(
     batch, _ = sources._history(float(now), [{"slug": "desk"}], evaluator._key())
     evaluator.apply(sources.Batch(batch), now=float(now))
     claim = await claim_one()
-    notice = await exchange("attempt", receipt=claim["receipt"])
+    notice = await exchange(
+        "attempt",
+        receipt=claim["receipt"],
+        **({"operator_buttons": ["call_alert_details"]} if supported else {})
+    )
     assert "Morgan" not in json.dumps(notice) and "pickup" not in json.dumps(notice)
+    if not supported:
+        assert "card" not in notice and "text" in notice
+        with store.transaction() as db:
+            assert (
+                db.execute(
+                    "SELECT count(*) FROM call_feed_references WHERE purpose='alert_history'"
+                ).fetchone()[0]
+                == 0
+            )
+        return
     card = notice["card"]
     button = next(b for b in card["buttons"] if b["action"] == "call_alert_details")
     token = button["item_id"]

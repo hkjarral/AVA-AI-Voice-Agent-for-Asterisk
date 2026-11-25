@@ -222,7 +222,7 @@ def control(payload):
             compatible = cmd.api_version == API_VERSION
             result = {"compatible":compatible, "api_version":API_VERSION, "core_version":__version__,
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
-                      "first_connected_at":row["first_connected_at"], "core_time":core_time, "features":["call_boot_id"]}
+                      "first_connected_at":row["first_connected_at"], "core_time":core_time, "features":["call_boot_id", "operator_alert_buttons_v1"]}
             if not compatible:
                 return result
             supported = cmd.supported_channels or ["telegram"]
@@ -319,7 +319,7 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
     return token
 
 
-def accept_receipt(principal, conversation, token, *, check_delivery, native_ref=None):
+def accept_receipt(principal, conversation, token, *, check_delivery, native_ref=None, wait_validation=None):
     store = chat_links._store()
     with store.transaction() as db:
         if not chat_authority.current_in(db, store, principal):
@@ -337,6 +337,9 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         from services import chat_memory
         from services.call_feed_actions import check_reply
 
+        from services import chat_wait_details
+        if check_delivery and not chat_wait_details.admit_validation_in(db, principal, digest, wait_validation):
+            return False
         if not check_reply(db, principal, digest, delivered=False):
             return False
         if not chat_memory.check_delivery_in(db, store, principal, conversation, digest, delivered=not check_delivery):

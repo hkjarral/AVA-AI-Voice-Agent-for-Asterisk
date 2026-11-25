@@ -25,6 +25,7 @@ _PRIVATE = "admin-engine.key"
 _NEXT = "admin-engine.next"
 _MOUNT_INFO = Path("/proc/self/mountinfo")
 _POST_PATHS = {
+    "/pbx/wait-details",
     "/calling/wake",
     "/phone-pairing/status",
     "/phone-pairing/repair",
