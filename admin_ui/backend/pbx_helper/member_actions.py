@@ -1,13 +1,21 @@
-"""Closed exact-target P4 actions, no generic command or caller-data projection.
+"""Closed exact-target P4 actions, no generic command or raw caller-data projection.
 
-Reviewed native semantics initially limited to Asterisk 20.20.1. A socket
+Native field shapes were checked on Asterisk 20.20.1; matching Asterisk 20
+responses remain required on other point releases. A socket
 incarnation is not claimed as a daemon process identity. Hangup selects a strict
 native uniqueid (never a reusable display name, pattern or 'all'). Queue state
 is bound to queue+interface, not a durable person or member object identity.
 """
 
-import hashlib, json, os, re, stat, time
+import hashlib
+import json
+import os
+import re
+import stat
+import time
 from . import ctl
+from .action_evidence import (InspectionRefused, MASK_PATTERN, STATES, supported_version,
+                              mask_caller, connected_requires_ack, same_hangup)
 
 CHANNEL = re.compile(r"[A-Za-z][A-Za-z0-9_-]{0,31}/[A-Za-z0-9_.@;:+/-]{1,160}")
 UID = re.compile(r"[0-9]{10,12}\.[0-9]{1,12}")
@@ -18,9 +26,9 @@ _HASH = re.compile("[a-f0-9]{64}")
 _wall = time.time
 
 
-class Refused(ValueError):
-    def __init__(self, code="target_unverified"):
-        super().__init__(code)
+class Refused(InspectionRefused):
+    def __init__(self, code="target_unverified", version=None):
+        super().__init__(code, version)
 
 
 def _hash(value):
@@ -66,38 +74,41 @@ def socket_instance(rx):
 
     if identity(before) != identity(after):
         raise Refused("socket_changed")
-    if version != "20.20.1":
-        raise Refused("unsupported_version")
+    if not supported_version(version):
+        raise Refused("unsupported_version", version)
     return {"instance": _hash([identity(after), version]), "version": version}
 
 
 def parse_channels(text, count):
     text = _text(text)
-    rows = []
-    names = set()
-    ids = set()
+    rows, names, ids = [], set(), set()
+    observed_at = int(_wall())
     for line in text.splitlines():
         if not line:
             continue
         fields = line.split("!")
-        if (
-            len(fields) != 14
-            or not CHANNEL.fullmatch(fields[0])
-            or not fields[3].isdigit()
-            or not fields[11].isdigit()
-        ):
+        # Even unreadable evidence must retain a proven identity. Otherwise a
+        # malformed row could conceal a duplicate/reused reviewed target.
+        if (len(fields) < 2 or not CHANNEL.fullmatch(fields[0])
+                or not UID.fullmatch(fields[-1])):
             raise Refused()
         name, uniqueid = fields[0], fields[-1]
-        if (
-            not uniqueid
-            or len(uniqueid) > 128
-            or name.casefold() in names
-            or uniqueid.casefold() in ids
-        ):
+        if name.casefold() in names or uniqueid.casefold() in ids:
             raise Refused()
         names.add(name.casefold())
         ids.add(uniqueid.casefold())
-        rows.append({"channel": name, "uniqueid": uniqueid})
+        row = {"channel": name, "uniqueid": uniqueid, "details_verified": False}
+        # Concise fields are not escaped. An extra ! may be caller/application
+        # data or an unfamiliar layout: do not guess offsets or project it.
+        if (len(fields) == 14 and re.fullmatch(r'[0-9]{1,6}', fields[3])
+                and fields[4] in STATES and re.fullmatch(r'[0-3]', fields[10])
+                and re.fullmatch(r'[0-9]{1,8}', fields[11])
+                and int(fields[11]) <= 31536000):
+            row.update(details_verified=True, state=fields[4],
+                       duration_seconds=int(fields[11]), observed_at=observed_at,
+                       caller_masked=mask_caller(fields[7]),
+                       caller_hash=_hash([name, uniqueid, fields[7]]), risk_ack=False)
+        rows.append(row)
     if len(rows) > 500 or type(count) is not int or count != len(rows):
         raise Refused()
     return rows
@@ -219,7 +230,7 @@ def validate(proof):
         raise Refused("invalid_request")
     common = {"operation", "instance", "version"}
     keys = common | (
-        {"channel", "uniqueid"}
+        {"channel", "uniqueid", "state", "duration_seconds", "observed_at", "caller_masked", "caller_hash", "risk_ack"}
         if proof["operation"] == "hangup"
         else {
             "queue",
@@ -236,7 +247,7 @@ def validate(proof):
         set(proof) != keys
         or not isinstance(proof["instance"], str)
         or not _HASH.fullmatch(proof["instance"])
-        or proof["version"] != "20.20.1"
+        or not supported_version(proof["version"])
     ):
         raise Refused("invalid_request")
     if proof["operation"] == "hangup":
@@ -245,6 +256,17 @@ def validate(proof):
             or not CHANNEL.fullmatch(proof["channel"])
             or not isinstance(proof["uniqueid"], str)
             or not UID.fullmatch(proof["uniqueid"])
+            or type(proof["state"]) is not str
+            or proof["state"] not in STATES
+            or type(proof["duration_seconds"]) is not int
+            or not 0 <= proof["duration_seconds"] <= 31536000
+            or type(proof["observed_at"]) is not int
+            or not 946684800 <= proof["observed_at"] <= 4102444800
+            or type(proof["risk_ack"]) is not bool
+            or type(proof["caller_hash"]) is not str
+            or not _HASH.fullmatch(proof["caller_hash"])
+            or type(proof["caller_masked"]) is not str
+            or not re.fullmatch(MASK_PATTERN, proof["caller_masked"])
         ):
             raise Refused("invalid_request")
     elif (
@@ -301,41 +323,48 @@ def validate_target(operation, target):
 def inspect(operation, target, rx):
     validate_target(operation, target)
     identity = socket_instance(rx)
-    if identity["version"] != "20.20.1":
-        raise Refused("unsupported_version")
-    if operation == "hangup" and set(target) == {"channel"}:
-        name = target["channel"]
-        if not isinstance(name, str) or not CHANNEL.fullmatch(name):
+    if not supported_version(identity["version"]):
+        raise Refused("unsupported_version", identity["version"])
+    try:
+        if operation == "hangup" and set(target) == {"channel"}:
+            name = target["channel"]
+            if not isinstance(name, str) or not CHANNEL.fullmatch(name):
+                raise Refused("invalid_request")
+            selected = [row for row in _channels(rx) if row["channel"] == name]
+            if len(selected) != 1 or not UID.fullmatch(selected[0]["uniqueid"]):
+                raise Refused()
+            if not selected[0].pop("details_verified"):
+                raise Refused("target_details_unverified", identity["version"])
+            result = {**identity, "operation": operation, **selected[0]}
+        elif (
+            operation == "queue_pause"
+            and set(target) == {"queue", "member", "paused"}
+            and type(target["paused"]) is bool
+        ):
+            result = {
+                **identity,
+                "operation": operation,
+                **target,
+                **parse_queue(
+                    rx(ctl.Command.MEMBER_QUEUE_SHOW, target["queue"]),
+                    target["queue"],
+                    target["member"],
+                ),
+            }
+        else:
             raise Refused("invalid_request")
-        selected = [row for row in _channels(rx) if row["channel"] == name]
-        if len(selected) != 1 or not UID.fullmatch(selected[0]["uniqueid"]):
-            raise Refused()
-        result = {**identity, "operation": operation, **selected[0]}
-    elif (
-        operation == "queue_pause"
-        and set(target) == {"queue", "member", "paused"}
-        and type(target["paused"]) is bool
-    ):
-        result = {
-            **identity,
-            "operation": operation,
-            **target,
-            **parse_queue(
-                rx(ctl.Command.MEMBER_QUEUE_SHOW, target["queue"]),
-                target["queue"],
-                target["member"],
-            ),
-        }
-    else:
-        raise Refused("invalid_request")
-    if socket_instance(rx) != identity:
-        raise Refused("socket_changed")
-    return validate(result)
+        if socket_instance(rx) != identity:
+            raise Refused("socket_changed")
+        return validate(result)
+    except Refused as error:
+        if error.observed_version is None:
+            error.observed_version = identity["version"]
+        raise
 
 
 def _same(proof, current, *, state=True):
     if proof["operation"] == "hangup":
-        return proof == current
+        return same_hangup(proof, current)
     excluded = {"member_epoch", "before", "pause_epoch"} | (
         set() if state else {"pause_reason_hash"}
     )
@@ -371,6 +400,8 @@ def execute(proof, rx):
         and proof["before"] is proof["paused"]
     ):
         raise Refused("target_changed")
+    if proof["operation"] == "hangup" and connected_requires_ack(proof) and not proof["risk_ack"]:
+        raise Refused("connected_confirmation_required")
     command = (
         ctl.Command.MEMBER_HANGUP
         if proof["operation"] == "hangup"

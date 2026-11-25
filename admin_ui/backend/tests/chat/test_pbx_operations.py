@@ -91,7 +91,8 @@ def test_prepare_read_only_binding_changed_pending_config_refuses(people, runtim
         for r in requests
     )
     assert all(r[1]["read_only"] is True for r in requests)
-    assert "pending" in str(operations.preview(bound)).lower()
+    assert "already saved" in str(operations.preview(bound)).lower()
+    assert "FreePBX GUI edits awaiting Apply Config" in str(operations.preview(bound))
     state["config_proof"] = "c" * 64
     assert isinstance(operations.precheck(person, bound), dispatch.Refuse)
     assert not any(r[0]["op"].endswith("_execute") for r in requests)
@@ -163,7 +164,7 @@ def test_signed_card_delivered_approved_once_then_unknown_result(
         row = db.execute(
             "SELECT state,result FROM chat_action_intents WHERE id=?", (row["id"],)
         ).fetchone()
-    assert row["state"] == "unknown" and "not verified" in row["result"].lower()
+    assert row["state"] == "unknown" and "not confirmed" in row["result"].lower()
     assert len([r for r in requests if r[0]["op"].endswith("_execute")]) == 1
 
 

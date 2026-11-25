@@ -8,6 +8,7 @@ import re
 import stat
 
 from . import ctl
+from .action_evidence import InspectionRefused, supported_version
 
 CONFIG_DIR = Path("/etc/asterisk")
 ENDPOINT = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}")
@@ -225,33 +226,36 @@ def inspect(kind, endpoint, rx):
     validate(kind, endpoint)
     instance = _identity()
     version = ctl.parse_version(rx(ctl.Command.VERSION))
-    if version != "20.20.1":
-        raise ValueError("unsupported_asterisk_version")
-    result = {
-        "schema_version": 1,
-        "instance": _hash([instance, version]),
-        "config_proof": None,
-        "target_proof": None,
-        "idle": _counts(rx(ctl.Command.CHANNELS)),
-        "module_running": None,
-        "endpoint_available": None,
-    }
-    if kind == "endpoint_qualify":
-        result["target_proof"], result["endpoint_available"] = _endpoint(
-            rx(ctl.Command.ENDPOINTS), endpoint
-        )
-    else:
-        required = "extensions.conf" if kind == "dialplan_reload" else "pjsip.conf"
-        if not (CONFIG_DIR / required).is_file():
-            raise ValueError("missing_configuration")
-        if ctl.parse_config_directory(rx(ctl.Command.SETTINGS)) != "/etc/asterisk":
-            raise ValueError("unverified_directory")
-        result["config_proof"] = configuration()
-        if kind == "pjsip_reload":
-            result["module_running"] = _module(rx(ctl.Command.PJSIP_MODULE))
-    if _identity() != instance:
-        raise ValueError("instance_changed")
-    return result
+    if not supported_version(version):
+        raise InspectionRefused("unsupported_asterisk_version", version)
+    try:
+        result = {
+            "schema_version": 1,
+            "instance": _hash([instance, version]),
+            "config_proof": None,
+            "target_proof": None,
+            "idle": _counts(rx(ctl.Command.CHANNELS)),
+            "module_running": None,
+            "endpoint_available": None,
+        }
+        if kind == "endpoint_qualify":
+            result["target_proof"], result["endpoint_available"] = _endpoint(
+                rx(ctl.Command.ENDPOINTS), endpoint
+            )
+        else:
+            required = "extensions.conf" if kind == "dialplan_reload" else "pjsip.conf"
+            if not (CONFIG_DIR / required).is_file():
+                raise ValueError("missing_configuration")
+            if ctl.parse_config_directory(rx(ctl.Command.SETTINGS)) != "/etc/asterisk":
+                raise ValueError("unverified_directory")
+            result["config_proof"] = configuration()
+            if kind == "pjsip_reload":
+                result["module_running"] = _module(rx(ctl.Command.PJSIP_MODULE))
+        if _identity() != instance:
+            raise ValueError("instance_changed")
+        return result
+    except (ValueError, OSError, TimeoutError):
+        raise InspectionRefused("operation_shape_unverified", version) from None
 
 
 def execute(kind, endpoint, expected, rx):

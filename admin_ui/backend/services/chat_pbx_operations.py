@@ -7,6 +7,7 @@ import secrets
 from typing import Literal
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from services.chat_action_dispatch import Refuse, Defer, AwaitingEvidence, Unknown
+from services.pbx_action_guidance import InspectionUnavailable, unavailable
 
 Kind = Literal["dialplan_reload", "pjsip_reload", "endpoint_qualify"]
 NAMES = {
@@ -16,8 +17,8 @@ NAMES = {
 }
 TITLES = {
     "dialplan_reload": "Reload the dialplan",
-    "pjsip_reload": "Reload the PJSIP module",
-    "endpoint_qualify": "Qualify one endpoint",
+    "pjsip_reload": "Reload SIP phone connections",
+    "endpoint_qualify": "Ask one phone or device to respond",
 }
 
 
@@ -128,7 +129,7 @@ async def _inspect(kind, endpoint):
         read_only=True,
     )
     if not isinstance(reply, dict) or reply.get("ok") is not True:
-        raise ValueError("inspection_unavailable")
+        raise InspectionUnavailable(reply)
     return ids, Snapshot.model_validate(reply.get("result"))
 
 
@@ -158,10 +159,8 @@ def prepare(kind, person, inputs, *, room=None):
             socket_gid=ids.gid,
             snapshot=snapshot,
         )
-    except Exception:
-        return Refuse(
-            "AVA cannot bind this local PBX operation safely. Global reloads require readable regular local configuration with no unbound symlink, external/exec include or realtime source. Nothing was sent; use the PBX console or resolve access and request a fresh review."
-        )
+    except Exception as error:
+        return Refuse(unavailable(getattr(error, "reply", None)) + (" For a FreePBX reload, use its normal Apply Config workflow when AVA cannot verify the saved file chain." if kind != "endpoint_qualify" else ""))
 
 
 def preview(inputs):
@@ -169,31 +168,31 @@ def preview(inputs):
         ["Operation", TITLES[inputs.operation]],
         [
             "PBX",
-            "The inspected local PBX; a changed control connection requires a new review.",
+            "This local phone system. A changed control connection requires a new review.",
         ],
     ]
     if inputs.operation == "endpoint_qualify":
         rows += [
-            ["Endpoint", inputs.endpoint],
+            ["Phone or device", inputs.endpoint],
             [
                 "Effect",
-                "Send one OPTIONS qualification request to the exact inspected endpoint. This does not place a call.",
+                "Ask this exact phone or device to respond once. This does not place a call or prove that calls will work.",
             ],
         ]
     else:
         rows += [
             [
                 "Before dispatch",
-                "Wait for positively observed zero active PBX channels and calls.",
+                "Wait until Asterisk confirms there are no active calls or call connections.",
             ],
             [
-                "Pending host edits",
-                "A reload may apply all pending host configuration edits, including edits made outside AVA. AVA cannot show which host edits are not yet loaded. Review those edits in the PBX before approving. The inspected file versions are bound to this card; newly pending edits require fresh review.",
+                "Saved changes on the PBX",
+                "A reload reads configuration files already saved on the PBX, including changes made outside AVA. It does not publish FreePBX GUI edits awaiting Apply Config. Use FreePBX’s normal Apply Config workflow for those edits. Review saved changes before approving; changed files need a new card.",
             ],
             [
                 "Scope",
                 (
-                    "Only res_pjsip.so is requested; other PJSIP modules are not reloaded."
+                    "Reload only the component that handles SIP phone connections; other phone components are unchanged."
                     if inputs.operation == "pjsip_reload"
                     else "Reload the dialplan only."
                 ),
@@ -202,7 +201,7 @@ def preview(inputs):
     rows += [
         [
             "Result",
-            "Sending the command does not prove it completed. AVA cannot reliably verify this specific reload or qualify result. Ambiguous replies and timeouts remain unknown; AVA will not retry automatically.",
+            "Sending this request does not prove it completed. Check the phone system before requesting another change; AVA will not repeat an uncertain request automatically.",
         ]
     ]
     return rows
@@ -218,20 +217,18 @@ def precheck(person, inputs):
             for k in ("instance", "config_proof", "target_proof")
         ):
             return Refuse(
-                "The PBX, exact endpoint or pending host configuration changed. Review the new pending edits on a fresh card. Nothing was sent."
+                "The phone system, selected device or saved configuration changed. Check the new saved changes and request a fresh card; nothing was changed."
             )
         if inputs.operation == "pjsip_reload" and current.module_running is not True:
             return Refuse(
-                "The fixed PJSIP module is not currently Running. Nothing was sent."
+                "The SIP phone connection component is not currently running. Check System → Asterisk with your PBX administrator before requesting a new card; nothing was changed."
             )
         if inputs.operation != "endpoint_qualify" and not current.idle:
             return Defer(
-                "Active PBX calls or channels are present. Nothing was reloaded."
+                "Calls or call connections are currently present. Wait for them to finish, then review again; nothing was reloaded."
             )
-    except Exception:
-        return Refuse(
-            "AVA cannot verify the current local PBX and call state. Nothing was sent."
-        )
+    except Exception as error:
+        return Refuse(unavailable(getattr(error, "reply", None)))
     return None
 
 
@@ -273,21 +270,21 @@ def _approved(person, inputs):
 
 def _message(result):
     prefix = (
-        "The command was sent; Asterisk acceptance and completion are not verified."
+        "AVA sent the change, but Asterisk has not confirmed whether it accepted or completed it."
         if result and result.dispatch == "sent"
-        else "The PBX request may have been sent; acceptance and completion are not verified."
+        else "The phone-system request may have been sent. AVA cannot confirm whether it was accepted or completed."
     )
     if result and result.current:
         if result.current.endpoint_available is not None:
             prefix += (
-                " Current endpoint observation: "
-                + ("available" if result.current.endpoint_available else "unavailable")
-                + ". This may predate the qualification request."
+                " The device currently appears "
+                + ("reachable" if result.current.endpoint_available else "not reachable")
+                + ". That reading may be from before this request and does not prove that calls work."
             )
         if result.current.module_running is not None:
             prefix += (
-                " Current PJSIP module observation: "
-                + ("Running" if result.current.module_running else "not Running")
+                " The SIP phone connection component is currently "
+                + ("running" if result.current.module_running else "not running")
                 + ". This does not prove that this reload completed."
             )
     return (
@@ -393,7 +390,7 @@ def _execute_locked(person, inputs):
             result = result.model_copy(update={"current": None})
         if result and result.dispatch == "refused":
             return Refuse(
-                "The helper proved it stopped before dispatch because the target, pending host edits or idle state could not be verified. Request fresh review; nothing was sent."
+                "AVA did not send the change because the selected device, saved settings or current calls could not be confirmed. Check System → Asterisk, then request a new card. Nothing was changed."
             )
     except Exception:
         result = None
@@ -428,7 +425,7 @@ def execute(person, inputs):
         if may_dispatch:
             return AwaitingEvidence(_message(None))
         return Refuse(
-            "Another PBX writer or unfinished helper cannot be fenced. Nothing was sent; request a fresh review after checking PBX setup."
+            "Another phone-system change or incomplete AVA setup is still in progress. Wait for it to finish or check System → Asterisk, then request a new card. Nothing was changed."
         )
 
 
@@ -453,7 +450,7 @@ def actions():
         name: Action(
             name,
             TITLES[kind],
-            "This changes live PBX state. A global reload can apply pending host edits; the specific completion is not independently verifiable.",
+            "This changes the live phone system. A reload can apply files already saved on the PBX, but not unpublished FreePBX GUI edits. Sending it does not prove it completed.",
             "config.approve",
             "config.approve",
             QualifyInput if kind == "endpoint_qualify" else ReloadInput,

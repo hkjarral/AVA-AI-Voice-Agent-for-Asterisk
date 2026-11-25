@@ -3,6 +3,7 @@ import json
 import sys
 
 from .ops import INPUT_LIMIT, OperationError, dispatch
+from .action_evidence import CHECKED_VERSION, DISPLAY_VERSION
 
 
 def unique(items):
@@ -25,6 +26,9 @@ def main():
         result = {"ok": True, "result": dispatch(req)}
     except OperationError as exc:
         result = {"ok": False, "error": str(exc)}
+        version = getattr(exc, "observed_version", None)
+        if isinstance(version, str) and DISPLAY_VERSION.fullmatch(version):
+            result.update(observed_version=version, checked_on=CHECKED_VERSION)
         if exc.written_sha256 is not None:
             result["written_sha256"] = exc.written_sha256
     except Exception:

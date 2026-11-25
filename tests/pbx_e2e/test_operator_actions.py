@@ -21,6 +21,11 @@ def operate(command, operation, **inputs):
     proof = command.helper(
         {"op": "member_inspect", "operation": operation, "inputs": inputs}
     )["proof"]
+    if operation == "hangup":
+        # Only this invented Local fixture leg is deliberately confirmed. The
+        # signed card test separately proves real operator-word/approval binding.
+        assert inputs["channel"].startswith("Local/42@ava-test-")
+        proof["risk_ack"] = True
     result = command.helper(
         {"op": "member_execute", "proof": proof, "run_id": uuid4().hex}
     )

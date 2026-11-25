@@ -248,3 +248,17 @@ def test_indirect_configuration_mapping_cannot_bind_a_reload(site, source_file):
     (root / "sources-private.conf").write_text("endpoint=realtime,ps_endpoints\n")
     with pytest.raises(ValueError):
         curated.inspect("pjsip_reload", None, rx)
+
+
+@pytest.mark.parametrize('kind,endpoint', [('dialplan_reload',None),('pjsip_reload',None),('endpoint_qualify','desk-01')])
+def test_matching_major_point_release_requires_same_shape_and_reports_safe_version(site, kind, endpoint):
+    _, _, rx = site
+    def point(command,arg=None):
+        return 'Asterisk 20.21.0' if command is ctl.Command.VERSION else rx(command,arg)
+    assert curated.inspect(kind,endpoint,point)['schema_version'] == 1
+    def unknown(command,arg=None):
+        if command is ctl.Command.CHANNELS:return 'Invented unfamiliar totals'
+        return point(command,arg)
+    with pytest.raises(ValueError) as refused:
+        curated.inspect(kind,endpoint,unknown)
+    assert refused.value.observed_version == '20.21.0'

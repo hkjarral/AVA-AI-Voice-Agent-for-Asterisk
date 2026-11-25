@@ -13,6 +13,9 @@ from typing import Annotated, Literal
 from uuid import uuid4
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from services.chat_action_dispatch import Refuse, AwaitingEvidence
+from services.pbx_action_guidance import unavailable
+from pbx_helper.action_evidence import (VERSION_PATTERN, MASK_PATTERN,
+    connected_requires_ack, risk_confirmation, same_hangup)
 
 _CHANNEL = r"^[A-Za-z][A-Za-z0-9_-]{0,31}/[A-Za-z0-9_.@;:+/-]{1,160}$"
 _QUEUE = r"^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$"
@@ -26,6 +29,7 @@ class Strict(BaseModel):
 
 class HangupInput(Strict):
     channel: str = Field(pattern=_CHANNEL)
+    confirm_risk: str | None = Field(default=None, max_length=1000)
 
 
 class QueueInput(Strict):
@@ -36,12 +40,20 @@ class QueueInput(Strict):
 
 class SocketProof(Strict):
     instance: str = Field(pattern="^[a-f0-9]{64}$")
-    version: Literal["20.20.1"]
+    version: str = Field(pattern="^" + VERSION_PATTERN + "$")
 
 
-class HangupProof(SocketProof, HangupInput):
+class HangupProof(SocketProof):
+    channel: str = Field(pattern=_CHANNEL)
     operation: Literal["hangup"]
     uniqueid: str = Field(pattern=r"^[0-9]{10,12}\.[0-9]{1,12}$")
+    state: Literal["Down", "Ring", "Ringing", "Up", "Busy"]
+    duration_seconds: int = Field(ge=0, le=31536000)
+    observed_at: int = Field(ge=946684800, le=4102444800)
+    caller_masked: str = Field(pattern="^" + MASK_PATTERN + "$")
+    caller_hash: str = Field(pattern="^[a-f0-9]{64}$")
+    risk_ack: bool
+
 
 
 class QueueProof(SocketProof, QueueInput):
@@ -199,7 +211,7 @@ def _same(before, after):
     if type(before) is not type(after):
         return False
     if isinstance(before, HangupProof):
-        return before == after
+        return same_hangup(before.model_dump(), after.model_dump())
     left = before.model_dump(exclude={"member_epoch", "pause_epoch"})
     right = after.model_dump(exclude={"member_epoch", "pause_epoch"})
     pause_same = (
@@ -220,60 +232,74 @@ def prepare(person, inputs, *, room=None):
     name = _name(operation)
     if not _allowed(person, name):
         return Refuse(
-            "This action needs a currently linked administrator with the required read and approval permissions. Nothing was changed."
+            "This action needs a linked administrator with the required read and approval permissions in a private chat. Ask that administrator to review it in AVA Bot → Operations; nothing was changed."
         )
+    reply = None
+    target = inputs.model_dump(mode="json", exclude={"confirm_risk"})
     try:
         reply, uid, gid = _call(
             {
                 "op": "member_inspect",
                 "operation": operation,
-                "inputs": inputs.model_dump(mode="json"),
+                "inputs": target,
             }
         )
         data = _data(reply)
         bound = BoundInput(proof=data["proof"], uid=uid, gid=gid, run_id=uuid4().hex)
         if bound.proof.operation != operation or _target(
             bound.proof
-        ) != inputs.model_dump(mode="json"):
+        ) != target:
             raise ValueError()
         if (
             isinstance(bound.proof, QueueProof)
             and bound.proof.before is bound.proof.paused
         ):
             return Refuse(
-                "That queue interface already has the requested paused state. Nothing was changed."
+                "That queue device is already paused or unpaused as requested. Nothing was changed."
             )
+        if isinstance(bound.proof, HangupProof) and connected_requires_ack(bound.proof.model_dump()):
+            line = risk_confirmation(bound.proof.model_dump())
+            if inputs.confirm_risk != line:
+                return Refuse("Asterisk reports this call connected. Its channel age cannot establish time since answer, so it could be a recently answered call. Hanging up will end it; age alone does not show it is stuck. Nothing was changed. To request a review, explicitly confirm this exact risk:\n" + line)
+            bound = bound.model_copy(update={"proof": bound.proof.model_copy(update={"risk_ack": True})})
+        elif isinstance(inputs, HangupInput) and inputs.confirm_risk is not None:
+            return Refuse("The call no longer matches that connected-call risk. Request a fresh review; nothing was changed.")
         return bound
     except Exception:
-        return Refuse(
-            "AVA could not securely identify that local PBX target and current state. Re-check it on the PBX, then request a new card. This action currently requires the reviewed Asterisk 20.20.1 CLI shape. Nothing was changed."
-        )
+        return Refuse(unavailable(reply))
 
 
 def preview(inputs):
     proof = inputs.proof
     if isinstance(proof, HangupProof):
-        return [
-            ["Channel", proof.channel],
-            ["Live incarnation", proof.uniqueid],
-            ["Effect", "Request hangup once on this exact native unique ID."],
-            [
-                "Verification",
-                "AVA checks that the reviewed unique ID is absent; absence does not establish why the call ended.",
-            ],
+        seconds = proof.duration_seconds
+        duration = (f"{seconds // 3600} h {(seconds % 3600) // 60} m" if seconds >= 3600
+                    else f"{seconds // 60} m {seconds % 60} s" if seconds >= 60 else f"{seconds} s")
+        rows = [
+            ["Call connection", proof.channel], ["Call identity", proof.uniqueid],
+            ["State", "Connected" if proof.state == "Up" else proof.state],
+            ["Observed duration", duration], ["Caller", proof.caller_masked],
+            ["Time since answer", "Not verified. A long connection age does not prove an old conversation."],
+            ["Effect", "End only this identified call once. If it is still connected, this disconnects it and cannot be undone."],
+            ["What this proves", "Asterisk reported this connection state and age. The age is not connected talk time, waiting time or proof the call is stuck."],
+            ["Verification", "AVA checks whether this call is no longer listed. That does not establish why it ended."],
         ]
+        if connected_requires_ack(proof.model_dump()):
+            rows += [["Connected-call risk confirmed", risk_confirmation(proof.model_dump())],
+                     ["Answer-age boundary", "Under 10 minutes is the provisional recent-call boundary. Time since answer is not verified here, so every connected call requires this specific risk confirmation."]]
+        return rows
     return [
         ["Queue", proof.queue],
-        ["Interface", proof.member],
+        ["Device", proof.member],
         ["Before", "Paused" if proof.before else "Unpaused"],
         ["After", "Paused" if proof.paused else "Unpaused"],
         [
             "Identity",
-            "This acts on queue + interface, not a pinned person. Membership can be replaced between observations.",
+            "This changes the selected queue entry for this device. It does not identify the person using it; check who will receive calls before approving.",
         ],
         [
             "Persistence",
-            "Asterisk may persist this state under its own member settings. The existing pause reason is cleared.",
+            "The phone system may remember this paused state after a restart, depending on its settings. The previous pause reason is cleared.",
         ],
     ]
 
@@ -282,7 +308,10 @@ def precheck(person, inputs):
     if type(inputs) is not BoundInput or not _allowed(
         person, _name(inputs.proof.operation)
     ):
-        return Refuse("The action or its authorization changed. Nothing was changed.")
+        return Refuse("The action or your permissions changed. Ask an authorized administrator for a fresh private review; nothing was changed.")
+    if isinstance(inputs.proof, HangupProof) and connected_requires_ack(inputs.proof.model_dump()) and not inputs.proof.risk_ack:
+        return Refuse("This call is connected, its time since answer is unknown, and its specific risk was not confirmed. Request a new card; nothing was changed.")
+    reply = None
     try:
         reply, uid, gid = _call(
             {
@@ -302,12 +331,10 @@ def precheck(person, inputs):
             or not _same(inputs.proof, current.proof)
         ):
             return Refuse(
-                "The PBX target or paused state changed. Request a fresh card. Nothing was changed."
+                "The selected call or queue device changed since review. Request a fresh card; nothing was changed."
             )
     except Exception:
-        return Refuse(
-            "The current PBX target could not be reverified. Nothing was changed."
-        )
+        return Refuse(unavailable(reply))
     return None
 
 
@@ -321,14 +348,14 @@ def _fence():
 
 def _verified(proof, state):
     if isinstance(proof, HangupProof) and state == "ended":
-        return "The reviewed channel unique ID is absent from the current PBX. AVA cannot establish the cause of its ending."
+        return "Asterisk no longer lists this reviewed call. AVA cannot establish why it ended."
     if isinstance(proof, QueueProof) and state == (
         "paused" if proof.paused else "unpaused"
     ):
         return (
-            "The reviewed queue + interface is now "
+            "The selected queue entry for this device is now "
             + ("paused" if proof.paused else "unpaused")
-            + " (verified). This does not identify a person."
+            + " (verified). This does not identify the person using the device."
         )
     return None
 
@@ -374,7 +401,7 @@ def execute(person, inputs):
 
     if type(inputs) is not BoundInput or not _intent(inputs, person):
         return Refuse(
-            "There is no current approved dispatch for this exact action. Nothing was changed."
+            "This request has no current approval for this exact call or queue change. Request a fresh private card; nothing was changed."
         )
     dispatched = False
     try:
@@ -386,10 +413,10 @@ def execute(person, inputs):
             if not _allowed(person, _name(inputs.proof.operation)) or not _intent(
                 inputs, person
             ):
-                return Refuse("The approved dispatch changed. Nothing was changed.")
+                return Refuse("This approval no longer matches the current request or permissions. Nothing was changed.")
             if not _claim(inputs.run_id):
                 return AwaitingEvidence(
-                    "This exact operation was already claimed or result storage is unavailable. AVA will check the target without repeating the operation."
+                    "AVA cannot prove whether this request already ran. It will check the current call or queue state without sending it again. Check the phone system before requesting another change."
                 )
             dispatched = True
             try:
@@ -404,7 +431,7 @@ def execute(person, inputs):
                 )
             except Exception:
                 return AwaitingEvidence(
-                    "The PBX request result is uncertain. AVA will check the reviewed target and will not repeat the operation."
+                    "AVA cannot confirm whether this request changed the call or queue. It will check without sending it again. Check System → Asterisk before requesting another change."
                 )
             if (
                 isinstance(reply, dict)
@@ -420,7 +447,7 @@ def execute(person, inputs):
                 }
             ):
                 return Refuse(
-                    "The PBX target changed or could not be verified before dispatch. Nothing was changed."
+                    "The selected call or queue device changed or could not be checked before the request was sent. Nothing was changed; check System → Asterisk and request a new card."
                 )
             try:
                 result = _data(reply)
@@ -436,15 +463,15 @@ def execute(person, inputs):
             except ValueError:
                 pass
             return AwaitingEvidence(
-                "AVA attempted this PBX operation once. The result is not yet verified; AVA will check without repeating it."
+                "This call or queue request may have been sent, but AVA cannot yet confirm what happened. It will check without repeating it. Check System → Asterisk before requesting another change."
             )
     except Exception:
         if dispatched:
             return AwaitingEvidence(
-                "The PBX request result is uncertain. AVA will check without repeating it."
+                "AVA cannot confirm whether the call or queue changed. It will check without repeating the request. Check System → Asterisk before requesting another change."
             )
         return Refuse(
-            "Another PBX operation or an unfinished setup prevents this change. Nothing was changed."
+            "Another phone-system change or incomplete AVA setup is still in progress. Wait for it to finish, then check System → Asterisk and request a new card; nothing was changed."
         )
 
 
@@ -487,6 +514,7 @@ def actions():
     return {
         "pbx.channel_hangup": Action(
             name="pbx.channel_hangup",
+            version=2,
             title="Hang up one named PBX channel",
             risk="This can immediately end an active call. It cannot be undone.",
             inputs=HangupInput,
@@ -494,8 +522,8 @@ def actions():
         ),
         "pbx.queue_member_pause": Action(
             name="pbx.queue_member_pause",
-            title="Set one queue interface paused state",
-            risk="Changes queue call offers; unpausing may immediately offer waiting callers. Asterisk may persist this state and clears the previous pause reason.",
+            title="Pause or unpause one queue device",
+            risk="This changes which queue device receives call offers. Unpausing can immediately offer a waiting call. The phone system may remember the state, and the previous pause reason is cleared.",
             inputs=QueueInput,
             **common
         ),

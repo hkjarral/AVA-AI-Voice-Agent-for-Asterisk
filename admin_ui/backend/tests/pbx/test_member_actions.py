@@ -15,14 +15,14 @@ def concise(channel=CHANNEL, uid=UID):
                 "from-internal",
                 "100",
                 "1",
-                "Up",
+                "Ringing",
                 "Dial",
                 "",
                 "PRIVATE_CALLER",
                 "",
                 "",
                 "3",
-                "20",
+                "22320",
                 "bridge",
                 uid,
             )
@@ -297,3 +297,83 @@ def test_visible_member_label_and_repause_event_changes_refuse_before_unpause(
         with pytest.raises(actions.Refused):
             actions.execute(proof, changed)
     assert not any(cmd is ctl.Command.MEMBER_UNPAUSE for cmd, _ in state["commands"])
+
+
+def test_hangup_proof_keeps_state_age_and_masked_caller(pbx):
+    state, rx = pbx
+    line = concise().strip().split('!')
+    line[4], line[7], line[11] = 'Up', '+14155550199', '40'
+    state['channels'] = '!'.join(line) + '\n'
+    proof = actions.inspect('hangup', {'channel': CHANNEL}, rx)
+    assert proof['state'] == 'Up' and proof['duration_seconds'] == 40
+    assert '0199' in proof['caller_masked'] and '+14155550199' not in str(proof)
+    with pytest.raises(actions.Refused, match='connected_confirmation'):
+        actions.execute(proof, rx)
+    assert not any(command is ctl.Command.MEMBER_HANGUP for command, _ in state['commands'])
+
+
+def test_ambiguous_bang_caller_does_not_hide_other_target_or_duplicate(pbx):
+    other = concise(channel='PJSIP/other-00000002', uid='1732500000.18').replace('PRIVATE_CALLER', 'Invented!Name')
+    rows = actions.parse_channels(concise() + other, 2)
+    assert len(rows) == 2
+    assert rows[1]['details_verified'] is False
+    with pytest.raises(actions.Refused):
+        actions.parse_channels(concise() + concise().replace('PRIVATE_CALLER', 'Invented!Name'), 2)
+
+
+def test_supported_major_requires_exact_reviewed_shape(pbx):
+    state, rx = pbx
+    state['version'] = '20.21.0'
+    proof = actions.inspect('hangup', {'channel': CHANNEL}, rx)
+    assert proof['version'] == '20.21.0'
+    state['channels'] = state['channels'].replace('!Ringing!', '!InventedState!')
+    with pytest.raises(actions.Refused):
+        actions.inspect('hangup', {'channel': CHANNEL}, rx)
+
+
+def test_recent_connected_exact_ack_allows_one_uid_only_and_natural_age_advance(pbx, monkeypatch):
+    state, rx = pbx
+    clock = [1732500040]
+    monkeypatch.setattr(actions, '_wall', lambda: clock[0])
+    fields = concise().strip().split('!')
+    fields[4], fields[7], fields[11] = 'Up', '+14155550199', '40'
+    state['channels'] = '!'.join(fields) + '\n'
+    proof = actions.inspect('hangup', {'channel': CHANNEL}, rx)
+    proof['risk_ack'] = True
+    fields[11] = '45'; clock[0] += 5
+    state['channels'] = '!'.join(fields) + '\n'
+    assert actions.execute(proof, rx)['dispatched'] is True
+    assert [arg for command,arg in state['commands'] if command is ctl.Command.MEMBER_HANGUP] == [UID]
+
+
+def test_unreadable_other_row_keeps_selected_target_usable_but_same_target_refuses(pbx):
+    _, rx = pbx
+    normal = concise()
+    malformed = concise(channel='PJSIP/other-00000002', uid='1732500000.18').replace('PRIVATE_CALLER', 'Invented!Name')
+    def mixed(command, arg=None):
+        if command is ctl.Command.MEMBER_CHANNELS:return normal+malformed
+        if command is ctl.Command.CHANNELS:return '2 active channels\n0 active calls\n1 calls processed\n'
+        return rx(command,arg)
+    assert actions.inspect('hangup', {'channel':CHANNEL}, mixed)['channel'] == CHANNEL
+    with pytest.raises(actions.Refused, match='target_details_unverified'):
+        actions.inspect('hangup', {'channel':'PJSIP/other-00000002'}, mixed)
+
+
+def test_channel_age_boundary_keeps_ack_and_changed_caller_is_rechecked(pbx, monkeypatch):
+    state,rx=pbx
+    clock=[1732500599]
+    monkeypatch.setattr(actions,'_wall',lambda:clock[0])
+    fields=concise().strip().split('!')
+    fields[4],fields[7],fields[11]='Up','+14155550199','599'
+    state['channels']='!'.join(fields)+'\n'
+    proof=actions.inspect('hangup',{'channel':CHANNEL},rx)
+    proof['risk_ack']=True
+    fields[11]='600';clock[0]+=1
+    state['channels']='!'.join(fields)+'\n'
+    from pbx_helper.action_evidence import same_hangup
+    assert same_hangup(proof,actions.inspect('hangup',{'channel':CHANNEL},rx))
+    fields[11]='599';clock[0]-=1;fields[7]='+14156660199'
+    state['channels']='!'.join(fields)+'\n'
+    with pytest.raises(actions.Refused,match='target_changed'):
+        actions.execute(proof,rx)
+    assert not any(command is ctl.Command.MEMBER_HANGUP for command,_ in state['commands'])

@@ -1,6 +1,7 @@
 """Real Stage 4 issue/delivery/approval/claim; PBX effects are inert fixtures."""
 
 from dataclasses import replace
+import time
 import pytest
 from services import (
     chat_actions,
@@ -18,7 +19,8 @@ def operations(people, monkeypatch):
     for name, action in member.actions().items():
         monkeypatch.setitem(chat_actions.ACTIONS, name, action)
     calls = []
-    state = {"before": False, "uniqueid": "1732500000.17", "instance": "a" * 64}
+    state = {"before": False, "uniqueid": "1732500000.17", "instance": "a" * 64,
+             "state": "Ringing", "duration_seconds": 22320, "caller_masked": "No caller reported", "caller_hash": "b" * 64}
 
     def helper(req, *, uid=None, gid=None):
         calls.append(req)
@@ -30,7 +32,9 @@ def operations(people, monkeypatch):
                 **req["inputs"],
             }
             if req["operation"] == "hangup":
-                proof["uniqueid"] = state["uniqueid"]
+                proof.update(uniqueid=state["uniqueid"], state=state["state"],
+                    duration_seconds=state["duration_seconds"], observed_at=int(time.time()),
+                    caller_masked=state["caller_masked"], caller_hash=state["caller_hash"], risk_ack=False)
             else:
                 proof.update(
                     before=state["before"],
@@ -143,7 +147,7 @@ def test_native_card_dispatches_once_and_changed_channel_uid_refuses(operations)
     result = dispatch.decide(
         admin, admin.external_id, action="confirm", native="card", proof=proof
     )
-    assert result and "absent" in str(result)
+    assert result and "no longer lists" in str(result)
     dispatch.decide(
         admin, admin.external_id, action="confirm", native="card", proof=proof
     )
@@ -245,7 +249,7 @@ def test_crash_recovery_observes_without_reissuing_native_command(
     first = dispatch.decide(
         admin, admin.external_id, action="confirm", native="card", proof=proof
     )
-    assert "not yet verified" in str(first)
+    assert "cannot yet confirm" in str(first)
     with store.transaction() as db:
         db.execute(
             "UPDATE chat_action_intents SET state='dispatching',next_check=0 WHERE id=?",
@@ -307,6 +311,10 @@ def test_signed_natural_request_and_delivered_native_approval_use_same_bound_int
         "/internal/chat/message", {**identity, "text": words, "want_receipt": True}
     ).json()
     assert response["card"]["kind"] == "action_review" and response["receipt"]
+    if inputs.get("confirm_risk"):
+        text = str(response["card"]["fields"])
+        assert "Connected" in text and "40 s" in text and "0199" in text
+        assert "Connected-call risk confirmed" in text
     assert not any(req["op"] == "member_execute" for req in calls)
     native = "native-pbx-approved"
     signed(
@@ -330,7 +338,7 @@ def test_signed_natural_request_and_delivered_native_approval_use_same_bound_int
     assert (
         ("verified" in str(result).lower())
         if name.endswith("pause")
-        else ("absent" in str(result))
+        else ("no longer lists" in str(result))
     )
     signed(
         "/internal/chat/proposal-decision",
@@ -387,3 +395,123 @@ def test_real_registry_contains_both_disabled_member_actions():
         assert (
             action.request_capability == action.approve_capability == "config.approve"
         )
+
+
+def test_recent_connected_call_requires_exact_specific_risk_not_generic_approval(operations):
+    from pbx_helper.action_evidence import risk_confirmation
+    _, admin, _, calls, state = operations
+    enable(operations, 'pbx.channel_hangup')
+    state.update(state='Up', duration_seconds=40, caller_masked='+1 … 0199')
+    request = member.HangupInput(channel='PJSIP/test-00000001')
+    refused = member.prepare(admin, request)
+    assert isinstance(refused, dispatch.Refuse)
+    line = risk_confirmation({'channel': request.channel, 'uniqueid':state['uniqueid'],
+                              'caller_masked':state['caller_masked']})
+    assert line in str(refused)
+    assert isinstance(member.prepare(admin, member.HangupInput(channel=request.channel, confirm_risk='ok do it')), dispatch.Refuse)
+    bound = member.prepare(admin, member.HangupInput(channel=request.channel, confirm_risk=line))
+    assert isinstance(bound, member.BoundInput) and bound.proof.risk_ack is True
+    shown = str(member.preview(bound))
+    assert 'connected' in shown.lower() and '40 s' in shown and '0199' in shown
+    assert not any(req['op']=='member_execute' for req in calls)
+    state['caller_hash'] = 'c' * 64
+    assert isinstance(member.precheck(admin, bound), dispatch.Refuse)
+
+
+def test_ringing_becomes_connected_or_age_resets_requires_fresh_review(operations):
+    _, admin, _, _, state = operations
+    enable(operations, 'pbx.channel_hangup')
+    bound = member.prepare(admin, member.HangupInput(channel='PJSIP/test-00000001'))
+    state['state'] = 'Up'
+    assert isinstance(member.precheck(admin, bound), dispatch.Refuse)
+    state['state'] = 'Ringing'; state['duration_seconds'] = 3
+    assert isinstance(member.precheck(admin, bound), dispatch.Refuse)
+
+
+def test_specific_risk_operand_requires_verbatim_operator_words_and_native_approval(operations):
+    from assistant.draft_grounding import verified_quotes
+    from pbx_helper.action_evidence import risk_confirmation
+    _, admin, _, calls, state = operations
+    enable(operations, 'pbx.channel_hangup')
+    state.update(state='Up', duration_seconds=40, caller_masked='+1 … 0199')
+    channel = 'PJSIP/test-00000001'
+    line = risk_confirmation({'channel':channel, 'uniqueid':state['uniqueid'], 'caller_masked':state['caller_masked']})
+    args={'name':'pbx.channel_hangup','inputs':{'channel':channel,'confirm_risk':line},
+          'operator_quotes':{'name':'Hang up','inputs.channel':channel,'inputs.confirm_risk':line}}
+    assert verified_quotes('request_action', args, ('Hang up '+channel, line), directory=[])
+    assert verified_quotes('request_action', args, ('ok do it',), directory=[]) is None
+    proof=card(operations,'pbx.channel_hangup',args['inputs'],native='recent')
+    dispatch.decide(admin,admin.external_id,action='confirm',native='recent',proof=proof)
+    dispatch.decide(admin,admin.external_id,action='confirm',native='recent',proof=proof)
+    sent=[req for req in calls if req['op']=='member_execute']
+    assert len(sent)==1 and sent[0]['proof']['risk_ack'] is True
+
+
+def test_access_or_shape_refusal_has_numbered_operator_steps_and_safe_version(operations, monkeypatch):
+    _, admin, _, _, _ = operations
+    enable(operations,'pbx.channel_hangup')
+    monkeypatch.setattr(member,'_call',lambda *a,**k: ({'ok':False,'error':'unsupported_version','observed_version':'22.0.0'},991,990))
+    refusal=member.prepare(admin,member.HangupInput(channel='PJSIP/test-00000001'))
+    assert isinstance(refusal,dispatch.Refuse)
+    text=str(refusal)
+    assert 'Checked on Asterisk 20.20.1; found 22.0.0' in text
+    assert all(word in text for word in ['1.','2.','3.','System → Asterisk','Connection Check'])
+
+
+def test_signed_recent_connected_risk_uses_normal_delivered_card(operations, signed, monkeypatch):
+    from pbx_helper.action_evidence import risk_confirmation
+    state=operations[-1]
+    state.update(state='Up', duration_seconds=40, caller_masked='+1 … 0199')
+    channel='PJSIP/test-00000001'
+    line=risk_confirmation({'channel':channel,'uniqueid':state['uniqueid'],'caller_masked':state['caller_masked']})
+    test_signed_natural_request_and_delivered_native_approval_use_same_bound_intent(
+        operations,signed,monkeypatch,'pbx.channel_hangup',
+        {'channel':channel,'confirm_risk':line},'Please hang up '+channel+'. '+line)
+
+
+def test_signed_builder_cannot_take_risk_confirmation_from_its_own_invented_arguments(operations, signed, monkeypatch):
+    from .test_actions_model import model
+    from pbx_helper.action_evidence import risk_confirmation
+    _,admin,_,calls,state=operations
+    state.update(state='Up',duration_seconds=40,caller_masked='+1 … 0199')
+    enable(operations,'pbx.channel_hangup')
+    channel='PJSIP/test-00000001'
+    line=risk_confirmation({'channel':channel,'uniqueid':state['uniqueid'],'caller_masked':state['caller_masked']})
+    model(monkeypatch,{'name':'pbx.channel_hangup','inputs':{'channel':channel,'confirm_risk':line}})
+    result=signed('/internal/chat/message',{**wire(admin),'text':'Please hang up '+channel+'. OK do it.','want_receipt':True}).json()
+    assert result.get('card',{}).get('kind') != 'action_review'
+    assert not calls
+
+
+def test_older_connected_card_still_says_connected_and_never_claims_stuck(operations):
+    _,admin,_,_,state=operations
+    enable(operations,'pbx.channel_hangup')
+    state.update(state='Up',duration_seconds=600)
+    from pbx_helper.action_evidence import risk_confirmation
+    channel='PJSIP/test-00000001'
+    assert isinstance(member.prepare(admin,member.HangupInput(channel=channel)),dispatch.Refuse)
+    line=risk_confirmation({'channel':channel,'uniqueid':state['uniqueid'],'caller_masked':state['caller_masked']})
+    bound=member.prepare(admin,member.HangupInput(channel=channel,confirm_risk=line))
+    assert isinstance(bound,member.BoundInput) and bound.proof.risk_ack is True
+    fields=dict(member.preview(bound))
+    assert fields['State']=='Connected' and fields['Observed duration']=='10 m 0 s'
+    assert 'not' in fields['What this proves'] and 'stuck' in fields['What this proves']
+
+
+def test_long_ringing_then_newly_connected_never_uses_channel_age_to_skip_risk(operations):
+    from pbx_helper.action_evidence import risk_confirmation
+    _,admin,_,calls,state=operations
+    enable(operations,'pbx.channel_hangup')
+    state.update(state='Ringing',duration_seconds=21600)
+    request=member.HangupInput(channel='PJSIP/test-00000001')
+    prior=member.prepare(admin,request)
+    assert isinstance(prior,member.BoundInput)
+    state.update(state='Up',duration_seconds=21601)
+    assert isinstance(member.precheck(admin,prior),dispatch.Refuse)
+    refused=member.prepare(admin,request)
+    assert isinstance(refused,dispatch.Refuse)
+    assert 'time since answer' in str(refused)
+    line=risk_confirmation({'channel':request.channel,'uniqueid':state['uniqueid'],'caller_masked':state['caller_masked']})
+    approved=member.prepare(admin,member.HangupInput(channel=request.channel,confirm_risk=line))
+    assert isinstance(approved,member.BoundInput) and approved.proof.risk_ack
+    assert not any(req['op']=='member_execute' for req in calls)

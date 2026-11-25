@@ -1,5 +1,6 @@
 """Closed, single-target helper operations. All paths are relative to fixed mounts."""
 from contextlib import ExitStack
+from .action_evidence import InspectionRefused
 import base64
 import binascii
 import hashlib
@@ -496,7 +497,10 @@ def dispatch(req):
                 if op == "member_inspect":return {"proof":member_actions.inspect(req["operation"],req["inputs"],rx)}
                 if op == "member_execute":return member_actions.execute(req["proof"],rx)
                 return {"state":member_actions.observe(req["proof"],rx)}
-            except member_actions.Refused as exc:raise OperationError(str(exc)) from None
+            except member_actions.Refused as exc:
+                error = OperationError(str(exc))
+                error.observed_version = exc.observed_version
+                raise error from None
         if op == "registrations":
             return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS))}
         if op == "probe_socket":
@@ -578,6 +582,10 @@ def dispatch(req):
             return result
         kind = req["target"] if op in {"restore", "cleanup_stage"} else "dialplan" if op == "write_dialplan" else "ari"
         return _mutate(rx, kind, req)
+    except InspectionRefused as exc:
+        error = OperationError(str(exc))
+        error.observed_version = exc.observed_version
+        raise error from None
     except OperationError:
         raise
     except blocks.BlockError as exc:
