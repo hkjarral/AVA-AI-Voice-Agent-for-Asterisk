@@ -83,9 +83,9 @@ it('opens Alerts from its deep link and keeps unsaved rule edits on a tab change
     vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/alert-settings'?alert:{generation:1,channel_state:'ready'}}));
     render(<AvaBotPage named/>);
     expect(screen.getByRole('tab',{name:'Alerts'})).toHaveAttribute('aria-selected','true');
-    fireEvent.change(await screen.findByLabelText('Queue wait (seconds)'),{target:{value:'90'}});
+    fireEvent.change(await screen.findByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
     fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
     expect(confirmLeave).toHaveBeenCalledWith(expect.objectContaining({description:'Your alert rules have unsaved edits.'}));
-    expect(screen.getByLabelText('Queue wait (seconds)')).toHaveValue(90);
+    expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveValue(90);
     window.history.replaceState(null,'','/');
 });
