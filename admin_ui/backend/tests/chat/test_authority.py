@@ -307,6 +307,7 @@ def test_unlinked_count_is_bounded_by_channel_and_latest_day(site):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("question,tool,result,expected", [
+    ("How many calls today ?", "call_stats", {"total": 3}, "3 calls today."),
     ("Calls today?", "call_stats", {"total": 4}, "4 calls today."),
     ("How many calls did we get today?", "call_stats", {"total": 0}, "0 calls today."),
     ("Live calls", "list_active_calls", {"available": True, "active_calls": 1, "sessions": ["private"]}, "1 active call."),
@@ -335,3 +336,17 @@ async def test_fixed_count_error_explains_next_step(site, monkeypatch, code, exp
     reply = await gateway.handle_message(payload)
     assert expected in reply["text"]
     assert "receipt" not in reply
+
+
+@pytest.mark.asyncio
+async def test_hello_lists_available_fixed_questions_without_model(site, monkeypatch):
+    from api import chat_gateway as gateway
+    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("greeting reached model")))
+    payload = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk",
+               "is_group": False, "text": "Hello", "want_receipt": True}
+    response = await gateway.handle_message(payload)
+    assert response["text"].startswith("Hello!")
+    assert "Calls today" in response["text"]
+    assert "Live calls" in response["text"]
+    assert "System status" in response["text"]
+    assert "receipt" in response

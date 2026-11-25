@@ -27,7 +27,8 @@ HISTORY_UNREADABLE = "AVA cannot read its call history right now. Open AVA, go t
 LIVE_UNREADABLE = "AVA cannot check live calls right now. Open AVA, go to System and check the engine connection."
 STATUS_UNREADABLE = "AVA cannot read system status right now. Open AVA and check System."
 NO_PERMISSION = "This question needs a permission your chat does not have. Ask your AVA administrator to check your access."
-MODEL_HELP = "Ask AVA is off. Try Calls today, Live calls or System status. For other questions, ask an administrator to enable Ask AVA on the Providers page."
+CHAT_HELP = "Try Calls today, Live calls or System status."
+MODEL_HELP = f"Ask AVA is off. {CHAT_HELP} For other questions, ask an administrator to enable Ask AVA on the Providers page."
 TRY_AGAIN = "AVA could not confirm this request. Try again, or open AVA and check System."
 
 _FIXED_QUESTIONS = {
@@ -224,7 +225,7 @@ async def handle_message(payload):
         return await finish("rate_limited", SLOW)
     card = None
     try:
-        question = " ".join(body.text.casefold().split()).rstrip("?.!")
+        question = " ".join(body.text.casefold().split()).rstrip(" ?.!")
         if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
                 and not principal.has("calls.content")):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
@@ -241,6 +242,8 @@ async def handle_message(payload):
             card, decision = offered
             privacy_notice = card["kind"] == "text"
             text, outcome = "", "completed"
+        elif question in {"hello", "hi", "hey", "/help"}:
+            text, outcome = f"Hello! {CHAT_HELP}", "completed"
         elif question in _FIXED_QUESTIONS:
             tool = _FIXED_QUESTIONS[question]
             outcome, text = await _fixed_answer(principal, tool)
