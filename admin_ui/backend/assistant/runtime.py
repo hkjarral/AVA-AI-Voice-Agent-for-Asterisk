@@ -218,6 +218,28 @@ async def _release(limits, slot):
         logging.getLogger(__name__).warning("Could not release the assistant reservation; it will expire.")
 
 
+_REQUEST_PREFIX = (r"(?:please|(?:could|can|will|would) you|"
+                   r"i (?:want|need|would like) (?:you )?to|i['’]d like (?:you )?to)")
+_DRAFT_REQUEST = re.compile(
+    rf"(?:^|[.,!?;]\s+|\b(?={_REQUEST_PREFIX}\s))"
+    rf"(?:{_REQUEST_PREFIX}\s+)*"
+    r"(?:draft|propose|change|set|update|create|configure|rename|modify|enable|disable|"
+    r"make|shorten|rewrite|add|remove|turn (?:on|off))\b", re.I,
+)
+_REPORTED_TEXT = re.compile(
+    r"""[:\n"`“]|(?<!\w)['‘]|\b(?:said|says|asked|wrote|reads|quoted?|pasted?|"""
+    r"transcript|example|according to|don't|do not|never)\b", re.I,
+)
+_DRAFT_HINT = "Start with Draft: followed by the change you want."
+
+
+def _requests_draft(question):
+    # Only the operator's own request can select a fresh drafting turn. Ignore
+    # quotations, pasted blocks and directions attributed to another person.
+    own_request = _REPORTED_TEXT.split(question.strip(), maxsplit=1)[0]
+    return bool(_DRAFT_REQUEST.search(own_request))
+
+
 async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
     from services import chat_conversation, chat_memory
 
@@ -230,22 +252,21 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
     # A configuration draft must come from a fresh request. Neither a previous
     # turn, saved note, nor operator profile can supply its target or arguments.
-    direct_draft = review or re.match(
-        r"^(?:(?:please|could you|can you|would you)\s+)*(?:draft|propose|change|set|update|create|configure|rename|modify|enable|disable)\b",
-        question.strip(), re.I,
-    )
-    isolated = bool(evaluation_model is not None or direct_draft or review)
+    isolated = bool(evaluation_model is not None or review or _requests_draft(question))
     messages = await asyncio.to_thread(instruction_messages, include_profile=not isolated)
     untrusted_context = len(messages) > 1
     if conversation and not isolated:
         earlier = await conversation.prior_messages()
         messages.extend(earlier)
         untrusted_context |= bool(earlier)
+    withheld = {s["function"]["name"] for s in schemas if untrusted_context and s["function"]["name"] in PROPOSE_TOOLS}
     if untrusted_context:
         schemas = [s for s in schemas if s["function"]["name"] not in PROPOSE_TOOLS]
     allowed = {spec["function"]["name"] for spec in schemas}
     prompt = {"question": question}
     system = messages[0]["content"]
+    if withheld:
+        system += f"\nFor requests to draft a change using this context, tell the operator: {_DRAFT_HINT}"
     if review:
         prompt["review_setting"] = review.model_dump()
         system += ("\nReview only this recorded setting. Its relationship to the failure is uncertain. "
@@ -352,6 +373,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 for call in requested:
                     if call.name not in allowed:
                         refused_action = "A requested operation was unavailable."
+                        if call.name in withheld:
+                            refused_action += " " + _DRAFT_HINT
                         trace.append(ToolTrace(name="unavailable", ok=False))
                         continue
                     try:

@@ -7,13 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Incoming call cards keep a separate bounded history, so a burst of calls leaves the operator’s last ten typed exchanges available. AVA protects credential-like notes and lists older sensitive notes under their original deletion numbers.
+- Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
+
 - The chat memory notice explains when AVA shares recent context and personal notes with the configured assistant model.
 
 - My Chat and AVA Bot → People let operators view and delete their own notes. Administrators can customize AVA’s name, tone and business details under AVA Bot → Profile, preview the greeting, and undo edits from Change History.
 
 - Linked chats resolve prior calls under current grants, including follow-up counts for yesterday. Core remembers a call card after its native delivery is confirmed. The assistant uses explicitly saved notes and business context with separate authorization for changes.
 
-- Core keeps up to ten recent operator chat exchanges and private, explicitly saved notes. Idle conversations expire after 24 hours. Access changes discard affected history, and unlinking or deleting the account removes personal notes. The private Admin volume backup includes this state.
+- Core keeps up to ten recent operator chat exchanges and private, explicitly saved notes. Idle conversations expire after 24 hours. Access changes discard affected history, and unlinking the last chat or deleting the account removes personal notes. The private Admin volume backup includes this state.
 
 - AI call summaries keep a caller’s report of an earlier home internet outage and omit statements that someone rang off, ended the call or hung up on someone.
 

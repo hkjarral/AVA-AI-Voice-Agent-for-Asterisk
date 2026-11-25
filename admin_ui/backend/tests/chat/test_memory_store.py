@@ -296,3 +296,103 @@ def test_staged_guard_only_and_sensitive_results_never_write_call_content(site):
 ])
 def test_explicit_command_preserves_the_note_payload(command, expected):
     assert memory.extract_note(command) == expected
+
+
+@pytest.mark.parametrize("secret", [
+    "voicemail PIN 4821", "pw invented-pass for the portal", "login admin / invented-pass",
+    "user: desk / sample-pass", "GB00 DEMO 0000 0000 0000 00", "GB00DEMO00000000000000",
+    "000-00-0000", "SSN is 000000000", "pw=fixture",
+])
+def test_private_credentials_and_account_numbers_never_enter_notes_or_turns(site, secret):
+    person = actor()
+    with pytest.raises(ValueError) as exc:
+        memory.save_note(person, "remember " + secret, secret)
+    assert secret not in str(exc.value)
+    assert "remove" in str(exc.value).lower()
+    assert not memory.notes_for_account(site[1].id)
+    snap = memory.snapshot(person, "desk")
+    assert not memory.append(person, "desk", snap.epoch, secret, "OK")
+    assert memory.snapshot(person, "desk").turns == []
+
+
+def test_keep_dispatch_language_and_reference_codes():
+    for text in ("Pin the pickup notice on the board", "The login page is down",
+                 "Order AB12 was picked up", "Schedule 123-45 for tomorrow"):
+        assert not memory.contains_sensitive_text(text)
+
+
+def test_two_linked_channels_keep_personal_notes_until_final_unlink(site):
+    store, admin, _ = site
+    with store.transaction() as db:
+        db.execute("UPDATE chat_channel_settings SET enabled=1,generation=1 WHERE channel='slack'")
+        chat_links.bind_verified(db, "slack", "fixture-workspace", 1)
+    assert chat_links.redeem("slack", "dispatch", chat_links.issue(admin.id, "slack")["code"], **source("slack"))
+    slack = chat_authority.resolve("slack", "dispatch", **source("slack"))
+    saved = memory.save_note(actor(), "remember Monday rotation", "Monday rotation")
+    add(slack, "private exchange", room="slack-desk")
+    assert chat_links.remove_link(actor().link_id)
+    assert memory.snapshot(slack, "slack-desk").turns == []
+    assert memory.list_notes(slack) == [saved]
+    assert chat_links.remove_link(slack.link_id)
+    assert memory.notes_for_account(admin.id) == []
+
+
+def test_feed_and_typed_turns_have_independent_bounded_histories(site):
+    store = site[0]
+    person = actor()
+    for i in range(20):
+        add(person, f"Question {i}")
+        with store.transaction() as db:
+            assert memory.record_feed_in(db, store, person, "desk", f"call-{i}")
+    turns = memory.snapshot(person, "desk").turns
+    assert [t["question"] for t in turns if t["question"]] == [f"Question {i}" for i in range(10, 20)]
+    assert [r["id"] for t in turns for r in t["refs"]] == [f"call-{i}" for i in range(10, 20)]
+
+
+def test_upgrade_v34_separates_legacy_feed_receipts_and_updates_unlink_trigger(site):
+    import hashlib
+    from services import bot_control
+
+    store, admin, _ = site
+    person = actor()
+    add(person, "Calls today?", "2 calls today.")
+    epoch = memory.snapshot(person, "desk").epoch
+    pending = bot_control.issue_receipt(person, "desk")
+    digest = hashlib.sha256(pending.encode()).hexdigest()
+    with store.transaction() as db:
+        assert memory.stage_in(db, store, person, "desk", epoch, digest, None, None)
+        assert memory.record_feed_in(db, store, person, "desk", "old-feed")
+        db.execute("DROP TRIGGER chat_memory_unlink")
+        db.execute("""CREATE TRIGGER chat_memory_unlink AFTER DELETE ON chat_links BEGIN
+                      DELETE FROM chat_memory_notes WHERE owner=OLD.account_id; END""")
+        if "from_feed" in {r[1] for r in db.execute("PRAGMA table_info(chat_memory_turns)")}:
+            db.execute("DROP INDEX IF EXISTS chat_memory_origin_order")
+            db.execute("ALTER TABLE chat_memory_turns DROP COLUMN from_feed")
+        db.execute("PRAGMA user_version=34")
+        db.execute("DELETE FROM schema_migrations WHERE version>34")
+    store = AccountStore()
+    assert not bot_control.accept_receipt(person, "desk", pending, check_delivery=True)
+    turns = memory.snapshot(person, "desk").turns
+    assert [t.get("from_feed") for t in turns] == [False, True]
+    with store.transaction() as db:
+        assert db.execute("PRAGMA user_version").fetchone()[0] >= 35
+        assert db.execute("SELECT 1 FROM schema_migrations WHERE version=35").fetchone()
+    assert chat_links.redeem("telegram", "second", chat_links.issue(admin.id, "telegram")["code"], **source())
+    saved = memory.save_note(person, "remember Migration note", "Migration note")
+    assert chat_links.remove_link(person.link_id)
+    assert memory.list_notes(actor("second")) == [saved]
+
+
+def test_legacy_sensitive_values_remain_removable_but_are_never_replayed(site):
+    person = actor()
+    state = memory.snapshot(person, "desk")
+    with site[0].transaction() as db:
+        db.execute("INSERT INTO chat_memory_notes VALUES(?,?,?)", (site[1].id, 7, "voicemail PIN 4821"))
+        db.execute("INSERT INTO chat_memory_turns(epoch,question,reply,refs) VALUES(?,?,?,?)",
+                   (state.epoch, "What is the passcode?", "voicemail PIN 4821", "[]"))
+    assert not memory.snapshot(person, "desk").notes
+    assert not memory.snapshot(person, "desk").turns
+    for listing in (memory.list_notes(person), memory.notes_for_account(site[1].id)):
+        assert listing[0]["id"] == 7 and "4821" not in listing[0]["text"]
+        assert "sensitive" in listing[0]["text"].lower()
+    assert memory.delete_note(person, 7)

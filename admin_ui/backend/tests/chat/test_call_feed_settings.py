@@ -163,3 +163,28 @@ def test_v32_upgrade_preserves_preferences_and_starts_each_existing_link_with_we
         assert tuple(db.execute("SELECT level,welcomed,last_turn_at FROM chat_call_feed WHERE link_id=?",
                                 (actor.link_id,)).fetchone()) == ("missed_failed", 0, None)
         assert db.execute("PRAGMA user_version").fetchone()[0] >= 33
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("channel,peer,room", [
+    ("telegram", "desk", "desk"), ("slack", "UDESK", "DDESK"), ("whatsapp", "desk", "desk")])
+async def test_greeting_and_link_welcome_use_channel_safe_profile_names(site, channel, peer, room, tmp_path, monkeypatch):
+    import settings
+    from api import chat_gateway
+    from services import business_profile
+
+    base = tmp_path / "business.yaml"
+    base.write_text("operator_assistant:\n  business_profile:\n    bot_name: 'Desk <!here> @channel'\n")
+    monkeypatch.setattr(settings, "CONFIG_PATH", str(base))
+    monkeypatch.setattr(settings, "LOCAL_CONFIG_PATH", str(tmp_path / "local.yaml"))
+    _, admin, _ = site
+    link(admin, channel, peer)
+    payload = {"channel": channel, "external_id": peer, "conversation_id": room, "is_group": False,
+               "want_receipt": True, **source(channel)}
+    assert "<!here> @channel" in business_profile.current_greeting()
+    for command in ("Hello", "/feed welcome"):
+        response = await chat_gateway.handle_message({**payload, "text": command})
+        assert "receipt" in response
+        text = response["text"] if "text" in response else response["card"]["fields"][0][1]
+        assert "Desk ‹!here› ＠channel" in text
+        assert "<!here>" not in text and "@channel" not in text

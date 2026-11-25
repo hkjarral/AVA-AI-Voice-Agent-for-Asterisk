@@ -13,7 +13,7 @@ Core keeps up to ten recent exchanges per conversation. After 24 hours without a
 1. In your linked direct chat, send `remember that I prefer the morning digest`. Check the text AVA repeats back. A note records a preference. To change the actual delivery schedule, use the feed or report settings.
 2. Send `list notes` to see your saved notes and their numbers. You can keep up to 50 notes of 300 characters each.
 3. Send `forget note 3` to remove note 3. In the web UI, open **My Chat → Show my saved notes** or **AVA Bot → People** to review and delete your own notes. Deleting a note also clears your recent direct-chat context so an earlier reply cannot repeat the deleted text.
-4. Send `forget this conversation` to clear the recent exchange. Saved notes have their own delete command. Unlinking a chat or deleting your account clears your notes.
+4. Send `forget this conversation` to clear the recent exchange. Saved notes have their own delete command. Unlinking your last chat or deleting your account clears your notes.
 
 When Ask AVA uses a model, relevant conversation context, saved notes from your direct chat and the business profile can be sent to the configured provider. Keep credentials out of chat. Your chat service keeps its own copy of messages you send and receive. Core includes local memory and notes in the private Admin volume backup. [Backup and recovery](INTEGRATION_BACKUPS.md#operator-chat-memory)
 

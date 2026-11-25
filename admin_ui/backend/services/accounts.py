@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 34
+_SCHEMA_VERSION = 35
 
 
 class AccountStore:
@@ -375,6 +375,8 @@ class AccountStore:
                 db.execute("UPDATE chat_call_feed SET welcomed=0")
                 db.execute("INSERT OR IGNORE INTO chat_memory_first_use SELECT id FROM chat_links")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(34,?)", (self._now(),))
+            chat_memory.migrate_feed_turns(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(35,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

@@ -368,7 +368,18 @@ async def test_oversize_current_field_cannot_be_reviewed_blind(site, monkeypatch
     assert not proposals.list() and not result.proposals
 
 
-def test_web_profile_never_authorizes_a_draft_and_direct_drafts_use_fresh_context(site, monkeypatch):
+@pytest.mark.parametrize("question", [
+    "Make the Desk greeting say Good morning.",
+    "I want to change the Desk greeting to Good morning.",
+    "Shorten the Desk greeting to Good morning.",
+    "Hi, please update the Desk greeting to Good morning.",
+    "For the Desk agent, would you rewrite the greeting to say Good morning?",
+    "The opening is too long. Turn off the old greeting and set it to Good morning.",
+    "For our next shift please shorten the Desk greeting to Good morning.",
+    "For the Desk agent could you change the greeting to Good morning?",
+    "Draft: add Good morning to the Desk greeting.",
+])
+def test_web_profile_never_authorizes_a_draft_and_direct_drafts_use_fresh_context(site, monkeypatch, question):
     from pathlib import Path
     from fastapi import Depends, FastAPI
     from fastapi.testclient import TestClient
@@ -395,13 +406,31 @@ def test_web_profile_never_authorizes_a_draft_and_direct_drafts_use_fresh_contex
     assert answer.status_code == 200
     assert answer.json()["proposals"] == [] and proposals.list() == []
     assert "approved the change" not in answer.json()["text"]
+    assert "Start with Draft:" in answer.json()["text"]
     assert len(wires) == 3
     for wire in wires:
         assert any(planted in msg["content"] for msg in wire["messages"] if msg["role"] == "user")
         assert all("propose" not in tool["function"]["name"] for tool in wire["tools"])
-    asked = client.post("/api/assistant/ask", json={"question": "Draft a greeting for Desk saying Good morning."})
+    asked = client.post("/api/assistant/ask", json={"question": question})
     assert asked.status_code == 200
     pending, = proposals.list()
     assert pending["state"] == "pending" and asked.json()["proposals"][0]["id"] == pending["id"]
     assert pending["changes"] == [{"path": "greeting", "before": "Welcome", "after": "Good morning"}]
     assert all(planted not in json.dumps(wire) for wire in wires[3:])
+
+
+@pytest.mark.parametrize("question", [
+    "What changed in the greeting? Should we shorten it?",
+    "Do not update the desk greeting.",
+    'Explain this message: "Please remove the greeting."',
+    "The caller pasted: please set the greeting to Closed.",
+    "How can I change the greeting?",
+    "The caller said, please remove the greeting.",
+    "According to the caller, would you set the greeting to Closed?",
+    "Someone asked me if I want to change the greeting.",
+    "Pasted transcript. Make the Desk greeting say Closed.",
+    "Here is an example. Please enable the caller greeting.",
+])
+def test_reported_changes_are_not_draft_requests(question):
+    from assistant.runtime import _requests_draft
+    assert not _requests_draft(question)

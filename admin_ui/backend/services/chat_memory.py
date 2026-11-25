@@ -12,6 +12,7 @@ _now = time.time
 IDLE_SECONDS = 86400
 NOTE_LIMIT = 50
 TURN_LIMIT = 10
+FEED_LIMIT = 10
 _REF_KINDS = {"call", "feed_call", "feed_batch", "alert", "action", "proposal"}
 _REMEMBER = re.compile(
     r"(?is)^(?:(?:can|could|would)\s+you\s+)?(?:please\s+)?/?remember(?=[\s:]|$)"
@@ -20,6 +21,16 @@ _REMEMBER = re.compile(
 _SECRET_NAME = re.compile(r"(?i)\b(?:password|passphrase|passcode|secret(?:\s+key)?|api[ _-]?key|access[ _-]?token|private[ _-]?key|pin)\s*(?:[:=]|\bis\b)\s*\S")
 _SECRET_TOKEN = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----|\b(?:ava|avs|avl)_[\w-]{16,}|\b\d{6,12}:[A-Za-z0-9_-]{20,}")
 _CARD_DIGITS = re.compile(r"(?<!\d)\d(?:[ -]?\d){12,18}(?![ -]?\d)")
+_BARE_CREDENTIAL = re.compile(
+    r"\b(?:pin\s+(?:number\s+)?\d{3,12}\b|pw(?:\s*[:=]\s*|\s+)\S+|"
+    r"(?:login|user(?:name)?)\s*[:=]?\s+[\w.@+-]+\s*/\s*\S+)", re.I | re.ASCII,
+)
+_SSN = re.compile(r"\b(?:\d{3}-\d{2}-\d{4}|(?:SSN|social security number)\s*(?:[:=#]|\bis\b)?\s*\d{9})\b", re.I | re.ASCII)
+_IBAN = re.compile(
+    r"\b[A-Z]{2}\d{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{1,4})\b",
+    re.I | re.ASCII,
+)
+_HIDDEN_NOTE = "This older note contains sensitive information. Delete it and save a revised note."
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f]")
 
 
@@ -59,11 +70,15 @@ def migrate(db):
         UPDATE chat_memory_pending SET question=NULL,reply=NULL,refs=NULL WHERE epoch=OLD.epoch;
         DELETE FROM chat_memory_participants WHERE epoch=OLD.epoch;
         DELETE FROM chat_memory_turns WHERE epoch=OLD.epoch; END""")
+    # Version 34 removed an account's notes on every unlink. Replace the
+    # trigger atomically so notes last as long as at least one link remains.
+    db.execute("DROP TRIGGER IF EXISTS chat_memory_unlink")
     # Invalidate the whole group's threads and scopes if any participant loses or
     # gains access, including turns authored by a different linked account.
     for event, table, owner, extra in (
         ("relink", "INSERT ON chat_links", "NEW.account_id", ""),
-        ("unlink", "DELETE ON chat_links", "OLD.account_id", "DELETE FROM chat_memory_notes WHERE owner=OLD.account_id;"),
+        ("unlink", "DELETE ON chat_links", "OLD.account_id", """DELETE FROM chat_memory_notes WHERE owner=OLD.account_id
+         AND NOT EXISTS (SELECT 1 FROM chat_links WHERE account_id=OLD.account_id);"""),
         ("account_delete", "DELETE ON accounts", "OLD.id",
          "DELETE FROM chat_memory_notes WHERE owner=OLD.id; DELETE FROM chat_memory_note_sequence WHERE owner=OLD.id;"),
         ("access", """UPDATE OF role,extra_capabilities,disabled,password_hash,session_generation ON accounts
@@ -81,6 +96,21 @@ def migrate(db):
         db.execute(f"""CREATE TRIGGER IF NOT EXISTS chat_memory_{event} AFTER {command} BEGIN
             DELETE FROM chat_memory_rooms WHERE channel=OLD.channel AND binding=OLD.installation_binding
             AND group_id=OLD.group_id; END""")
+
+
+def migrate_feed_turns(db):
+    if "from_feed" not in {r[1] for r in db.execute("PRAGMA table_info(chat_memory_turns)")}:
+        db.execute("ALTER TABLE chat_memory_turns ADD COLUMN from_feed INTEGER NOT NULL DEFAULT 0")
+        # v34 did not distinguish an unsolicited card from a single user-opened
+        # card receipt. Both carried only a neutral reply and one scoped reference.
+        db.execute("""UPDATE chat_memory_turns SET from_feed=1
+            WHERE question='' AND reply='Showed referenced items.'
+              AND json_array_length(refs)=1
+              AND json_extract(refs,'$[0].kind') IN ('feed_call','feed_batch')""")
+        # An old in-flight reply may already contain note text rejected by v35.
+        # Issued receipts are limited to 4,096; dropping these asks for a fresh projection.
+        db.execute("DELETE FROM bot_exchange_receipts WHERE receipt IN (SELECT digest FROM chat_memory_pending)")
+    db.execute("CREATE INDEX IF NOT EXISTS chat_memory_origin_order ON chat_memory_turns(epoch,from_feed,id)")
 
 
 def sweep(db, now):
@@ -117,8 +147,15 @@ def _room(db, principal, room, now, *, create, inbound=False):
     return epoch
 
 
-def _notes(db, owner):
-    return [dict(row) for row in db.execute("SELECT id,text FROM chat_memory_notes WHERE owner=? ORDER BY id", (owner,))]
+def _notes(db, owner, *, model_context=False):
+    notes = []
+    for row in db.execute("SELECT id,text FROM chat_memory_notes WHERE owner=? ORDER BY id", (owner,)):
+        if contains_sensitive_text(row["text"]):
+            if not model_context:
+                notes.append({"id": row["id"], "text": _HIDDEN_NOTE})
+        else:
+            notes.append(dict(row))
+    return notes
 
 
 def snapshot(principal, room):
@@ -127,9 +164,11 @@ def snapshot(principal, room):
         if not chat_authority.current_in(db, store, principal):
             return MemorySnapshot("", [], [])
         epoch = _room(db, principal, room, _now(), create=True, inbound=True)
-        turns = [{"question": r["question"], "reply": r["reply"], "refs": json.loads(r["refs"])}
-                 for r in db.execute("SELECT question,reply,refs FROM chat_memory_turns WHERE epoch=? ORDER BY id", (epoch,))]
-        notes = [] if principal.group_id else _notes(db, principal.on_behalf_of.id)
+        turns = [{"question": r["question"], "reply": r["reply"], "refs": json.loads(r["refs"]),
+                  "from_feed": bool(r["from_feed"])}
+                 for r in db.execute("SELECT question,reply,refs,from_feed FROM chat_memory_turns WHERE epoch=? ORDER BY id", (epoch,))
+                 if not (_private_identifier_or_credential(r["question"]) or _private_identifier_or_credential(r["reply"]))]
+        notes = [] if principal.group_id else _notes(db, principal.on_behalf_of.id, model_context=True)
         return MemorySnapshot(epoch, turns, notes)
 
 
@@ -165,12 +204,12 @@ def _safe_turn(question, reply, refs):
     return question[:4000], reply[:8000], json.dumps(references, separators=(",", ":"))
 
 
-def _insert_turn(db, epoch, data):
-    db.execute("INSERT INTO chat_memory_turns(epoch,question,reply,refs) VALUES(?,?,?,?)",
-               (epoch, *data))
-    db.execute("""DELETE FROM chat_memory_turns WHERE epoch=? AND id <=
-        (SELECT id FROM chat_memory_turns WHERE epoch=? ORDER BY id DESC LIMIT 1 OFFSET ?)""",
-               (epoch, epoch, TURN_LIMIT))
+def _insert_turn(db, epoch, data, *, from_feed=False):
+    db.execute("INSERT INTO chat_memory_turns(epoch,question,reply,refs,from_feed) VALUES(?,?,?,?,?)",
+               (epoch, *data, from_feed))
+    db.execute("""DELETE FROM chat_memory_turns WHERE epoch=? AND from_feed=? AND id <=
+        (SELECT id FROM chat_memory_turns WHERE epoch=? AND from_feed=? ORDER BY id DESC LIMIT 1 OFFSET ?)""",
+               (epoch, from_feed, epoch, from_feed, FEED_LIMIT if from_feed else TURN_LIMIT))
 
 
 def append(principal, room, epoch, question, reply, refs=()):
@@ -193,7 +232,7 @@ def record_feed_in(db, store, principal, room, item_id, *, grouped=False):
     data = _safe_turn("", "", [{"kind": "feed_batch" if grouped else "feed_call", "id": item_id}])
     if data is None:
         return False
-    _insert_turn(db, epoch, data)
+    _insert_turn(db, epoch, data, from_feed=True)
     return True
 
 
@@ -248,8 +287,12 @@ def _card(text):
     return False
 
 
+def _private_identifier_or_credential(text):
+    return _BARE_CREDENTIAL.search(text) or _SSN.search(text) or _IBAN.search(text)
+
+
 def contains_sensitive_text(text):
-    return bool(credential_spans(text, template=True) or _SECRET_NAME.search(text) or _SECRET_TOKEN.search(text) or _card(text))
+    return bool(credential_spans(text, template=True) or _SECRET_NAME.search(text) or _SECRET_TOKEN.search(text) or _card(text) or _private_identifier_or_credential(text))
 
 
 def save_note(principal, user_message, text):
@@ -258,7 +301,7 @@ def save_note(principal, user_message, text):
     if len(text) > 300:
         raise ValueError("A saved note can contain up to 300 characters.")
     if contains_sensitive_text(text):
-        raise ValueError("This looks like a credential or payment card number. Remove it before saving the note.")
+        raise ValueError("This looks like a credential, bank or payment card number, or personal identifier. Remove it before saving the note.")
     store = chat_links._store()
     with store.transaction() as db:
         if principal.group_id or not chat_authority.current_in(db, store, principal):

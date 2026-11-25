@@ -195,3 +195,95 @@ def test_profile_undo_with_shipped_config_uses_the_normal_change_history_route(s
     res = client.post(f"/api/changes/{revision}/undo")
     assert res.status_code == 200 and res.json()["ok"]
     assert client.get(URL).json()["profile"] == profile["profile"]
+
+
+def test_profile_cache_tracks_both_yaml_files_and_stable_size_edits(site, monkeypatch):
+    import os
+    from pathlib import Path
+    from unittest.mock import Mock
+
+    import settings
+    from api import config
+    from assistant.prompts import instruction_messages
+    from services import business_profile
+
+    base, local = Path(settings.CONFIG_PATH), Path(settings.LOCAL_CONFIG_PATH)
+    base.write_text("operator_assistant:\n  business_profile:\n    bot_name: Pip\n")
+    reader = Mock(wraps=config._read_merged_config_dict)
+    monkeypatch.setattr(config, "_read_merged_config_dict", reader)
+    assert "Pip" in business_profile.current_greeting()
+    assert "Pip" in instruction_messages()[1]["content"]
+    assert site[0].get(URL).json()["profile"]["bot_name"] == "Pip"
+    assert reader.call_count == 1
+
+    local.write_text("operator_assistant:\n  business_profile:\n    bot_name: Dot\n")
+    assert "Dot" in business_profile.current_greeting()
+    stamp = local.stat()
+    local.write_text(local.read_text().replace("Dot", "Kit"))
+    os.utime(local, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert "Kit" in instruction_messages()[1]["content"]
+    local.unlink()
+    assert "Pip" in business_profile.current_greeting()
+    # A credential elsewhere in the base can newly make this exact name private.
+    base.write_text(base.read_text() + "providers:\n  sample:\n    api_key: Pip\n")
+    assert "AVA" in business_profile.current_greeting()
+    assert site[0].get(URL).status_code == 503
+    base.unlink()
+    assert "AVA" in business_profile.current_greeting()
+    assert site[0].get(URL).status_code == 503
+
+
+def test_profile_changed_during_loading_is_rechecked_before_publication(site, monkeypatch):
+    from pathlib import Path
+    import settings
+    from api import config
+    from services import business_profile
+
+    local = Path(settings.LOCAL_CONFIG_PATH)
+    local.write_text("operator_assistant:\n  business_profile:\n    bot_name: Before\n")
+    read = config._read_merged_config_dict
+    def replace_after_read():
+        snapshot = read()
+        if snapshot["operator_assistant"]["business_profile"]["bot_name"] == "Before":
+            local.write_text("operator_assistant:\n  business_profile:\n    bot_name: After\n")
+        return snapshot
+    monkeypatch.setattr(config, "_read_merged_config_dict", replace_after_read)
+    assert "After" in business_profile.current_greeting()
+    assert "After" in business_profile.current_greeting()
+
+
+@pytest.mark.parametrize("channel", ["telegram", "slack", "whatsapp"])
+def test_native_greeting_renders_untrusted_name_as_literal_without_changing_preview(site, channel):
+    from services import business_profile
+
+    client, _ = site
+    query = client.get(URL).json()
+    name = "Desk <!here> @channel"
+    business = "<b>R&D</b> *Help* [Support](tg://resolve)"
+    result = client.put(URL, json={"expected": query["version"], "profile": {"bot_name": name, "business_name": business}})
+    assert result.status_code == 200
+    assert name in result.json()["greeting"] and business in result.json()["greeting"]
+    native = business_profile.current_greeting(channel)
+    assert "Desk" in native and "Help" in native and "R&D" in native
+    for control in ("<!here>", "@channel", "<b>", "*Help*", "[Support](", "tg://"):
+        assert control not in native
+
+
+def test_concurrent_cold_greetings_share_one_validated_version(site, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from unittest.mock import Mock
+
+    from api import config
+    from services import business_profile
+
+    merged = Mock(wraps=config._read_merged_config_dict)
+    monkeypatch.setattr(config, "_read_merged_config_dict", merged)
+    start = Barrier(8)
+    def greet(_):
+        start.wait(timeout=5)
+        return business_profile.current_greeting("telegram")
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        greetings = list(pool.map(greet, range(8)))
+    assert len(set(greetings)) == 1 and "AVA" in greetings[0]
+    assert merged.call_count == 1

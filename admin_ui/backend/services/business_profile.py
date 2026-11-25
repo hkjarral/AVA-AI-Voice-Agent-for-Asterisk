@@ -2,6 +2,8 @@
 import hashlib
 import json
 from pathlib import Path
+import re
+import threading
 from typing import Literal
 import unicodedata
 
@@ -14,7 +16,7 @@ from services.yaml_secrets import credential_literals
 
 
 class Profile(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True)
+    model_config = ConfigDict(extra="forbid", strict=True, str_strip_whitespace=True, frozen=True)
     bot_name: str = Field(default="", max_length=60)
     business_name: str = Field(default="", max_length=100)
     description: str = Field(default="", max_length=300)
@@ -67,9 +69,22 @@ TEMPLATES = {
 }
 
 
-def greeting(profile):
+# The greeting is shown both as browser text and in native DM/card text.
+# Chat clients can interpret mentions, links and formatting even within a field.
+_NATIVE_PUNCTUATION = str.maketrans("@<>*_~`[]", "＠‹›＊＿～｀［］")
+_NATIVE_URI = re.compile(r"\b([a-z][a-z0-9+.-]{0,31}):(?=//)", re.I)
+
+
+def _native_name(value):
+    return _NATIVE_URI.sub(r"\1：", value.translate(_NATIVE_PUNCTUATION))
+
+
+def greeting(profile, channel=None):
     template = TEMPLATES[profile.tone or "neutral"][bool(profile.business_name)]
-    return template.format(name=profile.bot_name or "AVA", business=profile.business_name)
+    name, business = profile.bot_name or "AVA", profile.business_name
+    if channel is not None:
+        name, business = _native_name(name), _native_name(business)
+    return template.format(name=name, business=business)
 
 
 def _section(document):
@@ -95,12 +110,42 @@ def _from_document(config):
         raise InvalidProfile() from None
 
 
-def read():
+_cache_lock = threading.Lock()
+_cached_profile = None
+
+
+def _file_version(path, *, optional=False):
+    try:
+        st = Path(path).stat()
+    except FileNotFoundError:
+        if optional:
+            return path, None
+        raise
+    return path, st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
+def _config_version():
     import settings
+
+    return _file_version(settings.CONFIG_PATH), _file_version(settings.LOCAL_CONFIG_PATH, optional=True)
+
+
+def read():
     from api.config import _read_merged_config_dict
-    if not Path(settings.CONFIG_PATH).is_file():
-        raise OSError("Base configuration is unavailable.")
-    return _from_document(_read_merged_config_dict())
+
+    global _cached_profile
+    with _cache_lock:
+        for _ in range(2):
+            version = _config_version()
+            if _cached_profile is not None and version == _cached_profile[0]:
+                return _cached_profile[1]
+            # Validate against credentials in the entire merged configuration.
+            # A change outside the profile can make a previously public name private.
+            profile = _from_document(_read_merged_config_dict())
+            if _config_version() == version:
+                _cached_profile = version, profile
+                return profile
+    raise OSError("Configuration changed while reading the business profile.")
 
 
 def for_assistant():
@@ -111,8 +156,8 @@ def for_assistant():
         return Profile()
 
 
-def current_greeting():
-    return greeting(for_assistant())
+def current_greeting(channel=None):
+    return greeting(for_assistant(), channel)
 
 
 def _version(profile):

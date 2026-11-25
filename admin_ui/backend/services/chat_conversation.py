@@ -15,7 +15,7 @@ from src.core.call_history import ordinary_call_predicate
 
 MEMORY_NOTICE = (
     "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
-    "Core stores personal notes until you delete them or unlink. For model-assisted answers, AVA sends relevant history "
+    "Core stores personal notes until you delete them or unlink your last chat. For model-assisted answers, AVA sends relevant history "
     "to the configured model and includes your saved notes in direct chats. "
     "1. Send “list notes” in your direct chat to see saved notes. "
     "2. Send “forget note” and its number to delete one. "
@@ -125,17 +125,18 @@ def call_ids(actor, refs):
     return result
 
 
-def _batch(actor, batch):
-    if actor.audience != "direct" or not actor.has("calls.read"):
-        return None
+def _batch_pages(actor, batches):
+    if not batches or actor.audience != "direct" or not actor.has("calls.read"):
+        return {}
     store = chat_links._store()
     with store.transaction() as db:
         if not chat_authority.current_in(db, store, actor):
-            return None
-        row = db.execute("""SELECT p.handle FROM chat_feed_batches b JOIN chat_feed_pages p ON p.batch=b.batch
-            WHERE b.batch=? AND b.link_id=? AND b.scope=? AND b.visible=1 AND b.expires>? AND p.offset=0""",
-            (batch, actor.link_id, chat_feed_pacing.scope(actor), call_feed_actions.now())).fetchone()
-    return row[0] if row else None
+            return {}
+        slots = ",".join("?" for _ in batches)
+        rows = db.execute(f"""SELECT b.batch,p.handle FROM chat_feed_batches b JOIN chat_feed_pages p ON p.batch=b.batch
+            WHERE b.batch IN ({slots}) AND b.link_id=? AND b.scope=? AND b.visible=1 AND b.expires>? AND p.offset=0""",
+            (*batches, actor.link_id, chat_feed_pacing.scope(actor), call_feed_actions.now()))
+        return dict(rows)
 
 
 def _excerpt(text, budget):
@@ -194,6 +195,10 @@ class Conversation:
         turns = self.state.turns
         refs = [ref for turn in turns for ref in turn["refs"]]
         ids = await asyncio.to_thread(call_ids, self.actor, refs) if refs else {}
+        batches = {r["id"] for r in refs if r["kind"] == "feed_batch"}
+        pages = await asyncio.to_thread(_batch_pages, self.actor, batches) if batches else {}
+        proposals = {r["id"] for r in refs if r["kind"] == "proposal"}
+        offers = await asyncio.to_thread(chat_approval.review_many, self.actor, self.room, proposals) if proposals else {}
         known_alerts = set()
         if self.actor.has("config.read") and self.actor.audience != "counts" and any(r["kind"] == "alert" for r in refs):
             known_alerts = {a["id"] for a in await alerts.list_alerts(state="open", limit=100, include_calls=self.actor.has("calls.read"))}
@@ -209,12 +214,11 @@ class Conversation:
                     items.append({"position": position, "kind": "call", "call_id": ids[kind, identifier]})
                 elif kind == "alert" and identifier in known_alerts:
                     items.append({"position": position, "kind": kind, "id": identifier})
-                elif kind == "proposal" and await asyncio.to_thread(chat_approval.review_exact, self.actor, self.room, identifier):
+                elif kind == "proposal" and identifier in offers:
                     items.append({"position": position, "kind": kind, "id": identifier})
-                elif kind == "feed_batch":
-                    page = await asyncio.to_thread(_batch, self.actor, identifier)
-                    if page:
-                        items.append({"position": position, "kind": kind, "open_command": f"{call_feed_actions.command_hint(self.actor)} list {page}"})
+                elif kind == "feed_batch" and identifier in pages:
+                    page = pages[identifier]
+                    items.append({"position": position, "kind": kind, "open_command": f"{call_feed_actions.command_hint(self.actor)} list {page}"})
                 if len(items) > before:
                     shown = items[-1]
                     identifier = shown.get("call_id") or shown.get("id") or shown["open_command"].rsplit(" ", 1)[-1]

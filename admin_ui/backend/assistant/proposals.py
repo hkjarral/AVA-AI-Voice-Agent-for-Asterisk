@@ -328,6 +328,18 @@ def get(id):
         return _row(db,id)
 
 
+def pending_many(ids):
+    if not ids:
+        return []
+    store = RevisionStore()
+    _ensure_schema(store)
+    _expire(store, _utc())
+    with store._connect() as db:
+        slots = ",".join("?" for _ in ids)
+        rows = db.execute(f"SELECT * FROM proposals WHERE state='pending' AND id IN ({slots})", tuple(ids))
+        return [_decode(row) for row in rows]
+
+
 def list(state=None, target=None, limit=50):
     if (state is not None and state not in _STATES) or type(limit) is not int or not 1 <= limit <= 200:
         raise ValueError("invalid_filter")

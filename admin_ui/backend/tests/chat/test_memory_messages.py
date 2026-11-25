@@ -31,6 +31,11 @@ async def test_followup_after_fixed_today_uses_calendar_yesterday(site, monkeypa
     tool = AsyncMock(side_effect=[{"total": 3}, {"total": 9}])
     monkeypatch.setattr(gateway.dispatcher, "call_tool", tool)
     assert (await gateway.handle_message(dm("Calls today?")))["text"] == "3 calls today."
+    from services import chat_authority, chat_memory
+    person = chat_authority.resolve("telegram", "desk", **source())
+    with site[0].transaction() as db:
+        for i in range(10):
+            assert chat_memory.record_feed_in(db, site[0], person, "desk", f"finished-{i}")
     assert (await gateway.handle_message(dm("And yesterday?")))["text"] == "9 calls yesterday."
     assert tool.await_args.args[2] == {"period": "yesterday"}
     await gateway.handle_message(dm("Forget this conversation"))

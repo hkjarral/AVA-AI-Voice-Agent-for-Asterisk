@@ -163,10 +163,27 @@ async def redeem(request: Request):
     return result
 
 
+_HELP_QUESTIONS = {"what can you do", "what can you do for me", "how can you help", "help", "/help"}
+
+
+def _capability_list(principal):
+    lines = []
+    if principal.has("calls.read"):
+        lines.append("Show call counts. Try Calls today or Live calls.")
+    if principal.has("config.read"):
+        lines.append("Check the phone system. Ask for System status.")
+    if principal.group_id is None:
+        actions = ["Save a personal note when you say “remember that …”"]
+        if chat_approval.eligible(principal):
+            actions.append("review a pending change on its approval card")
+        lines.append(" or ".join(actions) + ".")
+    return "\n".join(f"{number}. {line}" for number, line in enumerate(lines, start=1)) or NO_PERMISSION
+
+
 async def _welcome(principal):
-    greeting = await asyncio.to_thread(business_profile.current_greeting)
-    return (f"{greeting} {CHAT_HELP} Call cards and alerts follow your AVA access and notification settings. "
-            f"{chat_conversation.MEMORY_NOTICE}")
+    greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
+    capabilities = await asyncio.to_thread(_capability_list, principal)
+    return f"{greeting}\n{capabilities}\n{chat_conversation.MEMORY_NOTICE}"
 
 
 def _question(text):
@@ -174,8 +191,10 @@ def _question(text):
 
 
 def _yesterday_followup(question, turns):
-    return (question in {"and yesterday", "what about yesterday", "how about yesterday"}
-            and bool(turns) and _FIXED_QUESTIONS.get(_question(turns[-1]["question"])) == "call_stats")
+    if question not in {"and yesterday", "what about yesterday", "how about yesterday"}:
+        return False
+    last = next((turn for turn in reversed(turns) if not turn.get("from_feed")), None)
+    return last is not None and _FIXED_QUESTIONS.get(_question(last["question"])) == "call_stats"
 
 
 async def handle_message(payload):
@@ -280,7 +299,7 @@ async def handle_message(payload):
         memory_welcome = await asyncio.to_thread(chat_conversation.first_use, principal)
         if memory_welcome and question != "/feed welcome" and not (command and command[0] in {"forget", "delete"}):
             notice = await _welcome(principal)
-            if question not in {"hello", "hi", "hey", "/help"}:
+            if question not in _HELP_QUESTIONS and question not in {"hello", "hi", "hey"}:
                 notice += " Please send your request again to continue."
             return await finish("completed", notice)
         if command and command[0] in {"forget", "delete"}:
@@ -325,8 +344,9 @@ async def handle_message(payload):
                         intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
                         if configured.level != "every_call":
                             intro = "Your AVA account is linked. Choose what this chat should receive."
-                        greeting = await asyncio.to_thread(business_profile.current_greeting)
-                        text = (f"{greeting} {intro} {call_cards.CARD_EXPLANATION} {CHAT_HELP} "
+                        greeting = await asyncio.to_thread(business_profile.current_greeting, principal.channel)
+                        capabilities = await asyncio.to_thread(_capability_list, principal)
+                        text = (f"{greeting} {intro} {call_cards.CARD_EXPLANATION}\n{capabilities}\n"
                                 "Alerts follow your notification settings. Choose a feed level below or set quiet hours.")
                     card = call_feed_actions.menu(text.replace("/feed", "feed") if principal.channel == "slack" else text)
                     if question == "/feed welcome":
@@ -343,6 +363,8 @@ async def handle_message(payload):
             conversation.remember_ref("proposal", review.group(1))
             privacy_notice = card["kind"] == "text"
             text, outcome = "", "completed"
+        elif question in _HELP_QUESTIONS and question != "/help":
+            text, outcome = await asyncio.to_thread(_capability_list, principal), "completed"
         elif question in {"hello", "hi", "hey", "/help"}:
             text, outcome = await _welcome(principal), "completed"
         elif _yesterday_followup(question, state.turns):

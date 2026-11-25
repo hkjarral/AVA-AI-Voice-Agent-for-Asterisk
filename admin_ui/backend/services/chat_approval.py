@@ -682,47 +682,50 @@ def review_card(person, room, refs):
 
 
 def review_exact(person, room, item_id):
+    return review_many(person, room, {item_id}).get(item_id)
+
+
+def review_many(person, room, item_ids):
     from assistant import proposals
 
-    if not eligible(person) or not PROPOSAL.fullmatch(item_id):
-        return None
+    ids = tuple(item for item in item_ids if PROPOSAL.fullmatch(item))
+    if not ids:
+        return {}
     store = chat_links._store()
     with store.transaction() as db:
         if not eligible(person, db) or not chat_authority.current_in(db, store, person):
-            return None
-        grants = db.execute(
-            """SELECT version,digest FROM chat_review_grants WHERE
-          item=? AND link_id=? AND account_version=? AND generation=? AND scope IN (?,'browser') AND expires>?""",
-            (
-                item_id,
-                person.link_id,
-                person.account_version,
-                person.generation,
-                _scope(person, room),
-                int(_now()),
-            ),
-        ).fetchall()
-    if not grants:
-        return None
-    item = proposals.get(item_id)
-    if (
-        item
-        and item["state"] == "pending"
-        and any(
-            (g["version"], g["digest"]) == (item["version"], item["content_hash"]) for g in grants
+            return {}
+        slots = ",".join("?" for _ in ids)
+        rows = db.execute(
+            f"""SELECT item,version,digest FROM chat_review_grants WHERE
+                item IN ({slots}) AND link_id=? AND account_version=? AND generation=?
+                AND scope IN (?,'browser') AND expires>?""",
+            (*ids, person.link_id, person.account_version, person.generation, _scope(person, room), int(_now())),
         )
-    ):
-        return _offered(person, item)
-    return None
+        grants = {(r["item"], r["version"], r["digest"]) for r in rows}
+        shown = _privacy_shown(db, person)
+    offers = {}
+    for item in proposals.pending_many({key[0] for key in grants}):
+        if (item["id"], item["version"], item["content_hash"]) in grants:
+            offer = _offer(person, item, shown)
+            if offer:
+                offers[item["id"]] = offer
+    return offers
+
+
+def _privacy_shown(db, person):
+    return db.execute(
+        """SELECT 1 FROM chat_privacy_notices WHERE link_id=? AND account_version=? AND generation=?""",
+        (person.link_id, person.account_version, person.generation),
+    ).fetchone() is not None
 
 
 def _offered(person, item):
     with closing(chat_links._store()._connect()) as db:
-        shown = db.execute(
-            """SELECT 1 FROM chat_privacy_notices WHERE link_id=? AND account_version=?
-                        AND generation=?""",
-            (person.link_id, person.account_version, person.generation),
-        ).fetchone()
+        return _offer(person, item, _privacy_shown(db, person))
+
+
+def _offer(person, item, shown):
     if not shown:
         company = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}[person.channel]
         return {
