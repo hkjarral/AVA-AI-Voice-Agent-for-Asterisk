@@ -356,13 +356,21 @@ it('omits a reverted public field, saves the remaining edit and keeps pending se
 });
 
 it.each(['recovered','failed','unavailable'])('keeps Apply unacknowledged after a normal HTTP200 %s result', async recovery_status => {
-    const data={status:'warning',recovery_status,service_available:recovery_status==='recovered',message:'The new engine did not become ready.',host_command:'docker compose -p fixture -f docker-compose.yml up -d ai_engine'};
+    const data={status:'warning',recovery_status,service_available:recovery_status==='recovered',message:'The new engine did not become ready.',host_command:'unsafe forward recreate',inspection_command:'safe bound inspection',settings_pending:true,remediation:'Undo the saved changes before restarting.'};
     vi.mocked(axios.post).mockResolvedValue({status:200,data});
     render(page());
     await flush();
     fireEvent.click(screen.getByRole('button',{name:/Apply Changes/i}));
     await flush();
     expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
-    expect(recovery_status==='recovered'?toast.warning:toast.error).toHaveBeenCalledWith(data.message,{description:data.host_command});
+    expect(recovery_status==='recovered'?toast.warning:toast.error).toHaveBeenCalledWith(data.message,{description:'The new settings are still saved and will apply when this service next reloads its settings.\nUndo the saved changes before restarting.\nsafe bound inspection'});
     expect(vi.mocked(axios.post).mock.calls.some(([url])=>String(url).includes('applied'))).toBe(false);
+});
+
+it('retains pending Apply after a structured 409 binding refusal', async () => {
+    vi.mocked(axios.post).mockRejectedValue({response:{status:409,data:{detail:{message:'The saved image tag is unverified.',inspection_command:'safe bound inspection',remediation:'Check saved image identity.',host_command:'unsafe forward recreate'}}}});
+    render(page());await flush();
+    fireEvent.click(screen.getByRole('button',{name:/Apply Changes/i}));await flush();
+    expect(toast.error).toHaveBeenCalledWith('Service operation refused',{description:'The saved image tag is unverified.\nCheck saved image identity.\nsafe bound inspection'});
+    expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
 });

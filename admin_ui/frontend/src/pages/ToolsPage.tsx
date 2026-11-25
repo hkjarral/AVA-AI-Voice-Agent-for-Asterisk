@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -409,7 +409,13 @@ const ToolsPage = () => {
             await refetch();
             if (ownsView()) toast.success('AI Engine restarted! Changes are now active.');
         } catch (error: any) {
-            if (ownsView()) toast.error('Failed to restart AI Engine. Check the current service status.');
+            if (ownsView()) {
+                if (error.response?.status === 409) {
+                    toast.error('Service operation refused', { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
+                } else {
+                    toast.error('Failed to restart AI Engine. Check the current service status.');
+                }
+            }
         } finally {
             if (isMounted()) {
                 setRestartingEngine(false);

@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -326,7 +326,7 @@ const TransportPage = () => {
                       ? 'recreate'
                       : 'restart';
             const description = axios.isAxiosError(error)
-                ? error.response?.data?.detail || error.message
+                ? serviceRefusalMessage(error.response?.data?.detail, error.message)
                 : error instanceof Error
                   ? error.message
                   : String(error);

@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import { useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -24,7 +24,7 @@ export function useSystemRecovery({ onReconnect, onDirectoriesFixed }: Options =
             }
             onReconnect?.();
         } catch (err: any) {
-            toast.error('Failed to restart AI Engine', { description: err?.response?.data?.detail || err?.message || 'Unknown error' });
+            toast.error('Failed to restart AI Engine', { description: serviceRefusalMessage(err?.response?.data?.detail, err?.message || 'Unknown error') });
         } finally {
             setReconnectingAri(false);
         }

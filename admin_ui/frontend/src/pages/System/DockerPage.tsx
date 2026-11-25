@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import EnginePairingCard from './EnginePairingCard';
 import { useState, useEffect, useRef } from 'react';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -156,7 +156,7 @@ const DockerPage = () => {
                 setTimeout(() => window.location.reload(), 5000);
                 return;
             }
-            showToast('Failed to restart: ' + (err.response?.data?.detail || err.message), 'error');
+            showToast('Failed to restart: ' + (serviceRefusalMessage(err.response?.data?.detail, err.message)), 'error');
         } finally {
             setActionLoading(null);
         }

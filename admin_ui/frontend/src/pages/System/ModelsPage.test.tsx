@@ -279,6 +279,22 @@ describe('ModelsPage Local AI status', () => {
         expect(envWrites.map(([, body]) => body)).toEqual(protectedFormat ? [] : [{ LOCAL_LLM_CHAT_FORMAT: 'chatml' }]);
     });
 
+    it.each(['recovered','failed','unavailable'])('shows safe model-switch recovery guidance for %s without offering the failed forward operation', async recovery_status => {
+        const component = { ...localAIComponent, state:'ready', details:{ ...localAIComponent.details, config:{runtime_mode:'full'} } };
+        liveStatusState.current.snapshot={...liveStatusSnapshot(),components:{local_ai_server:component}};
+        const path='/app/models/llm/invented-switch.gguf';
+        mockModelsPageApis('connected',{}, {...installedModelsPayload,llm:[...installedModelsPayload.llm,{name:'Invented switch model',path}]});
+        const data={status:'warning',success:false,recovery_status,service_available:recovery_status==='recovered',health_status:'not_checked',message:'The replacement was not ready.',settings_pending:null,remediation:'AVA attempted to undo this model change. Verify saved settings before restarting.',inspection_command:'safe bound inspection',host_command:'unsafe forward recreate'};
+        vi.mocked(axios.post).mockResolvedValue({status:200,data});
+        render(<MemoryRouter><ModelsPage /></MemoryRouter>);
+        const option=await screen.findByRole('option',{name:'Invented switch model'});
+        fireEvent.change(option.closest('select')!,{target:{value:path}});
+        fireEvent.click(screen.getByRole('button',{name:/Apply Changes/i}));
+        await waitFor(()=>expect(screen.getAllByText(/safe bound inspection/).length).toBeGreaterThan(0));
+        expect(screen.queryByText(/unsafe forward recreate/)).not.toBeInTheDocument();
+        expect(screen.queryByText('Model switch requested. Server will restart.')).not.toBeInTheDocument();
+    });
+
     it('shows persisted SenseVoice settings while another backend is active and sends exactly those values', async () => {
         const path = '/app/models/stt/sherpa-onnx-sense-voice-zh-en-ja-ko-yue-int8-2024-07-17';
         const component = { ...localAIComponent, state: 'ready', details: {

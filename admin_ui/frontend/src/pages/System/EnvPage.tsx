@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import {ariFields, ariAliases, ariStorageKey, providerKeyFields} from '../../components/config/connectionFields';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -530,6 +530,10 @@ const EnvironmentEditor = () => {
             if (!action.isCurrent()) return;
             setStatusKnown(false);
             const detail = error.response?.data?.detail;
+            if (detail && typeof detail === 'object' && !detail.recovery_status) {
+                toast.error('Service operation refused', { description: serviceRefusalMessage(detail, error.message) });
+                return;
+            }
             if (detail && typeof detail === 'object') {
                 const recovered = detail.recovery_status === 'recovered' || (
                     detail.recovery_status === 'not_needed' && detail.service_available
@@ -611,7 +615,7 @@ const EnvironmentEditor = () => {
             if (!action.isCurrent()) return;
             setSmtpTestResult({
                 success: false,
-                error: err.response?.data?.detail || err.message || 'SMTP test failed'
+                error: serviceRefusalMessage(err.response?.data?.detail, err.message) || 'SMTP test failed'
             });
         } finally {
             if (action.isCurrent()) setSmtpTesting(false);

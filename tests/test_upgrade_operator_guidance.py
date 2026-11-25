@@ -223,3 +223,9 @@ def test_tool_refusals_point_to_the_same_operator_help_route():
         assert "ask your server administrator" not in content
         assert "administrator-reviewed" not in content
         assert "community and support" in content
+
+
+def test_service_recovery_guide_does_not_offer_failing_settings_as_a_remedy():
+    text=document('UPDATER_RECOVERY.md').split('## When a settings restart is recovered',1)[1]
+    for phrase in ['settings remain saved','inspection command','Undo','Do not run','forward recreate','failed','unavailable']:
+        assert phrase in text,phrase

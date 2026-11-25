@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -89,7 +89,7 @@ const StreamingPage = () => {
             }
         } catch (error: any) {
             const actionLabel = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
-            toast.error(`Failed to ${actionLabel} AI Engine`, { description: error.response?.data?.detail || error.message });
+            toast.error(`Failed to ${actionLabel} AI Engine`, { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
         } finally {
             setRestartingEngine(false);
         }

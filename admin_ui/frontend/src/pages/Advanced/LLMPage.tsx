@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import { InheritedField, SetPerAgentNotice, omitUnusedText, useTextOwnership } from '@/components/config/SetPerAgentNotice';
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
 import { useRef, useState } from 'react';
@@ -172,7 +172,7 @@ const LLMPage = () => {
                 toast.success('AI Engine restarted! Changes are now active.');
             }
         } catch (error: any) {
-            toast.error('Failed to restart AI Engine', { description: error.response?.data?.detail || error.message });
+            toast.error('Failed to restart AI Engine', { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
         } finally {
             setRestartingEngine(false);
         }

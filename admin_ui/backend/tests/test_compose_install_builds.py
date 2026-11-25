@@ -225,7 +225,7 @@ async def test_local_ai_build_and_recreate_share_binding_and_propagate_normal_re
     command=Mock(return_value='bound build only')
     monkeypatch.setattr(system,'_compose_service_command',command)
     monkeypatch.setattr(system,'_run_updater_ephemeral',Mock(return_value=(0,'')))
-    outcome=({'status':'success','method':'docker-compose','output':'Service recreated','health_status':'skipped','recovery_status':'not_needed','service_available':True} if recovery_status=='success' else {'status':'warning','success':False,'method':'docker-compose','recovery_status':recovery_status,'service_available':recovery_status=='recovered','message':'AVA could not start this service. Check its configuration and run the provided command on the server.','host_command':'exact host command','health_status':'not_checked','error_output':'','recovery_output':''})
+    outcome=({'status':'success','method':'docker-compose','output':'Service recreated','health_status':'skipped','recovery_status':'not_needed','service_available':True} if recovery_status=='success' else {'status':'warning','success':False,'method':'docker-compose','recovery_status':recovery_status,'service_available':recovery_status=='recovered','message':'AVA could not start this service. Check its configuration and run the provided command on the server.','host_command':'unsafe forward recreate','inspection_command':'safe bound inspection','settings_pending':True,'remediation':'Undo the saved changes before restarting.','health_status':'not_checked','error_output':'','recovery_output':''})
     recreate=AsyncMock(return_value=outcome)
     monkeypatch.setattr(system,'_recreate_via_compose',recreate)
     monkeypatch.setattr(local_ai,'_read_env_values',lambda *a:{})
@@ -239,7 +239,10 @@ async def test_local_ai_build_and_recreate_share_binding_and_propagate_normal_re
         assert result.success and result.phase=='complete'
     else:
         assert not result.success and result.recovery_status==recovery_status
-        assert result.message==outcome['message'] and result.host_command==outcome['host_command']
+        assert result.message==outcome['message']
+        assert result.inspection_command==outcome['inspection_command'] and result.settings_pending is True
+        assert result.host_command==''
+        assert result.remediation==outcome['remediation']
 
 
 @pytest.mark.asyncio
@@ -311,7 +314,7 @@ async def test_model_switch_does_not_claim_success_after_normal_recovery_and_res
     monkeypatch.setattr(local_ai.websockets,'connect',no_remote)
     import settings
     monkeypatch.setattr(settings,'get_setting',lambda key,default=None:None if key=='LOCAL_WS_AUTH_TOKEN' else default)
-    outcome={'status':'warning','success':False,'method':'docker-compose','recovery_status':recovery_status,'service_available':recovery_status=='recovered','message':'AVA could not start this service. Check its configuration and run the provided command on the server.','host_command':'exact host command','health_status':'not_checked','error_output':'','recovery_output':''}
+    outcome={'status':'warning','success':False,'method':'docker-compose','recovery_status':recovery_status,'service_available':recovery_status=='recovered','message':'AVA could not start this service. Check its configuration and run the provided command on the server.','host_command':'unsafe forward recreate','inspection_command':'safe bound inspection','settings_pending':True,'remediation':'Undo the saved changes before restarting.','health_status':'not_checked','error_output':'','recovery_output':''}
     if recovery_status=='success':outcome={'status':'success','method':'docker-compose','output':'Service recreated','health_status':'skipped','recovery_status':'not_needed','service_available':True}
     recreate=AsyncMock(return_value=outcome)
     monkeypatch.setattr(system,'_recreate_via_compose',recreate)
@@ -321,7 +324,11 @@ async def test_model_switch_does_not_claim_success_after_normal_recovery_and_res
         assert not any(call.args[0] is local_ai._restore_env_file for call in actor.await_args_list)
     else:
         assert not result.success and result.requires_restart
-        assert result.message==outcome['message']+'\n'+outcome['host_command']
+        assert result.message==outcome['message']
+        assert result.inspection_command==outcome['inspection_command']
+        assert result.settings_pending is None
+        assert 'attempted to undo' in result.remediation
+        assert outcome['host_command'] not in result.message+result.remediation
         assert any(call.args[0] is local_ai._restore_env_file for call in actor.await_args_list)
     recreate.assert_awaited_once_with('local_ai_server')
 
@@ -367,3 +374,24 @@ def test_nonzero_build_worker_never_acknowledges_completion_or_runs_new_service(
     finish.assert_called_once_with('synthetic-job',completed=False,error='Docker build failed',rolled_back=True)
     assert not any(call.kwargs.get('phase')=='done' for call in progress.call_args_list)
     env_writes.rollback_env_file.assert_called_once()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("structured", [False, True])
+async def test_wizard_preserves_verified_binding_refusal_and_host_guidance(monkeypatch, structured):
+    from fastapi import HTTPException
+    from unittest.mock import Mock
+    monkeypatch.setattr(wizard,'setup_media_paths',lambda:{'success':True})
+    monkeypatch.setattr(wizard.shutil,'which',lambda _:'/usr/bin/docker')
+    monkeypatch.setattr(wizard.subprocess,'run',lambda *a,**kw:SimpleNamespace(returncode=0))
+    monkeypatch.setattr(wizard.docker,'from_env',lambda:SimpleNamespace(containers=SimpleNamespace(get=lambda _:SimpleNamespace(status='running'))))
+    detail="The selected Compose file is missing. No service was changed. On the host run: cd '/srv/operator project' && docker compose -p operator -f docker-compose.yml -f reviewed/custom.yml ps ai_engine"
+    if structured:
+        detail={"message":"The original image tag could not be verified.","inspection_command":"safe bound inspection","remediation":"Check saved image identity before retrying."}
+    refused=HTTPException(409,detail)
+    def resolve(_):raise refused
+    monkeypatch.setattr(system,'_compose_operation_binding',resolve)
+    run=Mock();monkeypatch.setattr(system,'_run_updater_ephemeral',run)
+    with pytest.raises(HTTPException) as caught:await wizard.start_engine('restart')
+    assert caught.value is refused and caught.value.detail==detail
+    run.assert_not_called()

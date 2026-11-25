@@ -191,6 +191,9 @@ func resolveComposeTopology(root string) (*composeTopology, error) {
 		if err != nil {
 			return nil, err
 		}
+		if err := normalizeDefaultComposeEnvironment(l, real, host); err != nil {
+			return nil, err
+		}
 		if !composeProjectPattern.MatchString(l[prefix+"project"]) || l[prefix+"service"] == "" {
 			return nil, composeRefusal("a sibling container has incomplete ownership labels")
 		}
@@ -217,13 +220,6 @@ func resolveComposeTopology(root string) (*composeTopology, error) {
 			return nil, err
 		}
 		env := selected[prefix+"project.environment_file"]
-		if env == "" {
-			if _, e := os.Lstat(filepath.Join(real, ".env")); e == nil {
-				env = filepath.Join(host, ".env")
-			} else if !os.IsNotExist(e) {
-				return nil, composeRefusal("the default environment file cannot be read")
-			}
-		}
 		if env != "" {
 			b.envFiles, err = b.recordedPaths(env, true)
 			if err != nil {
@@ -566,4 +562,28 @@ func (b *composeTopology) hostCommand(command ...string) string {
 		words = append(words, quote(arg))
 	}
 	return "cd " + quote(b.hostRoot) + " && " + strings.Join(words, " ")
+}
+
+// Older Compose omitted the default environment label; explicit --env-file
+// recreation adds it. Normalize each sibling before comparing labels, using
+// only a verified local default and the corresponding daemon-host path.
+// The caller passes normalizedComposeLabels' private copy, not raw labels.
+func normalizeDefaultComposeEnvironment(labels map[string]string, localRoot, hostRoot string) error {
+	const key = "com.docker.compose.project.environment_file"
+	if labels[key] != "" {
+		return nil
+	}
+	local := filepath.Join(localRoot, ".env")
+	if _, err := os.Lstat(local); err != nil {
+		if os.IsNotExist(err) {
+			// Genuine default absence remains unlabelled.
+			return nil
+		}
+		return composeRefusal("the default environment file cannot be inspected")
+	}
+	if _, err := readComposeProof(local); err != nil {
+		return err
+	}
+	labels[key] = filepath.Join(hostRoot, ".env")
+	return nil
 }

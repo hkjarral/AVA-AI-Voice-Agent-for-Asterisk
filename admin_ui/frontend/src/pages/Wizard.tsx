@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import SetupPanel from '../components/pbx/SetupPanel';
 import { Button, Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
@@ -3195,7 +3195,7 @@ const Wizard = () => {
                                                         showToast(res.data.message + (res.data.stderr ? `\n\nDetails: ${res.data.stderr.slice(0, 300)}` : ''), 'error');
                                                     }
                                                 } catch (err: any) {
-                                                    showToast(err.response?.data?.detail || err.message, 'error');
+                                                    showToast(serviceRefusalMessage(err.response?.data?.detail, err.message), 'error');
                                                 } finally {
                                                     setStartingEngine(false);
                                                 }
@@ -3369,7 +3369,7 @@ const Wizard = () => {
                                                 showToast(res.data.message + (res.data.stderr ? `\n\nDetails: ${res.data.stderr.slice(0, 300)}` : ''), 'error');
                                             }
                                         } catch (err: any) {
-                                            showToast(err.response?.data?.detail || err.message, 'error');
+                                            showToast(serviceRefusalMessage(err.response?.data?.detail, err.message), 'error');
                                         } finally {
                                             setStartingEngine(false);
                                         }

@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The setup wizard and service settings pages show the reason for a refused restart and how to inspect the service. Upgrading a standard installation also handles older containers that record the default environment file implicitly alongside newer containers that name it explicitly.
+
 - Start, Stop and Restart All use the GPU settings from the selected environment files. When a recreation fails, Admin reports whether the previous image returned and supplies a read-only inspection command and steps for reviewing saved settings.
 
 - CLI setup and build retries honor the selected Compose project, including ordered environment files and safe files in subdirectories. Setup explains when its default environment file differs from the one the installation uses, before saving credentials.

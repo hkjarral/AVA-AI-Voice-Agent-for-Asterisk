@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import {useSettingsForm, equalSettings, type SaveResult} from '../hooks/useSettingsForm';
 import {PageHeader} from '../components/ui/PageHeader';
 import {SaveBar} from '../components/ui/SaveBar';
@@ -200,7 +200,7 @@ const ProfilesPage = () => {
 	            }
 	        } catch (err: any) {
 	            const action = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
-	            toast.error(`Failed to ${action} AI Engine`, { description: err.response?.data?.detail || err.message });
+	            toast.error(`Failed to ${action} AI Engine`, { description: serviceRefusalMessage(err.response?.data?.detail, err.message) });
 	        } finally {
 	            setApplying(false);
 	        }

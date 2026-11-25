@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../../utils/serviceRecovery';
 import {Link} from 'react-router-dom';
 import { Field, Select } from '@/components/ui';
 import { useState, useEffect } from 'react';
@@ -99,7 +99,7 @@ const VADPage = () => {
             }
         } catch (error: any) {
             const actionLabel = applyMethod === 'hot_reload' ? 'hot reload' : 'restart';
-            toast.error(`Failed to ${actionLabel} AI Engine`, { description: error.response?.data?.detail || error.message });
+            toast.error(`Failed to ${actionLabel} AI Engine`, { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
         } finally {
             setRestartingEngine(false);
         }

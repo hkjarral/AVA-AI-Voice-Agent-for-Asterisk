@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../utils/serviceRecovery';
+import { showServiceRecovery, serviceRefusalMessage } from '../utils/serviceRecovery';
 import {SetPerAgentNotice, InheritedField, useTextOwnership, omitUnusedText} from '../components/config/SetPerAgentNotice';
 import {Field, TextArea} from '../components/ui';
 import {useResourceConfig} from '../hooks/useResourceConfig';
@@ -192,7 +192,7 @@ const PipelinesPage = () => {
                 toast.success('AI Engine restarted! Changes are now active.');
             }
         } catch (error: any) {
-            toast.error('Failed to restart AI Engine', { description: error.response?.data?.detail || error.message });
+            toast.error('Failed to restart AI Engine', { description: serviceRefusalMessage(error.response?.data?.detail, error.message) });
         } finally {
             setRestartingEngine(false);
         }

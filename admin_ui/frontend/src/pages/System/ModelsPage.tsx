@@ -1,4 +1,4 @@
-import { showServiceRecovery } from '../../utils/serviceRecovery';
+import { showServiceRecovery, serviceRecoveryMessage } from '../../utils/serviceRecovery';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
@@ -428,6 +428,8 @@ const ModelsPage = () => {
             Object.assign(payload, extra);
         }
         const response = await axios.post('/api/local-ai/switch', payload);
+        const recovery = serviceRecoveryMessage(response.data);
+        if (recovery) throw new Error(recovery);
         if (response.data.success === false) {
             throw new Error(response.data.message || 'Failed to switch model');
         }
@@ -879,6 +881,8 @@ const ModelsPage = () => {
                     llm_streaming_tts_overlap: pendingRuntimeConfig.llm_streaming_tts_overlap,
                     force_incompatible_apply: forceIncompatibleApply
                 });
+                const recovery = serviceRecoveryMessage(llmResponse.data);
+                if (recovery) throw new Error(recovery);
                 if (llmResponse.data.success === false) {
                     throw new Error(llmResponse.data.message || 'Failed to switch LLM');
                 }

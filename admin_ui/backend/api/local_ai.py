@@ -194,6 +194,25 @@ class SwitchModelResponse(BaseModel):
     success: bool
     message: str
     requires_restart: bool = False
+    status: Optional[str] = None
+    recovery_status: Optional[str] = None
+    service_available: Optional[bool] = None
+    health_status: Optional[str] = None
+    inspection_command: Optional[str] = None
+    settings_pending: Optional[bool] = None
+    remediation: Optional[str] = None
+
+
+def _switch_recovery_response(result):
+    # The switch wrapper has attempted its own saved env/YAML undo. Its writes
+    # may be refused by concurrency guards: do not assert complete disk recovery.
+    return SwitchModelResponse(
+        success=False, requires_restart=True, status="warning",
+        message=result["message"], recovery_status=result["recovery_status"],
+        service_available=result.get("service_available"), health_status=result.get("health_status"),
+        inspection_command=result.get("inspection_command"), settings_pending=None,
+        remediation="AVA attempted to undo this model change in the saved settings. Verify the saved values before restarting. Keep calls paused until the service is ready.",
+    )
 
 
 def _infer_kroko_embedded(backend: str, model_path: Optional[str], kroko_url: Optional[str], explicit: Optional[bool]) -> Optional[bool]:
@@ -1417,10 +1436,7 @@ async def _switch_model(request: SwitchModelRequest):
                 try:
                     restart = await _recreate_via_compose("local_ai_server")
                     if restart.get("status") == "warning" and restart.get("recovery_status") in {"recovered", "failed", "not_needed", "unavailable"}:
-                        return SwitchModelResponse(
-                            success=False, requires_restart=True,
-                            message=restart["message"] + ("\n" + restart["host_command"] if restart.get("host_command") else ""),
-                        )
+                        return _switch_recovery_response(restart)
                 except Exception:
                     pass
                 return SwitchModelResponse(
@@ -1484,14 +1500,11 @@ async def _switch_model(request: SwitchModelRequest):
                         )
                     except Exception:
                         pass
+            if isinstance(restart, dict) and restart.get("status") == "warning" and restart.get("recovery_status"):
+                return _switch_recovery_response(restart)
             return SwitchModelResponse(
-                success=False,
-                message=(
-                    restart["message"] + ("\n" + restart["host_command"] if restart.get("host_command") else "")
-                    if isinstance(restart, dict) and restart.get("recovery_status")
-                    else f"Failed to recreate container: {str(e)}. Attempted rollback."
-                ),
-                requires_restart=True
+                success=False, message=f"Failed to recreate container: {str(e)}. Attempted rollback.",
+                requires_restart=True,
             )
 
     # 5. Verify the new model loads; rollback if it doesn't.
@@ -1522,10 +1535,7 @@ async def _switch_model(request: SwitchModelRequest):
     try:
         restart = await _recreate_via_compose("local_ai_server")
         if restart.get("status") == "warning" and restart.get("recovery_status") in {"recovered", "failed", "not_needed", "unavailable"}:
-            return SwitchModelResponse(
-                success=False, requires_restart=True,
-                message=restart["message"] + ("\n" + restart["host_command"] if restart.get("host_command") else ""),
-            )
+            return _switch_recovery_response(restart)
     except Exception:
         pass
 
@@ -1656,6 +1666,9 @@ class RebuildResponse(BaseModel):
     service_available: Optional[bool] = None
     host_command: Optional[str] = None
     health_status: Optional[str] = None
+    inspection_command: Optional[str] = None
+    settings_pending: Optional[bool] = None
+    remediation: Optional[str] = None
 
 
 @router.post("/rebuild", response_model=RebuildResponse)
@@ -1840,7 +1853,9 @@ async def rebuild_local_ai_server(request: RebuildRequest):
                 success=False, phase="error", status="warning",
                 message=restart["message"], recovery_status=restart["recovery_status"],
                 service_available=restart.get("service_available"),
-                host_command=restart.get("host_command"), health_status=restart.get("health_status"),
+                host_command="", health_status=restart.get("health_status"),
+                inspection_command=restart.get("inspection_command"), settings_pending=restart.get("settings_pending"),
+                remediation=restart.get("remediation"),
             )
         
         backends_enabled = []

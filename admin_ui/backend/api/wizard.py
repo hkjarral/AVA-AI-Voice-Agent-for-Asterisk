@@ -1093,6 +1093,9 @@ async def start_engine(action: str = "start"):
             "steps": steps,
             "media_setup": media_setup
         }
+    except HTTPException:
+        # Verified binding refusals already contain the safe reason and host guidance.
+        raise
     except Exception:
         logger.exception("Engine startup failed")
         message = "Engine startup failed. Check Admin UI container logs and retry."

@@ -4,9 +4,11 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import { toast } from 'sonner';
 import Wizard from './Wizard';
 
 vi.mock('axios');
+vi.mock('sonner',()=>({toast:{success:vi.fn(),warning:vi.fn(),error:vi.fn()}}));
 vi.mock('../hooks/useConfirmDialog', () => ({ useConfirmDialog: () => ({ confirm: vi.fn() }) }));
 const saved = { provider: 'openai_realtime', openai_key: { set: true }, asterisk_host: '127.0.0.1', asterisk_username: 'test', asterisk_password: { set: true }, asterisk_app: 'custom-app' };
 describe('Fresh setup journey', () => {
@@ -160,6 +162,17 @@ describe('Fresh setup journey', () => {
         await waitFor(() => expect(screen.getByRole('button', { name: 'Start AI Engine' })).toBeEnabled());
         expect(screen.queryByText('AI Engine is running')).toBeNull();
         expect(screen.getByRole('button', { name: 'Confirm successful test call' })).toBeDisabled();
+    });
+    it('shows structured verified refusal guidance without an object toast or a forward recreate remedy', async () => {
+        vi.mocked(axios.get).mockResolvedValueOnce({data:{...saved,onboarding:{stage:'configuration_saved'}}});
+        const detail={message:'The original image tag could not be verified.',inspection_command:'safe bound inspection',remediation:'Check the saved image identity before retrying.',host_command:'unsafe forward recreate'};
+        vi.mocked(axios.post).mockRejectedValueOnce({response:{status:409,data:{detail}}});
+        render(<MemoryRouter><Wizard /></MemoryRouter>);
+        fireEvent.click(await screen.findByRole('button',{name:'Start AI Engine'}));
+        await waitFor(()=>expect(toast.error).toHaveBeenCalledWith('The original image tag could not be verified.\nCheck the saved image identity before retrying.\nsafe bound inspection'));
+        expect(JSON.stringify(vi.mocked(toast.error).mock.calls)).not.toContain('unsafe forward recreate');
+        expect(screen.queryByText('AI Engine is running')).toBeNull();
+        expect(screen.getByRole('button',{name:'Confirm successful test call'})).toBeDisabled();
     });
     it('blocks saving when existing settings cannot be loaded', async () => {
         vi.mocked(axios.get).mockRejectedValueOnce(new Error('unavailable'));
