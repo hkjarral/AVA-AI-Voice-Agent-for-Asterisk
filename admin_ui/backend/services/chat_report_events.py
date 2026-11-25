@@ -164,12 +164,22 @@ def _alert_rows(actor, after, until, now):
             return []
         allowed = [k for k in alerts._RULES if k != "chat_change" and (k != "agent_failing" or actor.has("calls.read"))]
         slots = ",".join("?" for _ in allowed)
+        from services.chat_operator_notices import LABELS, recipient
+        journal = db.execute("SELECT 1 FROM sqlite_schema WHERE name='chat_alert_transitions'").fetchone()
+        # The new direct-admin stream owns only journaled opening notices.
+        # Preserve historical M3/adopted alerts and existing recipients who
+        # cannot receive that stream; Home still sees the same episode rows.
+        owned_kinds = tuple(LABELS) if journal and recipient(actor) else ()
+        owned_slots = ','.join('?' for _ in owned_kinds)
+        owned = (f"AND NOT EXISTS (SELECT 1 FROM chat_alert_transitions t "
+                 f"WHERE t.alert_id=alerts.id AND t.phase='opened' AND alerts.kind IN ({owned_slots}))"
+                 if owned_kinds else "")
         return db.execute(
             f"""SELECT kind, count(*), CAST(max(first_seen) AS INTEGER)
              FROM alerts WHERE state='open' AND first_seen>=? AND first_seen<?
-             AND kind IN ({slots}) AND (kind!='service_restarted' OR first_seen>?)
+             AND kind IN ({slots}) AND (kind!='service_restarted' OR first_seen>?) {owned}
              GROUP BY kind""",
-            (after + 1, until + 1, *allowed, now - alerts._EVENT_TTL),
+            (after + 1, until + 1, *allowed, now - alerts._EVENT_TTL, *owned_kinds),
         ).fetchall()
 
 

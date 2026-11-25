@@ -8,6 +8,7 @@ import AvaBotPage from './AvaBotPage';
 const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
 vi.mock('axios');
+vi.mock('../components/avabot/ChatOperations',()=>({default:()=> <p>Existing Asterisk operations</p>}));
 vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
 vi.mock('../components/avabot/ReportsPanel', () => ({default:()=> <p>My report schedules</p>}));
 vi.mock('../components/avabot/CallingControls', () => ({default:()=> <p>Calling controls</p>}));
@@ -73,4 +74,74 @@ it('keeps a profile draft while an operator reviews a tab change',async()=>{
     fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
     expect(confirmLeave).toHaveBeenCalled();
     expect(screen.getByLabelText('Bot name')).toHaveValue('Pip');
+});
+
+it('opens Alerts from its deep link and keeps unsaved rule edits on a tab change',async()=>{
+    window.history.replaceState(null,'','/ava-bot#alerts');
+    const alert={version:1,enabled:{caller_waiting:true},selected_extensions:[],eligible_extensions:[],extensions_available:true,
+        kinds:[{id:'caller_waiting',label:'Caller waiting',available:true,guidance:'Known queue entry only.'}],
+        thresholds:{line_hold:60,offline_hold:60,recovery_hold:60,failure_count:3,failure_window:300,wait_hold:60,volume_min:10,volume_ratio:3,baseline_samples:7,repeat_count:5,repeat_window:600}};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/alert-settings'?alert:{generation:1,channel_state:'ready'}}));
+    render(<AvaBotPage named/>);
+    expect(screen.getByRole('tab',{name:'Alerts'})).toHaveAttribute('aria-selected','true');
+    fireEvent.change(await screen.findByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
+    fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
+    expect(confirmLeave).toHaveBeenCalledWith(expect.objectContaining({description:'Your alert rules have unsaved edits.'}));
+    expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveValue(90);
+    window.history.replaceState(null,'','/');
+});
+
+it('opens and focuses verified phone lines from the Home link',async()=>{
+    window.history.replaceState(null,'','/ava-bot#phone-lines');
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/phone-lines'
+        ? {version:1,coverage:'known',lines:[],reason:null}
+        : {generation:1,channel_state:'disabled'}}));
+    render(<AvaBotPage named capabilities={['config.read','config.approve']}/>);
+    expect(await screen.findByText('No outgoing phone lines were found.')).toBeVisible();
+    expect(screen.getByRole('heading',{name:'Phone lines'})).toHaveFocus();
+    window.history.replaceState(null,'','/');
+});
+
+
+it('places the optional connector under Operations for a configuration reader without enabling changes',async()=>{
+    window.history.replaceState(null,'','/ava-bot#frogman');
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/frogman/settings'
+        ? {version:1,enabled:false,origin:'',token_set:false}
+        : {generation:1,channel_state:'disabled'}}));
+    render(<AvaBotPage named capabilities={['config.read']}/>);
+    expect(screen.getByRole('tab',{name:'Operations'})).toHaveAttribute('aria-selected','true');
+    expect(await screen.findByText('No token saved')).toBeVisible();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByRole('button',{name:'Test connection'})).toBeNull();
+    window.history.replaceState(null,'','/');
+});
+
+it('does not fetch connector configuration without configuration-read permission',()=>{
+    vi.mocked(axios.get).mockClear();
+    window.history.replaceState(null,'','/ava-bot#operations');
+    vi.mocked(axios.get).mockResolvedValue({data:{generation:1,channel_state:'disabled'}});
+    render(<AvaBotPage named capabilities={[]}/>);
+    expect(screen.queryByRole('heading',{name:/Optional FreePBX connector/})).toBeNull();
+    expect(axios.get).not.toHaveBeenCalledWith('/api/frogman/settings');
+    window.history.replaceState(null,'','/');
+});
+
+
+it('reads only current membership and clears it when the selected connection changes',async()=>{
+    window.history.replaceState(null,'','/ava-bot#frogman');
+    const connection={version:2,enabled:true,origin:'https://pbx.example.invalid',token_set:true,trusted_ca_set:false};
+    const groups={version:2,connection_version:2,groups:Object.entries({inventory_counts:2,extension_directory:1,trunk_directory:1,ring_groups:2,modules:1}).map(([id,tool_count])=>({id,tool_count,enabled:id==='ring_groups',requires_root:false}))};
+    const members='/api/frogman/ring-groups/600/members';
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/frogman/settings'?connection:url==='/api/frogman/groups'?groups:url===members?{group_id:'600',members:['201','202']}:{generation:1,channel_state:'disabled'}}));
+    render(<AvaBotPage named capabilities={['config.read','config.approve','calls.content']}/>);
+    await screen.findByRole('switch',{name:'Enable Ring groups'});
+    fireEvent.change(await screen.findByLabelText('Ring group number'),{target:{value:'600'}});
+    fireEvent.click(screen.getByRole('button',{name:'Show current members'}));
+    await screen.findByText('201, 202');
+    expect(axios.get).toHaveBeenCalledWith(members,expect.objectContaining({params:{connection_version:2,group_version:2}}));
+    expect(screen.queryByLabelText('Membership operation')).toBeNull();
+    fireEvent.change(screen.getByRole('textbox',{name:'PBX HTTPS origin'}),{target:{value:'https://other.example.invalid'}});
+    expect(screen.queryByText('201, 202')).toBeNull();
+    expect(screen.getByText(/Select Apply Config/)).toBeVisible();
+    window.history.replaceState(null,'','/');
 });

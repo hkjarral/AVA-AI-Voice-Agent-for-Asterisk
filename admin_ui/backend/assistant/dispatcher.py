@@ -139,6 +139,10 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
         if getattr(principal, "audience", None) == "counts" and name in {"list_active_calls","system_health"}:
             from services.call_ava_tools import live_counts
             return await live_counts(name)
+        if getattr(principal, "audience", None) == "counts":
+            from assistant.tools.pbx import NAMES, health_word
+            if name in NAMES:
+                return await health_word(name, args)
         raw = await spec.handler(principal, args)
         if isinstance(raw, spec.returns):
             raw = raw.model_dump(mode='json', by_alias=True)
@@ -154,6 +158,10 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
     except CurrentValues:
         raise
     except ToolError as exc:
+        from assistant.tools.frogman_reads import PassiveUnavailable
+        from services.frogman_reads import ASSISTANT_NAMES
+        if name in ASSISTANT_NAMES and isinstance(exc, PassiveUnavailable):
+            raise
         if exc.code in {'forbidden', 'too_large', 'bad_args', 'proposals_disabled', 'not_proposable',
                         'secret_in_proposal', 'missing_reason', 'invalid_engine', 'invalid_tool',
                         'unknown_engine', 'unknown_tool', 'invalid_value', 'no_changes', 'target_not_found',

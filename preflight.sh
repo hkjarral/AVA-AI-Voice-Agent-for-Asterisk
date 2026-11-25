@@ -322,6 +322,7 @@ for arg in "$@"; do
             echo ""
             echo "Options:"
             echo "  --apply-fixes  Apply fixes automatically (requires root/sudo)"
+            echo "                 Local PBX socket: verify daemon access; add only a proven owner-write bit if missing."
             echo "  --build-check  Read-only JSON build readiness for the current user/context"
             echo "  --force        Downgrade unsupported-OS failure to warning (for users with Docker pre-installed)"
             echo "  --local-server Run only checks needed to bring up local_ai_server (skips Asterisk/Admin UI)"
@@ -1840,6 +1841,33 @@ check_asterisk() {
 # ============================================================================
 # Asterisk UID/GID Detection
 # ============================================================================
+# This host-only preparation never touches config files or socket ownership.
+check_pbx_socket_readiness() {
+    if [ "$ASTERISK_FOUND" != true ]; then
+        log_info "PBX control socket: local Asterisk is not verified; use guided setup on the PBX host for remote/containerized installations."
+        return 0
+    fi
+    if ! command -v python3 >/dev/null 2>&1; then
+        log_warn "PBX control socket permission is unverified: install host Python 3, then run sudo ./preflight.sh --apply-fixes on the local PBX host."
+        return 0
+    fi
+    local report rc=0
+    local -a socket_args=()
+    [ "$APPLY_FIXES" != true ] || socket_args+=(--apply-fixes)
+    report="$(python3 "$SCRIPT_DIR/scripts/pbx_socket_readiness.py" "${socket_args[@]}" 2>/dev/null)" || rc=$?
+    if [ "$rc" -eq 0 ]; then
+        case "$report" in
+            *'"status": "corrected"'*) log_ok "PBX control socket: proven host Asterisk owner access; added only the missing owner-write bit on the verified live socket." ;;
+            *'"status": "ready"'*) log_ok "PBX control socket: verified access as its running nonroot Asterisk owner; permissions unchanged." ;;
+            *) log_warn "PBX control socket: unexpected readiness report; permissions are not verified." ;;
+        esac
+    elif [[ "$report" == *'"status": "changed_unverified"'* ]]; then
+        log_warn "Added owner write to the verified socket. The final access check failed. Inspect the running Asterisk instance and rerun the check."
+    else
+        log_warn "PBX control socket owner access is unverified or needs preparation. Run sudo ./preflight.sh --apply-fixes on the local PBX host; remote/containerized/custom layouts need guided PBX setup. No ownership, group, or config permissions are changed."
+    fi
+}
+
 check_asterisk_uid_gid() {
     # Skip if Asterisk not found on host
     if ! resolve_asterisk_binary && [ ! -f /etc/asterisk/asterisk.conf ]; then
@@ -3017,6 +3045,7 @@ main() {
         check_knowledge_import
         check_docker_gid
         check_asterisk
+        check_pbx_socket_readiness
         check_asterisk_uid_gid
         check_asterisk_config
         check_gpu

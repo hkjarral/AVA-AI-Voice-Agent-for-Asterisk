@@ -28,6 +28,16 @@ _RULES = {
     "history_gap": ("warning", "Change history is incomplete", "Change History reported a gap.", "/changes"),
     "import_recovery": ("danger", "Backup import needs recovery", "An interrupted restore needs administrator attention.", "/changes"),
 }
+_RULES.update({
+    "phone_line_down": ("danger", "Phone line needs checking", "The observed line is down. Check Asterisk; missed calls are unknown unless independently counted.", "/asterisk"),
+    "extension_offline": ("warning", "Extension phone offline", "A configured transfer phone stopped being reachable. Check the extension and its phone.", "/asterisk"),
+    "unanswered_transfer": ("info", "Transfer follow-up pending", "A recorded transfer was not answered. Open Call History to check the attempt.", "/history"),
+    "caller_waiting": ("warning", "Caller waiting", "A caller has been waiting beyond the selected limit. Check the active call and any phone-system queue.", "/history"),
+    "callback_requested": ("info", "Callback follow-up pending", "A caller requested a callback during the call. Open Call History to review the recorded request.", "/history"),
+    "unusual_activity": ("warning", "Unusual call activity", "Verified call counts exceed the activity threshold. Review Call History.", "/history"),
+    "daily_all_is_well": ("info", "Observed systems healthy", "Complete fresh observations report healthy systems. Open Home to inspect the evidence.", "/"),
+})
+_CALL_KINDS = "'agent_failing','unanswered_transfer','caller_waiting','callback_requested','unusual_activity'"
 _CONTAINERS = {"ai_engine", "admin_ui", "local_ai_server"}
 _EVENT_TTL = 24 * 3600
 _now = time.time
@@ -229,9 +239,12 @@ def _apply(claim, facts, now):
         _providers(db, facts, now)
         if facts.agents is not None:
             active = {r[0] for r in db.execute("SELECT subject FROM alerts WHERE kind='agent_failing' AND state!='resolved'")}
+            from services.chat_alert_evaluator import owns_agent
             for subject in active - facts.agents.keys():
+                if owns_agent(db,subject):continue
                 _episode(db,"agent_failing",subject,False,now)
             for subject, counts in facts.agents.items():
+                if owns_agent(db,subject):continue
                 if display_id(subject,None):
                     failed, unknown = counts["failed"], counts["unknown"]
                     condition = True if failed>=2 else (False if failed+unknown<2 else None)
@@ -291,8 +304,8 @@ def _read(state,limit,include_actor,include_calls,priority):
         # long outage. The event deadline applies immediately on read as well.
         rows=db.execute(f"""WITH events AS (SELECT *, kind='service_restarted' AND state='open'
                                 AND first_seen<=? AS expired FROM alerts)
-                           SELECT * FROM events WHERE (? IS NULL OR (CASE WHEN expired THEN 'resolved' ELSE state END)=?)
-                               AND (? OR kind!='agent_failing')
+                           SELECT * FROM events WHERE kind NOT IN ('unanswered_transfer','callback_requested') AND (? IS NULL OR (CASE WHEN expired THEN 'resolved' ELSE state END)=?)
+                               AND (? OR kind NOT IN ({_CALL_KINDS}))
                            ORDER BY {order} (CASE WHEN expired THEN first_seen+? ELSE last_seen END) DESC,first_seen DESC,id LIMIT ?""",
                         (_now()-_EVENT_TTL,state,state,include_calls,_EVENT_TTL,min(100,max(1,limit))))
         result = [_public(row,include_actor) for row in rows]
@@ -343,10 +356,23 @@ async def periodic():
 @asynccontextmanager
 async def background():
     from api import live_status
+    from services import chat_alert_evaluator
+    extra_timers = []
+    try:
+        await asyncio.to_thread(chat_alert_evaluator.initialize)
+    except (OSError,sqlite3.Error,ValueError):
+        import logging
+        logging.getLogger(__name__).warning("PBX alerts are unavailable; check private alert storage")
+    else:
+        from services import pbx_registration_monitor
+        extra_timers.append(asyncio.create_task(chat_alert_evaluator.periodic(), name="pbx-alert-evaluator"))
+        extra_timers.append(asyncio.create_task(pbx_registration_monitor.periodic(), name="pbx-registration-monitor"))
     timer = asyncio.create_task(periodic(), name="home-alert-evaluator")
     try:
         yield
     finally:
         timer.cancel()
-        await asyncio.gather(timer, return_exceptions=True)
+        for task in extra_timers:
+            task.cancel()
+        await asyncio.gather(timer, *extra_timers, return_exceptions=True)
         await live_status.stop_probe_loop()

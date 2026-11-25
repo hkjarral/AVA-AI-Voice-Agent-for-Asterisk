@@ -89,6 +89,10 @@ This command:
   - Rebuilds/restarts only the containers impacted by the change set
   - Verifies success by running agent check (optional)
 
+Host PBX socket preparation is separate: on the local PBX host run
+sudo ./preflight.sh --apply-fixes if guided setup reports socket permissions.
+Updates do not escalate host privileges or change socket ownership/permissions.
+
 Safety notes:
   - If you edited config/ai-agent.yaml directly, updates can conflict. This updater automatically migrates
     those edits into config/ai-agent.local.yaml and resets config/ai-agent.yaml back to upstream defaults.

@@ -46,7 +46,7 @@ _NUMERIC_KEYS = {
 }
 _FLAG_KEYS = {
     "found", "available", "legacy", "revisions_available", "ready", "is_default", "is_active",
-    "has_secret_change", "truncated",
+    "has_secret_change", "truncated", "sanitized",
 }
 
 
@@ -64,10 +64,22 @@ def field_kind(path):
         return "value"
     if key == "subject" and path[0] == "alerts":
         return "identifier"
+    if path and path[0] == "data" and key in {"extension", "trunkid", "grpnum", "tech", "disabled", "strategy", "members"}:
+        return "identifier"
+    if path and path[0] == "data" and key in {"count", "member_count", "directory_exists", "configured"}:
+        return "value"
     if key in _IDENTIFIER_KEYS or key.endswith("_id"):
         return "identifier"
     if key == "name" and any(part in ("components", "providers", "stages") for part in path):
         return "identifier"
+    if len(path) == 2 and path[0] == "data" and key in {
+        "uptime_seconds", "reload_seconds", "active_channels", "calls_processed", "use_count",
+        "observed_queues", "queued_callers", "observed_members", "observed_endpoints",
+        "unavailable_endpoints", "observed_contacts", "available_contacts", "inventory_complete",
+        "schema_version", "in_use_endpoints", "not_in_use_endpoints", "listed_contacts", "nonqualified_contacts", "unavailable_contacts", "max_active_calls",
+        "observed_bridges", "observed_bridge_member_channels", "observed_bridge_technologies", "observed_suspended_technologies", "reported_taskprocessors", "queued_tasks", "nonempty_queues", "largest_current_queue", "historical_max_depth", "processed_tasks", "reported_alerted_subsystems", "observed_registrations", "registered_registrations", "unregistered_registrations", "rejected_registrations", "stopped_registrations", "observed_modules", "registered_applications", "running_modules", "not_running_modules", "observed_codecs", "audio_codecs", "video_codecs", "image_codecs", "text_codecs", "registered_channeltypes", "registered_file_formats", "registered_image_formats"
+    }:
+        return "value"
     if key in _NUMERIC_KEYS or key in _FLAG_KEYS:
         return "value"
     return "text"

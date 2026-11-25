@@ -6,7 +6,7 @@ import logging
 from typing import Callable
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
-from services import chat_agent_operations, chat_authority, chat_call_action, chat_engine_switch, chat_links, chat_service_restart
+from services import chat_agent_operations, chat_authority, chat_call_action, chat_engine_switch, chat_links, chat_service_restart, chat_pbx_operations, chat_pbx_member_actions
 from services.accounts import AccountStore
 from services.chat_authority import ChatPrincipal
 
@@ -96,6 +96,8 @@ def _undo(person, bound, **binding):
 
 ACTIONS = {
     **chat_service_restart.actions(),
+    **chat_pbx_operations.actions(),
+    **chat_pbx_member_actions.actions(),
     **chat_call_action.actions(),
     **chat_engine_switch.actions(),
     **chat_agent_operations.actions(),

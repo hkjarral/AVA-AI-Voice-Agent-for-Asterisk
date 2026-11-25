@@ -20,6 +20,30 @@ The managed receiver acknowledges duplicates, bot echoes and pre-activation deli
 
 ## Contract tests
 
-Run `python -m pytest -q ava_bot/tests/test_channel_contract.py` from the repository root. The supplied fake uses a programmable clock, scripted disconnects and an acknowledgement log. Add the local transport harness for the new channel to the fixture list. Drive its real event parser and sender through synthetic native updates and a local peer. Prove activation filtering, authenticated sender fields, original button binding, acknowledgement before slow work, replay suppression, reconnect backoff and shutdown without an external channel.
+The adapter file and its registry import are the two product-file changes. A real contribution also needs a test driver and a test harness entry.
+
+1. Create a protocol-specific driver in `ava_bot/tests/discord_contract.py` (replace `discord` with your channel name). Use [the Telegram test driver](../../ava_bot/tests/telegram_contract.py) as a working example. Have your driver accept the shared suite’s events, encode them as native messages or button interactions and collect acknowledgements and outgoing native payloads. Return your actual adapter and this driver from the harness. For an adapter whose constructor accepts the native connection as its first argument, use this harness:
+
+   ```python
+   from ava_bot.channels.discord import DiscordChannel
+
+   # Define DiscordTestPeer in this test file.
+   def discord_harness(clock):
+       peer = DiscordTestPeer()
+       channel = DiscordChannel(peer, clock=lambda: clock[0], sleep=peer.sleep)
+       return channel, peer
+   ```
+
+2. In `ava_bot/tests/test_channel_contract.py`, import the driver and add the entry immediately after the existing `HARNESSES` definition, before the parametrized fixture:
+
+   ```python
+   from ava_bot.tests.discord_contract import discord_harness
+
+   HARNESSES["discord"] = discord_harness
+   ```
+
+3. From the repository root, run `python -m pytest -q ava_bot/tests/test_channel_contract.py`. Every registered adapter must have a harness. If the registration test reports an extra channel name, add its matching driver entry. Do not remove the equality check. The shared tests exercise activation, sender identity, button binding, acknowledgements, replay handling, reconnects and shutdown. Use an in-memory peer and invented events. No account or network connection is required.
+
+Keep the test driver under `ava_bot/tests/` so the bot’s Docker build excludes it. Put provider-specific assertions there too, including the native payload sent for a button or card. The Discord filenames above illustrate the extension process. The runnable Discord exercise is a throwaway contribution and is excluded from the released bot.
 
 The public contributor policy covers the separately licensed bot directory. See [CONTRIBUTING.md](../../CONTRIBUTING.md).

@@ -102,9 +102,13 @@ export default function Home() {
     return (
         <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
             <PageHeader title="Home" actions={config && (
+                <div className="flex flex-wrap gap-2">
+                {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') &&
+                    <Link className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`} to="/ava-bot#phone-lines">Phone lines</Link>}
                 <Link to={topologyPage.path} className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`}>
                     {topologyPage.label}
                 </Link>
+                </div>
             )}/>
             {calls && (
                 <Card title="Ask AVA">

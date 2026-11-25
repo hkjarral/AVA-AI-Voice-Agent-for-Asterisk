@@ -110,7 +110,7 @@ SHAPES = {
     for label in (
         "webhook-path", "url-query", "header-apikey", "header-x-auth", "query-code",
         "query-sig", "body-bearer", "template-provider-key", "mcp-env", "mcp-arg",
-        "url-userinfo", "service-account-json", "ws-extra-header",
+        "url-userinfo", "service-account-json", "ws-extra-header", "frogman-token",
     )
 }
 
@@ -703,7 +703,29 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     store = AccountStore()
     password = secrets.token_urlsafe(24)
     viewer = store.create("scan-viewer", password, "viewer")
-    administrator = store.create("scan-administrator", secrets.token_urlsafe(24), "admin")
+    admin_password = secrets.token_urlsafe(24)
+    administrator = store.create("scan-administrator", admin_password, "admin")
+    admin_form = urlencode({"username": administrator.username, "password": admin_password}).encode()
+    status, response = await _request(app, "/api/auth/login", form=admin_form)
+    assert status == 200
+    named_admin_token = json.loads(response)["access_token"]
+    status, response = await _request(app, "/api/chat/phone-lines", named_admin_token)
+    assert status == 200
+    _assert_clean(response)
+    assert json.loads(response)["coverage"] == "unknown"
+    status, response = await _request(app, "/api/frogman/settings", named_admin_token)
+    assert status == 200
+    status, response = await _request(
+        app, "/api/frogman/settings", named_admin_token, method="PUT",
+        payload={"enabled": False, "expected": json.loads(response)["version"],
+                 "origin": "https://connector.example.invalid", "token": SHAPES["frogman-token"]},
+    )
+    assert status == 200 and json.loads(response)["token_set"] is True
+    _assert_clean(response)
+    for route in ("/api/frogman/groups", "/api/frogman/settings", "/api/frogman/status"):
+        status, response = await _request(app, route, named_admin_token)
+        assert status == 200
+        _assert_clean(response)
     form = urlencode({"username": viewer.username, "password": password}).encode()
     status, body = await _request(app, "/api/auth/login", form=form)
     assert status == 200, "Synthetic viewer login failed"
@@ -817,7 +839,12 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
                 detail = json.loads(message["result"]["content"][0]["text"])["call"]
                 assert ("conversation_history" in detail) == content
     report["mcp_tool_checks"] = 2 * len(inputs)
-    inputs = {**inputs, "find_contact": {"name": "Privacy Fixture"}}
+    from services.pbx_state import PBXStateClient, PBXState
+    async def unknown_pbx(self):
+        return PBXState(coverage={"state":"unknown","since":float(now)})
+    PBXStateClient.read = unknown_pbx  # Isolated scanner process; no engine read.
+    inputs = {**inputs, "find_contact": {"name": "Privacy Fixture"},
+              "pbx_trunk_status":{}, "pbx_extension_status":{}, "pbx_live_calls":{}, "pbx_diagnose":{"subject":"pbx"}}
     checked = 0
     for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),
                                ("gateway-admin", gateway, {"X-AVA-On-Behalf-Of": administrator.id})):
@@ -973,7 +1000,11 @@ async def _scan(root, report):
                 _assert_clean(json.dumps(projection).encode())
             else:
                 _assert_clean(body)
-            assert status == OFFLINE_STATUS.get(path, 200)
+            # The recovery account cannot read these named-administrator views.
+            # Both successful responses are scanned with a named account above.
+            named_admin_only = {"/api/chat/phone-lines", "/api/frogman/groups"}
+            expected = 403 if path in named_admin_only else OFFLINE_STATUS.get(path, 200)
+            assert status == expected
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
             if path == "/api/assistant/gate":

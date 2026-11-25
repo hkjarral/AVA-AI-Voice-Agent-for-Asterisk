@@ -435,3 +435,86 @@ def test_internal_rewrite_schema_and_no_tool_text_step_are_valid():
         "name":name,"parameters":{"type":"object"}}}]})
     assert set(result.schemas) == {name}
     assert _validate({"messages":messages,"tools":[]}).schemas == {}
+
+
+FROGMAN_PASSIVE_NAMES = frozenset({
+    'fm_count_extensions', 'fm_count_trunks', 'fm_list_extensions',
+    'fm_list_trunks', 'fm_list_ringgroups', 'fm_get_ringgroup',
+    'fm_module_status', 'frogman_extension_context',
+})
+
+
+def test_pinned_frogman_passive_names_pass_the_closed_engine_request_boundary():
+    from src.core.assistant_model import READ_TOOLS, _validate
+    from pathlib import Path
+    fixture = json.loads(Path(__file__).with_name('fixtures').joinpath('assistant_frogman_passive.json').read_text())
+    tools = fixture['schemas']
+    turn = _validate({'messages':[{'role':'user','content':'Read the configured inventory.'}], 'tools':tools})
+    assert set(turn.schemas) == FROGMAN_PASSIVE_NAMES
+    assert FROGMAN_PASSIVE_NAMES <= READ_TOOLS
+    assert 'frogman_ringgroup_preview' not in READ_TOOLS
+
+
+@pytest.mark.parametrize('name', [
+    'fm_count_extensions_extra', 'fm_diagnose_extension', 'fm_diagnose_trunk',
+    'fm_add_extension', 'fm_ringgroup_add_member', 'fm_ringgroup_remove_member',
+    'frogman_execute', 'fm_*',
+])
+def test_frogman_passive_whitelist_does_not_admit_unreviewed_or_changing_tools(name):
+    from src.core.assistant_model import InvalidRequest, _validate
+    schema = {'type':'function','function':{'name':name,'parameters':{'type':'object'}}}
+    with pytest.raises(InvalidRequest):
+        _validate({'messages':[{'role':'user','content':'Read only.'}],'tools':[schema]})
+
+
+@pytest.mark.asyncio
+async def test_actual_admin_and_linked_chat_passive_schemas_cross_signed_engine_to_local_fake_provider():
+    from pathlib import Path
+    fixture_data = json.loads(Path(__file__).with_name('fixtures').joinpath('assistant_frogman_passive.json').read_text())
+    schemas = {row['function']['name']: row for row in fixture_data['schemas']}
+    payloads = []
+    selected = None
+    identifier = None
+
+    async def models(_):
+        return web.json_response({'data':[{'id':'local-model'}]})
+
+    async def completion(req):
+        assert req.headers['Authorization'] == 'Bearer fixture-secret-key'
+        payload = await req.json()
+        payloads.append(payload)
+        assert selected in {row['function']['name'] for row in payload['tools']}
+        assert len(payload['tools']) <= 3
+        return web.json_response({'choices':[{'message':{'content':None,'tool_calls':[
+            {'id':identifier,'type':'function','function':{
+                'name':selected,'arguments':json.dumps(fixture_data['arguments'][selected])}}
+        ]}}]})
+
+    remote = web.Application()
+    remote.router.add_get('/v1/models', models)
+    remote.router.add_post('/v1/chat/completions', completion)
+    runner = web.AppRunner(remote)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, '127.0.0.1', 0).start()
+        url = 'http://127.0.0.1:%d/v1' % runner.addresses[0][1]
+        raw = provider(url)
+        app = engine({'native_llm':raw})
+        defaults = OpenAIProviderConfig(**raw)
+        app.pipeline_orchestrator._build_component.side_effect = lambda key, options: OpenAILLMAdapter(
+            key, app.config, defaults, options)
+        for audience, offers in fixture_data['offers'].items():
+            assert audience in {'admin','linked_direct_admin'}
+            assert set(offers) == FROGMAN_PASSIVE_NAMES
+            for index, (selected, offer) in enumerate(offers.items()):
+                identifier = audience+'-'+str(index)
+                body = {'messages':[{'role':'user','content':offer['question']}],
+                        'tools':[schemas[name] for name in offer['names']], 'max_tokens':42}
+                response = await app._assistant_complete_handler(request(body))
+                assert response.status == 200, response.text
+                assert json.loads(response.text)['message']['tool_calls'] == [
+                    {'id':identifier,'name':selected,'arguments':fixture_data['arguments'][selected]}]
+                assert payloads[-1]['tools'] == body['tools']
+        assert len(payloads) == 16
+    finally:
+        await runner.cleanup()

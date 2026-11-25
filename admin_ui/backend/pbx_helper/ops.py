@@ -1,5 +1,6 @@
 """Closed, single-target helper operations. All paths are relative to fixed mounts."""
 from contextlib import ExitStack
+from .action_evidence import InspectionRefused
 import base64
 import binascii
 import hashlib
@@ -10,7 +11,7 @@ import re
 import stat
 import time
 
-from . import blocks, ctl, extensions
+from . import blocks, catalog, ctl, extensions
 
 CONFIG_DIR = Path("/etc/asterisk")
 FILE_LIMIT = 2 * 1024 * 1024
@@ -34,7 +35,8 @@ _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
     r"Stasis\([a-zA-Z0-9_.-]{1,64}(?:,ava-system-phone)?\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
-_KEYS = {"check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
+_KEYS = {"member_inspect": {"operation", "inputs"}, "member_execute": {"proof", "run_id"}, "member_observe": {"proof"}, "catalog_read": {"check"}, "curated_inspect":{"kind","endpoint"},"endpoint_inspect":{"kind","endpoint"},
+         "curated_execute":{"kind","endpoint","expected","run_id"},"endpoint_execute":{"kind","endpoint","expected","run_id"},"registrations": set(), "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
 
@@ -64,6 +66,34 @@ def _validate(req):
         keys = _KEYS[op]
     else:
         raise OperationError("invalid_request")
+    if op == "registrations" and "identity_schema" in req:
+        keys = keys | {"identity_schema"}
+        if type(req["identity_schema"]) is not int or req["identity_schema"] != 2:
+            raise OperationError("invalid_request")
+    if op == "catalog_read" and req.get("check") == "installed_display":
+        from .installed_displays import eligible
+        keys = keys | {"form"}
+        if not eligible(req.get("form")):
+            raise OperationError("invalid_request")
+    if op == "catalog_read" and "listing_schema" in req:
+        keys = keys | {"listing_schema"}
+        if (type(req["listing_schema"]) is not int or req["listing_schema"] not in {2, 3}
+                or req.get("check") not in {"endpoints", "contacts"}
+                or req["listing_schema"] == 3 and req.get("check") != "endpoints"):
+            raise OperationError("invalid_request")
+    if op == "catalog_read" and req.get("check") == "queue":
+        keys = keys | {"queue"}
+        if not catalog.valid_queue(req.get("queue")):
+            raise OperationError("invalid_request")
+    if op == "catalog_read" and req.get("check") == "application":
+        from .catalog_applications import valid_application
+        keys=keys|{"application"}
+        if not valid_application(req.get("application")):raise OperationError("invalid_request")
+    if op == "catalog_read" and req.get("check") == "module":
+        from .catalog_modules import valid_module
+        keys = keys | {"module"}
+        if not valid_module(req.get("module")):
+            raise OperationError("invalid_request")
     if op in {"restore", "cleanup_stage", "write_dialplan", "write_ari_user"}:
         keys = keys | {"run_id", "stage"}
         kind = req.get("target") or ("dialplan" if op == "write_dialplan" else "ari")
@@ -72,6 +102,30 @@ def _validate(req):
             raise OperationError("invalid_request")
     if set(req) != keys | {"op"}:
         raise OperationError("invalid_request")
+    if "check" in keys and (type(req["check"]) is not str or req["check"] not in (*catalog.COMMANDS, "installed_display")):
+        raise OperationError("invalid_request")
+    if op in {"curated_inspect","endpoint_inspect","curated_execute","endpoint_execute"}:
+        from . import curated
+        try:curated.validate(req['kind'],req['endpoint'])
+        except (ValueError,TypeError):raise OperationError('invalid_request') from None
+        if (op.startswith('endpoint_')) != (req['kind']=='endpoint_qualify'):raise OperationError('invalid_request')
+        if op.endswith('_execute'):
+            expected=req.get('expected')
+            fields={'schema_version','instance','config_proof','target_proof','idle','module_running','endpoint_available'}
+            if (not isinstance(expected,dict) or set(expected)!=fields or type(expected['schema_version']) is not int or expected['schema_version']!=1
+                or type(expected['idle']) is not bool or any(expected[k] is not None and type(expected[k]) is not bool for k in ('module_running','endpoint_available'))
+                or any(expected[k] is not None and (type(expected[k]) is not str or not _HASH.fullmatch(expected[k])) for k in ('instance','config_proof','target_proof'))
+                or expected['instance'] is None or type(req['run_id']) is not str or not re.fullmatch('[0-9a-f]{32}',req['run_id'])):raise OperationError('invalid_request')
+    if op in {"member_inspect", "member_execute", "member_observe"}:
+        from . import member_actions
+        if op == "member_inspect":
+            try:member_actions.validate_target(req["operation"],req["inputs"])
+            except member_actions.Refused:raise OperationError("invalid_request") from None
+        else:
+            try:member_actions.validate(req["proof"])
+            except member_actions.Refused:raise OperationError("invalid_request") from None
+        if op == "member_execute" and (type(req["run_id"]) is not str or not re.fullmatch('[a-f0-9]{32}',req["run_id"])):
+            raise OperationError("invalid_request")
     if "number" in keys and (type(req["number"]) is not str or not extensions.NUMBER.fullmatch(req["number"])):
         raise OperationError("invalid_request")
     if "target" in keys and req["target"] not in ("ari", "dialplan"):
@@ -433,12 +487,47 @@ def _mutate(rx, kind, req):
 def dispatch(req):
     try:
         op = _validate(req)
-        deadline = time.monotonic() + 45
+        curated_op=op in {'curated_inspect','endpoint_inspect','curated_execute','endpoint_execute'}
+        deadline = time.monotonic() + (15 if op.startswith("member_") else 12 if curated_op else 45)
         def rx(command, arg=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError()
-            return ctl.run(command, arg, timeout_s=min(10, remaining))
+            options = {"require_socket_identity": True} if op == "catalog_read" or curated_op or op.startswith("member_") else {}
+            return ctl.run(
+                command, arg,
+                timeout_s=min(3 if curated_op or op.startswith("member_") or op in {"registrations", "catalog_read"} else 10, remaining),
+                **options,
+            )
+        if op == "catalog_read":
+            if req["check"] == "installed_display":
+                from . import installed_displays as display
+                try:
+                    form = display.authorize(req["form"], rx(ctl.Command.HELP))
+                except display.NotAdvertised:
+                    raise OperationError("display_not_advertised") from None
+                return display.project(str(form), rx(ctl.Command.INSTALLED_DISPLAY, form))
+            queue = req.get("queue")
+            module = req.get("module")
+            text = rx(catalog.COMMANDS[req["check"]], module if module is not None else queue)
+            projection = {"listing_schema": req["listing_schema"]} if "listing_schema" in req else {}
+            return catalog.parse(req["check"], text, queue=queue, module=module, application=req.get("application"), **projection)
+        if curated_op:
+            from . import curated
+            if op.endswith('_inspect'):return curated.inspect(req['kind'],req['endpoint'],rx)
+            return curated.execute(req['kind'],req['endpoint'],req['expected'],rx)
+        if op in {"member_inspect", "member_execute", "member_observe"}:
+            from . import member_actions
+            try:
+                if op == "member_inspect":return {"proof":member_actions.inspect(req["operation"],req["inputs"],rx)}
+                if op == "member_execute":return member_actions.execute(req["proof"],rx)
+                return {"state":member_actions.observe(req["proof"],rx)}
+            except member_actions.Refused as exc:
+                error = OperationError(str(exc))
+                error.observed_version = exc.observed_version
+                raise error from None
+        if op == "registrations":
+            return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS), include_names=req.get("identity_schema") == 2)}
         if op == "probe_socket":
             info = os.lstat(ctl.SOCKET_PATH)
             if not stat.S_ISSOCK(info.st_mode):
@@ -519,6 +608,10 @@ def dispatch(req):
             return result
         kind = req["target"] if op in {"restore", "cleanup_stage"} else "dialplan" if op == "write_dialplan" else "ari"
         return _mutate(rx, kind, req)
+    except InspectionRefused as exc:
+        error = OperationError(str(exc))
+        error.observed_version = exc.observed_version
+        raise error from None
     except OperationError:
         raise
     except blocks.BlockError as exc:

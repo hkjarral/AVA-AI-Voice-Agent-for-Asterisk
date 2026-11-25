@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Button } from '../ui';
+import {ControlSocketAccess, type SocketDetection} from './ControlSocketAccess';
 
 type Check = {
     id: string;
@@ -20,7 +21,7 @@ const labels: Record<string, string> = {
     not_applicable: 'Not applicable',
 };
 
-export function ConnectionCheckList({ refresh = 0 }: { refresh?: number }) {
+export function ConnectionCheckList({ refresh = 0, socket }: { refresh?: number; socket?: SocketDetection }) {
     const [attempt, setAttempt] = useState(0);
     const [report, setReport] = useState<Report | null>(null);
     const [state, setState] = useState<'loading' | 'ready' | 'error'>('loading');
@@ -58,6 +59,7 @@ export function ConnectionCheckList({ refresh = 0 }: { refresh?: number }) {
                     Run checks again
                 </Button>
             </div>
+            <ControlSocketAccess result={socket}/>
             {state === 'loading' && <p role="status">Checking the connection…</p>}
             {state === 'error' && (
                 <p role="alert">

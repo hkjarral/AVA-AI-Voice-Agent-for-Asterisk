@@ -44,7 +44,7 @@ async def test_group_audience_schema_and_runtime_are_both_count_only(site, monke
     chat_links.allow_group("telegram","team",owner=account.id)
     principal = authority.resolve("telegram","desk","team", **source())
     assert principal.on_behalf_of.id == account.id
-    assert {x["function"]["name"] for x in registry.tool_schemas(principal)} == {"system_health","call_stats","list_active_calls"}
+    assert {x["function"]["name"] for x in registry.tool_schemas(principal)} == {"system_health","call_stats","list_active_calls","pbx_trunk_status","pbx_extension_status","pbx_live_calls","pbx_diagnose"}
     with pytest.raises(dispatcher.ToolError):
         await dispatcher.call_tool(principal,"get_call",{"call_id":"fixture"})
     from api import system
@@ -351,3 +351,21 @@ async def test_hello_lists_available_fixed_questions_without_model(site, monkeyp
     assert "Live calls" in response["text"]
     assert "System status" in response["text"]
     assert "receipt" in response
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('name',['pbx_trunk_status','pbx_extension_status','pbx_live_calls','pbx_diagnose'])
+async def test_pbx_group_tools_recheck_real_link_and_return_only_health(site,monkeypatch,name):
+    from assistant import dispatcher
+    from services import chat_authority as authority
+    from services.pbx_state import PBXStateClient,PBXState
+    store,account=site
+    chat_links.allow_group('telegram','team',owner=account.id)
+    principal=authority.resolve('telegram','desk','team',**source())
+    read=AsyncMock(return_value=PBXState(coverage={'state':'unknown','since':900.0}))
+    monkeypatch.setattr(PBXStateClient,'read',read)
+    args={'subject':'pbx'} if name=='pbx_diagnose' else {}
+    assert await dispatcher.call_tool(principal,name,args)=={'state':'unknown'}
+    chat_links.remove_group('telegram','team')
+    with pytest.raises(dispatcher.ToolError,match='forbidden'):await dispatcher.call_tool(principal,name,args)
+    read.assert_awaited_once()

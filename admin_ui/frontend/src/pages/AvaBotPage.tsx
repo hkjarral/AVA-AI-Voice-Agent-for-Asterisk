@@ -1,10 +1,15 @@
+import FrogmanConnection from '../components/avabot/FrogmanConnection';
+import FrogmanGroups from '../components/avabot/FrogmanGroups';
+import FrogmanMembers from '../components/avabot/FrogmanMembers';
+import PhoneLines from '../components/avabot/PhoneLines';
+import AlertSettings from '../components/avabot/AlertSettings';
 import ChatOperations from '../components/avabot/ChatOperations';
 import CallingControls from '../components/avabot/CallingControls';
 import BusinessProfile from '../components/avabot/BusinessProfile';
 import ChatApprovalSettings from '../components/avabot/ChatApprovalSettings';
 import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
 import axios from 'axios';
-import { useState } from 'react';
+import { useCallback, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import { hasActiveSave, hasPendingSettings } from '../hooks/settingsNavigation';
 import AssistantActivity from '../components/chat/AssistantActivity';
@@ -16,7 +21,7 @@ import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../com
 import { Button, PageHeader, Tabs } from '../components/ui';
 import { SecretInput } from '../components/ui/SecretInput';
 
-const tabs = ['Overview','Channels','Operations','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
+const tabs = ['Overview','Channels','Alerts','Operations','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
 
 function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) {
     const [key,setKey]=useState('');
@@ -46,14 +51,21 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 }
 
 export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
+    const [frogmanConnection,setFrogmanConnection]=useState<{version?:number;blocked:boolean}>({blocked:true});
+    const [frogmanGroup,setFrogmanGroup]=useState<{version:number;connection:number;enabled:boolean}|null>(null);
+    const connectionChanged=useCallback((version:number|null)=>setFrogmanConnection(old=>version===null
+        ? old.blocked?old:{...old,blocked:true}
+        : old.version===version&&!old.blocked?old:{version,blocked:false}),[]);
+    const groupChanged=useCallback((version:number,connection:number,enabled:boolean)=>setFrogmanGroup(old=>old?.version===version&&old.connection===connection&&old.enabled===enabled?old:{version,connection,enabled}),[]);
+    const membersVersion = !frogmanConnection.blocked && frogmanGroup?.enabled && frogmanGroup.connection === frogmanConnection.version ? frogmanGroup.version : undefined;
     const [tab,setTab]=useState(() => new URLSearchParams(window.location.search).has('draft')||window.location.hash.toLowerCase()==='#calling'
-        ? 'Calling' : window.location.hash === '#operations' ? 'Operations' : 'Overview');
+        ? 'Calling' : ['#operations','#frogman'].includes(window.location.hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(window.location.hash.toLowerCase()) ? 'Alerts' : 'Overview');
     const {confirm}=useConfirmDialog();
     async function selectTab(next:string) {
         if (next===tab) return;
-        if ((tab==='Profile'||tab==='Calling') && hasPendingSettings()) {
+        if ((tab==='Profile'||tab==='Calling'||tab==='Alerts'||tab==='Operations') && hasPendingSettings()) {
             if (hasActiveSave()) return;
-            const discard=await confirm({title:'Discard unsaved changes?',description:tab==='Calling'?'Your calling controls have unsaved edits.':'Your business profile has unsaved edits.',
+            const discard=await confirm({title:'Discard unsaved changes?',description:tab==='Calling'?'Your calling controls have unsaved edits.':tab==='Operations'?'Your Asterisk check settings have unsaved edits.':tab==='Alerts'?'Your alert rules have unsaved edits.':'Your business profile has unsaved edits.',
                 confirmText:'Discard changes',cancelText:'Keep editing',variant:'destructive'});
             if (!discard || hasActiveSave()) return;
         }
@@ -96,7 +108,15 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                         {channel==='slack' && status.channels!.slack.installation_epoch!=null &&
                             <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
                     </div>)}</>}
-                {tab === 'Operations' && <ChatOperations/>}
+                {tab === 'Operations' && <><ChatOperations/>{capabilities.includes('config.read') && <>
+                    <FrogmanConnection canManage={named && capabilities.includes('config.approve')} onConnectionChange={connectionChanged}
+                        groupPanel={<FrogmanGroups canManage={named && capabilities.includes('config.approve')} connectionVersion={frogmanConnection.version} blocked={frogmanConnection.blocked} onRevision={groupChanged}/>}/>
+                    {named && capabilities.includes('calls.content') && <FrogmanMembers
+                        key={`${frogmanConnection.version}/${membersVersion}`}
+                        connectionVersion={frogmanConnection.version} groupVersion={membersVersion}/>}
+                </>}</>}
+                {tab === 'Alerts' && <><AlertSettings/>{named && capabilities.includes('config.read') &&
+                    <PhoneLines canName={capabilities.includes('config.approve')}/>}</>}
                 {tab === 'Profile' && <BusinessProfile/>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}

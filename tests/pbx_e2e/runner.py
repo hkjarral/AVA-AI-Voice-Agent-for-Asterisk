@@ -84,15 +84,19 @@ def fixture(includes):
                 "--mount",
                 f"type=volume,src={project}_run,dst=/run/asterisk,readonly",
             ]
-            if op in {"write_dialplan", "write_ari_user", "restore", "cleanup_stage"}:
+            config_writers = {"write_dialplan", "write_ari_user", "restore", "cleanup_stage"}
+            if op in config_writers | {"curated_execute", "endpoint_execute", "member_execute"}:
                 flags += ["--label", "org.ava.pbx-writer.run=" + request["run_id"]]
-            if op not in {"probe_socket", "socket_settings"}:
-                flags += [
-                    "--mount",
-                    f"type=volume,src={project}_conf,dst=/etc/asterisk" + ("" if write else ",readonly"),
-                ]
+            socket_only = {
+                "probe_socket", "socket_settings", "catalog_read", "registrations",
+                "endpoint_inspect", "endpoint_execute", "member_inspect", "member_execute",
+                "member_observe",
+            }
+            if op not in socket_only:
+                mode = "" if write and op in config_writers | {"check_access"} else ",readonly"
+                flags += ["--mount", f"type=volume,src={project}_conf,dst=/etc/asterisk{mode}"]
             reply = subprocess.run(
-                base + flags + ["ava-h1-helper:local"],
+                base + flags + [env.get("AVA_H1_HELPER_IMAGE", "ava-h1-helper:local")],
                 env=env,
                 input=json.dumps(request),
                 capture_output=True,

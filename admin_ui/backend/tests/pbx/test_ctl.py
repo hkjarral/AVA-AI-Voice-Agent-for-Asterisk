@@ -10,9 +10,13 @@ from pbx_helper import ctl
 
 @pytest.mark.parametrize(('command','arg'), [
     ('core show version', None), (ctl.Command.VERSION, 'extra'),
+    ('core show application Stasis', None), (ctl.Command.APPLICATIONS, 'Stasis'),
     (ctl.Command.DIALPLAN_SHOW,None), (ctl.Command.DIALPLAN_SHOW,'name with spaces'),
     (ctl.Command.DIALPLAN_SHOW,'x\n'), (ctl.Command.DIALPLAN_SHOW,'x'*65),
     (ctl.Command.DIALPLAN_SHOW,'not/a/context'),
+    (ctl.Command.MODULES,'extra'),(ctl.Command.MODULE_EXACT,None),
+    (ctl.Command.MODULE_EXACT,'../x.so'),(ctl.Command.MODULE_EXACT,'x.so;quit'),
+    (ctl.Command.MODULE_EXACT,'x.so extra'),
 ])
 def test_unknown_commands_and_arguments_never_open_socket(command, arg, monkeypatch):
     monkeypatch.setattr(socket,'socket',lambda *_: pytest.fail('opened a socket'))
@@ -42,8 +46,10 @@ def exchange(tmp_path,monkeypatch,reply,*,command=None,arg=None,timeout=1):
 
 
 def test_framing_and_closed_set(tmp_path,monkeypatch):
-    assert {c.value for c in ctl.Command} == {'core show version','core show settings','core show channels count',
-        'http show status','dialplan reload','module reload res_ari.so','dialplan show','dialplan show {number}@from-internal','ari show users','ari show apps'}
+    assert {c.value for c in ctl.Command} == {
+        'core show help', '<installed display>', 'core show applications', 'bridge show all', 'bridge technology show',
+        'core show taskprocessors','core show taskprocessor alerted subsystems','module show','module show like {module}','core show codecs','core show codecs audio','core show codecs video','core show codecs image','core show codecs text','core show channeltypes','core show file formats','core show image formats','pjsip show version','queue show','pjsip show endpoints','pjsip show contacts','module reload res_pjsip.so','pjsip qualify','core show uptime','core show uptime seconds','core show calls','core show calls uptime','core show calls uptime seconds','module show like res_pjsip.so','core show version','core show settings','core show channels count',
+        'http show status','pjsip show registrations','dialplan reload','module reload res_ari.so','dialplan show','dialplan show {number}@from-internal','ari show users','ari show apps','core show channels concise','channel request hangup','queue show {queue}','queue pause member','queue unpause member'}
     def reply(client):
         client.sendall(b'fixture/123/20.20.1\n')
         payload = client.recv(512)
@@ -54,6 +60,10 @@ def test_framing_and_closed_set(tmp_path,monkeypatch):
     assert text == 'recorded context output\n'
     _, payload = exchange(tmp_path,monkeypatch,reply,command=ctl.Command.EXTENSION_SHOW,arg='00081')
     assert payload == b'cli quit after dialplan show 00081@from-internal\x00'
+    _, payload = exchange(tmp_path,monkeypatch,reply,command=ctl.Command.MODULE_EXACT,arg='chan_Test-2.so')
+    assert payload == b'cli quit after module show like chan_Test-2.so\x00'
+    _, payload = exchange(tmp_path,monkeypatch,reply,command=ctl.Command.MODULES)
+    assert payload == b'cli quit after module show\x00'
 
 
 def test_global_deadline_on_slow_peer(tmp_path,monkeypatch):

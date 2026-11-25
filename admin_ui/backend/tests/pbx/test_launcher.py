@@ -282,3 +282,44 @@ def test_running_admin_docker_socket_cannot_be_mounted_even_under_another_name(d
         paths=launcher.HostPaths(cfg, sock), ids=launcher.HostIds(991, 990), read_only=True))
     assert result == {"ok": False, "error": "unsafe_host_path"}
     assert daemon.spec is None
+
+
+def test_registration_read_is_socket_only_and_cannot_request_write_mode(daemon):
+    paths = launcher.HostPaths(None, "/run/asterisk/asterisk.ctl")
+    ids = launcher.HostIds(991, 990)
+    assert asyncio.run(
+        launcher.run_helper(
+            {"op": "registrations"}, paths=paths, ids=ids, read_only=False
+        )
+    ) == {"ok": False, "error": "invalid_request"}
+    assert daemon.spec is None
+    assert asyncio.run(
+        launcher.run_helper(
+            {"op": "registrations"}, paths=paths, ids=ids, read_only=True
+        )
+    ) == {"ok": True}
+    spec = daemon.spec
+    assert [(m["Target"], m["ReadOnly"]) for m in spec["mounts"]] == [
+        ("/run/asterisk/asterisk.ctl", True)
+    ]
+    assert spec["network_mode"] == "none" and spec["read_only"] is True
+    assert spec["cap_drop"] == ["ALL"] and spec["security_opt"] == ["no-new-privileges"]
+    assert (
+        spec["entrypoint"] == ["python", "-I", "-m", "pbx_helper"]
+        and spec["command"] == []
+    )
+    assert spec["log_config"]["Type"] == "none"
+    assert json.loads(daemon.payload) == {"op": "registrations"}
+
+
+@pytest.mark.parametrize('op,config',[('curated_execute','/etc/asterisk'),('endpoint_execute',None)])
+def test_curated_mutation_is_labelled_but_never_mounts_writable_config(daemon,op,config):
+    reply=asyncio.run(launcher.run_helper({'op':op,'run_id':'a'*32},
+        paths=launcher.HostPaths(config,'/run/asterisk/asterisk.ctl'),ids=launcher.HostIds(991,990),read_only=False))
+    assert reply=={'ok':True}
+    assert daemon.spec['labels']=={launcher.WRITER_LABEL:'a'*32}
+    assert all(m['ReadOnly'] is True for m in daemon.spec['mounts'])
+    assert daemon.spec['read_only'] is True and daemon.spec['network_mode']=='none'
+    assert len(daemon.spec['mounts'])==(2 if config else 1)
+    with pytest.raises(launcher.Unavailable):
+        launcher._run({'op':op,'run_id':'a'*32},launcher.HostPaths(config,'/run/asterisk/asterisk.ctl'),launcher.HostIds(991,990),True)

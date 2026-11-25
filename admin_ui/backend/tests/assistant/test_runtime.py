@@ -8,6 +8,7 @@ import pytest
 
 from assistant.testing import FakePrincipal
 from assistant.tools import calls
+from services.principal import Principal
 from src.core.call_stages import explain
 from src.core.call_history import CallRecord
 from datetime import datetime, timezone
@@ -433,3 +434,46 @@ async def test_release_error_keeps_completed_call_explanation(fixture_call, monk
     assert answer.failing_stage == explain(fixture_call)["failing_stage"]
     assert len(answer.stages) == 9
     quota.release.assert_called_once_with("slot")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("command", "question", "expected"), [
+    ("queue show Reception", "How is the queue doing?", False),
+    ("queue show Reception", "Check the Reception queue.", True),
+    ("queue show Reception", "Check reception.", False),
+    ("queue show Reception", "Check Reception-East.", False),
+    ("queue show Reception", "Please check Reception.", True),
+    ("module show like chan_Test-2.so", "Which modules are loaded?", False),
+    ("module show like chan_Test-2.so", "Check chan_Test-2.so.", True),
+    ("module show like chan_Test-2.so", "Check chan_Test-2.so.disabled.", False),
+    ("module show like res_pjsip.so", "Is the PJSIP module running?", True),
+])
+async def test_named_pbx_read_target_must_come_from_operator_words(monkeypatch, command, question, expected):
+    from assistant import runtime
+
+    requested = invoke("pbx_curated_read", {"command": command}, "display")
+    monkeypatch.setattr(runtime, "_complete", Script(reply(calls=[requested]), reply("The queue check completed.")))
+    execute = AsyncMock(return_value={"coverage": "known", "data": {"queued_callers": 1}})
+    monkeypatch.setattr(runtime, "call_tool", execute)
+    person = Principal("user", "fixture-user", "operator", frozenset({"config.read", "calls.read"}), False)
+    answer = await runtime.ask(person, question)
+    assert execute.await_count == int(expected)
+    if not expected:
+        assert "exact" in answer.text.lower() and "queue" in answer.text.lower()
+
+
+@pytest.mark.asyncio
+async def test_pbx_read_cannot_reuse_a_name_from_tool_output(monkeypatch):
+    from assistant import runtime
+
+    fixed = invoke("pbx_curated_read", {"command": "queue show"}, "inventory")
+    selected = invoke("pbx_curated_read", {"command": "queue show Reception"}, "named")
+    model = Script(reply(calls=[fixed]), reply(calls=[selected]), reply("The check completed."))
+    monkeypatch.setattr(runtime, "_complete", model)
+    execute = AsyncMock(return_value={"coverage": "known", "data": {"name": "Reception"}})
+    monkeypatch.setattr(runtime, "call_tool", execute)
+    person = Principal("user", "fixture-user", "operator", frozenset({"config.read", "calls.read"}), False)
+    answer = await runtime.ask(person, "Show queue status.")
+    execute.assert_awaited_once_with(person, fixed["name"], fixed["arguments"])
+    assert [(step.name, step.ok) for step in answer.tool_trace] == [(fixed["name"], True), (selected["name"], False)]
+    assert "exact" in answer.text.lower()

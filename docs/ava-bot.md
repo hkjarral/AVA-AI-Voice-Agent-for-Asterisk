@@ -356,6 +356,9 @@ With an assistant model enabled in **Providers**, a call card summarizes what th
 
 Choose **Full summary and transcript** to view what was recorded. AVA explains what the chat provider can store before sharing call content for the first time. Use the next-part instruction to keep reading a long transcript. Choose **Add note or follow-up** and follow the reply to save a note, follow-up, or call-back request. Open Call History to edit the entry, record an optional callback number or due time, or mark it done. A call-back request is a reminder for the operator.
 
+Enable **record_callback_request** in an Agent’s tools to capture a request during a call. The Agent can record the caller’s reason, a confirmed callback number and a requested time. It holds the request in memory until the call ends and Call History saves its shared note. An engine restart before that save can lose the request. The operator can edit or complete the note in Call History. Completing the Agent’s request resolves its alert. Calling the person back is a separate operator action.
+
+
 ### Listening to a call recording
 
 Listen requires call content access and a recording for the selected call. In a private Telegram chat, AVA can send a PCM WAV of up to 64 KiB as a document named `call.wav`. Larger recordings, other playback formats, and recordings on Slack, WhatsApp or in shared chats open in AVA. A recording link expires after ten minutes or when Admin restarts. Open it while signed in with the AVA account linked to that chat. If it expires, ask for Listen again.
@@ -363,3 +366,161 @@ Listen requires call content access and a recording for the selected call. In a 
 Set `AVA_UI_BASE_URL` in Admin’s environment to the HTTPS origin operators use for AVA, such as `https://ava.example.org`, to send a clickable link. Without it, the chat supplies the path to append to the operator’s own AVA address. A local development install may use HTTP on a numeric loopback address.
 
 The isolated change builder receives Core’s fixed field definitions and a directory containing only agent slugs and display names. Operators may use ordinary language or an agent’s display name. If names match several agents, AVA asks which one and shows literal, safely escaped names and IDs. Directory names never supply replacement text. Core checks the chosen identity again before writing a draft; a changed or deleted identity requires a fresh request. Boolean meanings are interpreted from the sender’s verbatim typed request, while replacement text and numbers must occur in that sender’s words. Large installations send only mentioned identities once the full directory would exceed its bounded context.
+
+### Phone line registration and alerts
+
+On a host that also runs Asterisk, open **AVA Bot → Alerts** and turn on **Read local Asterisk registrations**. Save the change. An authorized operator can then ask for outbound line registration status. Sending the reply in a linked chat shares that status with the chat service. PJSIP endpoint and contact display counts are separate observations. In listing schema 2, **Not in use** is the listed endpoint device state; a **NonQual** contact is unqualified, with unknown reachability. A listed contact may be static or registered, so AVA does not infer registration from it. Avail and Unavail are Asterisk’s reported available or failed qualification states. Their changes do not establish carrier service, registration or call success. These reads return bounded counts only, without endpoint/contact identifiers. Existing clients retain their original schema and may report an unfamiliar layout as unknown. An explicit endpoint `listing_schema: 3` read additionally requires current `calls.read` and reports only the reviewed one-channel In use/Up shape as aggregate endpoint/channel counts. The helper discards channel, extension, application and connected-line fields. Nonempty connected-line ID, multiple channels, other active states or incomplete blocks remain unknown; no caller or call-success inference is made. The assistant’s normal default remains schema 2. Counts-only and call-content groups cannot use this direct-only curated read. Linked direct authority is resolved again after helper I/O. The browser API reauthenticates its original session before releasing schema 3 counts, including current named-account/recovery credentials. The browser offers a separate active endpoint display and falls back on schema rejection only, preserving older servers without retrying denied permission. Static contacts may legitimately appear with dynamic-registration MaxContact zero.
+
+With **Read local Asterisk registrations** enabled, request `pjsip show registrations` in your linked direct chat or browser Ask AVA. AVA uses the existing protected reader and returns only aggregate registered, unregistered, rejected and stopped counts. It shares the same switch and read budget as other registration checks; it does not add another poll. Configuration read access is required; Ask AVA also keeps its existing call-read requirement. Groups and service/API credentials cannot use this direct human check. Missing or stale evidence stays unknown, and these counts do not prove call reachability or missed calls. No per-line identifiers or raw output are shared.
+
+New installations enable every alert rule. The daily check starts at 09:00 in the installation’s time zone. Individual administrators can mute alerts. AVA automatically monitors phones that active agents can transfer to. To narrow coverage, select specific phones under **Extensions to monitor**.
+
+**Phone line down** needs local registration checks as described above. AVA samples once a minute. By default, two observations a minute apart confirm the change. A stopped registration or a missing observation leaves the result unknown. A registration recovery tells you that Asterisk registered again. Check Call History separately when investigating missed calls.
+
+Choose **Extensions to monitor** to watch configured transfer destinations. Set the offline and recovery delays under **Thresholds**. A newly selected extension must first be observed online before AVA can report that it went offline.
+
+
+With **Unusual activity** enabled, AVA can report repeated calls from one caller number and unusually high hourly volume. Repeat alerts count distinct retained calls in the chosen window. Volume counts the hour when a call record was saved, so a long call counts when its record reaches History. By default AVA compares a closed hour with the same local hour on seven previous days. It starts collecting this evidence after upgrade. Deleted reference data, a gap in capture or an ambiguous daylight-saving hour can postpone the comparison.
+
+
+In a linked administrator’s direct chat, send `/alerts` to see the available alert types and their status. Use `/alerts mute line` or `/alerts unmute line` to change delivery of phone-line notices for that chat. Quiet hours normally defer delivery. Phone-line and call-failure notices can arrive during quiet hours unless you mute them. If WhatsApp needs a customer reply, AVA holds the details until it can deliver them in the permitted window.
+
+When calls are failing, a current direct-chat notice can offer **Review backup engine** for that Agent or **Review AI engine restart**. Each button prepares a separate confirmation card under your current permissions and Operations settings. A resolved incident or an expired notice asks you to check Home.
+
+For a current phone-line notice, choose **Line status and next steps**. AVA rechecks the exact registration and shows its current state with troubleshooting guidance. It uses a recent observation or attempts a bounded read when needed. Missing status or continued rejection does not prove that any calls were missed. Check Call History separately; the control makes no setup change.
+
+For a selected-extension offline notice, choose **Affected agent routes**. Before sharing routing identifiers, AVA explains that the chat provider can store them. Request the details again after reading that notice, or open **Agents** privately. This routing-specific disclosure does not grant access to caller content. AVA checks the exact still-selected offline endpoint and each active Agent’s effective transfer configuration. The reply describes configuration risk, not a failed call or transfer, and cannot establish what the PBX dialplan ultimately did. Identifiers that cannot be safely shown are redacted; ambiguous mappings or unavailable evidence withhold the details.
+
+Both reads require a currently linked administrator’s direct chat with configuration and call read access. AVA rechecks current evidence and permissions before admitting details for delivery. Muted, resolved, stale or revoked notices cannot expose details. If the bot cannot show the control, the notice offers a scoped `pbxdetails` command (`/pbxdetails` on Telegram and WhatsApp), or you can check AVA privately. Do not forward its reference.
+
+For an open callback request or unanswered-transfer notice, select **Caller details** in your linked direct chat. Sharing requires call content access. AVA shows the chat provider’s disclosure before it shares details for the first time. Callback details include the current shared note and requested number when available. A completed callback or deleted record makes the details unavailable.
+
+A notice delayed by quiet hours shows the measurement from the time printed on it. A later recovery can arrive as a separate message. Repeated-caller alerts give the observed count and time window. Volume alerts compare the recorded hour with the median of the comparable days.
+
+**Caller waiting** shows how long AVA has continuously observed a caller in a queue or waiting on a transfer it controls. It can also tell you when a live-agent request has no configured destination, when the selected endpoint is offline, or when a recent device check found it busy. If monitoring is interrupted, AVA needs fresh observations before it can report a duration again. A missing check leaves the outcome unknown.
+
+For an AVA-owned wait, a linked administrator with current call read and call content permissions can receive caller ID with the duration and reason in their own direct chat. AVA uses the existing chat-provider disclosure before sharing identity for the first time. If that disclosure has already been acknowledged, an eligible notice can include the details directly. Otherwise, choose **View caller wait details** and follow the sharing prompt. Caller ID is supplied by the phone system; it is not verified identity. Generic Home alerts, stored notice proofs, closed-window notification templates and assistant memory do not receive these caller details.
+
+Private details print **Checked at** with a UTC time. Before admitting a pending reply for native delivery, AVA rechecks the exact live call and transfer/request, routing ownership, visibility and recipient permissions. An ended or changed call, stale observation, unavailable engine or revoked access withholds the pending details. A reply staged more than 15 seconds ago also needs a fresh read. Choose the details control on the current notice again. Queue observations without a proven AVA-owned caller mapping retain only the generic duration and reason, with the limits stated; an unknown identity does not mean offline or empty.
+
+Core and the bot negotiate operator-alert button support without changing API version 2. The version-one presentation capability is `operator_alert_buttons_v1`; its four original actions remain unchanged. The additive `operator_alert_buttons_v2` adds PBX alert details. A new bot sends only the negotiated version’s actions, and Core also accepts older bots without a capability list. These lists grant no additional access. Older bots receive text instead of unsupported controls. In a linked direct chat, a waiting-caller notice may supply a scoped `waitdetails` command (`/waitdetails` on Telegram and WhatsApp) to request the same protected read. Do not forward the reference. An older Core receives no unnegotiated capability fields. Callback and unanswered-transfer notices stay generic when the bot cannot offer their History detail control.
+
+
+To receive **Daily checks passed**, choose a local time under **AVA Bot → Alerts** and enable the check. AVA looks for fresh evidence during the next five minutes. A missing daylight-saving time is skipped, and a repeated hour can yield one notice for the day. AVA needs a current PBX connection, positive registration and selected-extension checks, recent ordinary call evidence, and current serviceability of the agents’ providers. A configured provider name alone cannot prove serviceability. If any required check lacks evidence, or a warning or critical alert is open, AVA withholds the message. The schedule creates no provider traffic.
+
+
+#### PBX workload checks
+
+Enable **PBX workload** under **Asterisk status checks** to read task queues in the browser or a direct assistant. Current queued work is separate from historical maximum depth and processed tasks. Neither is a CPU usage or call-health measurement. **Workload display** can also request Asterisk's reported taskprocessor subsystem alerts; only its verified zero-alert layout is supported, while positive or unfamiliar output remains unknown. A zero is not an all-clear. Names are omitted, and enabling this group does not create a monitor or an action.
+
+## Local Asterisk operations
+
+In **AVA Bot → Operations**, an administrator can enable dialplan reloads, PJSIP reloads or endpoint qualification. Each has a separate switch and an installation limit of five approvals per UTC day. Request one operation in your linked direct chat. A qualify request needs the exact endpoint identifier. Read the card and confirm it before the deadline.
+
+Two further actions can **hang up one named call connection** or **pause/unpause one queue device**. They also begin disabled and each allows five approvals per UTC day. Hangup needs the exact current channel name and both call-read and call-content permission. Its private card shows the exact call ID, Asterisk state, connection age and masked caller. A connected card always says **Connected**. Age alone never establishes that a call is stuck; connection age is not connected talk time or waiting time.
+
+The provisional recent-call boundary is **10 minutes since answer**. This read cannot establish time since answer, so **every connected call** requires a specific risk sentence naming that channel, call ID and masked caller. A long-ringing connection that was just answered cannot use its old channel age to skip this confirmation. AVA refuses the ordinary request and supplies that exact risk sentence. Explicitly confirm that exact sentence to request a new card, then approve the delivered card normally. “OK”, a previous generic approval or a sentence copied only from bot history cannot supply that confirmation. The operator's own risk wording is verified through the existing quoted-operand contract. This extra confirmation does not bypass any normal approval, permission, ceiling or replay check. At approval, execution and inside the helper, AVA checks the same identity, state, caller evidence and consistent age progression again; changed risk requires a new review. Existing hangup cards from the older evidence format cannot be used.
+
+Unescaped punctuation can make an Asterisk concise row ambiguous. AVA never guesses the caller or column offsets. That target remains unavailable, but unrelated fully verified targets remain usable. Every row still participates in duplicate channel/call-ID checks, so an unreadable row cannot hide a reused target. Caller names and full numbers are not included in the preview or proof. Hangup is irreversible; AVA can confirm that the reviewed call is no longer listed but cannot establish why it ended.
+
+For a queue change, specify the exact queue, device entry and whether to pause or unpause it. Configuration-read permission is required. This changes the selected queue entry, not a particular person. Check who will receive calls before approval. AVA rejects observable membership or pause-event changes and ambiguous listings, but a rapid replacement can be indistinguishable in Asterisk's second-granularity output. Unpause can immediately offer a waiting call. The phone system may remember the state depending on its settings; the previous pause reason is cleared. AVA checks the resulting state and never automatically repeats an uncertain request.
+
+A reload reads **files already saved on the PBX**, including changes made outside AVA. It does **not** publish FreePBX GUI edits awaiting **Apply Config**. Use FreePBX's normal Apply Config workflow for those edits. AVA binds the inspected file versions and refuses a changed set. It also refuses configuration sources it cannot verify within its existing boundary; this patch does not relax includes, symbolic-link or external-source checks or claim which FreePBX installation satisfies them. Read-only verification of the FreePBX 17 / Asterisk 20.20.1 installation found `/etc/asterisk`, a regular `extconfig.conf` including the regular local `extconfig_custom.conf` once, and no active realtime mappings in either file. The current helper nevertheless deliberately refuses any include in `extconfig.conf` or `sorcery.conf`. Therefore the reload file check refuses this installation even though those two files are regular and no realtime mapping was found. This is a policy limit, not evidence of a broken FreePBX configuration. Use FreePBX's normal Apply Config maintenance workflow; do not change its include chain to make an AVA check pass. No physical reload was approved or performed by this verification. Endpoint response checks, hangup and queue changes do not use this global reload file gate.
+
+These actions were checked on **Asterisk 20.20.1**. Other **Asterisk 20** point releases must return the same strictly verified shapes; a matching major version alone is insufficient. Other majors and unfamiliar states or layouts are refused. When a safe version reading is available, refusal states both the checked and found version. No real PBX qualification of another point release is claimed here.
+
+If AVA cannot verify local access or the response:
+1. Open **System → Asterisk**.
+2. Run **Connection Check**. Ask the PBX administrator to follow its instructions for the reported server access or compatibility problem.
+3. Select **Re-check**, then request a new card. AVA never obtains a sudo password or elevates its runtime privileges.
+
+If the result says the request may have been sent, check the PBX before requesting another change. AVA checks without repeating it. A running phone component or currently reachable device describes its present state, not proof that a particular reload or check completed.
+
+### Dialplan application registration
+
+On **Asterisk Setup → Asterisk status checks**, enable **Dialplan application registration** and select **Save display groups**. In the browser, leave the application name empty for a count or enter an exact, case-sensitive name. In Ask AVA or your linked direct chat, use `core show applications` for the count or `core show application Stasis` to check Stasis.
+
+Both requests read the registered application list. The helper matches the name locally and returns only the count or the registration status. “Not registered” means the application is absent from the running instance’s registered application list. “Unknown” means AVA could not verify the listing or match the capitalization. To verify routing, ARI or media, use their connection checks and a test call.
+
+### Bridge observations
+
+On **Asterisk Setup → Asterisk status checks**, enable **Bridge observations** and select **Save display groups**. Choose a **Bridge display** and select **Read Bridge observations**. You can also send either request below through Ask AVA or your linked direct chat.
+
+| Operator question | Request | What AVA can verify |
+| --- | --- | --- |
+| How many bridges and member channels does Asterisk show? | `bridge show all` | Counts for the holding-bridge layout AVA recognizes. Other layouts return “unknown.” |
+| How many bridge technologies does Asterisk show? | `bridge technology show` | Counts for recognized, unsuspended technologies. A suspended or unfamiliar technology returns “unknown.” |
+
+Asterisk gives neither listing a total. Use the counts as a snapshot of the displayed rows. Bridge names, IDs and channel details stay inside the helper.
+
+Both display groups start off. They require configuration read permission, and reading active bridge membership also requires call read permission. Ask AVA requires call read permission for either group. Linked direct chats use the person's current permissions. Counts-only chats and service credentials have no access to these checks.
+
+
+### Checking another Asterisk display
+
+1. In **System → Asterisk → Asterisk status checks**, enable **Other Asterisk displays** and save. Existing curated checks keep their own switches.
+2. In Ask AVA or your linked direct chat, include the exact command. For example, ask “How many active channels does `core show channels` report?” Live-channel and named endpoint details require call-read permission. To inspect one dialplan context, use `dialplan show` followed by its exact name.
+3. Ask for the underlying output when you need it, or select **Include the sanitized technical output** on the Asterisk page. Chat sends the bounded operational text to the configured assistant. AVA masks private-looking values and removes authentication sections and channel variables. Operators should treat remaining extension names and routing details as internal.
+
+AVA checks the command against the current help on this installation. Credential displays and commands that change the phone system are withheld. Phone-number patterns are masked for every reader. Named endpoint tables keep routing parameters visible while masking authentication references. A partial listing reports the rows that fit. It cannot establish a total, an absent extension, or a successful call. If a display is unavailable, check the exact spelling, access and installed Asterisk modules.
+
+## Unlock full FreePBX control (optional)
+
+AVA can connect to the separate Frogman 2.9.2 module on FreePBX 17. The connection and all read groups start off. Normal AVA calls and Asterisk checks work without Frogman. For 8.0, this connection reads selected information; changes to ring-group members remain manual.
+
+Frogman is a separate project licensed under **AGPL-3.0**. AVA includes none of its code. The connector follows the [integration guide at source commit c0360c7727229fc8fa9399fca8ebf9abec09e850](https://github.com/mwtcmi/frogman/blob/c0360c7727229fc8fa9399fca8ebf9abec09e850/INTEGRATION.md); the [module declaration](https://github.com/mwtcmi/frogman/blob/c0360c7727229fc8fa9399fca8ebf9abec09e850/module.xml) states its version and licence. This does not change AVA Bot's separate licence.
+
+### Connect and check
+
+1. Ask your PBX administrator to install Frogman **2.9.2** separately. For a new installation, get its module package from the [official release](https://github.com/mwtcmi/frogman/releases/tag/v2.9.2). In FreePBX, open **Admin → Module Admin → Upload modules**, upload the package and select **Install → Process → Confirm** for Frogman. Apply configuration as directed during your maintenance window.
+2. Have the administrator create a dedicated **read-level remote token** and provide the direct PBX HTTPS address, such as `https://pbx.example.invalid:8443`. Use only the scheme, host and optional port, without a login or page path. Keep the token out of chat and shared Environment settings.
+3. Sign in to AVA with a named administrator account that can read and approve configuration. Open **AVA Bot → Operations → Unlock full FreePBX control (optional)**. Enter the address and token. If HTTPS uses a private or self-signed certificate, complete the certificate steps below.
+4. Enable connection checks, save and select **Test connection**. No check starts automatically. A successful check shows the reported Frogman version and the available read count.
+5. Select only the read groups you need, then save. Confirm the saved choices after reloading. Changing the address, token or certificate turns groups off until you review and save them again.
+
+The token and optional public certificate are stored only in private Admin storage. Protect that volume's backups. Configuration readers see whether they are saved; they never receive the saved values. Neither value is taken from shared Environment settings. The token is not sent to the bot, engine or local model containers.
+
+### Trust a private or self-signed certificate
+
+1. In FreePBX, open **Admin → Certificate Management**. Ask the PBX administrator to download the public CA certificate used by the HTTPS server, or the server's own self-signed certificate. Do not export a private key.
+2. Verify its **SHA-256 fingerprint** with that administrator through a trusted separate channel, and confirm the HTTPS hostname matches the certificate. Do not trust a certificate solely because it was downloaded from an unverified connection.
+3. Paste the public certificate into **Trusted CA certificate (PEM)** on the connector card. It must contain `BEGIN CERTIFICATE` and `END CERTIFICATE` lines. Up to eight certificates and 64 KiB total are accepted; private keys are refused.
+4. Save and select **Test connection**. Confirm the reported version. Certificate verification and hostname checks always remain on; the extra CA applies only to this connector.
+5. To remove the private trust choice, select **Use system trusted certificates** and save. Test again. If an older Core does not offer a certificate field, update Core or ask the PBX administrator to install a publicly trusted certificate.
+
+For API clients, `GET /api/frogman/settings` returns public settings, `token_set` and `trusted_ca_set`, never the token or certificate. Include the current `expected` version on `PUT`. At the same PBX address, omit `trusted_ca_pem` to keep it. Changing the address clears the saved CA unless you also supply the certificate for the new address. Send a PEM certificate to replace it, or send null to clear it. Token omission keeps it at the same address; replacing the address needs a fresh, different token, and clearing a token requires the connection to be off. `POST /api/frogman/discover` checks the saved connection using the current administrator session. `GET /api/frogman/status` reads local state.
+
+### If the check fails
+
+- **Certificate not trusted:** ask the PBX administrator to verify the hostname and certificate chain, then follow the numbered certificate steps above. Do not turn verification off.
+- **Token rejected:** 1. Have the PBX administrator create a new read-level remote token in Frogman. 2. Choose **Replace** on this card, paste it and save. 3. Select **Test connection**. FreePBX reads stay paused until access works again.
+- **Version not tested:** 1. Check the reported installed version. AVA was tested with 2.9.2. 2. Ask the administrator to use that release or wait for an AVA update supporting the installed version. 3. Test again after that change.
+- **Cannot reach Frogman:** 1. Check the direct HTTPS address. 2. Have the PBX administrator confirm the server is running and reachable from the AVA server. 3. Test again after repair.
+- **Unexpected tool list:** 1. Verify Frogman 2.9.2. 2. Ask the administrator to check that a proxy or login page is not replacing the reply. 3. Test again after repair.
+- **Reply too large:** 1. Have the PBX administrator inspect the module and proxy response. 2. Keep AVA's size limits in place. 3. Test again after the reply is corrected.
+- **Address redirected:** 1. Obtain the final direct HTTPS address. 2. Save it with a fresh token and verified certificate. 3. Test again; AVA does not follow redirects.
+- **Settings changed or saving was uncertain:** 1. Select **Reload connection settings**. 2. Review the saved address and token/certificate indicators. 3. Enter replacements only if still needed, save and test. Do not repeat an uncertain save blindly.
+- **Private storage unavailable:** 1. Ask the installation administrator to check the private Admin volume and permissions. 2. Reload after repair. 3. Enter a token only if it is not saved, then test.
+
+### Choose the information available to AVA
+
+Choose from configuration counts, extension directory, phone-line directory, ring groups and FreePBX modules. The token must allow those reads. The total Frogman tool list can include many other tools that AVA does not expose. A selected group is a saved choice; each request still checks current account permission and access to the PBX. A read count does not establish telephone service.
+
+In a private administrator chat, ask a specific question such as “Why can't extension 201 dial out?” With the extension directory enabled, AVA can report a matching configured extension and its technology. A missing or partial entry leaves the status unknown. A directory entry does not tell you whether the phone responds or which outbound route the PBX will select. A phone reachability check is a separate approved action that sends a test request to the phone.
+
+If the token is rejected or the installed version differs from 2.9.2, chat states the problem and asks an administrator to open **AVA Bot → Operations → Unlock full FreePBX control (optional)**. It does not silently substitute another token or tool.
+
+### Read ring-group members, then make changes in FreePBX
+
+Use a named administrator account with the required configuration and private-content permissions. Enable the **Ring groups** read group and enter the exact ring-group number in the read-only member display. Confirm the complete current member list before following the manual steps. In private administrator chat, ask for the current members of that exact group. Group chats, counts-only audiences and revoked links cannot receive private member details.
+
+A dedicated read-level token is sufficient for this read. AVA does not send a membership dry run, approval or change to Frogman. No member-change control is offered. A failed or incomplete read leaves the members unknown; verify them directly in FreePBX before editing.
+
+1. In FreePBX, open **Applications → Ring Groups**.
+2. Choose the exact group and check its current members again.
+3. Edit the member list, taking care not to replace another administrator's recent changes.
+4. Select **Submit**.
+5. Select **Apply Config**.
+6. Reopen the group and confirm the saved members. Then use your normal authorized phone test to check the intended routing.
+
+AVA Bot follows [its own licence](../ava_bot/LICENSE). Frogman is a separate AGPL-3.0 project and none of its code is bundled with AVA.

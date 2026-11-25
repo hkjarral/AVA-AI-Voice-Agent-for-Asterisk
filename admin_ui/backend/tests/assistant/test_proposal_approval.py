@@ -377,7 +377,12 @@ def test_decisions_are_absent_from_model_http_and_dispatch_tables():
     load_tools()
     names = set(REGISTRY)
     offered = {entry["function"]["name"] for entry in tool_schemas(ADMIN)}
-    assert names == ASSISTANT_TOOLS and len(names) == 20
+    assert names == ASSISTANT_TOOLS and len(names) == 33
+    optional_reads = {
+        "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",
+        "fm_list_ringgroups", "fm_get_ringgroup", "fm_module_status", "frogman_extension_context",
+    }
+    assert optional_reads <= names and optional_reads.isdisjoint(offered)
     assert "search_knowledge" in offered
     assert offered <= names
     assert not any(word in name for name in names for word in ("approve", "reject"))

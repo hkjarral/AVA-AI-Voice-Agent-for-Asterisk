@@ -254,6 +254,13 @@ class CallSession:
     error_message: Optional[str] = None                              # Error if call failed
     transfer_destination: Optional[str] = None                       # Transfer target if transferred
     
+    # Volatile caller-confirmed note; never copied to diagnostics or tool results.
+    human_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    human_invocations: Dict[str, str] = field(default_factory=dict, repr=False)
+    human_availability: Dict[str, Any] = field(default_factory=dict, repr=False)
+    callback_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    callback_invocations: Dict[str, str] = field(default_factory=dict, repr=False)
+
     notification_state: Any = None  # bounded, in-memory Pushover event ownership
 
     # Pre-call tool results (Milestone 24) - CRM lookup data injected into prompts

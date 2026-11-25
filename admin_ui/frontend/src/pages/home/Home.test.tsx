@@ -372,3 +372,16 @@ it('retains the agent review row when acknowledgment fails', async () => {
     expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
     expect(screen.queryByText('private error')).toBeNull();
 });
+
+it.each([[true,false,true],[true,true,false],[false,false,false]])('limits the Phone lines shortcut to the named administrator',async(admin,recovery,visible)=>{
+    access.isAdmin=admin;
+    access.user = {is_recovery: recovery};
+    try {
+        page();
+        await screen.findByRole('heading',{name:'Home'});
+        const link=screen.queryByRole('link',{name:'Phone lines'});
+        if (visible) expect(link).toHaveAttribute('href','/ava-bot#phone-lines');
+        else expect(link).toBeNull();
+        expect(axios.get).not.toHaveBeenCalledWith('/api/chat/phone-lines', expect.anything());
+    } finally { access.user = null; }
+});

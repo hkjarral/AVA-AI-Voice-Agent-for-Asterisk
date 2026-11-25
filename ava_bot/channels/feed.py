@@ -8,6 +8,11 @@ from .base import Button, Card
 
 
 _COMMANDS = {
+    "wait_details": "/waitdetails",
+    "pbx_alert_details": "/pbxdetails",
+    "call_alert_details": "/call details",
+    "alert_switch": "/alertreview switch",
+    "alert_restart": "/alertreview restart",
     "call_transcript": "/call transcript",
     "call_listen": "/call listen",
     "call_note": "/call note",
@@ -21,12 +26,20 @@ _SETTINGS = {
     "feed_quiet": "/feed quiet hours",
 }
 _ACTIONS = {
+    "operator_alert": {"alert_switch", "alert_restart", "wait_details", "call_alert_details", "pbx_alert_details"},
     "call_feed": {"call_transcript", "call_listen", "call_note"},
     "feed_overflow": {"feed_list"},
     "feed_settings": set(_SETTINGS),
-    "feed_disclosure": {"call_share"},
+    "feed_disclosure": {"call_share", "wait_details", "call_alert_details", "pbx_alert_details"},
 }
 KINDS = frozenset(_ACTIONS)
+
+
+def operator_buttons(version=1):
+    """Send the exact peer-negotiated literal set; prior strict v1 accepts four."""
+    actions={"alert_switch", "alert_restart", "wait_details", "call_alert_details"}
+    if version >= 2:actions.add("pbx_alert_details")
+    return sorted(_ACTIONS["operator_alert"] & actions)
 
 
 def command_for(button):

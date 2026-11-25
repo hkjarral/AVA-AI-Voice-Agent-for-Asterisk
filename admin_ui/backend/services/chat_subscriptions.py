@@ -10,7 +10,8 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
-from services import chat_authority, chat_call_feed, chat_feed_pacing, chat_links
+from services.chat_operator_cards import Supported as OperatorButtons
+from services import chat_authority, chat_call_feed, chat_feed_pacing, chat_links, chat_operator_notices
 
 
 LEASE = 60
@@ -80,6 +81,7 @@ class Claim(Scope):
 
 
 class Attempt(Scope):
+    operator_buttons: OperatorButtons = Field(default_factory=list)
     op: Literal["attempt"]
     receipt: Receipt
 
@@ -122,6 +124,7 @@ def observe_customer(peer, occurred, *, generation, installation_binding):
             AND external_id=? AND installation_binding=? AND COALESCE(last_customer_at,0)<? RETURNING id""",
                           (occurred,peer,installation_binding,occurred)).fetchone()
         if link:
+            db.execute("DELETE FROM chat_operator_notice_templates WHERE link_id=?",(link[0],))
             db.execute("""UPDATE chat_subscriptions SET state='due',notice_accepted=0,reason=NULL,updated=?
                 WHERE link_id=? AND state='held' AND reason IN
                 ('customer_window_unverified','awaiting_customer','template_unavailable')""",
@@ -184,6 +187,9 @@ def quiet_now(now, zone_name, start, end):
 
 
 def _permit_kind(actor, kind):
+    if kind == chat_operator_notices.KIND:
+        return bool(actor and actor.audience == "direct" and actor.has("config.read")
+                    and actor.on_behalf_of and actor.on_behalf_of.is_admin)
     return actor and (kind != "alert" or (actor.has("config.read") and actor.audience=="direct"))
 
 
@@ -208,7 +214,7 @@ def subscribe(owner, spec, *, actor=None):
             (owner,spec.link_id,spec.group_id,weekdays,spec.local_time,event_spec,spec.kind)).fetchone()
         if existing:
             return {"handle":existing[0]}
-        if db.execute("SELECT count(*) FROM chat_subscriptions WHERE owner=?", (owner,)).fetchone()[0] >= 32:
+        if db.execute("SELECT count(*) FROM chat_subscriptions WHERE owner=? AND coalesce(json_extract(event_spec,'$.kind'),'')!='operator_notice'", (owner,)).fetchone()[0] >= 32:
             raise chat_links.RateLimited()
         handle = uuid.uuid4().hex
         now = int(_now())
@@ -229,7 +235,11 @@ def _expire(db, now):
     db.execute("""UPDATE chat_subscriptions SET state='held',reason='awaiting_customer',
                notice_accepted=0,lease_end=NULL,updated=?
                WHERE state='attempted' AND lease_end<=? AND delivery_mode='template'
-               AND json_extract(event_spec,'$.kind') IN ('operator_feed','operator_digest')""", (now, now))
+               AND json_extract(event_spec,'$.kind') IN ('operator_feed','operator_digest','operator_notice')""", (now, now))
+    db.execute("""UPDATE chat_subscriptions SET state='due',reason=NULL
+        WHERE state='held' AND reason='awaiting_customer' AND notice_accepted=0
+          AND json_extract(event_spec,'$.kind')='operator_notice'
+          AND NOT EXISTS(SELECT 1 FROM chat_operator_notice_templates f WHERE f.link_id=chat_subscriptions.link_id)""")
     db.execute("""UPDATE chat_subscriptions SET state='due',reason=NULL,notice_accepted=0
                WHERE state='held' AND reason='awaiting_customer' AND notice_accepted=0 AND EXISTS (
                   SELECT 1 FROM chat_links l WHERE l.id=chat_subscriptions.link_id
@@ -247,7 +257,7 @@ def mine(owner):
             s.event_spec, s.version, s.paused, s.state, s.reason, s.last_occurrence, i.binding IS NULL AS inactive
             FROM chat_subscriptions s LEFT JOIN active_chat_installations i
             ON s.channel=i.channel AND s.binding=i.binding
-            WHERE s.owner=? AND coalesce(json_extract(s.event_spec, '$.kind'), '') NOT IN ('operator_feed','operator_digest')
+            WHERE s.owner=? AND coalesce(json_extract(s.event_spec, '$.kind'), '') NOT IN ('operator_feed','operator_digest','operator_notice')
             ORDER BY s.created,s.handle""",(owner,))
         result = []
         for row in rows:
@@ -269,7 +279,7 @@ def edit(owner, handle, cmd, *, actor=None):
         _expire(db, now)
         row = db.execute("SELECT * FROM chat_subscriptions WHERE owner=? AND handle=? AND version=?",
                          (owner,handle,cmd.version)).fetchone()
-        if not row or row["state"]=="attempted" or json.loads(row["event_spec"]).get("kind") in chat_call_feed.MANAGED_KINDS:
+        if not row or row["state"]=="attempted" or json.loads(row["event_spec"]).get("kind") in (chat_call_feed.MANAGED_KINDS | {chat_operator_notices.KIND}):
             raise Conflict()
         spec = cmd.schedule
         if spec and (spec.link_id != row["link_id"] or spec.group_id != row["group_id"]):
@@ -291,7 +301,7 @@ def cancel(owner, handle, version, *, actor=None):
         _check_chat_actor(db,store,actor,owner)
         _expire(db,int(_now()))
         changed = db.execute("DELETE FROM chat_subscriptions WHERE owner=? AND handle=? AND version=? "
-                             "AND state!='attempted' AND coalesce(json_extract(event_spec, '$.kind'), '') NOT IN ('operator_feed','operator_digest')",
+                             "AND state!='attempted' AND coalesce(json_extract(event_spec, '$.kind'), '') NOT IN ('operator_feed','operator_digest','operator_notice')",
                              (owner,handle,version))
         if not changed.rowcount:
             raise Conflict()
@@ -305,7 +315,7 @@ def send_now(owner, handle, *, actor=None):
         _expire(db,now)
         changed = db.execute("""UPDATE chat_subscriptions SET manual=?,state='due',reason=NULL,receipt=NULL,notice_accepted=0,
             updated=? WHERE handle=? AND owner=? AND paused=0 AND state NOT IN ('claimed','attempted')
-            AND coalesce(json_extract(event_spec, '$.kind'), '') NOT IN ('operator_feed','operator_digest')
+            AND coalesce(json_extract(event_spec, '$.kind'), '') NOT IN ('operator_feed','operator_digest','operator_notice')
             AND (COALESCE(json_extract(event_spec,'$.kind'),'scheduled')='scheduled'
                  OR (state IN ('held','uncertain') AND occurrence IS NOT NULL))
             AND binding IN (SELECT binding FROM active_chat_installations)""",(now,now,handle,owner))
@@ -320,6 +330,12 @@ def _due(db, store, row, now, zone, *, claim=False):
         return None
     spec = json.loads(row["event_spec"])
     kind = spec.get("kind","scheduled")
+    if kind == chat_operator_notices.KIND:
+        actor = _principal(db,store,row["link_id"],row["owner"],None,row["channel"],row["binding"])
+        if (actor and chat_operator_notices.template_waiting(db,row['link_id'])
+                and _delivery_mode(db,actor,now) != {'mode':'text'}):
+            return None
+        return chat_operator_notices.due(db,store,row,actor,now,zone)
     if kind in chat_call_feed.MANAGED_KINDS:
         actor = _principal(db, store, row["link_id"], row["owner"], row["group_id"], row["channel"], row["binding"])
         if actor is None:
@@ -393,6 +409,10 @@ def _remember_sent_feed(db, store, row, room):
 def _prepare(cmd):
     from services import chat_action_dispatch
     now = int(_now())
+    if cmd.op in {"list", "claim"} and not chat_operator_notices.stage(
+        now, scope=(cmd.channel,cmd.generation,cmd.installation_binding)
+    ):
+        raise Conflict()
     store = chat_links._store()
     zone = _zone()
     with store.transaction() as db:
@@ -409,13 +429,13 @@ def _prepare(cmd):
             rows = db.execute("""SELECT s.*, json_extract(s.event_spec,'$.kind') AS kind
                 FROM chat_subscriptions s LEFT JOIN chat_call_feed f ON f.link_id=s.link_id
                 WHERE s.channel=? AND s.binding=? ORDER BY
-                CASE WHEN json_extract(s.event_spec,'$.kind') IN ('operator_feed','operator_digest')
+                CASE WHEN json_extract(s.event_spec,'$.kind') IN ('operator_feed','operator_digest','operator_notice')
                      THEN coalesce(f.last_turn_at,0) ELSE s.updated END, s.updated,s.handle""", scope)
             for row in rows:
                 if _due(db,store,row,now,zone) is None:
                     continue
                 item = {"handle":row["handle"], "state":"held" if row["state"]=="held" else "due"}
-                if row["kind"] in chat_call_feed.MANAGED_KINDS:
+                if row["kind"] in (chat_call_feed.MANAGED_KINDS | {chat_operator_notices.KIND}):
                     if row["link_id"] in seen_links:
                         second_turns.append(item)
                         continue
@@ -446,6 +466,12 @@ def _prepare(cmd):
             if state != "attempted" and not (state=="claimed" and cmd.outcome=="held"):
                 raise Conflict()
             if cmd.outcome=="held":
+                if (state=="attempted" and row['delivery_mode']=='text'
+                        and json.loads(row['event_spec']).get('kind')==chat_operator_notices.KIND):
+                    chat_operator_notices.release_held(db,row)
+                if (state=="attempted" and row["delivery_mode"]=="template"
+                        and json.loads(row["event_spec"]).get("kind")==chat_operator_notices.KIND):
+                    chat_operator_notices.release_template(db,row)
                 reason = "template_unavailable" if row["delivery_mode"]=="template" else "delivery_unavailable"
                 return _held(db,row,now,reason)
             if cmd.outcome=="sent" and row["delivery_mode"]=="text":
@@ -459,7 +485,7 @@ def _prepare(cmd):
                 from services.chat_approval import advance_outbound
                 advance_outbound(db,row["link_id"])
             if row["delivery_mode"]=="template" and (
-                cmd.outcome=="sent" or json.loads(row["event_spec"]).get("kind") in chat_call_feed.MANAGED_KINDS
+                cmd.outcome=="sent" or json.loads(row["event_spec"]).get("kind") in (chat_call_feed.MANAGED_KINDS | {chat_operator_notices.KIND})
             ):
                 if cmd.outcome=="sent":
                     db.execute("UPDATE chat_channel_settings SET template_verified=1 WHERE channel='whatsapp'")
@@ -485,6 +511,10 @@ def _prepare(cmd):
         if not _permit_kind(actor,spec.get("kind","scheduled")):
             return _held(db,row,now,"link_or_grant_changed")
         kind = spec.get("kind")
+        if kind == chat_operator_notices.KIND:
+            if not chat_operator_notices.prepare(db,store,row,actor,occurrence,now,zone,claim=cmd.op=="claim"):
+                return _held(db,row,now,"operator_notice_changed")
+            spec = json.loads(db.execute('SELECT event_spec FROM chat_subscriptions WHERE handle=?',(row['handle'],)).fetchone()[0])
         if kind in chat_call_feed.MANAGED_KINDS:
             prefs = chat_call_feed._settings_in(db, store, actor)
             if not chat_call_feed.eligible(db, store, actor, prefs, now, zone, kind):
@@ -511,6 +541,9 @@ def _prepare(cmd):
                 db.execute("UPDATE chat_subscriptions SET occurrence=?,window_start=? WHERE handle=?",
                            (occurrence,after,row["handle"]))
             return _held(db,row,now,"customer_window_unverified")
+        if (kind == chat_operator_notices.KIND and mode["mode"] == "template"
+                and chat_operator_notices.template_waiting(db,row["link_id"])):
+            return _held(db,row,now,"awaiting_customer")
         if cmd.op == "claim":
             receipt = secrets.token_urlsafe(32)
             db.execute("""UPDATE chat_subscriptions SET state='claimed',reason=NULL,receipt=?,occurrence=?,
@@ -546,7 +579,7 @@ async def _report_text(principal, occurrence):
     return text
 
 
-def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None, batch_handle=None, source_available=True):
+def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None, batch_handle=None, source_available=True, wait_text=None):
     # Projection can perform I/O. Check the same lease, identity and current grants afterwards.
     store = chat_links._store()
     with store.transaction() as db:
@@ -562,6 +595,9 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
         if spec.get("kind") == "alert" and quiet_now(now, _zone(), spec.get("quiet_start"), spec.get("quiet_end")):
             return _held(db, row, now, "quiet_hours")
         kind = spec.get("kind")
+        if kind == chat_operator_notices.KIND and not chat_operator_notices.authorize(
+            db,store,row,actor,occurrence,now,_zone()):
+            return _held(db,row,now,"operator_notice_changed")
         feed = kind in chat_call_feed.MANAGED_KINDS
         if feed and not chat_call_feed.eligible(db, store, actor, feed_settings, now, _zone(), kind):
             return _held(db, row, now, "feed_settings_changed")
@@ -581,6 +617,49 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
         if _delivery_mode(db, actor, now) != mode:
             return _held(db, row, now, "customer_window_unverified")
         if cmd.op == "attempt":
+            if (kind == chat_operator_notices.KIND and mode['mode']=='template'
+                    and not chat_operator_notices.reserve_template(db,row,now)):
+                return _held(db,row,now,"awaiting_customer")
+            if kind == chat_operator_notices.KIND and mode['mode']=='text':
+                if (spec["notice"]["alert_kind"] in {"unanswered_transfer", "callback_requested"}
+                        and spec["notice"]["phase"] == "resolved"
+                        and text != chat_operator_notices.text(spec, actor, db=db)):
+                    return _held(db,row,now,"followup_changed")
+                if not chat_operator_notices.authorize(db,store,row,actor,occurrence,now,_zone(),consume=True):
+                    return _held(db,row,now,"operator_notice_changed")
+                from services import chat_notice_actions, chat_wait_details
+                if "ended_seq" in spec["notice"]:
+                    card=None
+                elif (spec["notice"]["alert_kind"] == "caller_waiting"
+                        and spec["notice"]["phase"] == "opened"):
+                    card = chat_wait_details.card(actor, spec["notice"], text)
+                    if (card is not None
+                            and isinstance(wait_text, chat_wait_details.PrivateText)
+                            and now - 5 <= wait_text.observed_at <= now + 2
+                            and actor.has("calls.content")
+                            and chat_wait_details.disclosed_in(db, actor)):
+                        text += " " + wait_text
+                        card["fields"] = [["Caller waiting", text]]
+                elif spec["notice"]["alert_kind"] in {"phone_line_down","extension_offline"}:
+                    from services import chat_pbx_alert_details
+                    card=chat_pbx_alert_details.card(actor,spec["notice"],text)
+                elif (spec["notice"]["alert_kind"] in {"callback_requested", "unanswered_transfer"}
+                        and "call_alert_details" not in cmd.operator_buttons):
+                    # Do not mint a History reference a legacy bot cannot offer.
+                    card = None
+                else:
+                    card = chat_notice_actions.card(db, actor, spec["notice"], now, text)
+                if card is not None:
+                    from services import chat_operator_cards
+                    if chat_operator_cards.supports(card, cmd.operator_buttons):
+                        text = None
+                    else:
+                        if spec["notice"]["alert_kind"] == "caller_waiting":
+                            text += " To view details in this direct chat, send " + chat_wait_details.command(actor, spec["notice"]) + "."
+                        if spec["notice"]["alert_kind"] in {"phone_line_down","extension_offline"}:
+                            from services import chat_pbx_alert_details
+                            text += " Open AVA privately for current status and next steps, or send " + chat_pbx_alert_details.command(actor,spec["notice"]) + "."
+                        card = None
             if feed:
                 individual = kind == chat_call_feed.EVENT_KIND and batch is None and mode["mode"] == "text"
                 if not chat_feed_pacing.reserve(db, row, now, individual=individual):
@@ -621,11 +700,19 @@ async def exchange(payload):
     if isinstance(prepared,dict):
         return prepared
     actor, occurrence, receipt, mode, spec, after = prepared
-    text = card = None
+    text = card = wait_text = None
     source_available = True
     if mode["mode"]=="text":
         kind = spec.get("kind", "scheduled")
-        if kind == chat_call_feed.EVENT_KIND:
+        if kind == chat_operator_notices.KIND:
+            text = chat_operator_notices.text(spec, actor)
+            if (cmd.op == "attempt"
+                    and spec["notice"].get("alert_kind") == "caller_waiting"
+                    and spec["notice"].get("phase") == "opened"
+                    and "ended_seq" not in spec["notice"]):
+                from services import chat_wait_details
+                wait_text = await chat_wait_details.private_text(actor, spec["notice"])
+        elif kind == chat_call_feed.EVENT_KIND:
             if cmd.op == "attempt":
                 if "batch" in spec:
                     source_available = await asyncio.to_thread(chat_call_feed.history_available)
@@ -649,7 +736,7 @@ async def exchange(payload):
             from services.chat_report_events import project_event
             text = await project_event(actor,spec,after=after,occurrence=occurrence)
     return await asyncio.to_thread(
-        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings"), spec.get("batch"), source_available
+        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings"), spec.get("batch"), source_available, wait_text
     )
 
 
@@ -668,6 +755,8 @@ def _held_snapshot(owner, handle):
         actor = _principal(db, store, row["link_id"], owner, None, row["channel"], row["binding"])
         spec = json.loads(row["event_spec"])
         kind = spec.get("kind", "scheduled")
+        if kind == chat_operator_notices.KIND:
+            raise Conflict()  # Managed operator notices are never caller-authored reports.
         if not _permit_kind(actor, kind):
             raise Conflict()
         config = db.execute("SELECT settings FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()

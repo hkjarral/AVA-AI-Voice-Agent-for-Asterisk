@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Assistant lookups retain Knowledge and read-only FreePBX tools together, including the restrictions on mixed requests and follow-up actions.
+
 - CLI update plans preserve local filenames on older Git versions. Home now dates its upgrade checklist from a detected 7.x Agent database migration and hides completed tasks. Fresh or partly migrated 8.0 schemas do not start a new upgrade window.
 - Unset protected credentials now offer **Add**, while saved credentials retain **Replace**. The setup wizard explains its provider recommendation and uses factual Google/OpenAI descriptions without competing setup-speed claims.
 
@@ -53,6 +55,113 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Updates check Docker-host disk, selected Local AI build memory and both job-directory writers before preparing builds or reserving a Web job. Refusals show capacity or setup guidance without automatic cleanup or permission changes.
 - System → Updates can acknowledge an interrupted job as cancelled only after proving its exact runner is absent, Docker matches this installation and the shared updater lock is free. The administrator review preserves recovery metadata and records the decision. Quiet or stale logs no longer release a Web reservation; retained runners, incomplete startup and uncertain observations fail closed. Cancellation does not start rollback or stop a process.
+- Named administrators can look up current ring-group members with a read-level Frogman token. AVA shows the manual FreePBX steps for changing them and handles a membership lookup separately from other requested checks. Administrators can also save the certificate for their private PBX and see recovery steps when the token, certificate or installed version prevents a lookup.
+
+- After reading Frogman data, the assistant can summarize the result. Any additional check or change requires a new operator message.
+
+- The administrator response audit now checks Frogman group settings with both named and recovery accounts and verifies that the saved token stays private.
+
+- Administrators can enable selected Frogman inventory reads and ask about a configured extension from a private chat.
+
+- Phone endpoint checks keep routing and media settings visible after a masked authentication reference.
+
+- The phone reachability approval now identifies the active test request and explains how to verify outbound dialing.
+
+- The chat guide now explains operational displays, call-read permissions and partial output.
+
+- The extension privacy check now tests every returned text field independently of numeric observation times.
+
+- Administrators can connect an optional Frogman installation over HTTPS and verify its catalog version. AVA keeps the connector credential in private Admin storage.
+
+- Enabled Asterisk displays now include installed channel, endpoint and dialplan checks. Call-sensitive reads recheck permissions, and the assistant receives bounded display text with private-looking values masked.
+
+- The phone-line directory now declares its administrator access requirement at the route entrance as well as checking the current named account.
+
+### Fixed
+
+- The daily subscription sends one scheduled, neutral “Line not verified” notice per local day when fresh outgoing-line checks have never been observed working. Later exact-line verification uses the ordinary recovery hold and sends one check-passing notice, without claiming a historical outage or successful incoming calls. Disabled subscriptions do not replay an obsolete notice.
+
+- Operator notices use installation-local time, plain check-specific opening/recovery guidance, and one bound summary for held closed episodes without replaying interleaved or later events. Alerts explains a never-seen-working outgoing line instead of issuing an all-clear. Direct administrators can name verified phone lines; scoped checks resolve current transfer/line aliases and ask when names are missing or ambiguous.
+
+- Transfer follow-ups preserve the order of the recorded outcomes when a call contains multiple attempts.
+- New installations enable all operator alert rules and schedule the daily check at 09:00 local time. Alerts follow the active agents’ transfer phones automatically unless an administrator selects specific phones. Local phone-system access remains a separate setting. Each threshold explains its default and unit.
+- Asterisk monitoring now refreshes its extension and channel inventory while calls are active. A bounded event replay keeps overlapping channel changes, and lost connections or a full replay buffer still mark coverage unknown.
+- Unanswered transfer attempts create one durable History follow-up, and existing callback requests retain their own work item. Historical notices resolve only from recorded follow-up completion, with the completing operator and time shown only through authorized, consented projection; retries and restarts do not repeat the event. Historical work stays in History and the digest instead of Home’s live alerts or the daily health gate.
+
+- Small permitted engine/Admin clock differences no longer discard fresh signed PBX observations and prevent extension or queue alerts. Local receive-time anchoring preserves elapsed durations and alert holds, rejects out-of-order or stale samples, and checks daily freshness after awaited reads complete.
+
+
+- Operators can enable technical Asterisk displays discovered from local help, request a bounded measurement in Ask AVA or linked direct chat, and explicitly ask for a verified excerpt using the shared technical-output toggle.
+
+- Local PBX hangup reviews now show the observed connection state, age and masked caller. Every connected call whose time since answer is unverified requires the operator's exact risk confirmation before the ordinary approved card; changed evidence refuses execution. Ambiguous caller punctuation blocks only that target while preserving duplicate detection. Actions accept Asterisk 20 only with verified output shapes, give numbered Connection Check guidance and distinguish saved PBX files from unpublished FreePBX GUI edits.
+
+- The AVA Bot Alerts tab shows verified phone lines and lets an authorized administrator name a line or restore its default name. The line list distinguishes the outgoing registration from incoming call reachability. Named administrators can open it from Home.
+- Add a separate default-off dialplan application registration check with bounded aggregate counts or exact operator-selected status, without sharing native help or claiming call readiness.
+- Administrators can opt into counts from reviewed bridge membership and technology displays. Counts cover displayed rows only, omit bridge/channel identities, and do not claim complete inventory or call health. Active membership reads recheck current configuration-read and call-read access before disclosure.
+
+- The exact `pjsip show registrations` request works through the normal protected display reader and Ask AVA, using the existing registration switch and budget while returning only aggregate counts.
+
+- The endpoint display keeps its call-read permission requirement visible on narrow screens and available to screen readers.
+
+- Administrators can opt into PBX workload checks for current task queues and separate historical counters. Taskprocessor subsystem alerts are reported only for the verified zero-alert layout; unfamiliar or positive layouts remain unknown.
+
+- An explicitly selected active endpoint display reports reviewed one-channel Up/In use endpoint counts with current call-read permission. Caller, channel and dialplan fields stay private; older listing meanings remain unchanged. Static contacts no longer fail a reviewed listing solely because dynamic registration MaxContact is zero.
+
+- Administrators can separately enable module inventory counts and exact module-file status checks. Substring or ambiguous matches remain unknown, names and descriptions stay out of results, and existing PJSIP module permission does not widen.
+
+- When the assistant requests a named PBX display, it asks for the exact target if the operator has not supplied its name.
+
+- Operations explains where to configure plain Asterisk. In Alerts, the shared queue and transfer wait threshold is labelled in seconds, and unsaved edits are retained when a tab change is cancelled.
+
+- PJSIP display counts distinguish endpoints marked Not in use and contacts marked NonQual, Avail or Unavail without inferring registration, carrier service or call health. An opt-in listing schema preserves older API meanings, with aggregate browser fallback for older servers.
+
+- Administrators can opt into local Asterisk media inventory counts for codec rows, channel drivers and file/image formats. The version group also reports PJPROJECT; these observations do not establish configured codecs or working media.
+- Authorized operators can request counts for one named Asterisk queue from the status checks or direct assistant.
+- Linked administrators can check an alerted phone registration and view active Agents’ effective routes to a still-selected offline endpoint. Routing identifiers require their own sharing notice; pending details are rechecked before delivery, with safe text for older bots. These reads do not infer missed calls or failed transfers.
+
+- Asterisk status checks can report the installed version, uptime in seconds, and current and processed call counts with optional uptime. Administrators can enable the version check separately.
+- Caller-wait notices can privately show caller ID, the observed duration and reason to currently authorized linked administrators after the chat disclosure. Pending details are withheld if the live call, ownership or visibility changes before the send check.
+
+- Core and the bot negotiate supported operator-alert buttons. Older peers receive text rather than unsupported controls, preserving existing API version compatibility.
+
+- Linked administrators can optionally review a named-channel hangup or an explicit queue-interface pause/unpause. Both begin disabled, bind the reviewed target and check the resulting state without automatically retrying an uncertain request.
+
+- Linked administrators can review an optional local dialplan reload, PJSIP reload or endpoint qualify. Each operation starts disabled and reports the evidence available after dispatch.
+
+- A linked administrator can open caller details from callback and unanswered-transfer notices. AVA checks the current record and sharing permission before sending the details.
+
+- Local Asterisk checks can also summarize queue, endpoint and contact listings. The new groups begin disabled on existing installations and use the shared settings switches.
+
+- Administrators can enable local Asterisk uptime, channel-count and PJSIP module checks in Asterisk settings or AVA Bot Operations. Authorized direct chats share the same controls.
+
+- Chat alerts now include the measured wait, registration outage duration, or call counts recorded at the time of the alert. Delayed notices retain their original measurements.
+
+- Caller-wait alerts now cover AVA-owned ringing transfers, calls awaiting handoff, and selected live-agent destinations with a confirmed availability problem.
+
+- Administrators can schedule a daily health notice. AVA sends it once per local date when the monitored checks have fresh positive evidence and no unresolved warnings or critical alerts.
+
+- An open call-failure notice can offer its recipient a backup-engine or restart review. Each button opens the existing confirmation flow for the affected agent or AI engine.
+
+- Linked administrators can receive and mute operator alerts in direct chat. Delivery respects quiet hours and records each episode transition before sending.
+
+- Host preflight verifies local Asterisk socket access. In apply mode it can restore the owner write bit on a verified local socket and report the result.
+
+- Unusual activity can compare ordinary calls saved in a closed hour with the same local hour on prior days. New installs begin collecting their own baseline.
+
+- Agents can capture caller-requested callbacks in shared Call History notes. Completing the agent-originated request resolves its alert.
+
+- Asterisk setup reports which local socket identity answered and gives recovery steps when it cannot verify access.
+
+- Administrators can enable repeat-caller alerts. AVA counts distinct saved ordinary calls and keeps phone numbers out of alert history.
+
+- Administrators can choose alert types, transfer extensions and thresholds under AVA Bot → Alerts. The page also controls whether AVA can read local Asterisk registrations. Saved settings apply to running checks.
+- AVA can monitor outbound registrations on a local Asterisk once per minute. A loss of registration on a previously registered line opens an alert. A missing observation or a stopped registration leaves the outcome unknown.
+- Home flags an attended transfer when Asterisk releases the destination leg before answer or its dial deadline expires. Multiple attempts on one call retain their separate outcomes.
+- Home tracks alert episodes for observed queue waits, configured extensions going offline, confirmed call-stage failures and agent-recorded callback requests. An observation gap leaves an existing episode open.
+- Ask AVA can report fresh outbound registration status to authorized operators when the local check is enabled, even if endpoint observation is unavailable.
+- A local Asterisk helper can read outbound PJSIP registration status when enabled. Only registration status and opaque identifiers leave the helper.
+- Ask AVA can check observed endpoint availability, live channel counts and queue waits. Group chats with counts-only access receive a health indicator.
+- AVA can observe endpoint availability and queue entries through its Asterisk connection. After a connection gap it reports what it can verify, including when a caller’s waiting time is unknown.
 
 - Linked administrators can enable reviewed chat actions for service restarts, backup-engine switches, agent availability and outbound calls. Each confirmation rechecks current permissions and the exact draft. Long call instructions can be reviewed page by page in chat or in full on the Calling page. Web and chat approvals share one dispatch and one quota charge.
 - AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.
@@ -236,6 +345,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Web updates and rollback now require Docker 23 or later and refuse older or unverified versions before helper or update work. The refusal names a verified installed version and offers Docker upgrade or the guarded host CLI, which remains supported on older daemons whose checks pass.
+- Document where operators enable application and bridge checks, the exact requests, required read permissions and the limits of their results.
 
 - Requesting a backup-engine switch in chat now checks the configured provider during card preparation. The card says which connection, model or account check passed, and an expired or failed check prevents the switch.
 

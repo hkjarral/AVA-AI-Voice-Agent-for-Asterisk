@@ -163,7 +163,8 @@ class StageRecorder:
             row.update(status=status, end_ms=self.elapsed_ms())
 
     def transfer(self, kind: str, state: TransferState, *, evidence: str,
-                 source: Source | None = None, attempt_id: str | None = None) -> bool:
+                 source: Source | None = None, attempt_id: str | None = None,
+                 outcome: Literal["unanswered"] | None = None) -> bool:
         """Record the observation and report whether it advanced the current attempt."""
         key = (kind, attempt_id)
         previous = self._transfer_attempts.get(key)
@@ -183,10 +184,13 @@ class StageRecorder:
             "source": source or ("asterisk" if state in ("answered", "pbx_accepted") else "engine"),
             "attempt": attempt,
         }
+        if outcome == "unanswered" and state == "failed":
+            observation["outcome"] = outcome
         if self._transfer is None:
             self._transfer = {"observations": []}
         self._transfer["observations"].append(observation)
         if attempt == len(self._transfer_attempts):
+            self._transfer.pop("outcome", None)
             self._transfer.update(observation)
             if state in ("pbx_accepted", "answered") and observation["source"] == "asterisk":
                 # The requested transfer has actually handed the call off.

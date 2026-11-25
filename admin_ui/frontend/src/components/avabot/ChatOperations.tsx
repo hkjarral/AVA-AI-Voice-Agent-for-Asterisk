@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useEffect, useState } from 'react';
 import { Button } from '../ui';
+import CuratedReads from '../pbx/CuratedReads';
 import ChatEngineBackups from './ChatEngineBackups';
 
 type Switch = {enabled: boolean; version: number};
@@ -53,6 +54,8 @@ export default function ChatOperations() {
 
     return <section aria-labelledby="chat-operations-heading" className="space-y-4">
         <h2 id="chat-operations-heading" className="text-lg font-semibold">Chat operations</h2>
+        <p>AVA can read supported Asterisk status and run the reviewed actions you enable. It cannot create extensions, ring groups or trunks.</p>
+        <p>Create those in your PBX’s administration interface, or ask your PBX administrator to update the configuration files on plain Asterisk.</p>
         {!error && !data && <p role="status">Loading chat operations…</p>}
         {error && <p role="alert">{error}</p>}
         {data && <>
@@ -84,6 +87,7 @@ export default function ChatOperations() {
         <Button disabled={busy} variant="secondary" onClick={() => {setData(null); setRevision(v => v + 1);}}>
             Refresh operations
         </Button>
+        {data && <CuratedReads canManage/>}
         <ChatEngineBackups/>
     </section>;
 }

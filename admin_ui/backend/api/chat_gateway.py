@@ -13,8 +13,9 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands
+from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands, chat_operator_notices
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
+from services.chat_operator_cards import Supported as OperatorButtons
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -108,6 +109,7 @@ class Delivery(Sender):
 
 
 class Message(Sender):
+    operator_buttons: OperatorButtons = Field(default_factory=list)
     customer_message_at: int | None = Field(default=None, gt=0, lt=2**53)
 
     @model_validator(mode="after")
@@ -171,7 +173,10 @@ def _capability_list(principal):
     if principal.has("calls.read"):
         lines.append("Show call counts. Try Calls today or Live calls.")
     if principal.has("config.read"):
-        lines.append("Check the phone system. Ask for System status.")
+        line = "Check the phone system. Ask for System status."
+        if principal.audience == "direct":
+            line += " Your chat provider receives the Asterisk measurements you request here."
+        lines.append(line)
     if principal.group_id is None:
         actions = ["Save a personal note when you say “remember that …”"]
         if chat_approval.eligible(principal):
@@ -205,6 +210,11 @@ async def handle_message(payload):
             return {"accepted":False}
         sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
                                          generation=event.generation, installation_binding=event.installation_binding)
+        from services import chat_wait_details, chat_pbx_alert_details
+        pbx_validation = (await chat_pbx_alert_details.validate_pending(sender,event.delivery_room,event.receipt)
+                          if sender and event.kind == "check_delivery" else None)
+        wait_validation = (await chat_wait_details.validate_pending(sender, event.delivery_room, event.receipt)
+                           if sender and event.kind == "check_delivery" else None)
         accepted = bool(
             sender
             and await asyncio.to_thread(
@@ -214,6 +224,8 @@ async def handle_message(payload):
                 event.receipt,
                 check_delivery=event.kind == "check_delivery",
                 native_ref=event.native_ref,
+                wait_validation=wait_validation,
+                pbx_validation=pbx_validation,
             )
         )
         response={"accepted":accepted}
@@ -245,7 +257,10 @@ async def handle_message(payload):
     feed_protection = None
     feed_welcome = False
     memory_welcome = False
-    feed_action = call_feed_actions.is_command(body.text)
+    from services import chat_wait_details, chat_pbx_alert_details
+    pbx_action = chat_pbx_alert_details.is_command(body.text)
+    wait_action = chat_wait_details.is_command(body.text)
+    feed_action = call_feed_actions.is_command(body.text) or wait_action or pbx_action
     command = chat_conversation.memory_command(body.text)
     conversation = None
     private_call = False
@@ -308,6 +323,13 @@ async def handle_message(payload):
     try:
         from services import chat_call_flow
         from services import chat_call_pages
+        from services import chat_notice_actions
+        if chat_notice_actions.is_command(body.text):
+            private_call = True
+            if not body.want_receipt:
+                return await finish("withheld", chat_notice_actions.UNAVAILABLE)
+            card, decision = await asyncio.to_thread(chat_notice_actions.review, principal, body.delivery_room, body.text)
+            return await finish("completed", card.get("text", ""), card=card if card["kind"] == "card" else None)
         edited=await asyncio.to_thread(chat_call_pages.typed,principal,body.delivery_room,body.text) if body.want_receipt else None
         if not edited:
             edited=await asyncio.to_thread(chat_call_flow.accept_edit,principal,body.delivery_room,body.text,body.reply_to) if body.want_receipt else None
@@ -342,7 +364,14 @@ async def handle_message(payload):
         if feed_action:
             if not body.want_receipt:
                 return await finish("withheld", TRY_AGAIN)
-            offered = await call_feed_actions.dispatch(principal, body.text)
+            if pbx_action:
+                offered = await chat_pbx_alert_details.dispatch(principal,body.text,supported=body.operator_buttons)
+            elif wait_action:
+                offered = await chat_wait_details.dispatch(
+                    principal, body.text, supported=body.operator_buttons
+                )
+            else:
+                offered = await call_feed_actions.dispatch(principal, body.text)
             if not await asyncio.to_thread(chat_authority.current, principal):
                 return await finish("withheld", UNLINKED)
             feed_protection = offered.protection
@@ -359,7 +388,10 @@ async def handle_message(payload):
             feed_text = "/" + feed_text.strip()
         feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, feed_text)
         report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
-        if feed_reply is not None:
+        notice_reply = await asyncio.to_thread(chat_operator_notices.handle, principal, body.text)
+        if notice_reply is not None:
+            text, outcome = notice_reply, "completed"
+        elif feed_reply is not None:
             text, outcome = feed_reply, "completed"
             if question in {"feed", "/feed", "/feed welcome"}:
                 configured = await asyncio.to_thread(chat_call_feed.settings, principal)

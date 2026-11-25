@@ -12,7 +12,7 @@ from services import call_cards, call_notes, chat_authority, chat_call_feed, cha
 
 _HANDLE = re.compile(r"[a-f0-9]{32}")
 _ACTION = re.compile(r"/?call\s+([a-z]+)\s+([a-f0-9]{32})(?:\s+([\s\S]+))?", re.IGNORECASE)
-_PLAIN_ACTION = re.compile(r"call\s+(?:open|list|transcript|listen|note|share|save)(?:\s|$)", re.IGNORECASE)
+_PLAIN_ACTION = re.compile(r"call\s+(?:open|list|transcript|listen|note|share|save|details)(?:\s|$)", re.IGNORECASE)
 UNAVAILABLE = "This call or card is no longer available in this chat. Open AVA Call History to find the call."
 HELP = "Use the call card to open the transcript, listen, or add a note. Send /feed to manage this chat’s feed."
 CHANNEL = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}
@@ -158,11 +158,19 @@ def stage_reply(db, actor, digest, mode, stamp):
 
 
 def check_reply(db, actor, digest, *, delivered):
-    row = db.execute("SELECT scope,mode FROM call_feed_reply_guards WHERE receipt=?", (digest,)).fetchone()
+    row = db.execute("SELECT scope,mode,expires FROM call_feed_reply_guards WHERE receipt=?", (digest,)).fetchone()
     if row is None:
         return True
+    if row["mode"].startswith("pbx_alert_details:"):
+        from services import chat_pbx_alert_details
+        return (row["expires"] > now() and row["scope"] == _scope(actor)
+                and chat_pbx_alert_details.check_delivery(db,actor,row["mode"],now(),delivered=delivered))
     if actor.audience != "direct" or not actor.has("calls.content") or row["scope"] != _scope(actor):
         return False
+    if row["mode"].startswith("alert_history:"):
+        from services import chat_alert_history_details
+        if not chat_alert_history_details.check_delivery(db, actor, row["mode"], now()):
+            return False
     if delivered:
         if row["mode"] == "notice":
             db.execute("""INSERT INTO call_feed_disclosures VALUES(?,?)
@@ -243,6 +251,9 @@ async def dispatch(actor, text):
     ref = await asyncio.to_thread(resolve, actor, token)
     if ref is None:
         return _text(UNAVAILABLE)
+    if ref.purpose == "alert_history":
+        from services import chat_alert_history_details
+        return await asyncio.to_thread(chat_alert_history_details.details, actor, ref, command, args, now())
     result = await _dispatch_ref(actor, ref, command, args, hint)
     # Retain only the independently checked call reference. A form token,
     # saved note, transcript, audio path or recording never enters memory.

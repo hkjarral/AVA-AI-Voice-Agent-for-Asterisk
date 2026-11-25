@@ -620,6 +620,8 @@ Tool Definitions:
             logger.warning(f"Could not import LiveAgentTransferTool: {e}")
         
         # Business tools
+        from src.tools.business.record_callback_request import RecordCallbackRequestTool
+        self.register(RecordCallbackRequestTool)
         try:
             from src.tools.business.email_summary import SendEmailSummaryTool
             self.register(SendEmailSummaryTool)

@@ -434,6 +434,29 @@ def build_in_call_tool_record(
         if redaction_mode is None
         else normalize_call_history_tool_redaction_mode(redaction_mode)
     )
+    if (canonical_name or tool_name) == "record_callback_request":
+        # The tool succeeds when it queues the note. The call stage and result
+        # stay pending until finalization. Private content belongs in the note.
+        queued = isinstance(result, dict) and result.get("status") == "pending"
+        return {
+            "type": "tool_result",
+            "call_id": str(call_id or ""),
+            "tool_call_id": stable_tool_call_id(tool_call_id),
+            "name": "record_callback_request",
+            "action": "record_callback_request",
+            "status": "success" if queued else "failure",
+            "target_id": None,
+            "params": {},
+            "result": "pending" if queued else "error",
+            "message": (
+                "Callback request queued for final History save."
+                if queued else "Callback request was not recorded."
+            ),
+            "redaction_mode": "strict",
+            "redacted_fields": ["params"],
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "duration_ms": round(max(0.0, float(duration_ms or 0.0)), 2),
+        }
     execution_params = parameters if isinstance(parameters, dict) else {}
     params, redacted_fields, sensitive_values = _sanitize_persisted_parameters(
         execution_params,

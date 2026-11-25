@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
-from src.core import call_feed_events, export_outbox
+from src.core import activity_history, call_feed_events, callback_requests, export_outbox, transfer_followups
 from src.core.export_outbox import enqueue_export
 
 logger = logging.getLogger(__name__)
@@ -214,7 +214,8 @@ MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
     (7, _migrate_v7), (8, _migrate_v8),
-    (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11), (12, _migrate_v12),
+    (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11), (12, _migrate_v12), (13, callback_requests.migrate),
+    (14, activity_history.migrate), (15, transfer_followups.migrate),
 ]
 
 
@@ -588,6 +589,7 @@ class CallHistoryStore:
         self._export_warning_issued = False
         self._lock = threading.Lock()
         self._initialized = False
+        self._callback_ready = False
         
         if self._enabled:
             self._init_db()
@@ -631,6 +633,30 @@ class CallHistoryStore:
                     """)}
                     self._export_ready = "export_source_seq" in self._columns and "export_keys" in tables
                     self._has_call_turns = "call_turns" in tables
+                    self._callback_ready = (
+                        {"call_id", "record_id", "note_id", "created_at"}
+                        <= {
+                            r[1]
+                            for r in conn.execute(
+                                "PRAGMA table_info(agent_callback_requests)"
+                            )
+                        }
+                        and {"record_id"}
+                        <= {
+                            r[1]
+                            for r in conn.execute(
+                                "PRAGMA table_info(agent_callback_erased_records)"
+                            )
+                        }
+                        and {
+                            "kind",
+                            "origin",
+                            "callback_number",
+                            "due_at",
+                            "request_key",
+                        }
+                        <= {r[1] for r in conn.execute("PRAGMA table_info(call_notes)")}
+                    )
                     self._version_update = (
                         ", record_version = record_version + 1" if "record_version" in self._columns else ""
                     )
@@ -658,7 +684,15 @@ class CallHistoryStore:
                             if "no such column:" not in str(exc):
                                 raise
                     conn.commit()
-                    self._export_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        self._activity_enabled = current_schema_version(conn) >= 14 and conn.execute(
+                            "SELECT 1 FROM schema_migrations WHERE version=14"
+                        ).fetchone() is not None
+                        if self._activity_enabled:
+                            activity_history.repair(conn, self._db_path)
+                    self._activity_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                    self._export_schema_cookie = self._activity_schema_cookie
                     self._initialized = True
                     logger.info(f"Call history database initialized: {self._db_path}")
                 finally:
@@ -715,7 +749,7 @@ class CallHistoryStore:
             raise
         return conn
     
-    async def save(self, record: CallRecord, turns: Optional[List[dict]] = None) -> bool:
+    async def save(self, record: CallRecord, turns: Optional[List[dict]] = None, *, callback_request=None) -> bool:
         """
         Save a call record to the database.
         
@@ -734,11 +768,20 @@ class CallHistoryStore:
                 try:
                     cursor = conn.cursor()
                     self._begin_history_write(conn)
+                    if (
+                        callback_request is not None
+                        and self._callback_ready
+                        and callback_requests.erased(conn, record.id)
+                    ):
+                        return False
                     # Check if record with same call_id already exists (prevent duplicates)
                     cursor.execute("SELECT id FROM call_records WHERE call_id = ?", (record.call_id,))
                     existing = cursor.fetchone()
                     if existing:
-                        # Already saved, skip duplicate
+                        # A callback can attach only to this exact saved parent.
+                        self._save_callback(conn,existing[0],record.call_id,callback_request)
+                        self._save_transfer_followups(conn, existing[0])
+                        conn.commit()
                         return True
                     
                     from src.core.call_metadata import history_metadata
@@ -772,6 +815,7 @@ class CallHistoryStore:
                     cursor.execute(self._insert_record_sql, values)
                     if cursor.rowcount == 0:  # An erased call cannot be recreated by a late save.
                         return False
+                    self._save_transfer_followups(conn, record.id)
                     if turns and self._has_call_turns:
                         cursor.execute("SAVEPOINT save_turns")
                         try:
@@ -788,6 +832,7 @@ class CallHistoryStore:
                             logger.warning("Omitted invalid call turn measurements")
                         finally:
                             cursor.execute("RELEASE save_turns")
+                    self._save_callback(conn,record.id,record.call_id,callback_request)
                     self._best_effort_export(conn, enqueue_export, record.call_id, 1)
                     conn.commit()
                     return True
@@ -800,6 +845,59 @@ class CallHistoryStore:
         loop = asyncio.get_event_loop()
         return await loop.run_in_executor(None, _save_sync)
     
+    async def callback_target_available(self, record_id, call_id):
+        if not self._enabled or not self._callback_ready:
+            return False
+
+        def check():
+            try:
+                with closing(
+                    sqlite3.connect(
+                        Path(self._db_path).absolute().as_uri() + "?mode=ro",
+                        uri=True,
+                        timeout=1,
+                    )
+                ) as db:
+                    db.execute("BEGIN")
+                    return (
+                        not callback_requests.erased(db, record_id)
+                        and not db.execute(
+                            "SELECT 1 FROM call_records WHERE call_id=? AND id!=? LIMIT 1",
+                            (call_id, record_id),
+                        ).fetchone()
+                    )
+            except (sqlite3.Error, OSError):
+                return False
+
+        return await asyncio.to_thread(check)
+
+    def _save_transfer_followups(self, conn, record_id):
+        conn.execute("SAVEPOINT transfer_followup_note")
+        try:
+            transfer_followups.capture(conn, record_id)
+        except Exception:
+            conn.execute("ROLLBACK TO transfer_followup_note")
+            logger.warning("Transfer follow-up could not be saved; Call History is retained")
+        finally:
+            conn.execute("RELEASE transfer_followup_note")
+
+    def _save_callback(self, conn, record_id, call_id, pending):
+        if pending is None:
+            return
+        conn.execute("SAVEPOINT agent_callback_note")
+        try:
+            if not callback_requests.insert(conn, record_id, call_id, pending):
+                logger.warning(
+                    "Pending callback request could not be saved; Call History is retained"
+                )
+        except Exception:
+            conn.execute("ROLLBACK TO agent_callback_note")
+            logger.warning(
+                "Pending callback request could not be saved; Call History is retained"
+            )
+        finally:
+            conn.execute("RELEASE agent_callback_note")
+
     # ---------------------------------------------------------------
     # Phase-tool execution metadata (pre-call / post-call)
     #
@@ -983,12 +1081,13 @@ class CallHistoryStore:
 
     def _begin_history_write(self, conn):
         conn.execute("BEGIN IMMEDIATE")
-        if "export_source_seq" not in self._columns:
-            return
         cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
-        if cookie != self._export_schema_cookie:
+        if "export_source_seq" in self._columns and cookie != self._export_schema_cookie:
             self._check_export_schema(conn)
             self._export_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+        if self._activity_enabled and conn.execute("PRAGMA schema_version").fetchone()[0] != self._activity_schema_cookie:
+            activity_history.repair(conn, self._db_path)
+            self._activity_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
 
     def _best_effort_export(self, conn, operation, *args):
         """Keep optional queue work atomic without rolling back the call write."""
