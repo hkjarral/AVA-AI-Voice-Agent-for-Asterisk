@@ -21,10 +21,14 @@ it('shows the saved credential marker, observed gap and privacy rewrite, and tes
     vi.mocked(axios.post).mockResolvedValue({data:{ok:true}});
     render(<MemoryRouter><EnvPage /></MemoryRouter>);
     expect(await screen.findByRole('button',{name:'Replace Export database URL'})).toBeInTheDocument();
+    const guide=screen.getByText('Connect a reporting database',{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(7);
+    for(const term of ['PostgreSQL','MariaDB','Export database URL','Test saved connection','probe','Backfill','UTC'])
+        expect(guide).toHaveTextContent(term);
     expect(screen.getByLabelText('Transcripts')).toHaveValue('mask');
     expect(await screen.findByText(/2 of 9/)).toBeInTheDocument();
     expect(screen.getByText(/quarantined.*2.*IntegrityError/i)).toBeInTheDocument();
-    expect(screen.getByText(/recorded gap/i)).toBeInTheDocument();
+    expect(screen.getByText(/^recorded gap at/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button',{name:'Test saved connection'}));
     await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/export/test', {}, expect.anything()));
     fireEvent.click(screen.getByRole('button',{name:'Use gap range'}));

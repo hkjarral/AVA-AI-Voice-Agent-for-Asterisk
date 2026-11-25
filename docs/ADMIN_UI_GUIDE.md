@@ -451,3 +451,5 @@ The chosen provider receives questions and the tool results allowed by the signe
 **Explain this call** shows the finding from the recorded stages, even with Ask AVA off. The drawer labels model commentary separately and reports when a provider received call data before an interrupted answer.
 
 [Connect and verify an external read-only MCP client](mcp-client.md).
+
+[Connect a reporting database, test permissions and check the export queue](call-export.md).

@@ -1,4 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from 'react';
+import ReactMarkdown from 'react-markdown';
+import exportGuide from '../../content/call-export.md?raw';
 import axios from 'axios';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { FormInput, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
@@ -89,6 +91,12 @@ export function CallExportCard({ token, env, change, secretInput, savedUrl, unsa
     const progress = status?.privacy_reexport;
     const gapStart = timestamp(status?.gap_since_ts), gapEnd = timestamp(status?.gap_until_ts);
     return <ConfigCard title="External database export">
+        <details className="mb-3 text-sm">
+            <summary className="cursor-pointer font-medium">Connect a reporting database</summary>
+            <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                <ReactMarkdown>{exportGuide}</ReactMarkdown>
+            </div>
+        </details>
         <div className="grid grid-cols-1 md:grid-cols-2 gap-x-6">
             <FormSwitch id="export-enabled" label="Enable call export" checked={['1','true','yes'].includes((env.AAVA_EXPORT_ENABLED || '').toLowerCase())}
                 onChange={event => change('AAVA_EXPORT_ENABLED', String(event.target.checked))} />

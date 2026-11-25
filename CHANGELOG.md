@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- The call export form now walks operators through database permissions, privacy choices, the saved connection probe, queue status and UTC backfill.
+
+- Complete the call-history schema read before competing startup migrations open their write transactions.
 
 - Updates check Docker-host disk, selected Local AI build memory and both job-directory writers before preparing builds or reserving a Web job. Refusals show capacity or setup guidance without automatic cleanup or permission changes.
 - System → Updates can acknowledge an interrupted job as cancelled only after proving its exact runner is absent, Docker matches this installation and the shared updater lock is free. The administrator review preserves recovery metadata and records the decision. Quiet or stale logs no longer release a Web reservation; retained runners, incomplete startup and uncertain observations fail closed. Cancellation does not start rollback or stop a process.

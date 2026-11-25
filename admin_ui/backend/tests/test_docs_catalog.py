@@ -9,6 +9,7 @@ ROOT = Path(__file__).resolve().parents[3]
 RELEASE_GUIDES = {
     "Provider-Catalog-Updates.md",
     "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
+    "call-export.md",
     "Appointment-booking-providers.md", "Calendly-calendar-tool.md", "In-Call-Summaries.md", "AGENTS.md",
     "ARI-Endpoint-Discovery.md", "Microsoft-teams-verification.md",
     "browser-audio.md", "call-ava.md", "mcp-client.md", "http-endpoint-setup.md", "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
@@ -41,3 +42,6 @@ async def test_documentation_catalog_does_not_authorize_arbitrary_paths(monkeypa
 @pytest.mark.parametrize("filename", ["browser-audio.md", "call-ava.md", "mcp-client.md", "http-endpoint-setup.md"])
 def test_operator_procedures_match_the_text_packaged_in_admin(filename):
     assert (ROOT / "docs" / filename).read_bytes() == (ROOT / "admin_ui/frontend/src/content" / filename).read_bytes()
+
+def test_export_help_matches_the_packaged_settings_guide():
+    assert (ROOT / "docs/call-export.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/call-export.md").read_bytes()
