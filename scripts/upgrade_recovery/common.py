@@ -21,6 +21,7 @@ class Refused(Exception):
 
 
 RECOVERY_SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+_CLEANUP_SCOPE = threading.local()
 
 
 @contextlib.contextmanager
@@ -52,11 +53,51 @@ def deferred_interrupts():
 
 @contextlib.contextmanager
 def protected_cleanup():
-    # A terminal signal also reaches foreground Docker children. A Python
-    # handler alone resets on exec. Children inherit the blocked mask, and
-    # repeated signals are discarded before restoring the caller's handlers.
+    # Go programs can reset inherited masks/handlers. Isolate cleanup children
+    # from the terminal's foreground group as well as protecting this parent.
+    previous = getattr(_CLEANUP_SCOPE, "active", False)
     with handling_interrupts(signal.SIG_IGN), deferred_interrupts():
-        yield
+        _CLEANUP_SCOPE.active = True
+        try:
+            yield
+        finally:
+            _CLEANUP_SCOPE.active = previous
+
+
+def protected_process_options():
+    return {"start_new_session": True} if getattr(_CLEANUP_SCOPE, "active", False) else {}
+
+
+def _stop_process(process, isolated):
+    if isolated:
+        try:
+            os.killpg(process.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    else:
+        process.kill()
+    process.communicate()
+
+
+def run_subprocess(argv, **options):
+    """Keep normal Ctrl-C semantics; reap isolated cleanup groups on failure."""
+    isolated = bool(protected_process_options())
+    if not isolated:
+        return subprocess.run(argv, **options)
+    timeout = options.pop("timeout", None)
+    input_bytes = options.pop("input", None)
+    check = options.pop("check", False)
+    if input_bytes is not None:
+        options["stdin"] = subprocess.PIPE
+    process = subprocess.Popen(argv, start_new_session=True, **options)
+    try:
+        output, error = process.communicate(input_bytes, timeout=timeout)
+    except BaseException:
+        _stop_process(process, True)
+        raise
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, argv, output, error)
+    return subprocess.CompletedProcess(argv, process.returncode, output, error)
 
 
 def inside(path, root):
@@ -200,6 +241,7 @@ def run(argv, cwd=None, input_bytes=None, timeout=120):
             raise Refused(
                 "Custom Git settings need a recovery plan. See Community and support in README.md."
             )
+    session_options = protected_process_options()
     process = subprocess.Popen(
         list(argv),
         cwd=str(cwd) if cwd else None,
@@ -207,16 +249,15 @@ def run(argv, cwd=None, input_bytes=None, timeout=120):
         stdin=subprocess.PIPE if input_bytes is not None else subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
+        **session_options
     )
     try:
         output, error = process.communicate(input_bytes, timeout=timeout)
     except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
+        _stop_process(process, bool(session_options))
         raise Refused("A recovery observation timed out; no further step was run.")
     except BaseException:
-        process.kill()
-        process.communicate()
+        _stop_process(process, bool(session_options))
         raise
     if process.returncode:
         # Command output may contain tokens/private configuration. Never echo it.

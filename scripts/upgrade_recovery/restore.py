@@ -794,7 +794,7 @@ class Runtime:
                     options["stdin"] = (
                         stream if stream is not None else subprocess.DEVNULL
                     )
-                p = subprocess.run(
+                p = common.run_subprocess(
                     args, cwd=str(cwd) if cwd else None, env=self.env, **options
                 )
         except (OSError, subprocess.TimeoutExpired):
@@ -2269,7 +2269,9 @@ def main(argv=None):
     ) as error:
         print(
             (
-                "Restore dry run cancelled. No installation changes were made by this dry run."
+                "Restored check cancelled. No installation changes were made by this check."
+                if isinstance(error, KeyboardInterrupt) and args.check_restored
+                else "Restore dry run cancelled. No installation changes were made by this dry run."
                 if isinstance(error, KeyboardInterrupt)
                 and not args.apply
                 and not args.check_restored

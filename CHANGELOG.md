@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Backup resume and restore back-out protect Docker children from repeated terminal signals even when those programs reset their signal handlers. Cleanup timeouts stop the isolated child group; ordinary commands remain interruptible, and cancelling a restored-state check is reported accurately.
+
 - Admin and CLI now agree on verified default environment files for existing Compose stacks. Missing environment evidence and world-writable configuration refuse before dispatch; fresh installations retain standard file discovery and supported GPU boolean values.
 
 - Home recovery guidance, recoverable service refusals and standalone restore now share one host-command formatter. Commands clear ambient Docker and Compose selectors, pin the verified host Unix socket and ordered configuration files, and target only the selected service; unverified bindings offer inspection instead.
