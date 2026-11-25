@@ -40,16 +40,16 @@ async def _telnyx(component, turn, options):
 
 def _google_contents(messages):
     contents = []
+    pending = {}
     for message in messages:
         role = message["role"]
         if role == "system":
             continue
         if role == "tool":
-            # The model's original functionCall parts carry thought signatures.
-            preceding = next(m for m in reversed(messages) if m.get("tool_calls"))
-            name = next(
-                c["function"]["name"] for c in preceding["tool_calls"] if c["id"] == message["tool_call_id"]
-            )
+            try:
+                name = pending.pop(message["tool_call_id"])
+            except KeyError:
+                raise ProviderError() from None
             part = {"functionResponse": {"name": name, "response": {"result": message["content"]}}}
             if (
                 contents
@@ -60,6 +60,9 @@ def _google_contents(messages):
                 continue
             parts = [part]
         else:
+            # Keep native parts intact, including their thought signatures. Only
+            # this round can supply IDs for the tool results that follow it.
+            pending = {c["id"]: c["function"]["name"] for c in message.get("tool_calls", [])}
             parts = message.get("_google_parts") or [{"text": message["content"]}]
         contents.append({"role": "model" if role == "assistant" else "user", "parts": parts})
     return contents

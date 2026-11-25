@@ -506,3 +506,24 @@ async def test_draft_component_cannot_fall_back_to_the_default_agent(engine, mon
                                        messages=messages))
     assert failure.value.code == "invalid_request"
     completion.assert_not_awaited()
+
+
+@pytest.mark.parametrize("rounds", [2, 3])
+def test_google_results_bind_to_their_own_round_including_parallel_calls(rounds):
+    from src.core.agent_test_adapters import _google_contents
+
+    messages = [{"role": "user", "content": "An invented lookup."}]
+    for turn in range(rounds):
+        calls = [{"id": f"{turn}-{n}", "function": {"name": f"lookup_{turn}_{n}"}} for n in range(2)]
+        parts = [{"functionCall": {"name": c["function"]["name"], "args": {}},
+                  "thoughtSignature": f"fixture-{c['id']}"} for c in calls]
+        messages.append({"role": "assistant", "content": None, "tool_calls": calls, "_google_parts": parts})
+        for c in reversed(calls):
+            messages.append({"role": "tool", "tool_call_id": c["id"], "content": c["id"]})
+    converted = _google_contents(messages)
+    assert len(converted) == 1 + rounds * 2
+    for turn in range(rounds):
+        assert converted[2*turn+1]["parts"][0]["thoughtSignature"] == f"fixture-{turn}-0"
+        results = [p["functionResponse"] for p in converted[2*turn+2]["parts"]]
+        assert [(r["name"], r["response"]["result"]) for r in results] == [
+            (f"lookup_{turn}_{n}", f"{turn}-{n}") for n in (1, 0)]

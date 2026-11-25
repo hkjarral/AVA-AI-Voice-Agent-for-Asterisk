@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Google typed Agent tests preserve the link between each tool result and its own model turn when the conversation needs more than one lookup.
+
 - Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
 
 - The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
