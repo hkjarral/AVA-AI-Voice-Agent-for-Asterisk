@@ -73,6 +73,44 @@ def _stamp(value):
     except (TypeError,ValueError,OverflowError,AttributeError):return None
 
 
+def transfer_observations(transfer, call_id, key, now):
+    """Read correlated transfer outcomes without looking at tool or dialplan text."""
+    if not isinstance(transfer, dict):
+        return []
+    rows = transfer.get("observations", [transfer])
+    if not isinstance(rows, list) or len(rows) > 400:
+        return []
+    requested = set()
+    terminal = {}
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        kind, attempt = row.get("kind"), row.get("attempt")
+        if not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", kind):
+            continue
+        if type(attempt) is not int or not 1 <= attempt <= 100:
+            continue
+        identity = kind, attempt
+        if row.get("state") == "requested":
+            requested.add(identity)
+        elif row.get("state") == "answered" and row.get("source") == "asterisk":
+            # Historical records can contain only the final answered observation.
+            terminal[identity] = "answered"
+        elif (
+            kind == "attended_transfer" and identity in requested
+            and row.get("state") == "failed" and row.get("outcome") == "unanswered"
+            and row.get("source") in ("asterisk", "engine")
+        ):
+            terminal.setdefault(identity, "unanswered")
+
+    result = []
+    for (kind, attempt), outcome in terminal.items():
+        subject = reference(key, "transfer", f"{call_id}\0{kind}\0{attempt}")
+        evidence = rules.Transfer(subject=subject, observed_at=now, known=True, outcome=outcome)
+        result.append(Observation(evidence, "history_transfer"))
+    return result
+
+
 def _history(now,roster,key):
     if os.getenv('CALL_HISTORY_ENABLED','true').lower() not in {'1','yes','true'}:return (),False
     path=Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db')
@@ -104,14 +142,9 @@ def _history(now,roster,key):
                     at=start+stage.at_ms/1000
                     if not start<=at<=end:continue
                     grouped[agent].append(rules.Call(id=reference(key,'call',row['call_id']),at=at,stage=stage.name,outcome='failed' if stage.status=='failed' else 'succeeded',verified=True))
-                # Current transfer records distinguish answered/PBX accepted /
-                # generic failed, but no verified unanswered reason. Do not
-                # turn generic failure or a request into a missed transfer.
-                transfer=snapshot['stage_events'].get('transfer')
-                if (isinstance(transfer,dict) and transfer.get('source')=='asterisk' and transfer.get('state')=='answered'
-                        and type(transfer.get('attempt')) is int and 1<=transfer['attempt']<=100
-                        and isinstance(transfer.get('kind'),str) and len(transfer['kind'])<=64):
-                    observations.append(Observation(rules.Transfer(subject=reference(key,'transfer',row['call_id']+'\0'+transfer['kind']+'\0'+str(transfer['attempt'])),observed_at=now,known=True,outcome='answered'),'history_transfer'))
+                observations.extend(transfer_observations(
+                    snapshot["stage_events"].get("transfer"), row["call_id"], key, now
+                ))
         note_columns={r[1] for r in db.execute("PRAGMA table_info(call_notes)")}
         if {"id","record_id","done","kind","origin","follow_up"}<=note_columns:
             cutoff=datetime.fromtimestamp(now-7*86400,timezone.utc).isoformat()

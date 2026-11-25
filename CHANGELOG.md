@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Home flags an attended transfer when Asterisk releases the destination leg before answer or its dial deadline expires. Multiple attempts on one call retain their separate outcomes.
 - Home tracks alert episodes for observed queue waits, configured extensions going offline, confirmed call-stage failures and operator-recorded callback requests. An observation gap leaves an existing episode open.
 - A local Asterisk helper can read outbound PJSIP registration status when enabled. Only registration status and opaque identifiers leave the helper.
 - Ask AVA can check observed endpoint availability, live channel counts and queue waits. Group chats with counts-only access receive a health indicator.

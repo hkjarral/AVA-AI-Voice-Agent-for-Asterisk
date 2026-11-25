@@ -9999,6 +9999,19 @@ class Engine:
         ):
             return
         action["recovery_started"] = True
+        if (
+            reason in {"no-answer", "dial-timeout"}
+            and not action.get("answered")
+            and agent_channel_id
+            and agent_channel_id == action.get("agent_channel_id")
+            and action.get("id")
+        ):
+            session.stage_events.transfer(
+                "attended_transfer", "failed", attempt_id=action["id"], outcome="unanswered",
+                source="asterisk" if reason == "no-answer" else "engine",
+                evidence="Destination leg ended before answering" if reason == "no-answer"
+                else "Owned destination leg reached its dial deadline before answering",
+            )
         self._unregister_attended_transfer_agent_channel(agent_channel_id)
         provider = getattr(self, "_call_providers", {}).get(call_id)
         notify = getattr(provider, "notify_transfer_failed", None)
