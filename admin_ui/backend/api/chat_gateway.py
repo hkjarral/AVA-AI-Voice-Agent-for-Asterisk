@@ -13,7 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands
+from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands, chat_operator_notices
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
@@ -359,7 +359,10 @@ async def handle_message(payload):
             feed_text = "/" + feed_text.strip()
         feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, feed_text)
         report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
-        if feed_reply is not None:
+        notice_reply = await asyncio.to_thread(chat_operator_notices.handle, principal, body.text)
+        if notice_reply is not None:
+            text, outcome = notice_reply, "completed"
+        elif feed_reply is not None:
             text, outcome = feed_reply, "completed"
             if question in {"feed", "/feed", "/feed welcome"}:
                 configured = await asyncio.to_thread(chat_call_feed.settings, principal)

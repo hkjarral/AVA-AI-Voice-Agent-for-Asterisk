@@ -12,14 +12,40 @@ RETENTION=7*86400
 
 
 def _tables(db):
-    db.execute('CREATE TABLE IF NOT EXISTS chat_alert_rule_memory(kind TEXT,subject TEXT,driver TEXT,memory TEXT,updated REAL,PRIMARY KEY(kind,subject))')
-    db.execute('CREATE TABLE IF NOT EXISTS chat_alert_transitions(alert_id TEXT,phase TEXT,at REAL,PRIMARY KEY(alert_id,phase))')
-    db.execute('CREATE TABLE IF NOT EXISTS chat_alert_meta(name TEXT PRIMARY KEY,value BLOB)')
-    row=db.execute("SELECT value FROM chat_alert_meta WHERE name='private_key'").fetchone()
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS chat_alert_rule_memory(kind TEXT,subject TEXT,driver TEXT,memory TEXT,updated REAL,PRIMARY KEY(kind,subject))"
+    )
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS chat_alert_transitions(seq INTEGER PRIMARY KEY AUTOINCREMENT,alert_id TEXT,phase TEXT,at REAL,UNIQUE(alert_id,phase))"
+    )
+    if "seq" not in {
+        r[1] for r in db.execute("PRAGMA table_info(chat_alert_transitions)")
+    }:
+        db.execute(
+            "ALTER TABLE chat_alert_transitions RENAME TO chat_alert_transitions_legacy"
+        )
+        db.execute(
+            "CREATE TABLE chat_alert_transitions(seq INTEGER PRIMARY KEY AUTOINCREMENT,alert_id TEXT,phase TEXT,at REAL,UNIQUE(alert_id,phase))"
+        )
+        db.execute(
+            "INSERT INTO chat_alert_transitions(alert_id,phase,at) SELECT alert_id,phase,at FROM chat_alert_transitions_legacy ORDER BY rowid"
+        )
+        db.execute("DROP TABLE chat_alert_transitions_legacy")
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS chat_alert_meta(name TEXT PRIMARY KEY,value BLOB)"
+    )
+    row = db.execute(
+        "SELECT value FROM chat_alert_meta WHERE name='private_key'"
+    ).fetchone()
     if row is None:
-        if db.execute('SELECT 1 FROM chat_alert_rule_memory LIMIT 1').fetchone():raise ValueError('Private alert identity state unavailable')
-        db.execute("INSERT INTO chat_alert_meta VALUES('private_key',?)",(secrets.token_bytes(32),))
-    elif not isinstance(row[0],bytes) or len(row[0])!=32:raise ValueError('Private alert identity state unavailable')
+        if db.execute("SELECT 1 FROM chat_alert_rule_memory LIMIT 1").fetchone():
+            raise ValueError("Private alert identity state unavailable")
+        db.execute(
+            "INSERT INTO chat_alert_meta VALUES('private_key',?)",
+            (secrets.token_bytes(32),),
+        )
+    elif not isinstance(row[0], bytes) or len(row[0]) != 32:
+        raise ValueError("Private alert identity state unavailable")
 
 
 def initialize():
@@ -67,7 +93,7 @@ def _apply_one(db,observation,now,thresholds):
     elif old is not None and new['id']==old['id'] and new['state']=='resolved':phase='resolved'
     else:return
     # The episode and unique transition commit in the same SQLite transaction.
-    db.execute('INSERT OR IGNORE INTO chat_alert_transitions VALUES(?,?,?)',(new['id'],phase,now))
+    db.execute('INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at) VALUES(?,?,?)',(new['id'],phase,now))
     if observation.driver == "history_saved_volume":
         from statistics import median
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (
@@ -128,7 +154,7 @@ def apply(batch,*,now,thresholds=None,policy=None):
 def transitions(limit=100):
     with alerts._db() as db:
         _tables(db)
-        return [dict(row) for row in db.execute('SELECT * FROM chat_alert_transitions ORDER BY at,alert_id,phase LIMIT ?',(min(100,max(1,limit)),))]
+        return [dict(row) for row in db.execute('SELECT alert_id,phase,at FROM chat_alert_transitions ORDER BY seq LIMIT ?',(min(100,max(1,limit)),))]
 
 async def evaluate(*,now=None):
     stamp=float(time.time() if now is None else now)

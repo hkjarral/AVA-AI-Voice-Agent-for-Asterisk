@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Linked administrators can receive and mute operator alerts in direct chat. Delivery respects quiet hours and records each episode transition before sending.
+
 - Host preflight verifies local Asterisk socket access. In apply mode it can restore the owner write bit on a verified local socket and report the result.
 
 - Unusual activity can compare ordinary calls saved in a closed hour with the same local hour on prior days. New installs begin collecting their own baseline.
