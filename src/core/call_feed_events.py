@@ -29,12 +29,13 @@ def migrate(db):
         END""")
 
 
-def scan(db: sqlite3.Connection, *, after: int, limit: int) -> list[FinishedCall]:
+def scan(db: sqlite3.Connection, *, after: int, limit: int, ended_after: str | None = None) -> list[FinishedCall]:
     if type(after) is not int or after < 0 or type(limit) is not int or not 1 <= limit <= 100:
         raise ValueError("Choose a non-negative feed cursor and a page size between 1 and 100.")
     rows = db.execute("""SELECT e.sequence, e.record_id, c.end_time
         FROM chat_call_feed_events e
         JOIN call_records c ON c.id=e.record_id
         WHERE e.sequence>? AND c.end_time IS NOT NULL AND c.routing_method IS NOT 'system_phone'
-        ORDER BY e.sequence LIMIT ?""", (after, limit))
+          AND (? IS NULL OR julianday(c.end_time) > julianday(?))
+        ORDER BY e.sequence LIMIT ?""", (after, ended_after, ended_after, limit))
     return [FinishedCall(*row) for row in rows]

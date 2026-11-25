@@ -61,9 +61,11 @@ def test_v26_links_get_defaults_at_upgrade_and_reopening_keeps_preferences(site,
     administrator = link(admin, "telegram", "admin-peer")
     other = link(viewer, "telegram", "viewer-peer")
     with store.transaction() as db:
+        db.execute("DROP TRIGGER chat_call_feed_remove_slot")
+        db.execute("DELETE FROM chat_subscriptions WHERE handle=link_id")
         db.execute("DROP TRIGGER chat_call_feed_remove_link")
         db.execute("DROP TABLE chat_call_feed")
-        db.execute("DELETE FROM schema_migrations WHERE version=27")
+        db.execute("DELETE FROM schema_migrations WHERE version>=27")
         db.execute("PRAGMA user_version=26")
     monkeypatch.setattr(AccountStore, "_now", staticmethod(lambda: "2026-11-24T18:00:00+00:00"))
     migrated = chat_call_feed.settings(administrator)

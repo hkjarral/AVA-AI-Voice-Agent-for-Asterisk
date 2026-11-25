@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 27
+_SCHEMA_VERSION = 28
 
 
 class AccountStore:
@@ -351,11 +351,13 @@ class AccountStore:
             if "limit_reached" not in {r[1] for r in db.execute("PRAGMA table_info(chat_home_outbox)")}:
                 db.execute("ALTER TABLE chat_home_outbox ADD COLUMN limit_reached INTEGER NOT NULL DEFAULT 0")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(26,?)", (self._now(),))
-            from services.chat_call_feed import migrate as migrate_call_feed
+            from services import chat_call_feed
 
             applied_at = self._now()
-            migrate_call_feed(db, applied_at)
+            chat_call_feed.migrate(db, applied_at)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(27,?)", (applied_at,))
+            chat_call_feed.provision_delivery_slots(db)
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(28,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

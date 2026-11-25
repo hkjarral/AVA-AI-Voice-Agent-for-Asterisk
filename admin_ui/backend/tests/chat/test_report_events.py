@@ -211,7 +211,7 @@ def test_end_time_index_used_after_upgrade_and_fresh_setup(stores):
     path = stores[0]
     with sqlite3.connect(path) as db:
         db.execute("DROP INDEX idx_call_records_end_second")
-        db.execute("DELETE FROM schema_migrations WHERE version=7")
+        db.execute("DELETE FROM schema_migrations WHERE version>=7")
         db.execute(
             "INSERT INTO call_records(id,call_id,start_time,end_time) VALUES('legacy','legacy',?,?)",
             (iso(NOW - 1000), "not-a-date"),

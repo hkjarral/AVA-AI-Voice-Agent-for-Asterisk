@@ -1,12 +1,16 @@
 """Per-link call-feed settings owned by Core."""
 
+import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import re
+import sqlite3
 
-from services import chat_authority, chat_links
+from services import chat_authority, chat_links, chat_report_events
+from src.core.call_feed_events import scan
 
 
+EVENT_KIND = "operator_feed"
 LEVELS = {
     "every call": "every_call",
     "only missed and failed": "missed_failed",
@@ -57,11 +61,93 @@ def add_default(db, link_id, owner_id, now):
     db.execute("""INSERT INTO chat_call_feed(link_id, started_at)
         SELECT ?, ? FROM accounts WHERE id=? AND role='admin' AND disabled=0""",
         (link_id, now, owner_id))
+    provision_delivery_slots(db, link_id)
+
+
+def provision_delivery_slots(db, link_id=None):
+    # A managed slot reuses the established report lease, native send and hold protocol.
+    db.execute("""INSERT OR IGNORE INTO chat_subscriptions(
+        handle, owner, link_id, channel, binding, weekdays, local_time, created, updated, event_spec)
+        SELECT l.id, l.account_id, l.id, l.channel, l.installation_binding, '[0,1,2,3,4,5,6]',
+            f.digest_at, CAST(f.started_at AS INTEGER), CAST(f.started_at AS INTEGER),
+            json_object('kind', ?)
+        FROM chat_call_feed f JOIN chat_links l ON l.id=f.link_id
+        WHERE (? IS NULL OR l.id=?)""", (EVENT_KIND, link_id, link_id))
+    if link_id is not None:
+        return
+    db.execute("""CREATE TRIGGER IF NOT EXISTS chat_call_feed_remove_slot AFTER DELETE ON chat_links
+        BEGIN
+            DELETE FROM chat_subscriptions WHERE handle=OLD.id AND json_extract(event_spec,'$.kind')='operator_feed';
+        END""")
+
+
+def eligible(db, store, actor, prefs, now, zone):
+    from services.chat_subscriptions import quiet_now
+
+    return (
+        prefs is not None and prefs.level != "digest_only"
+        and not quiet_now(now, zone, prefs.quiet_start, prefs.quiet_end)
+        and _settings_in(db, store, actor) == prefs
+    )
+
+
+def read_due(actor, prefs, cursor):
+    from services.call_cards import read_classification
+
+    if not chat_report_events._history_enabled():
+        return None, cursor
+    passed = cursor
+    try:
+        with chat_report_events._reader(chat_report_events._history_path()) as db:
+            if db is None:
+                return None, cursor
+            since = datetime.fromtimestamp(prefs.started_at, timezone.utc).isoformat()
+            events = scan(db, after=cursor, limit=100, ended_after=since)
+        if prefs.level == "every_call":
+            return (events[0].sequence if events else None), cursor
+        for event in events:
+            outcome = read_classification(event.record_id, actor)
+            if outcome is None:
+                break
+            if outcome in {"missed", "failed"}:
+                return event.sequence, passed
+            passed = event.sequence
+    except (OSError, sqlite3.Error, ValueError):
+        pass
+    return None, passed
+
+
+def _record_for_occurrence(actor, occurrence):
+    from services.call_cards import read_call
+
+    try:
+        with chat_report_events._reader(chat_report_events._history_path()) as db:
+            if db is None:
+                return None
+            candidates = scan(db, after=occurrence - 1, limit=1)
+        if candidates and candidates[0].sequence == occurrence:
+            return read_call(candidates[0].record_id, actor)
+    except (OSError, sqlite3.Error, ValueError):
+        return None
+    return None
+
+
+async def read_event(actor, occurrence, zone, level):
+    from services.call_cards import build_card, classify, summarize_call
+
+    call = await asyncio.to_thread(_record_for_occurrence, actor, occurrence)
+    if call is None or (level == "missed_failed" and classify(call) not in {"missed", "failed"}):
+        return None
+    if not await asyncio.to_thread(chat_authority.current, actor):
+        return None
+    summary = await summarize_call(call, actor)
+    return build_card(call, actor, zone=zone, summary=summary)
 
 
 def _settings_in(db, store, actor):
     if (
         actor.audience != "direct"
+        or not actor.on_behalf_of.is_admin
         or not actor.has("calls.read")
         or not chat_authority.current_in(db, store, actor)
     ):

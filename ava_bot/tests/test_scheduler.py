@@ -311,3 +311,55 @@ async def test_crash_before_attempt_expires_to_due_and_restart_sends_latest_once
     await poll(core, channel)
     await poll(core, channel)
     assert channel.calls == [("text", "8765", "latest occurrence")]
+
+
+async def test_only_attempted_card_reaches_current_direct_destination():
+    core, channel = Core(), Channel("slack")
+
+    async def send_card(room, card):
+        channel.calls.append(("card", room, card.kind, card.fields))
+        return SentRef(room, "42")
+
+    channel.send_card = send_card
+    core.claim = {**core.claim, "destination": "U1234"}
+    core.attempt = {
+        "receipt": RECEIPT,
+        "destination_kind": "direct",
+        "destination": "U5678",
+        "mode": "text",
+        "card": {"kind": "call_feed", "fields": [["Outcome", "Handled"]], "buttons": []},
+    }
+    await poll(core, channel)
+    assert channel.calls == [
+        ("open", "U5678"), ("card", "D1234", "call_feed", (("Outcome", "Handled"),)),
+    ]
+    assert core.state == "sent"
+
+
+@pytest.mark.parametrize("change", ["group", "template", "both", "action"])
+async def test_call_feed_card_definitively_held_for_inapplicable_or_invalid_delivery(change):
+    core, channel = Core(), Channel("whatsapp" if change == "template" else "telegram")
+    core.attempt.pop("text")
+    card = {"kind": "call_feed", "fields": [["Outcome", "Handled"]], "buttons": []}
+    core.attempt["card"] = card
+    if change == "group":
+        core.attempt.update(destination_kind="group", destination="-1234")
+    if change == "template":
+        core.attempt.update(mode="template", template={"name": "ava_updates", "language": "en_US"})
+    if change == "both":
+        core.attempt["text"] = "Should not send either body"
+    if change == "action":
+        card["buttons"].append({"action": "apply"})
+    await poll(core, channel)
+    assert core.state == "held"
+    assert not channel.calls
+
+
+async def test_call_feed_card_renders_as_text_in_whatsapp_without_buttons():
+    core, channel = Core(), Channel("whatsapp")
+    channel.capabilities = Capabilities(False, True, False, False)
+    core.attempt.pop("text")
+    core.attempt["card"] = {"kind": "call_feed", "fields": [["Outcome", "Handled"]], "buttons": []}
+    await poll(core, channel)
+    assert channel.calls == [("text", "8765@s.whatsapp.net", "Outcome: Handled")]
+    assert core.state == "sent"

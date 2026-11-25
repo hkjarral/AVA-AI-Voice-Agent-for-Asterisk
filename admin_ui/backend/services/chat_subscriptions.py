@@ -10,7 +10,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
-from services import chat_authority, chat_links
+from services import chat_authority, chat_call_feed, chat_links
 
 
 LEASE = 60
@@ -233,7 +233,9 @@ def mine(owner):
         rows = db.execute("""SELECT s.handle, s.link_id, s.channel, s.group_id, s.local_time, s.weekdays,
             s.event_spec, s.version, s.paused, s.state, s.reason, s.last_occurrence, i.binding IS NULL AS inactive
             FROM chat_subscriptions s LEFT JOIN active_chat_installations i
-            ON s.channel=i.channel AND s.binding=i.binding WHERE s.owner=? ORDER BY s.created,s.handle""",(owner,))
+            ON s.channel=i.channel AND s.binding=i.binding
+            WHERE s.owner=? AND json_extract(s.event_spec, '$.kind') IS NOT 'operator_feed'
+            ORDER BY s.created,s.handle""",(owner,))
         result = []
         for row in rows:
             item = dict(row)
@@ -254,7 +256,7 @@ def edit(owner, handle, cmd, *, actor=None):
         _expire(db, now)
         row = db.execute("SELECT * FROM chat_subscriptions WHERE owner=? AND handle=? AND version=?",
                          (owner,handle,cmd.version)).fetchone()
-        if not row or row["state"]=="attempted":
+        if not row or row["state"]=="attempted" or json.loads(row["event_spec"]).get("kind") == chat_call_feed.EVENT_KIND:
             raise Conflict()
         spec = cmd.schedule
         if spec and (spec.link_id != row["link_id"] or spec.group_id != row["group_id"]):
@@ -276,7 +278,8 @@ def cancel(owner, handle, version, *, actor=None):
         _check_chat_actor(db,store,actor,owner)
         _expire(db,int(_now()))
         changed = db.execute("DELETE FROM chat_subscriptions WHERE owner=? AND handle=? AND version=? "
-                             "AND state!='attempted'",(owner,handle,version))
+                             "AND state!='attempted' AND json_extract(event_spec, '$.kind') IS NOT 'operator_feed'",
+                             (owner,handle,version))
         if not changed.rowcount:
             raise Conflict()
 
@@ -289,6 +292,7 @@ def send_now(owner, handle, *, actor=None):
         _expire(db,now)
         changed = db.execute("""UPDATE chat_subscriptions SET manual=?,state='due',reason=NULL,receipt=NULL,notice_accepted=0,
             updated=? WHERE handle=? AND owner=? AND paused=0 AND state NOT IN ('claimed','attempted')
+            AND json_extract(event_spec, '$.kind') IS NOT 'operator_feed'
             AND (COALESCE(json_extract(event_spec,'$.kind'),'scheduled')='scheduled'
                  OR (state IN ('held','uncertain') AND occurrence IS NOT NULL))
             AND binding IN (SELECT binding FROM active_chat_installations)""",(now,now,handle,owner))
@@ -303,6 +307,19 @@ def _due(db, store, row, now, zone):
         return None
     spec = json.loads(row["event_spec"])
     kind = spec.get("kind","scheduled")
+    if kind == chat_call_feed.EVENT_KIND:
+        actor = _principal(db, store, row["link_id"], row["owner"], row["group_id"], row["channel"], row["binding"])
+        if actor is None:
+            return None
+        prefs = chat_call_feed._settings_in(db, store, actor)
+        if prefs is None or prefs.level == "digest_only" or quiet_now(now, zone, prefs.quiet_start, prefs.quiet_end):
+            return None
+        if row["state"] in {"sent", "uncertain"} and now < row["updated"] + 15:
+            return None
+        occurrence, passed = chat_call_feed.read_due(actor, prefs, row["last_occurrence"])
+        if passed > row["last_occurrence"]:
+            db.execute("UPDATE chat_subscriptions SET last_occurrence=? WHERE handle=?", (passed, row["handle"]))
+        return occurrence
     if kind != "scheduled":
         from services.chat_report_events import latest_event
         actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],row["channel"],row["binding"])
@@ -391,6 +408,11 @@ def _prepare(cmd):
         spec = json.loads(row["event_spec"])
         if not _permit_kind(actor,spec.get("kind","scheduled")):
             return _held(db,row,now,"link_or_grant_changed")
+        if spec.get("kind") == chat_call_feed.EVENT_KIND:
+            prefs = chat_call_feed._settings_in(db, store, actor)
+            if prefs is None or prefs.level == "digest_only" or quiet_now(now, zone, prefs.quiet_start, prefs.quiet_end):
+                return _held(db, row, now, "feed_settings_changed")
+            spec["feed_settings"] = prefs
         after = row["window_start"]
         if cmd.op == "claim" and not (row["manual"] and occurrence==row["occurrence"] and after is not None):
             after = max(row["last_occurrence"],row["created"])
@@ -435,7 +457,7 @@ async def _report_text(principal, occurrence):
     return text
 
 
-def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
+def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None):
     # Projection can perform I/O. Check the same lease, identity and current grants afterwards.
     store = chat_links._store()
     with store.transaction() as db:
@@ -450,7 +472,10 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
         spec = json.loads(row["event_spec"])
         if spec.get("kind") == "alert" and quiet_now(now, _zone(), spec.get("quiet_start"), spec.get("quiet_end")):
             return _held(db, row, now, "quiet_hours")
-        if mode["mode"]=="text" and not text:
+        feed = spec.get("kind") == chat_call_feed.EVENT_KIND
+        if feed and not chat_call_feed.eligible(db, store, actor, feed_settings, now, _zone()):
+            return _held(db, row, now, "feed_settings_changed")
+        if mode["mode"]=="text" and not text and not (feed and (card is not None or cmd.op == "claim")):
             return _held(db,row,now,"source_unavailable")
         if _delivery_mode(db,actor,now) != mode:
             return _held(db,row,now,"customer_window_unverified")
@@ -461,7 +486,7 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
             db.execute("UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=?,delivery_mode=? WHERE handle=?",
                        (now+LEASE,now,mode["mode"],row["handle"]))
         return {"receipt":receipt,"destination":actor.group_id or actor.external_id,
-                "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if mode["mode"]=="text" else {})}
+                "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if text is not None else {}),**({"card":card} if card is not None else {})}
 
 
 async def exchange(payload):
@@ -470,9 +495,13 @@ async def exchange(payload):
     if isinstance(prepared,dict):
         return prepared
     actor, occurrence, receipt, mode, spec, after = prepared
-    text = None
+    text = card = None
     if mode["mode"]=="text":
-        if spec.get("kind","scheduled")=="scheduled":
+        kind = spec.get("kind", "scheduled")
+        if kind == chat_call_feed.EVENT_KIND:
+            if cmd.op == "attempt":
+                card = await chat_call_feed.read_event(actor, occurrence, _zone(), spec["feed_settings"].level)
+        elif kind == "scheduled":
             text = await _report_text(actor,occurrence)
             if cmd.op == "attempt":
                 from services.chat_report_events import report_narrative
@@ -484,7 +513,9 @@ async def exchange(payload):
         else:
             from services.chat_report_events import project_event
             text = await project_event(actor,spec,after=after,occurrence=occurrence)
-    return await asyncio.to_thread(_authorize_payload,cmd,actor,occurrence,receipt,mode,text)
+    return await asyncio.to_thread(
+        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings")
+    )
 
 
 def _held_snapshot(owner, handle):

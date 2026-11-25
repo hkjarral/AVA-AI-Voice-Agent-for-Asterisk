@@ -5,7 +5,7 @@ import asyncio
 import re
 import time
 
-from .channels.base import SentRef
+from .channels.base import Card, SentRef
 from .channels.delivery import DeliveryHeld, valid_template
 
 PATH = "/internal/chat/deliveries"
@@ -45,6 +45,32 @@ def _route(channel, item):
     if not re.fullmatch(pattern, target):
         raise DeliveryHeld()
     return target
+
+
+def _call_card(value):
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"kind", "fields", "buttons"}
+        or value["kind"] != "call_feed"
+        or value["buttons"] != []
+        or not isinstance(value["fields"], list)
+        or not 1 <= len(value["fields"]) <= 12
+    ):
+        raise DeliveryHeld()
+    fields = []
+    for pair in value["fields"]:
+        if (
+            not isinstance(pair, list)
+            or len(pair) != 2
+            or not all(isinstance(part, str) for part in pair)
+            or not 0 < len(pair[0]) <= 80
+            or not 0 < len(pair[1]) <= 1024
+        ):
+            raise DeliveryHeld()
+        fields.append((pair[0], pair[1]))
+    if sum(len(label) + len(content) + 3 for label, content in fields) > 3800:
+        raise DeliveryHeld()
+    return Card("call_feed", tuple(fields))
 
 
 class DeliveryScheduler:
@@ -135,6 +161,7 @@ class DeliveryScheduler:
                 channel.name != "whatsapp"
                 or channel.mode != "WHATSAPP-BUSINESS"
                 or item.get("text") is not None
+                or "card" in item
                 or not isinstance(template, dict)
                 or set(template) != {"name", "language"}
                 or not valid_template(template["name"], template["language"])
@@ -143,11 +170,14 @@ class DeliveryScheduler:
             result = await channel.send_template(target, **template)
         elif mode == "text":
             text = item.get("text")
-            if (
-                not isinstance(text, str)
-                or not 0 < len(text) <= 4096
-                or item.get("template") is not None
-            ):
+            card = None
+            if item.get("template") is not None:
+                raise DeliveryHeld()
+            if "card" in item:
+                if text is not None or item["destination_kind"] != "direct":
+                    raise DeliveryHeld()
+                card = _call_card(item["card"])
+            elif not isinstance(text, str) or not 0 < len(text) <= 4096:
                 raise DeliveryHeld()
             if channel.name == "slack" and item["destination_kind"] == "direct":
                 # Opening a DM cannot itself send the report. A lookup failure is a hold.
@@ -160,7 +190,12 @@ class DeliveryScheduler:
                     raise DeliveryHeld()
                 if not current() or not licensed() or not _eligible(channel, item):
                     raise DeliveryHeld()
-            result = await channel.send_text(target, text)
+            if card is not None and channel.capabilities.buttons:
+                result = await channel.send_card(target, card)
+            else:
+                if card is not None:
+                    text = "\n".join(f"{label}: {content}" for label, content in card.fields)
+                result = await channel.send_text(target, text)
         else:
             raise DeliveryHeld()
         if (
