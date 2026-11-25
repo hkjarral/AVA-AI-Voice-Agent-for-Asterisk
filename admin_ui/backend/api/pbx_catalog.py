@@ -16,6 +16,7 @@ router = APIRouter(route_class=PrivateInputRoute)
 class Read(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(strict=True, max_length=128)
+    listing_schema: int = Field(default=1, strict=True, ge=1, le=2)
 
 
 class Update(settings.Policy):
@@ -67,8 +68,7 @@ async def read(
         key, queue = resolve_request(body.command)
     except Refused as error:
         raise HTTPException(400, {"reason": str(error)}) from None
-    return (
-        await catalog.read(principal, key, queue=queue)
-        if queue is not None
-        else await catalog.read(principal, key)
-    )
+    projection = {"listing_schema": 2} if body.listing_schema == 2 else {}
+    if queue is not None:
+        projection["queue"] = queue
+    return await catalog.read(principal, key, **projection)

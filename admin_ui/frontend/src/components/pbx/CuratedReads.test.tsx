@@ -147,3 +147,82 @@ it('keeps PJPROJECT version under the existing version switch', async () => {
     expect(await screen.findByText('PJPROJECT version 2.17. This does not establish provider readiness.')).toBeVisible();
     expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'pjsip show version'});
 });
+
+it('requests schema2 and never labels NonQual registered or offline', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+        data: { version: 1, enabled: { ...enabled, contacts: true } },
+    });
+    vi.mocked(axios.post).mockResolvedValue({
+        data: {
+            coverage: 'known',
+            observed_at: 1,
+            data: {
+                schema_version: 2,
+                observed_contacts: 1,
+                available_contacts: 0,
+                nonqualified_contacts: 1,
+                inventory_complete: true,
+            },
+        },
+    });
+    render(<CuratedReads canManage={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Read Contact display counts' }));
+    expect(
+        await screen.findByText(
+            'Asterisk listed 1 contacts: 0 marked Avail, 1 marked NonQual and 0 marked Unavail. NonQual reachability is unknown.'
+        )
+    ).toBeVisible();
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read', {
+        command: 'pjsip show contacts',
+        listing_schema: 2,
+    });
+});
+it('falls back to the unchanged old API payload only on schema rejection', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+        data: { version: 1, enabled: { ...enabled, endpoints: true } },
+    });
+    vi.mocked(axios.post)
+        .mockRejectedValueOnce({ response: { status: 422 } })
+        .mockResolvedValueOnce({
+            data: {
+                coverage: 'known',
+                observed_at: 1,
+                data: {
+                    observed_endpoints: 2,
+                    unavailable_endpoints: 2,
+                    active_channels: 0,
+                    inventory_complete: false,
+                },
+            },
+        });
+    render(<CuratedReads canManage={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Read Endpoint display counts' }));
+    expect(
+        await screen.findByText(
+            'Asterisk listed 2 endpoints marked Unavailable with 0 active channels. These counts cover the displayed endpoints.'
+        )
+    ).toBeVisible();
+    expect(vi.mocked(axios.post).mock.calls.map(call => call[1])).toEqual([
+        { command: 'pjsip show endpoints', listing_schema: 2 },
+        { command: 'pjsip show endpoints' },
+    ]);
+});
+it('does not retry schema1 after a permission refusal', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+        data: { version: 1, enabled: { ...enabled, contacts: true } },
+    });
+    vi.mocked(axios.post).mockRejectedValue({ response: { status: 403 } });
+    render(<CuratedReads canManage={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Read Contact display counts' }));
+    await screen.findByText(
+        'AVA could not read this measurement. Check your access and the Asterisk connection, then try again.'
+    );
+    expect(axios.post).toHaveBeenCalledTimes(1);
+});
+it('reports the Unavail qualifier count without claiming carrier health', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,contacts:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{schema_version:2,observed_contacts:1,available_contacts:0,nonqualified_contacts:0,unavailable_contacts:1,inventory_complete:true}}});
+    render(<CuratedReads canManage={false}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Read Contact display counts'}));
+    expect(await screen.findByText('Asterisk listed 1 contacts: 0 marked Avail, 0 marked NonQual and 1 marked Unavail. NonQual reachability is unknown.')).toBeVisible();
+});

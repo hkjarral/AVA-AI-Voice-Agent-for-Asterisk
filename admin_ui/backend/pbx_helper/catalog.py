@@ -156,7 +156,14 @@ def _duration(text):
     return result
 
 
-def parse(key, text, *, queue=None):
+def parse(key, text, *, queue=None, listing_schema=1):
+    if type(listing_schema) is not int or listing_schema not in {1, 2}:
+        raise ctl.UnrecognisedOutput()
+    if listing_schema == 2:
+        from . import catalog_pjsip
+        if queue is not None:
+            raise ctl.UnrecognisedOutput()
+        return catalog_pjsip.parse(key, text)
     if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
         raise ctl.UnrecognisedOutput()
     if key in {

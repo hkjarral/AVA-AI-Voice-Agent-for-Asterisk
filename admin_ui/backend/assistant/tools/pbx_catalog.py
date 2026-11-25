@@ -12,6 +12,7 @@ from pbx_helper.catalog import resolve_request, Refused
 class Read(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(strict=True, max_length=128)
+    listing_schema: int = Field(default=2, strict=True, ge=1, le=2)
 
 
 class Uptime(BaseModel):
@@ -114,6 +115,30 @@ class PjsipVersion(BaseModel):
     )
 
 
+class EndpointsV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal[2]
+    observed_endpoints: int = Field(strict=True, ge=0, le=500)
+    unavailable_endpoints: int = Field(strict=True, ge=0, le=500)
+    not_in_use_endpoints: int = Field(strict=True, ge=0, le=500)
+    active_channels: Literal[0]
+    listed_contacts: int = Field(strict=True, ge=0, le=500)
+    available_contacts: int = Field(strict=True, ge=0, le=500)
+    nonqualified_contacts: int = Field(strict=True, ge=0, le=500)
+    unavailable_contacts: int = Field(strict=True, ge=0, le=500)
+    inventory_complete: bool = Field(strict=True)
+
+
+class ContactsV2(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    schema_version: Literal[2]
+    observed_contacts: int = Field(strict=True, ge=0, le=500)
+    available_contacts: int = Field(strict=True, ge=0, le=500)
+    nonqualified_contacts: int = Field(strict=True, ge=0, le=500)
+    unavailable_contacts: int = Field(strict=True, ge=0, le=500)
+    inventory_complete: Literal[True]
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
@@ -131,13 +156,15 @@ class Result(BaseModel):
         | Module
         | Queues
         | NamedQueue
+        | EndpointsV2
+        | ContactsV2
         | Endpoints
         | Contacts
         | None
     ) = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only reviewed ringall queue rows (exact named queues may include Local waiting callers), unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
+        "Only the requested reviewed display is observed. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Counts cover parsed displayed rows; inventory_complete refers only to that CLI listing when a matching total is present, not overall PBX health. Reviewed ringall queue rows remain restricted; exact named queues may include Local waiting callers. PJSIP listing schema2 distinguishes Unavailable/Not in use endpoint rows and Avail/NonQual/Unavail contacts. Unavail is Asterisk’s reported qualification failure, not proof of carrier or call health. NonQual is unqualified with unknown current reachability; contact presence does not establish registration or phone-line health. Other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -166,7 +193,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. NonQual never means offline or reachable. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
@@ -179,11 +206,14 @@ async def curated_read(principal, args):
         "queues",
     } and not person.has("calls.read"):
         raise ToolError("forbidden")
-    result = (
-        await pbx_catalog.read(person, key, queue=queue)
-        if queue is not None
-        else await pbx_catalog.read(person, key)
+    projection = (
+        {"listing_schema": 2}
+        if args.listing_schema == 2 and key in {"endpoints", "contacts"}
+        else {}
     )
+    if queue is not None:
+        projection["queue"] = queue
+    result = await pbx_catalog.read(person, key, **projection)
     # Resolve the exact linked authority again after socket I/O.
     await human(principal)
     return result

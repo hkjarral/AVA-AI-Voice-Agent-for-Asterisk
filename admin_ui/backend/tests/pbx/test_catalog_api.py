@@ -62,3 +62,36 @@ def test_service_and_token_rejected(client):
             ).status_code
             == 403
         )
+
+
+def test_listing_schema_default_and_explicit_opt_in(client, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    c, _ = client
+    reader = AsyncMock(
+        return_value={"coverage": "unknown", "data": None, "reason": "disabled"}
+    )
+    monkeypatch.setattr(api.catalog, "read", reader)
+    assert (
+        c.post(
+            "/api/pbx/catalog/read", json={"command": "pjsip show contacts"}
+        ).status_code
+        == 200
+    )
+    assert reader.call_args.kwargs == {}
+    assert (
+        c.post(
+            "/api/pbx/catalog/read",
+            json={"command": "pjsip show contacts", "listing_schema": 2},
+        ).status_code
+        == 200
+    )
+    assert reader.call_args.kwargs == {"listing_schema": 2}
+    for value in (True, "2", 3):
+        assert (
+            c.post(
+                "/api/pbx/catalog/read",
+                json={"command": "pjsip show contacts", "listing_schema": value},
+            ).status_code
+            == 422
+        )

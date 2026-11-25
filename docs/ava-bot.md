@@ -369,7 +369,7 @@ The isolated change builder receives Core’s fixed field definitions and a dire
 
 ### Phone line registration and alerts
 
-On a host that also runs Asterisk, open **AVA Bot → Alerts** and turn on **Read local Asterisk registrations**. Save the change. An authorized operator can then ask for outbound line registration status. Sending the reply in a linked chat shares that status with the chat service.
+On a host that also runs Asterisk, open **AVA Bot → Alerts** and turn on **Read local Asterisk registrations**. Save the change. An authorized operator can then ask for outbound line registration status. Sending the reply in a linked chat shares that status with the chat service. PJSIP endpoint and contact display counts are separate observations. In listing schema 2, **Not in use** is the listed endpoint device state; a **NonQual** contact is unqualified, with unknown reachability. A listed contact may be static or registered, so AVA does not infer registration from it. Avail and Unavail are Asterisk’s reported available or failed qualification states. Their changes do not establish carrier service, registration or call success. These reads return bounded counts only, without endpoint/contact identifiers. Existing clients retain their original schema and may report an unfamiliar layout as unknown.
 
 To receive an alert when a working registration drops, enable **Phone line down** and save. AVA samples once a minute. By default, two observations a minute apart confirm the change. A stopped registration or a missing observation leaves the result unknown. A registration recovery tells you that Asterisk registered again. Check Call History separately when investigating missed calls.
 

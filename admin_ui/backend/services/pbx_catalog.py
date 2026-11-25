@@ -27,7 +27,11 @@ def enabled(key):
         return False
 
 
-def validate(key, data):
+def validate(key, data, *, listing_schema=1):
+    if type(listing_schema) is not int or listing_schema not in {1, 2}:
+        raise ValueError()
+    if listing_schema == 2:
+        return _validate_pjsip(key, data)
     from pbx_helper import catalog_media
 
     if key in catalog_media.KEYS:
@@ -125,7 +129,7 @@ def validate(key, data):
     return data
 
 
-async def _observe(key, *, queue=None):
+async def _observe(key, *, queue=None, listing_schema=1):
     try:
         if not await pbx_commands._local():
             return unknown("remote_host")
@@ -136,6 +140,8 @@ async def _observe(key, *, queue=None):
         request = {"op": "catalog_read", "check": key}
         if key == "queue":
             request["queue"] = queue
+        if listing_schema == 2:
+            request["listing_schema"] = 2
         reply = await pbx_launcher.run_helper(
             request, paths=paths, ids=ids, read_only=True
         )
@@ -146,7 +152,8 @@ async def _observe(key, *, queue=None):
                 and reply.get("error") == "unrecognised_asterisk_output"
                 else "unavailable"
             )
-        data = validate(key, reply.get("result"))
+        projection = {"listing_schema": 2} if listing_schema == 2 else {}
+        data = validate(key, reply.get("result"), **projection)
         return {
             "coverage": "known",
             "observed_at": time.time(),
@@ -161,7 +168,7 @@ async def _observe(key, *, queue=None):
         return unknown("unavailable")
 
 
-async def read(principal, key, *, queue=None):
+async def read(principal, key, *, queue=None, listing_schema=1):
     global _pending
     if (
         principal.kind != "user"
@@ -175,6 +182,13 @@ async def read(principal, key, *, queue=None):
             403,
             "Current human configuration read permission is required; channel and queue counts also require calls read.",
         )
+    if (
+        type(listing_schema) is not int
+        or listing_schema not in {1, 2}
+        or listing_schema == 2
+        and key not in {"endpoints", "contacts"}
+    ):
+        raise HTTPException(400, "Unsupported listing schema.")
     if key not in catalog.COMMANDS:
         raise HTTPException(400, "Unreviewed display form.")
     if (key == "queue" and not catalog.valid_queue(queue)) or (
@@ -185,7 +199,73 @@ async def read(principal, key, *, queue=None):
         return unknown("disabled")
     if _pending is not None and not _pending.done():
         return unknown("busy")
-    observation = _observe(key, queue=queue) if key == "queue" else _observe(key)
+    projection = {"listing_schema": 2} if listing_schema == 2 else {}
+    if key == "queue":
+        projection["queue"] = queue
+    observation = _observe(key, **projection)
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
     return result if await asyncio.to_thread(enabled, key) else unknown("disabled")
+
+
+def _validate_pjsip(key, data):
+    fields = {
+        "endpoints": {
+            "observed_endpoints",
+            "unavailable_endpoints",
+            "not_in_use_endpoints",
+            "active_channels",
+            "listed_contacts",
+            "available_contacts",
+            "nonqualified_contacts",
+            "unavailable_contacts",
+        },
+        "contacts": {
+            "observed_contacts",
+            "available_contacts",
+            "nonqualified_contacts",
+            "unavailable_contacts",
+        },
+    }
+    if (
+        key not in fields
+        or type(data) is not dict
+        or set(data) != fields[key] | {"schema_version", "inventory_complete"}
+        or type(data["schema_version"]) is not int
+        or data["schema_version"] != 2
+        or type(data["inventory_complete"]) is not bool
+    ):
+        raise ValueError()
+    if any(
+        type(data[name]) is not int or not 0 <= data[name] <= 500
+        for name in fields[key]
+    ):
+        raise ValueError()
+    if key == "contacts":
+        if (
+            not data["inventory_complete"]
+            or data["observed_contacts"]
+            != data["available_contacts"]
+            + data["nonqualified_contacts"]
+            + data["unavailable_contacts"]
+        ):
+            raise ValueError()
+    elif (
+        data["observed_endpoints"]
+        != data["unavailable_endpoints"] + data["not_in_use_endpoints"]
+        or data["active_channels"] != 0
+        or data["listed_contacts"]
+        != data["available_contacts"]
+        + data["nonqualified_contacts"]
+        + data["unavailable_contacts"]
+        or data["not_in_use_endpoints"]
+        > data["available_contacts"] + data["nonqualified_contacts"]
+        or data["not_in_use_endpoints"] == 0
+        and data["available_contacts"] + data["nonqualified_contacts"] != 0
+        or data["unavailable_contacts"] > 0
+        and data["unavailable_endpoints"] == 0
+        or data["observed_endpoints"] == 0
+        and not data["inventory_complete"]
+    ):
+        raise ValueError()
+    return data

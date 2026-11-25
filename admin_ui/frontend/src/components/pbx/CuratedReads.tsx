@@ -51,8 +51,12 @@ function detail(key: Key, value: Observation) {
     if (key === 'version' && 'pjproject_version' in data) return `PJPROJECT version ${data.pjproject_version}. This does not establish provider readiness.`;
     if (key === 'queues')
         return `Asterisk listed ${data.observed_queues} queues with ${data.queued_callers} queued callers and ${data.observed_members} ${data.observed_members === 1 ? 'member' : 'members'}. These counts cover the displayed queues.`;
+    if (key === 'endpoints' && data.schema_version === 2)
+        return `Asterisk listed ${data.observed_endpoints} endpoints: ${data.unavailable_endpoints} marked Unavailable and ${data.not_in_use_endpoints} marked Not in use; ${data.available_contacts} Avail, ${data.nonqualified_contacts} NonQual and ${data.unavailable_contacts ?? 0} Unavail contact rows. NonQual reachability is unknown.`;
+    if (key === 'contacts' && data.schema_version === 2)
+        return `Asterisk listed ${data.observed_contacts} contacts: ${data.available_contacts} marked Avail, ${data.nonqualified_contacts} marked NonQual and ${data.unavailable_contacts ?? 0} marked Unavail. NonQual reachability is unknown.`;
     if (key === 'endpoints')
-        return `Asterisk listed ${data.observed_endpoints} unavailable endpoints with ${data.active_channels} active channels. These counts cover the displayed endpoints.`;
+        return `Asterisk listed ${data.unavailable_endpoints} endpoints marked Unavailable with ${data.active_channels} active channels. These counts cover the displayed endpoints.`;
     if (key === 'contacts')
         return `Asterisk listed ${data.observed_contacts} contacts and marked ${data.available_contacts} available.`;
     if (key === 'version')
@@ -102,10 +106,27 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
         setReading(true);
         setMessage('');
         try {
-            const { data } = await axios.post('/api/pbx/catalog/read', { command });
+            const pjsip = key === 'endpoints' || key === 'contacts';
+            let response;
+            try {
+                response = await axios.post('/api/pbx/catalog/read', {
+                    command,
+                    ...(pjsip ? { listing_schema: 2 } : {}),
+                });
+            } catch (error) {
+                if (
+                    !pjsip ||
+                    (error as { response?: { status?: number } })?.response?.status !== 422
+                )
+                    throw error;
+                response = await axios.post('/api/pbx/catalog/read', { command });
+            }
+            const { data } = response;
             setResults(previous => ({ ...previous, [key]: data }));
         } catch {
-            setMessage('AVA could not read this measurement. Check your access and the Asterisk connection, then try again.');
+            setMessage(
+                'AVA could not read this measurement. Check your access and the Asterisk connection, then try again.'
+            );
             setResults(previous => ({ ...previous, [key]: undefined }));
         } finally {
             setReading(false);
@@ -118,7 +139,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                 Choose which measurements people can request in AVA and in a linked direct chat. Enable a group and save it before using its Read button. Channel and queue counts require call read permission. The uptime group also permits the seconds format; channel counts also permit the fixed core call-counter forms in Ask AVA. These observations do not verify a requested reload or successful calls.
             </p>
             <p>
-                When someone requests a check in chat, their chat provider receives the result. To test whether calls can reach you, place a test call.
+                When someone requests a check in chat, their chat provider receives the result. PJSIP reads count displayed rows only. Not in use is an endpoint device state; a contact may be static or registered. NonQual is not qualified and does not establish current reachability or mean offline. Unavail records Asterisk’s qualification failure; it does not establish carrier or call health. A listed contact does not prove registration. To test whether calls can reach you, place a test call.
             </p>
             {form.error != null && <p role="alert">AVA could not confirm the display settings. <Button variant="secondary" disabled={busy} onClick={() => void form.reload()}>Reload settings</Button></p>}
             {message && <p role="status">{message}</p>}

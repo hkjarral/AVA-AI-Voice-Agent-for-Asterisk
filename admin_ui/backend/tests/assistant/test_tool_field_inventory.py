@@ -30,7 +30,7 @@ PROPOSAL = "proposal_id version content_hash summary changes.path changes.before
 PBX = "state source limitations observed_at unknown_since endpoints.technology endpoints.resource endpoints.state endpoints.since omitted registration live_channels queued_callers waits.state waits.wait_seconds cause"
 
 INVENTORY = {
-    "pbx_curated_read": "coverage observed_at data.uptime_seconds data.reload_seconds data.active_channels data.active_calls data.calls_processed data.state data.use_count data.observed_queues data.queued_callers data.observed_members data.observed_endpoints data.unavailable_endpoints data.observed_contacts data.available_contacts data.inventory_complete reason limitations",
+    "pbx_curated_read": "coverage observed_at data.uptime_seconds data.reload_seconds data.active_channels data.active_calls data.calls_processed data.state data.use_count data.observed_queues data.queued_callers data.observed_members data.observed_endpoints data.unavailable_endpoints data.observed_contacts data.available_contacts data.inventory_complete data.schema_version data.not_in_use_endpoints data.listed_contacts data.nonqualified_contacts data.unavailable_contacts data.version data.max_active_calls data.observed_codecs data.audio_codecs data.video_codecs data.image_codecs data.text_codecs data.registered_channeltypes data.registered_file_formats data.registered_image_formats data.pjproject_version reason limitations",
     **{name: PBX for name in ("pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose")},
     "propose_agent_create": PROPOSAL,
     "propose_agent_update": PROPOSAL,
@@ -60,8 +60,8 @@ INVENTORY = {
 CLASSES = {
     "phone": "called_number caller_number",
     "identifier": "proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
-    "value": "observed_queues observed_members observed_endpoints unavailable_endpoints observed_contacts available_contacts inventory_complete uptime_seconds reload_seconds active_channels calls_processed use_count version count answered answer_unknown avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
-    "text": "coverage handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix limitations observed_at unknown_since technology resource since registration live_channels queued_callers wait_seconds cause",
+    "value": "unavailable_contacts observed_codecs audio_codecs video_codecs image_codecs text_codecs registered_channeltypes registered_file_formats registered_image_formats max_active_calls schema_version not_in_use_endpoints listed_contacts nonqualified_contacts observed_queues observed_members observed_endpoints unavailable_endpoints observed_contacts available_contacts inventory_complete uptime_seconds reload_seconds active_channels calls_processed use_count version count answered answer_unknown avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
+    "text": "pjproject_version coverage handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix limitations observed_at unknown_since technology resource since registration live_channels queued_callers wait_seconds cause",
 }
 
 
@@ -74,7 +74,7 @@ def test_all_registered_scalar_and_dynamic_result_fields_have_reviewed_privacy_s
         actual = _leaves(schema, schema.get("$defs", {}))
         assert {".".join(path) for path in actual} == set(fields.split()), name
         for path in actual:
-            expected = "value" if name == "pbx_curated_read" and path == ("data", "queued_callers") else classes[path[-1]]
+            expected = ("text" if name == "pbx_curated_read" and path == ("data", "version") else "value" if name == "pbx_curated_read" and path == ("data", "queued_callers") else classes[path[-1]])
             assert field_kind(path) == expected, (name, path)
 
 
