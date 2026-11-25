@@ -156,3 +156,37 @@ def test_environment_proof_distinguishes_absent_bare_and_literal_values():
 
     row = {"proof_key": "11" * 32}
     assert len({setup._private_digest(row, "field", v) for v in (None, STANDALONE_ENV, "None", "")}) == 4
+
+
+@pytest.mark.asyncio
+async def test_connection_checks_use_last_verified_setup_and_current_agent_roster(setup_runtime, monkeypatch):
+    from services import connection_check, pbx_setup, pbx_detect
+
+    runtime = setup_runtime
+    monkeypatch.setattr(pbx_detect, "DEFAULT_SOCKET", "/fixture/asterisk.ctl")
+    endpoint = [b"synthetic"]
+    monkeypatch.setattr(pbx_detect, "_target_digest", lambda: endpoint[0])
+    monkeypatch.setattr(pbx_setup, "_runtime", lambda given: given or runtime)
+    plan = await pbx_setup.preview(ADMIN, runtime=runtime)
+    assert (await pbx_setup.apply(plan.plan_id, ADMIN, consent=True, runtime=runtime)).outcome == "applied"
+    facts = await connection_check._setup()
+    assert facts.dialplan_loaded is True and facts.dialplan_current is True
+    from types import SimpleNamespace
+    recent = [None]
+    monkeypatch.setattr(pbx_detect, "recent_dialplan_block", lambda: recent[0])
+    recent[0] = SimpleNamespace(present=True, body_sha256="changed", observed_at=float("inf"))
+    facts = await connection_check._setup()
+    assert facts.dialplan_loaded is True and facts.dialplan_current is False
+    recent[0] = None
+    original = runtime.agents
+    async def changed():
+        return [*(await original()), {"slug": "new-route", "is_active": True}]
+    monkeypatch.setattr(runtime, "agents", changed)
+    facts = await connection_check._setup()
+    assert facts.dialplan_loaded is True and facts.dialplan_current is False
+    monkeypatch.setattr(runtime, "agents", original)
+    endpoint[0] = b"other"
+    assert (await connection_check._setup()).dialplan_loaded is None
+    endpoint[0] = b"synthetic"
+    assert (await pbx_setup.undo(ADMIN, runtime=runtime)).outcome == "applied"
+    assert (await connection_check._setup()).dialplan_loaded is None

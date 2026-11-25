@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass, replace
 import hashlib
 from threading import Lock
-from time import monotonic as _presence_clock
+from time import monotonic as _presence_clock, time as _wall_clock
 import ipaddress
 import re
 from typing import Literal
@@ -112,6 +112,7 @@ _GUIDANCE = {
     "config_directory_unverified": "Asterisk did not report a usable configuration directory.",
     "config_directory_unavailable": "The helper could not read Asterisk’s reported configuration directory.",
     "socket_identity_changed": "Asterisk's reported version changed during detection. Run detection again.",
+    "custom_file_owner_mismatch": "The custom files are not owned by the Asterisk user. Use guided setup on the PBX.",
     "target_unverified": "The helper could not verify both managed files through Asterisk's include chains.",
     "target_not_writable": "Check the socket owner's permissions on the managed files and their directories.",
     "block_damaged": "Repair the damaged AVA block in the affected file before continuing.",
@@ -256,6 +257,9 @@ def _classify(report, facts):
         t.target == "dialplan" and t.block_state == "absent" for t in report.targets
     ):
         report.missing.append("dialplan")
+    errors = facts.get("errors")
+    if isinstance(errors, dict) and any(errors.get(kind) == "custom_file_owner_mismatch" for kind in _FILES):
+        return _result(report, "custom_file_owner_mismatch")
     if {t.target for t in report.targets} != set(_FILES):
         return _result(report, "target_unverified")
     if report.flavour != "freepbx":
@@ -327,6 +331,8 @@ class _BlockPresence:
     endpoint_digest: bytes
     present: bool
     expires_at: float
+    body_sha256: str | None
+    observed_at: float
     phone_extension: str | None = None
 
 
@@ -351,7 +357,7 @@ def _target_digest():
         return None
 
 
-def _recent_observation() -> _BlockPresence | None:
+def recent_dialplan_block() -> _BlockPresence | None:
     """Read this worker's observation without starting a helper or contacting Asterisk."""
     global _presence
     with _presence_lock:
@@ -372,12 +378,12 @@ def _recent_observation() -> _BlockPresence | None:
 
 
 def recent_dialplan_presence() -> bool | None:
-    observation = _recent_observation()
+    observation = recent_dialplan_block()
     return observation.present if observation else None
 
 
 def recent_phone_extension() -> str | None:
-    observation = _recent_observation()
+    observation = recent_dialplan_block()
     return observation.phone_extension if observation else None
 
 
@@ -396,6 +402,7 @@ async def detect(overrides: Paths | None = None) -> Detection:
         _generation, _presence = generation, None
     default_socket = overrides is None or overrides.socket == DEFAULT_SOCKET
     endpoint = await asyncio.to_thread(_target_digest) if default_socket else None
+    observed_at = _wall_clock()
     report = await _detect(overrides)
     files_verified = report.mode == "automatic" or (
         report.mode == "guided_same_host"
@@ -416,6 +423,6 @@ async def detect(overrides: Paths | None = None) -> Detection:
                     _presence = _BlockPresence(
                         endpoint,
                         dialplan.block_state == "present",
-                        _presence_clock() + 15,
+                        _presence_clock() + 15, dialplan.body_sha256, observed_at,
                     )
     return report

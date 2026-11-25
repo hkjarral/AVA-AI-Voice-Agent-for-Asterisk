@@ -1,3 +1,5 @@
+import ReactMarkdown from 'react-markdown';
+import handsetSteps from '../../content/pbx-handset-check.md?raw';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, Toggle } from '../ui';
@@ -242,6 +244,10 @@ export function AgentRouteTest() {
             aria-label="Test an Agent route"
         >
             <h2 className="text-lg font-semibold">Test an Agent route</h2>
+            <details className="prose prose-sm max-w-none">
+                <summary>How to check both directions with a phone</summary>
+                <ReactMarkdown>{handsetSteps}</ReactMarkdown>
+            </details>
             {failed ? (
                 <p role="alert">
                     Active Agents could not be loaded.{' '}

@@ -157,7 +157,7 @@ async def test_all_negative_observations_have_a_remedy(probes):
     svc = probes
     svc._setup.return_value = svc.SetupFacts(dialplan_present=False, dialplan_loaded=False, dialplan_current=False,
                                             test_call=False, journal="open", audiosocket_from_asterisk=False,
-                                            rtp_from_asterisk=False, firewall=False, asterisk_group=False)
+                                            rtp_from_asterisk=False)
     svc._host.return_value = {"docker_socket_group":False, "media_permissions":False, "selinux":"enforcing"}
     svc._ari.return_value = {"ari_reachable":False, "ari_login":False, "app_registered":False}
     svc._engine.return_value = {"asterisk_connected":False, "rtp_listening":False, "audiosocket_listening":False}
@@ -190,3 +190,66 @@ def test_mount_probe_uses_socket_group_membership_and_setgid_directory_mode(monk
     enforce.unlink()
     got = svc._read_host()
     assert got["docker_socket_group"] is got["media_permissions"] is False and "selinux" not in got
+
+
+@pytest.mark.asyncio
+async def test_refused_ari_listener_reports_a_failure_without_guessing_auth(monkeypatch):
+    import httpx
+    from api import system
+    from services import connection_check as svc
+    async def refused(*args, **kwargs):
+        raise httpx.ConnectError("fixture") from ConnectionRefusedError()
+    monkeypatch.setattr(svc, "_read_json", refused)
+    monkeypatch.setattr(system, "_ari_env_settings", lambda: dict(host="fixture.invalid", scheme="http",
+                        port=8088, username="example", password="example", ssl_verify=True))
+    monkeypatch.setattr(system, "_resolve_app_name", lambda: "fixture")
+    assert await svc._ari() == {"ari_reachable": False}
+
+
+@pytest.mark.asyncio
+async def test_home_checks_return_immediately_and_coalesce_cold_and_expired_refreshes(monkeypatch):
+    from services import connection_check as svc
+    now, runs, gates = [0.0], [], [asyncio.Event(), asyncio.Event()]
+    async def slow():
+        idx = len(runs)
+        runs.append(idx)
+        await gates[idx].wait()
+        return [svc.Check(id="test_call", title="Test", status="pass", detail="Reached.", fix="", source="PBX")]
+    monkeypatch.setattr(svc, "run_checks", slow)
+    monkeypatch.setattr(svc, "_cache_clock", lambda: now[0])
+    async def pair():
+        return await asyncio.wait_for(asyncio.gather(svc.cached_checks(), svc.cached_checks()), .2)
+    assert await pair() == [[], []]
+    assert runs == [0]
+    gates[0].set()
+    await asyncio.sleep(0)
+    last = await svc.cached_checks()
+    assert last[0].status == "pass"
+    now[0] = 15
+    assert await pair() == [last, last]
+    now[0] = 74.99
+    assert await pair() == [last, last]
+    now[0] = 75.01
+    assert await pair() == [[], []]
+    assert runs == [0, 1]
+    gates[1].set()
+    await asyncio.sleep(0)
+    assert (await svc.cached_checks())[0].status == "pass"
+    await svc.stop_cached_checks()
+
+
+@pytest.mark.asyncio
+async def test_real_loopback_refusal_survives_httpx_wrapping(monkeypatch):
+    import socket
+    from api import system
+    from services import connection_check as svc
+
+    with socket.socket() as reserved:
+        reserved.bind(("127.0.0.1", 0))
+        port = reserved.getsockname()[1]
+    monkeypatch.setattr(system, "_ari_env_settings", lambda: {
+        "host":"127.0.0.1", "port":port, "scheme":"http",
+        "username":"", "password":"", "ssl_verify":True,
+    })
+    monkeypatch.setattr(system, "_resolve_app_name", lambda:"fixture")
+    assert await svc._ari() == {"ari_reachable": False}

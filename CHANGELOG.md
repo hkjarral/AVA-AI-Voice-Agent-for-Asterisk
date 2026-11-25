@@ -11,6 +11,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Local AI build checks now show available memory and the next steps. Stopped update runners point operators to their saved recovery point.
 - Administrators can release a stalled **Starting** update after ten quiet minutes once AVA checks the exact job, Docker containers and both updater locks. Disk warnings identify which disk is short and give operator-controlled recovery steps.
 - Engine pairing shows the same-host trust requirements, Compose and native ownership checks, and confirmed key-replacement steps at the point of repair.
+- Guided Asterisk setup and the handset audio check show numbered operator instructions shared with the setup manual.
+
+- Home keeps the last PBX checklist observations visible for up to a minute while it refreshes an expired sample.
+
+- Asterisk connection checks use verified setup and self-test results. Home refreshes those checks in the background, and the host CLI exits nonzero when a check fails. Self-test and human audio confirmation require the administrator’s own session. Asterisk also expires diagnostic media channels if the engine exits during testing.
+
+- Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
+
+- PBX setup uses the shared accessible form controls for choosing an Agent and assigning a test extension.
+
+- Asterisk setup recognizes FreePBX 17 module template links and explains when it must verify custom files through Asterisk after applying them.
 
 - Google typed Agent tests preserve the link between each tool result and its own model turn when the conversation needs more than one lookup.
 

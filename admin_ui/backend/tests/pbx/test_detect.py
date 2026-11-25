@@ -571,3 +571,14 @@ async def test_phone_proof_expires_with_the_same_target_observation(site, monkey
     detect.observe_phone_extension(newer, "0782")
     clock[0] += 16
     assert detect.recent_phone_extension() is None
+
+
+@pytest.mark.asyncio
+async def test_custom_file_ownership_refusal_explains_guided_mode(site):
+    facts, _ = site
+    del facts["detect"]["targets"][1]
+    facts["detect"]["errors"]["ari"] = "custom_file_owner_mismatch"
+    report = await detect.detect()
+    assert report.mode == "guided_same_host"
+    assert report.reason == "custom_file_owner_mismatch"
+    assert "the custom files are not owned by the asterisk user" in report.guidance.lower()

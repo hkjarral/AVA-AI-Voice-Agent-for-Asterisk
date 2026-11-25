@@ -8,11 +8,13 @@ Open **System → Asterisk** or the Asterisk step of the setup wizard. Run detec
 | Plain Asterisk on the AVA host | Follow the guided instructions for the detected configuration directory. Add missing include lines once, confirm the generated contexts do not collide with existing routes, reload and choose Verify. |
 | Asterisk on another host | Make the guided changes on the PBX. Supply a unique read-write ARI login through the protected connection form. Verify shows which checks can reach the remote PBX. |
 
+Follow the numbered procedures displayed in AVA for [guided setup on FreePBX or plain Asterisk](../admin_ui/frontend/src/content/pbx-guided-setup.md) and [verifying two-way audio with a phone](../admin_ui/frontend/src/content/pbx-handset-check.md).
+
 ## Optional internal test extension
 
 Automatic setup can route a number dialled from an internal phone to an active Agent. New installations start with the option off. Choose **Set an extension**, enter 1–16 digits and select an Agent. Preview the route and approve the changes. The host CLI uses the same preview with `aava asterisk setup --test-extension 0091 --agent desk`. Replace the example number and slug with your own.
 
-AVA asks Asterisk for every loaded match in `from-internal`, including exact numbers, caller-ID-specific entries and static patterns. It verifies that the internal dialplan includes `from-internal-custom` and declines a number when it cannot verify a static path. Dynamic switches and timed includes require manual review. Native FreePBX extensions, ring groups, feature codes and outbound patterns still require verification on the installation. Numbers beginning with `*` or `#` cannot be selected as test extensions.
+AVA asks Asterisk for every loaded match in `from-internal`, including exact numbers, caller-ID-specific entries and static patterns. It verifies that the internal dialplan includes `from-internal-custom` and declines a number when it cannot verify a static path. Dynamic switches and timed includes require manual review. On the tested FreePBX 17 installation, this check detected collisions with native extensions, ring groups, feature codes and outbound patterns. Setup checks the loaded routes for each proposed number. Numbers beginning with `*` or `#` cannot be selected as test extensions.
 
 Repeat setup preserves the installed number. To remove it while keeping other setup, select **Remove the managed extension** and approve the preview, or run `aava asterisk setup --remove-test-extension`. Undo removes the entire AVA block. Existing operator entries in the shared custom context remain available.
 
@@ -20,13 +22,13 @@ Repeat setup preserves the installed number. To remove it while keeping other se
 
 The preview gives the actual paths and proposed changes. AVA adds one marked block to the included custom dialplan file, usually `extensions_custom.conf`. The block defines a context for each active Agent and a local echo context for the self-test. When setup needs a new ARI login, it writes its marked user block to the included `ari_additional_custom.conf`, tests the login from the engine, updates the AVA environment and recreates the engine. FreePBX retains control of its generated files, external numbers, trunks and inbound routes. Its **Apply Config** operation regenerates the parent files and preserves the included custom files.
 
-A matching setup can be applied again. If an operator has edited an AVA block, review the resulting difference and make a separate decision about replacing that edit. A damaged marker, a stale preview, an unverified include or an active call stops automatic setup.
+A matching setup can be applied again. If an operator has edited an AVA block, review the resulting difference and make a separate decision about replacing that edit. A damaged marker, stale preview or active call stops automatic setup. On recognized FreePBX-managed layouts, setup can use the designated custom file when it cannot verify the include statically. After writing, it verifies the expected loaded state in Asterisk and rolls back on a mismatch. Other unverified layouts require guided setup.
 
 The short-lived helper uses the running Admin image, a fixed set of operations and the unprivileged Asterisk control-socket owner and group. It mounts the detected configuration directory and control socket. The helper has no network, Linux capabilities or persistent container logs. Admin records the operation in its private state and sends masked evidence to Change History. A successful reload must be followed by Asterisk reporting the expected routes, ARI user or application for that step.
 
 ## Verify audio
 
-**Route reached** records entry into the selected Agent’s context. **Test audio exchanged** requires the known signal to return on the selected media transport. **A person confirmed two-way audio** records an administrator’s observation after a real call. These checks cover the local path. An outside trunk needs its own end-to-end call.
+**Route reached** records entry into the selected Agent’s context. **Test audio exchanged** requires the known signal to return on the selected media transport. **A person confirmed two-way audio** records an administrator’s observation after a real call. Home and the connection report use the last finished diagnostic for the same active Agent, ARI target and transport. The dialplan check records the last successful loaded-route verification and compares it with the current Agent roster and Stasis app. A fresh detection can also identify a changed managed block. Run setup to verify the loaded routes again after editing the PBX. These checks cover the local path. An outside trunk needs its own end-to-end call.
 
 ## Undo and interrupted runs
 

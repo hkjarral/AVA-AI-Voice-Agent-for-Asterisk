@@ -71,3 +71,25 @@ def test_local_route_and_echo_on_both_engine_transports(echo):
         status = "pass" if echo else "fail"
         assert result == {"audiosocket": ["pass", status], "externalmedia": ["pass", status]}
         assert "0 active channels" in command("asterisk", "-rx", "core show channels count")
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("transport", ["externalmedia", "audiosocket"])
+def test_abrupt_engine_loss_leaves_no_diagnostic_channel_past_absolute_timeout(transport):
+    import time
+    from runner import fixture
+    from services.dialplan import agent_dialplan
+    from services.pbx_plan import _SELFTEST
+
+    with fixture("yes") as command:
+        dialplan = agent_dialplan("desk", "ava-fixture", context="from-ai-agent-desk") + "\n" + _SELFTEST
+        command("sh", "-c", 'printf "%s" "$1" >> /etc/asterisk/extensions_custom.conf', "fixture", dialplan)
+        command("asterisk", "-rx", "dialplan reload")
+        assert command.probe(crash=transport) == {"route_and_media_entered": True}
+        deadline = time.monotonic() + 32
+        while "0 active channels" not in command("asterisk", "-rx", "core show channels count"):
+            if time.monotonic() >= deadline:
+                channels = command("asterisk", "-rx", "core show channels concise").splitlines()
+                technologies = sorted(line.split("/", 1)[0] for line in channels if "/" in line)
+                pytest.fail("Diagnostic channel survived the absolute timeout: " + ", ".join(technologies))
+            time.sleep(.5)

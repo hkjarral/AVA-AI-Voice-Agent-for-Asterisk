@@ -18,10 +18,13 @@ BODY_LIMIT = 128 * 1024
 INPUT_LIMIT = 4 * ((FILE_LIMIT + 2) // 3) + 8192
 TARGETS = {"dialplan": ("extensions.conf", "extensions_custom.conf"),
            "ari": ("ari.conf", "ari_additional_custom.conf")}
-# Exact link text installed by FreePBX 17. Never open these external templates.
+# Exact link text, grouped by the FreePBX release on which it was observed.
+# The helper compares the link text without opening an external template.
 _VENDOR_TEMPLATES = {
-    "dialplan": "/var/www/html/admin/modules/core/etc/extensions.conf",
-    "ari": "/var/www/html/admin/modules/arimanager/etc/ari.conf",
+    "17.0.33.4": {
+        "dialplan": "/var/www/html/admin/modules/core/etc/extensions.conf",
+        "ari": "/var/www/html/admin/modules/arimanager/etc/ari.conf",
+    },
 }
 _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _HASH = re.compile(r"[0-9a-f]{64}")
@@ -174,17 +177,23 @@ def _read(path, *, root, with_stat=False, direct=False):
         return (data, info) if with_stat else data
 
 
+def _known_template(kind, path):
+    link_text = os.readlink(path)
+    return any(paths.get(kind) == link_text for paths in _VENDOR_TEMPLATES.values())
+
+
 def _discover(kind, reported_dir):
     first, wanted = TARGETS[kind]
     main = CONFIG_DIR / first
     if main.is_symlink():
-        if os.readlink(main) != _VENDOR_TEMPLATES[kind]:
+        if not _known_template(kind, main):
             raise OperationError("unverified_include")
         path = CONFIG_DIR / wanted
         data, info = _read(path, root=CONFIG_DIR, with_stat=True, direct=True)
-        if (info.st_nlink != 1 or info.st_uid != os.geteuid()
-                or info.st_gid != os.getegid()):
+        if info.st_nlink != 1:
             raise OperationError("unsafe_target")
+        if info.st_uid != os.geteuid() or info.st_gid != os.getegid():
+            raise OperationError("custom_file_owner_mismatch")
         return True, "freepbx_managed", ([first, wanted], path, data, info)
     pending = [([first], first)]
     seen = set()
@@ -252,7 +261,7 @@ def _freepbx_provenance():
     for kind, (first, _) in TARGETS.items():
         path = CONFIG_DIR / first
         if path.is_symlink():
-            if os.readlink(path) == _VENDOR_TEMPLATES[kind]:
+            if _known_template(kind, path):
                 return True
         elif kind == "dialplan" and _HEADER in _read(path, root=CONFIG_DIR, direct=True).splitlines()[:8]:
             return True
@@ -476,8 +485,9 @@ def dispatch(req):
                 try:
                     is_pbx, result, _, _ = _target(kind, directory)
                     marker |= is_pbx and (kind == "dialplan" or result["include_evidence"] == "freepbx_managed")
-                except (OSError, OperationError, UnicodeError, RuntimeError):
-                    errors[kind] = "unverified_target"
+                except (OSError, OperationError, UnicodeError, RuntimeError) as exc:
+                    errors[kind] = ("custom_file_owner_mismatch" if isinstance(exc, OperationError)
+                                    and exc.args == ("custom_file_owner_mismatch",) else "unverified_target")
                     result = {"target": kind, "block_state": "unknown", "writable": False, "mode_allows_write": False,
                               "uid": None, "gid": None, "mode": None,
                               "include_chain": [], "include_evidence": "unverified", "path": None, "sha256": None, "body_sha256": None}

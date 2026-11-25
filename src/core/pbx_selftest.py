@@ -5,6 +5,7 @@ from collections import deque
 from contextlib import suppress
 from dataclasses import dataclass, field
 import json
+import logging
 import re
 from types import SimpleNamespace
 from uuid import uuid4
@@ -224,7 +225,8 @@ class SelfTests:
                 run.audio = observation(
                     "fail", "The selected transport did not return the marker in time."
                 )
-        except Exception:
+        except Exception as exc:
+            logging.getLogger(__name__).warning("PBX self-test operation failed (%s)", type(exc).__name__)
             if run.route["status"] == "pass":
                 run.audio = observation("fail", "The diagnostic media path could not be established.")
             else:
@@ -281,15 +283,20 @@ class SelfTests:
         await ari.answer_channel(route)
         if not await ari.add_channel_to_bridge(run.bridge, route):
             raise RuntimeError
+        # The media channel has its own lifetime. If the engine exits, the Local
+        # pair times out independently and cannot release an orphaned RTP leg.
+        timeout_vars = {"TIMEOUT(absolute)": "30"}
         if is_rtp:
-            response = await ari.create_external_media_channel(**request.ari_params, channel_id=media)
+            response = await ari.create_external_media_channel(
+                **request.ari_params, channel_id=media, variables=timeout_vars
+            )
         else:
             run.audio_uuid = request.correlation_id
             response = await ari.send_command(
                 "POST",
                 "channels",
                 params={**request.ari_params, "channelId": media},
-                data=request.ari_data,
+                data={**request.ari_data, "variables": {**request.ari_data["variables"], **timeout_vars}},
             )
         if not response or response.get("id") != media:
             raise RuntimeError

@@ -165,8 +165,14 @@ async def _lifespan(_app):
     from services.alerts import background
     from services.token_reads import retention
     from services.chat_actions import maintenance
+    from services.connection_check import stop_cached_checks
+    from services.pbx_audio import resume_observing_test, stop_observing_tests
+    await resume_observing_test()
     async with background(), retention(), maintenance():
-        yield
+        try:
+            yield
+        finally:
+            await asyncio.gather(stop_cached_checks(), stop_observing_tests())
 
 
 

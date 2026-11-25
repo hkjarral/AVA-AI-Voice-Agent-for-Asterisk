@@ -1,5 +1,8 @@
 """Bounded, read-only observations. Raw names, addresses and responses stay with each probe."""
 import asyncio
+import errno
+from time import monotonic as _cache_clock
+from weakref import WeakKeyDictionary
 from dataclasses import asdict, dataclass
 import ipaddress
 import json
@@ -44,8 +47,6 @@ class SetupFacts:
     journal: Literal["clear", "open", "interrupted", "damaged"] | None = None
     audiosocket_from_asterisk: bool | None = None
     rtp_from_asterisk: bool | None = None
-    firewall: bool | None = None
-    asterisk_group: bool | None = None
 
 
 def _journal_status():
@@ -71,9 +72,17 @@ def _journal_status():
 async def _setup() -> SetupFacts:
     from services.pbx_detect import recent_dialplan_presence
 
-    presence, journal = await asyncio.gather(asyncio.to_thread(recent_dialplan_presence),
-                                            asyncio.to_thread(_journal_status))
-    return SetupFacts(dialplan_present=presence, journal=journal)
+    from services import pbx_audio, pbx_setup
+
+    presence, journal, dialplan, diagnostic = await asyncio.gather(
+        asyncio.to_thread(recent_dialplan_presence), asyncio.to_thread(_journal_status),
+        pbx_setup.last_verified_dialplan(), asyncio.to_thread(pbx_audio.latest_test_facts),
+        return_exceptions=True,
+    )
+    return SetupFacts(dialplan_present=presence if isinstance(presence, bool) else None,
+                      journal=journal if isinstance(journal, str) else None,
+                      **(dialplan if isinstance(dialplan, dict) else {}),
+                      **(diagnostic if isinstance(diagnostic, dict) else {}))
 
 
 _PORTS = {
@@ -92,7 +101,6 @@ _UNKNOWN = "Current evidence is unavailable from this process."
 # title, evidence source, successful observation, negative observation, operator action
 _RULES = {
     "docker_socket_group": ("Docker socket group", "Admin process", "Admin belongs to the socket group and can write the socket.", "The mounted socket group or access does not match Admin.", "Set DOCKER_GID in .env to the socket group and recreate admin_ui."),
-    "asterisk_group": ("Asterisk group match", "Asterisk host", "The runtime group matches the host Asterisk group.", "The runtime and Asterisk groups differ.", _PREFLIGHT),
     "media_permissions": ("Shared media directory", "Media mount", "The directory has the configured Asterisk group and group read, write, traverse and inheritance bits.", "The directory does not have the expected group or permissions.", _PREFLIGHT),
     "asterisk_connected": ("Asterisk connected", "Engine ARI WebSocket", "The engine has an established ARI connection.", "The engine reports its ARI connection is down.", _SETUP),
     "ari_reachable": ("ARI HTTP reachable", "ARI HTTP", "The endpoint returned a recognizable Asterisk ARI response.", "The configured listener refused the connection.", _SETUP),
@@ -100,12 +108,11 @@ _RULES = {
     "app_registered": ("Engine app registered", "ARI applications", "Asterisk lists the configured application.", "Asterisk did not list the configured application.", _SETUP),
     "audiosocket_listening": ("AudioSocket listening", "Engine socket", "The engine has a listening AudioSocket socket.", "The selected engine listener is stopped.", _MEDIA),
     "rtp_listening": ("RTP range listening", "Engine socket", "An allocated media socket is bound inside the configured UDP range.", "The engine RTP service is stopped.", _MEDIA),
-    "audiosocket_from_asterisk": ("AudioSocket reachable from Asterisk", "PBX media evidence", "The PBX media path was verified.", "The PBX media path check failed.", _MEDIA),
-    "rtp_from_asterisk": ("RTP reachable from Asterisk", "PBX media evidence", "The PBX media path was verified.", "The PBX media path check failed.", _MEDIA),
-    "firewall": ("Host firewall", "Asterisk host", "The required path is allowed by the observed host policy.", "The observed host policy blocks a required path.", "Run sudo firewall-cmd --list-all on the host and review the required ports."),
+    "audiosocket_from_asterisk": ("AudioSocket reachable from Asterisk", "PBX media evidence", "The last finished self-test received the expected audio marker.", "The last finished self-test did not verify the audio marker.", _MEDIA),
+    "rtp_from_asterisk": ("RTP reachable from Asterisk", "PBX media evidence", "The last finished self-test received the expected audio marker.", "The last finished self-test did not verify the audio marker.", _MEDIA),
     "dialplan_present": ("Managed dialplan present", "PBX setup", "The managed block is present.", "The managed block was checked and is absent.", _SETUP),
-    "dialplan_loaded": ("Dialplan loaded", "Asterisk dialplan", "Asterisk reports the managed dialplan loaded.", "Asterisk reports the managed dialplan absent.", _SETUP),
-    "dialplan_current": ("Dialplan up to date", "PBX setup", "The managed block matches its expected revision.", "The managed block differs from its expected revision.", _SETUP),
+    "dialplan_loaded": ("Dialplan loaded", "Asterisk dialplan", "Setup last verified the loaded Agent routes and their source in Asterisk.", "Asterisk reports the managed dialplan absent.", _SETUP),
+    "dialplan_current": ("Dialplan up to date", "PBX setup", "The last verified routes match the configured Agent roster and application.", "The managed block or Agent routing settings have changed since verification.", _SETUP),
     "test_call": ("Test call reached the agent", "PBX self-test", "The recorded test reached the agent.", "The recorded test did not reach the agent.", _SETUP),
 }
 
@@ -238,7 +245,19 @@ async def _ari():
                 if code == 200 and isinstance(rows, list) and all(isinstance(r, dict) and isinstance(r.get("name"), str) for r in rows):
                     out["app_registered"] = any(r["name"] == app for r in rows)
                     out["ari_reachable"] = True
-        await info()
+        try:
+            await info()
+        except httpx.ConnectError as exc:
+            # httpcore/anyio wrap the OS error (and sometimes an ExceptionGroup).
+            # DNS, TLS and mixed causes do not establish that this listener refused.
+            def refused(error):
+                if isinstance(error, BaseExceptionGroup):
+                    return all(refused(child) for child in error.exceptions)
+                if isinstance(error, ConnectionRefusedError) or getattr(error, "errno", None) == errno.ECONNREFUSED:
+                    return True
+                cause = error.__cause__ or error.__context__
+                return cause is not None and refused(cause)
+            return {"ari_reachable": False} if refused(exc) else {}
         if out.get("ari_login") is True:
             try:
                 await registration()
@@ -325,10 +344,6 @@ async def report() -> Report:
             detail = "The HTTP endpoint answered, but its response did not identify Asterisk ARI."
         elif key.endswith("_from_asterisk"):
             detail = "A listener or an Admin connection cannot establish the path from the PBX."
-        elif key == "firewall":
-            detail = "The Asterisk host firewall policy is unavailable in this namespace."
-        elif key == "asterisk_group":
-            detail = "The host Asterisk group and the runtime group could not both be verified."
         elif key in ("dialplan_loaded", "dialplan_present", "dialplan_current", "test_call"):
             detail = "The PBX setup service has no verified observation for this check."
         if inactive(key.split("_", 1)[0]):
@@ -386,3 +401,38 @@ async def report() -> Report:
 
 async def run_checks() -> list[Check]:
     return (await report()).checks
+
+
+# Each Admin worker has one bounded refresh on its own event loop. Home reads
+# never wait for an ARI login. Serve the last sample briefly during refresh.
+_home_cache = WeakKeyDictionary()
+_HOME_REFRESH_SECONDS = 15
+_HOME_STALE_SECONDS = 60
+
+
+async def cached_checks():
+    loop = asyncio.get_running_loop()
+    state = _home_cache.setdefault(loop, {"refresh_at": 0, "discard_at": 0, "checks": [], "task": None})
+    now = _cache_clock()
+    if now >= state["refresh_at"] and state["task"] is None:
+        async def refresh():
+            try:
+                checks = await run_checks()
+                if checks:
+                    state["checks"] = checks
+                    state["discard_at"] = _cache_clock() + _HOME_REFRESH_SECONDS + _HOME_STALE_SECONDS
+            except Exception:
+                pass  # A failed refresh cannot extend the lifetime of the previous sample.
+            finally:
+                state["refresh_at"] = _cache_clock() + _HOME_REFRESH_SECONDS
+                state["task"] = None
+        state["task"] = loop.create_task(refresh())
+    return state["checks"] if now < state["discard_at"] else []
+
+
+async def stop_cached_checks():
+    state = _home_cache.pop(asyncio.get_running_loop(), None)
+    if state and state["task"] is not None:
+        task = state["task"]
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
