@@ -111,10 +111,17 @@ def redeem(channel, external_id, code, *, generation, installation_binding):
         if account is None or row["auth_version"] != account["token_version"]:
             return False
         db.execute("UPDATE chat_link_codes SET consumed=1 WHERE digest=?", (digest,))
+        link_id = uuid.uuid4().hex
         inserted = db.execute("""INSERT INTO chat_links(id,account_id,channel,external_id,linked_at,installation_binding)
                                  VALUES(?,?,?,?,?,?) ON CONFLICT(channel,external_id) DO NOTHING""",
-                              (uuid.uuid4().hex, account["id"], channel, external_id, now, installation_binding))
-        return inserted.rowcount == 1
+                              (link_id, account["id"], channel, external_id, now, installation_binding))
+        if inserted.rowcount == 0:
+            return False
+
+        from services.chat_call_feed import add_default
+
+        add_default(db, link_id, account["id"], now)
+        return True
 
 
 def _link_readiness(db, owner):

@@ -13,7 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import chat_report_commands
+from services import chat_call_feed, chat_report_commands
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
@@ -230,10 +230,13 @@ async def handle_message(payload):
                 and not principal.has("calls.content")):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
         review = re.fullmatch(r"review proposal ([0-9a-f]{32})", question)
+        feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, body.text)
         report_reply = None
         if question.startswith(("/reports", "send me ", "send us ")):
             report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
-        if report_reply is not None:
+        if feed_reply is not None:
+            text, outcome = feed_reply, "completed"
+        elif report_reply is not None:
             text, outcome = report_reply, "completed"
         elif review:
             offered = await asyncio.to_thread(chat_approval.review_exact, principal, body.delivery_room, review.group(1))
