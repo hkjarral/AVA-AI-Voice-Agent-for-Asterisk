@@ -104,6 +104,70 @@ def _configuration_fingerprint(install):
     return fingerprint.hexdigest()
 
 
+def _temporary_engine_setup(labels, install, expected_files):
+    """Recognize only the internal override that Admin appends during back-out."""
+    raw = labels.get("org.ava.recreate-recovery")
+    if not isinstance(raw, str) or len(raw) > 32768:
+        return False
+    try:
+        proof = json.loads(raw)
+    except ValueError:
+        return False
+    if not isinstance(proof, dict) or set(proof) != {
+        "version",
+        "service",
+        "transient",
+        "base_files",
+    }:
+        return False
+    transient = proof["transient"]
+    if not (
+        type(proof["version"]) is int
+        and proof["version"] == 1
+        and proof["service"] == "ai_engine"
+        and proof["base_files"] == expected_files
+        and isinstance(transient, str)
+        and re.fullmatch(
+            r"\.agent/recreate-recovery/recreate-[A-Za-z0-9_-]{8,64}\.yml", transient
+        )
+    ):
+        return False
+    return labels.get("com.docker.compose.project.config_files", "").split(
+        ","
+    ) == expected_files + [str(install / transient)]
+
+
+def _temporary_engine_command(install, binding, rows, expected_files):
+    # Never infer a command from the transient file or read its private environment.
+    paths = [Path(f) for f in expected_files] + [install / ".env"]
+    if install.stat().st_mode & 0o002 or any(
+        p.resolve() != p or not p.is_file() or p.stat().st_mode & 0o002 for p in paths
+    ):
+        raise Refused(
+            "The engine’s stable Compose or environment files cannot be verified. Keep calls paused and contact AVA support."
+        )
+    for row in rows:
+        labels = row["Config"]["Labels"]
+        if labels.get("com.docker.compose.project") != binding["project"] or labels.get(
+            "com.docker.compose.project.environment_file"
+        ) not in (None, "", str(install / ".env")):
+            raise Refused(
+                "The current project or environment-file ownership cannot be verified. Keep calls paused and contact AVA support."
+            )
+        if labels.get("com.docker.compose.service") == "admin_ui":
+            continue
+        for mount in row.get("Mounts", []):
+            if mount.get("Type") == "bind" and mount.get("RW"):
+                source = Path(mount.get("Source", ""))
+                if not source.is_absolute() or any(
+                    common.inside(path, source) for path in paths
+                ):
+                    raise Refused(
+                        "A selected Compose or environment file may be writable by a runtime service. Keep calls paused and contact AVA support."
+                    )
+    return _host_engine_recreate_command(dict(binding, compose_files=expected_files))
+
+
 def _copy_signature(root):
     # The shared inventory includes ACL/xattr hashes as well as hidden files,
     # owners, modes and bounded internal links; do not weaken it for staging.
@@ -997,6 +1061,7 @@ class Runtime:
         services = []
         tags = {}
         seen_services = set()
+        temporary_engine = False
         expected_files = [str(install / "docker-compose.yml")]
         if (install / "docker-compose.override.yml").exists():
             expected_files.append(str(install / "docker-compose.override.yml"))
@@ -1027,9 +1092,16 @@ class Runtime:
                     ],
                 ]
             ):
-                raise Refused(
-                    "Current container Compose-file ownership does not match this installation."
-                )
+                if (
+                    name == "ai_engine"
+                    and row["State"].get("Running") is True
+                    and _temporary_engine_setup(labels, install, expected_files)
+                ):
+                    temporary_engine = True
+                else:
+                    raise Refused(
+                        "Current container Compose-file ownership does not match this installation."
+                    )
             service = {
                 "name": name,
                 "container_id": row["Id"],
@@ -1135,7 +1207,7 @@ class Runtime:
         volume_ids = sorted(
             {name for service in services for name in service["volume_mounts"].values()}
         )
-        return {
+        state = {
             "source_sha": source_sha,
             "config_fingerprint": fingerprint,
             "installation": dict(manifest["installation"]),
@@ -1145,6 +1217,22 @@ class Runtime:
             "volumes": volume_ids,
             "info": info,
         }
+        if temporary_engine:
+            if self.active_calls(state) != 0:
+                raise Refused(
+                    "The engine is running a temporary recovery setup and has active calls or sessions. Block new calls and allow existing calls to finish before retrying the restore dry run."
+                )
+            command = _temporary_engine_command(
+                install, manifest["installation"], rows, expected_files
+            )
+            raise Refused(
+                "The engine is running a temporary recovery setup from AVA’s last restart attempt. "
+                "Whole-install restore cannot safely reproduce that setup. Keep calls paused. "
+                "1. Review and fix the setting that failed, then run this command on the server to return the engine to the saved configuration:\n"
+                + command
+                + "\n2. Run the restore dry run again."
+            )
+        return state
 
     def preflight(self, install, backup, manifest, current):
         # Preserve each allocation's existing reserve, but sum them when source

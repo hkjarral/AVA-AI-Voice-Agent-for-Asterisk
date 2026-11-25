@@ -824,7 +824,18 @@ def test_orchestrated_failure_uses_real_partial_cleanup_before_source_backout(ca
 
 
 @pytest.mark.parametrize(
-    "invalid", [None, "foreign_workdir", "foreign_config", "literal_namespace"]
+    "invalid",
+    [
+        None,
+        "foreign_workdir",
+        "foreign_config",
+        "literal_namespace",
+        "transient",
+        "transient_busy",
+        "transient_forged",
+        "transient_foreign_env",
+        "transient_foreign_sibling",
+    ],
 )
 def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
     case, invalid
@@ -864,6 +875,36 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
             "com.docker.compose.project.config_files"
         ] = "/invented/unrelated.yml"
 
+    is_transient = invalid and invalid.startswith("transient")
+    if is_transient:
+        for row in rows:
+            row["Config"]["Labels"]["com.docker.compose.project"] = case[2][
+                "installation"
+            ]["project"]
+        transient = ".agent/recreate-recovery/recreate-synthetic.yml"
+        labels = rows[0]["Config"]["Labels"]
+        base = labels["com.docker.compose.project.config_files"]
+        labels["com.docker.compose.project.config_files"] = (
+            base + "," + str(install / transient)
+        )
+        labels["org.ava.recreate-recovery"] = json.dumps(
+            {
+                "version": 1,
+                "base_files": [base],
+                "transient": transient,
+                "service": "admin_ui" if invalid == "transient_forged" else "ai_engine",
+            }
+        )
+        if invalid == "transient_foreign_sibling":
+            rows[1]["Config"]["Labels"][
+                "com.docker.compose.project.working_dir"
+            ] = "/unrelated"
+        if invalid == "transient_foreign_env":
+            labels["com.docker.compose.project.environment_file"] = str(
+                install / "other.env"
+            )
+        runtime.active_calls = lambda state: 1 if invalid == "transient_busy" else 0
+
     def docker(*args):
         calls.append(args)
         if args[0] == "info":
@@ -901,8 +942,23 @@ def test_real_snapshot_includes_profiled_bot_but_refuses_foreign_ownership(
 
     runtime.compose = compose
     if invalid:
-        with pytest.raises(module.Refused):
+        with pytest.raises(module.Refused) as refusal:
             runtime.snapshot(install, case[2])
+        reason = str(refusal.value)
+        if invalid == "transient":
+            assert (
+                "temporary recovery setup" in reason
+                and "restore dry run again" in reason
+            )
+            assert (
+                "--no-deps --no-build --pull never --force-recreate ai_engine" in reason
+            )
+            assert (
+                "--env-file" in reason and case[2]["installation"]["project"] in reason
+            )
+            assert "recreate-synthetic.yml" not in reason
+        else:
+            assert "--force-recreate" not in reason
     else:
         snapshot = runtime.snapshot(install, case[2])
         assert snapshot["prior_running"] == ["ai_engine", "ava_bot"]
