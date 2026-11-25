@@ -104,6 +104,11 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None):
             # Live identities are verified separately, rather than as literals.
             if path in semantic or path == "slug" or path in {"inputs.slug","inputs.service"} or path.startswith("inputs.agents."):
                 continue
+            if tool_name == "request_action" and parsed[0].name in {"pbx.channel_hangup", "pbx.queue_member_pause"} and path in {"inputs.channel", "inputs.queue", "inputs.member"}:
+                from services.chat_pbx_member_actions import exact_operand_quote
+                if not exact_operand_quote(value, quote, words):
+                    return None
+                continue
             if tool_name == "request_action" and parsed[0].name == "call.place" and path == "inputs.number":
                 from services.chat_call_request import quoted_number
                 if not quoted_number(quote,value) or not any(quoted_number(message,value) for message in sources):

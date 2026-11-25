@@ -62,3 +62,11 @@ Open **System → Asterisk** or **AVA Bot → Operations** and find **Asterisk s
 Select **Read** beside an enabled group to get a current measurement. For a linked direct chat, the chat provider receives the requested measurement. AVA passes only the approved numeric or status fields. To check the socket connection or repair its permissions, use the local connection check above.
 
 **Queue display counts**, **Endpoint display counts** and **Contact display counts** summarize the rows Asterisk returned. Queue checks currently recognize idle ring-all queues. Endpoint checks recognize unavailable endpoints with no active channels. Contact checks recognize available contacts with a matching reported total. Other formats produce an unknown result. Check the listing on the PBX if AVA cannot verify it.
+
+## Optional reviewed channel and queue actions
+
+In **AVA Bot → Operations**, a linked administrator can separately enable named-channel hangup and queue-interface pause/unpause. Both start disabled and use the existing confirmation-card approval and daily limits. The helper runs as the verified nonroot control-socket owner, without network or runtime sudo. These operations do not mount the PBX configuration directory.
+
+Initial support requires Asterisk 20.20.1 and a securely identified target. Hangup binds the current numeric native unique ID rather than following a reused channel name. The queue operation requires an exact queue and interface plus an explicit paused or unpaused state. It always names the queue; it cannot pause the interface across all queues. Readback reports only what AVA verified. Follow the connection check's guidance when socket access or the output format cannot be verified; AVA does not fall back to a broader command.
+
+Read the action's risks in [AVA Bot](ava-bot.md#local-asterisk-operations) before approving. Queue membership has no durable person identity in this CLI output. Observable changes require a fresh review, and a pause/unpause can persist through Asterisk's own member storage policy.

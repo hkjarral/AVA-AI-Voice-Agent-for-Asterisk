@@ -22,6 +22,11 @@ class Command(Enum):
     PJSIP_MODULE = "module show like res_pjsip.so"
     PJSIP_RELOAD = "module reload res_pjsip.so"
     ENDPOINT_QUALIFY = "pjsip qualify"
+    MEMBER_CHANNELS = "core show channels concise"
+    MEMBER_HANGUP = "channel request hangup"
+    MEMBER_QUEUE_SHOW = "queue show {queue}"
+    MEMBER_PAUSE = "queue pause member"
+    MEMBER_UNPAUSE = "queue unpause member"
     REGISTRATIONS = "pjsip show registrations"
     VERSION = "core show version"
     SETTINGS = "core show settings"
@@ -46,10 +51,26 @@ class AriUser:
     read_only: bool
 
 
-def run(command: Command, arg: str | None = None, *, timeout_s: float = 10, require_socket_identity: bool = False) -> str:
+def run(command: Command, arg: str | dict[str, str] | None = None, *, timeout_s: float = 10, require_socket_identity: bool = False) -> str:
     if not isinstance(command, Command):
         raise ValueError("invalid_command")
-    if command is Command.ENDPOINT_QUALIFY:
+    member_line = None
+    if command is Command.MEMBER_CHANNELS:
+        if arg is not None:raise ValueError("unexpected_argument")
+        member_line = command.value
+    elif command is Command.MEMBER_HANGUP:
+        if type(arg) is not str or not re.fullmatch(r"[0-9]{10,12}\.[0-9]{1,12}",arg):raise ValueError("invalid_argument")
+        member_line = command.value + " " + arg
+    elif command is Command.MEMBER_QUEUE_SHOW:
+        if type(arg) is not str or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}",arg):raise ValueError("invalid_argument")
+        member_line = command.value.format(queue=arg)
+    elif command in {Command.MEMBER_PAUSE,Command.MEMBER_UNPAUSE}:
+        if (type(arg) is not dict or set(arg)!={"queue","member"}
+                or type(arg["queue"]) is not str or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}",arg["queue"])
+                or type(arg["member"]) is not str or not re.fullmatch(r"(?:(?:PJSIP|SIP)/[A-Za-z0-9_-]{1,64}|Local/[0-9]{1,16}@[A-Za-z0-9_-]{1,64}(?:/n)?)",arg["member"])):
+            raise ValueError("invalid_argument")
+        member_line = command.value + " " + arg["member"] + " queue " + arg["queue"]
+    elif command is Command.ENDPOINT_QUALIFY:
         if type(arg) is not str or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}",arg):raise ValueError("invalid_argument")
     elif command is Command.DIALPLAN_SHOW:
         if type(arg) is not str or not _NAME.fullmatch(arg):
@@ -63,12 +84,12 @@ def run(command: Command, arg: str | None = None, *, timeout_s: float = 10, requ
         raise ValueError("invalid_timeout")
     if type(require_socket_identity) is not bool:
         raise ValueError("invalid_identity_requirement")
-    if command in {Command.REGISTRATIONS, Command.UPTIME, Command.PJSIP_MODULE, Command.PJSIP_RELOAD, Command.ENDPOINT_QUALIFY} or require_socket_identity:
+    if command in {Command.REGISTRATIONS, Command.UPTIME, Command.PJSIP_MODULE, Command.PJSIP_RELOAD, Command.ENDPOINT_QUALIFY} or command.name.startswith("MEMBER_") or require_socket_identity:
         info = lstat(SOCKET_PATH)
         if (not stat.S_ISSOCK(info.st_mode) or info.st_uid == 0 or info.st_gid == 0
                 or (info.st_uid, info.st_gid) != (geteuid(), getegid())):
             raise PermissionError("socket_identity_unverified")
-    line = command.value if arg is None else f"{command.value} {arg}"
+    line = member_line if member_line is not None else command.value if arg is None else f"{command.value} {arg}"
     if command is Command.EXTENSION_SHOW:
         line = command.value.format(number=arg)
     frame = ("cli quit after " + line).encode("ascii") + b"\0"

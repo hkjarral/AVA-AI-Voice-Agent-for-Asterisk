@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Linked administrators can optionally review a named-channel hangup or an explicit queue-interface pause/unpause. Both begin disabled, bind the reviewed target and check the resulting state without automatically retrying an uncertain request.
+
 - Linked administrators can review an optional local dialplan reload, PJSIP reload or endpoint qualify. Each operation starts disabled and reports the evidence available after dispatch.
 
 - A linked administrator can open caller details from callback and unanswered-transfer notices. AVA checks the current record and sharing permission before sending the details.
