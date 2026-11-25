@@ -571,8 +571,9 @@ class OpenAILLMAdapter(LLMComponent):
                     log_ctx = {
                         "call_id": call_id,
                         "model": payload.get("model"),
-                        "preview": (content or "")[:80],
+                        "response_length": len(content or ""),
                     }
+                    logger.debug("OpenAI chat completion preview", call_id=call_id, preview=(content or "")[:80])
                     if tool_calls:
                         log_ctx["tool_calls"] = len(tool_calls)
                         # Parse tool calls into our standard dict format
@@ -662,7 +663,8 @@ class OpenAILLMAdapter(LLMComponent):
                     buffer.append(payload.get("delta") or "")
                 elif event_type in ("response.output_text.done", "response.completed"):
                     response_text = "".join(buffer).strip()
-                    logger.info("OpenAI realtime LLM response", call_id=call_id, preview=response_text[:80])
+                    logger.info("OpenAI realtime LLM response", call_id=call_id, response_length=len(response_text))
+                    logger.debug("OpenAI realtime LLM response preview", call_id=call_id, preview=response_text[:80])
                     return response_text
                 elif event_type == "response.error":
                     logger.error("OpenAI realtime LLM error", call_id=call_id, error=payload.get("error"))

@@ -162,7 +162,7 @@ export function UploadPreview({
                                 />
                             </Field>
                             <Field
-                                label="Converted Markdown"
+                                label="Note text"
                                 hint="Page, sheet and row labels in the conversion identify the source of each passage."
                             >
                                 <TextArea value={text} rows={12} onChange={e => setText(e.target.value)} />

@@ -420,9 +420,10 @@ class OllamaLLMAdapter(LLMComponent):
                     model=model,
                     response_length=len(text),
                     tool_calls=len(parsed_tool_calls),
-                    preview=text[:80] if text else "(tool call only)",
                 )
                 
+                logger.debug("Ollama response preview", call_id=call_id, preview=text[:80] if text else "(tool call only)")
+
                 # Add assistant response to history
                 messages.append({"role": "assistant", "content": text})
                 

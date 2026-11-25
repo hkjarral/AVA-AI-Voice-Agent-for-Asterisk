@@ -284,3 +284,19 @@ def test_replaced_vault_between_hourly_phases_preserves_index_and_history(site, 
     with pytest.raises(OSError):
         worker.run()
     assert (FTSBackend(layout.index).indexed_notes(), rows(history)) == baseline
+
+
+def test_outside_edit_retains_indexed_passage_until_scan_or_manual_rebuild(site):
+    layout,history=site
+    writes.create_note('Supply.md','# Supply\nCopperbolt stock costs nine tokens.',actor=OPERATOR)
+    worker=scan.VaultScanner(history);worker.run(full=True)
+    index=FTSBackend(layout.index)
+    def text():return ' '.join(hit.text for hit in index.search('Copperbolt stock',['General'],5))
+    assert 'nine tokens' in text()
+    (layout.vault/'Supply.md').write_text('# Supply\nCopperbolt stock costs twelve tokens.')
+    assert 'nine tokens' in text() and 'twelve tokens' not in text()
+    worker.run()
+    assert 'twelve tokens' in text()
+    (layout.vault/'Supply.md').write_text('# Supply\nCopperbolt stock costs seven tokens.')
+    scan.reconcile(store=history)
+    assert 'seven tokens' in text() and 'twelve tokens' not in text()

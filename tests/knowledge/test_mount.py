@@ -115,3 +115,12 @@ def test_unsupported_storage_guides_the_operator_to_a_local_disk():
     check = compare_mounts({"state": "rename_unavailable"}, {"state": "ready"})
     assert check["blocking"] is False and check["status"] == "error"
     assert "local disk" in check["message"] and "Connection Check" in check["message"]
+
+
+def test_mount_recovery_messages_use_operator_language():
+    changed=compare_mounts({'state':'vault_changed'},None)['message']
+    assert 'original Knowledge folder' in changed and 'restore' in changed.lower()
+    for admin,engine in [({'state':'unavailable'},None),({'state':'ready','identity':'fixture'},{'state':'missing'})]:
+        message=compare_mounts(admin,engine)['message']
+        assert 'data folder' in message and 'Connection Check' in message
+        assert 'shared data mount' not in message and 'identity markers' not in message

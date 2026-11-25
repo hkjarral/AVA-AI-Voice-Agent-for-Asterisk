@@ -66,18 +66,18 @@ def observe_mount(role, *, data_dir=None, mountinfo=None, write_probe=False):
 
 def compare_mounts(admin, engine):
     """Project the observations to a nonblocking operator check. Calling still works without knowledge."""
-    status, message = "error", "Check the Admin's writable knowledge directory and shared data mount."
+    status, message = "error", "Admin cannot save to the Knowledge folder. Check the data folder used by Admin and the AI Engine, then run Connection Check."
     if admin.get("state") == "rename_unavailable":
         message = "AVA cannot save notes safely on this file system. Move the Knowledge folder to a supported local disk and run Connection Check again."
     if admin.get("state") == "vault_changed":
-        message = "The knowledge vault identity changed or is missing. Restore the original vault and its identity markers before scanning."
+        message = "AVA cannot verify the original Knowledge folder. Restore the original folder, or follow the Knowledge restore steps before rebuilding the index."
     if isinstance(engine, dict) and engine.get("state") == "engine_rebuild_required":
         message = f"{ENGINE_REBUILD_CAUSE} {ENGINE_REBUILD_FIX}"
     elif admin.get("state") == "ready":
         if not isinstance(engine, dict) or "state" not in engine:
             status, message = "warning", "Waiting for the engine to report its knowledge directory."
         elif engine["state"] != "ready":
-            message = "Check the engine's readable knowledge directory and shared data mount."
+            message = "The AI Engine cannot read the Knowledge folder. Check that Admin and the AI Engine use the same data folder, then run Connection Check."
         elif admin["identity"] != engine.get("identity"):
             message = "Admin and engine see different knowledge directories. Mount the same data directory in both services."
         else:

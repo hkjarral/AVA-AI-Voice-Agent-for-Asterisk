@@ -27,7 +27,7 @@ effective: 2026-11-01
 The collection desk opens at nine on weekdays.
 ```
 
-`source` is the human-readable source label. `effective` is an optional ISO calendar date. A note without a source label uses its title. The editor displays parsing and table warnings. Custom or malformed front matter can be edited in the Markdown field. The scanner checks for outside edits every five seconds. An hourly full hash or an administrator-triggered rebuild also detects edits that kept the same file size and modification time. If a save conflicts, compare your draft with the disk version. Inspect any recovered copies before acknowledging one.
+`source` is the human-readable source label. `effective` is an optional ISO calendar date. A note without a source label uses its title. The editor displays parsing and table warnings. Custom or malformed front matter can be edited in the Markdown field. The scanner checks for outside edits every five seconds. An hourly full hash or an administrator-triggered rebuild also detects edits that kept the same file size and modification time. Edits made outside AVA do not update the searchable passages until Admin finishes its next scan, so calls can still receive the previously indexed text in the meantime. The five-second wait starts after the preceding scan finishes; a large scan, unavailable storage or stopped Admin can delay an update. To refresh immediately, an administrator can open Knowledge and select **Rebuild index**, wait for it to finish, then use **Test a question** to check the new text. If a save conflicts, compare your draft with the disk version. Inspect any recovered copies before acknowledging one.
 
 A note can teach the Agent the names callers use. Add an optional list of up to 32 short phrases to Markdown front matter. The phrases are searched with each passage in that note; the answer and source still come from the note's actual text.
 
@@ -47,7 +47,7 @@ A result can use the right topic and still have the wrong size or service. For e
 
 [Follow the numbered document import and search checks](knowledge-upload.md).
 
-Choose **Upload a file**, review the converted Markdown and its page, sheet or row attribution, then use **Accept note** or **Discard upload**. You can change the title, destination folder, source label, date and text before acceptance. Only accepted notes enter search. Pending uploads expire after seven days. The source file of an accepted upload is retained in a hidden originals directory.
+Choose **Upload a file**, review the converted note text and its page, sheet or row attribution, then use **Accept note** or **Discard upload**. You can change the title, destination folder, source label, date and text before acceptance. Only accepted notes enter search. Pending uploads expire after seven days. The source file of an accepted upload is retained in a hidden originals directory.
 
 | Input | What to check in the preview |
 | --- | --- |

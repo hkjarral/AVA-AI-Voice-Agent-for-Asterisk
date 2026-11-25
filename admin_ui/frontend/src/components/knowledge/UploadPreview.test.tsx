@@ -17,3 +17,11 @@ it('checks isolation before offering any file picker and explains the manual pat
     expect(await screen.findByLabelText('Upload a file')).toBeTruthy();
     expect(axios.post).not.toHaveBeenCalled();
 });
+it('labels editable converted content as Note text', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{status:'ready',message:'Document import is ready.'}});
+    vi.mocked(axios.post).mockResolvedValue({data:{id:'fixture',filename:'Synthetic.txt',status:'ready',kind:'text',markdown:'Synthetic note text',warnings:[],refusal:null}});
+    render(<UploadPreview folders={['General']} onAccepted={()=>{}}/>);
+    fireEvent.change(await screen.findByLabelText('Upload a file'),{target:{files:[new File(['Synthetic note text'],'Synthetic.txt',{type:'text/plain'})]}});
+    expect((await screen.findByLabelText('Note text') as HTMLTextAreaElement).value).toBe('Synthetic note text');
+    expect(screen.queryByLabelText('Converted Markdown')).toBeNull();
+});

@@ -416,14 +416,15 @@ class GoogleLLMAdapter(LLMComponent):
                 request_id=request_id,
                 response_keys=list(data.keys()),
                 candidates_count=len(data.get("candidates", [])),
-                raw_response=body[:500] if len(body) <= 500 else body[:500] + "...",
             )
+            logger.debug("Google LLM empty response body", call_id=call_id, request_id=request_id, raw_response=body[:500] if len(body) <= 500 else body[:500] + "...")
         logger.info(
             "Google LLM response received",
             call_id=call_id,
             request_id=request_id,
-            preview=text[:80] if text else "(empty)",
+            response_length=len(text),
         )
+        logger.debug("Google LLM response preview", call_id=call_id, request_id=request_id, preview=text[:80] if text else "(empty)")
         return LLMResponse(text=text or "")
 
     async def _ensure_session(self) -> None:

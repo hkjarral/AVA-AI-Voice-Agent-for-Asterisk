@@ -6,7 +6,7 @@ Before choosing a file, open **Knowledge → Import a document**. AVA checks whe
 2. Save a copy in a supported format: UTF-8 text, Markdown, CSV, DOCX, XLSX or a PDF with selectable text. Choose a file of about 20 MB or less (20,971,520 bytes maximum).
 3. In AVA open **Knowledge → Import a document**.
 4. Under **Upload a file**, choose the saved copy. AVA converts it and displays a preview.
-5. Review the **Converted Markdown** and any warnings. Compare names, rows, headings and numbers with the original. Fix conversion mistakes here.
+5. Review the **Note text** and any warnings. Compare names, rows, headings and numbers with the original. Fix conversion mistakes here.
 6. Enter a short, unique **Title**.
 7. Choose the destination **Folder**. Agents assigned that folder can use the note once it is accepted and indexed.
 8. Review **Source label** so operators can recognize the document. Add its **Effective date** when known.
@@ -19,4 +19,4 @@ Before choosing a file, open **Knowledge → Import a document**. AVA checks whe
 
 - If AVA refuses a scan, select text in the original PDF. If nothing can be selected, ask the document owner for a text-based original or an approved transcription.
 - If the upload is too large, split it into smaller documents at natural section boundaries. If the title already exists, use a distinct title.
-- If the preview has the wrong values, correct **Converted Markdown** or select **Discard upload** and prepare a new copy. If search finds no passage, check the selected folder, the saved note and its indexing status before trying terms used in the note.
+- If the preview has the wrong values, correct **Note text** or select **Discard upload** and prepare a new copy. If search finds no passage, check the selected folder, the saved note and its indexing status before trying terms used in the note.

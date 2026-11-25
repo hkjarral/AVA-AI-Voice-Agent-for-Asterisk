@@ -1115,8 +1115,9 @@ class LocalLLMAdapter(_LocalAdapterBase, LLMComponent):
                     component=self.component_key,
                     call_id=call_id,
                     latency_ms=round(latency_ms, 2),
-                    response_preview=response[:80],
+                    response_length=len(response),
                 )
+                logger.debug("Local LLM response preview", component=self.component_key, call_id=call_id, response_preview=response[:80])
                 return LLMResponse(text=response)
         except Exception as exc:
             logger.error(
