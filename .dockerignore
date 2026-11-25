@@ -12,7 +12,8 @@
 # Documentation
 *.md
 !README.md
-docs/
+docs/*
+!docs/ava-bot.md
 Archived/
 archived/
 "Project Requirement Documents"/

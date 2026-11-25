@@ -16,6 +16,7 @@ DOC_CATEGORIES = {
         "icon": "📖",
         "description": "Installation, setup, and quick start guides",
         "docs": [
+            {"file": "ava-bot.md", "title": "AVA Bot", "description": "Connect a chat service, link an account and check delivery"},
             {"file": "INSTALLATION.md", "title": "Installation Guide", "description": "Complete setup instructions"},
             {"file": "FreePBX-Integration-Guide.md", "title": "FreePBX Integration", "description": "Dialplan and queue configuration"},
             {"file": "Configuration-Reference.md", "title": "Configuration Reference", "description": "All YAML settings explained"},

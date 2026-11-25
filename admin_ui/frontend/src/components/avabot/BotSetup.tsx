@@ -1,3 +1,4 @@
+import ExternalSetupGuide from './ExternalSetupGuide';
 import axios from 'axios';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../auth/AuthContext';
@@ -55,7 +56,8 @@ export function TelegramSettings({status, saved}: {status: BotStatus; saved: (v:
     }
     return <section aria-label="Telegram connection" className="space-y-4 rounded-lg border bg-card p-4">
         <h2 className="text-lg font-semibold">Telegram</h2>
-        <p className="text-sm text-muted-foreground">Create a bot with BotFather and enter its token. Telegram stores messages sent through the bot.</p>
+        <p className="text-sm text-muted-foreground">Telegram stores messages sent through the bot.</p>
+        <ExternalSetupGuide title="Create and connect a Telegram bot" expanded={!status.telegram_token_set}/>
         <SecretInput name="telegram_token" label="Telegram bot token" tooltip="The paired bot uses this token to connect to Telegram."
             value={token || (status.telegram_token_set ? {set:true} : '')} onChange={setToken}/>
         <Field label="Enable Telegram" help="The bot picks up saved changes on its next local status check.">

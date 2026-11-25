@@ -1,10 +1,11 @@
 # Stage 1: Build Frontend
 FROM node:22-bookworm-slim AS frontend-builder
-WORKDIR /app/frontend
+WORKDIR /app/admin_ui/frontend
 COPY admin_ui/frontend/package.json admin_ui/frontend/package-lock.json* ./
 # Install all deps including devDependencies for build (vite, typescript, etc.)
 RUN npm ci || npm install
 ARG CACHEBUST=1
+COPY docs/ava-bot.md /app/docs/ava-bot.md
 COPY admin_ui/frontend/ .
 RUN npm run build
 # Note: devDependencies are only in builder stage, not in final image
@@ -72,7 +73,7 @@ COPY src/config_apply.py ./config_apply.py
 COPY src/pbx_contexts.py ./pbx_contexts.py
 
 # Copy built frontend assets to backend's static directory
-COPY --from=frontend-builder /app/frontend/dist ./static
+COPY --from=frontend-builder /app/admin_ui/frontend/dist ./static
 
 # Entrypoint: ensure appuser can access the Docker socket regardless of host docker group GID.
 COPY admin_ui/entrypoint.sh /app/entrypoint.sh
