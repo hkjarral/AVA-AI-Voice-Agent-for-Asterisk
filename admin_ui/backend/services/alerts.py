@@ -28,6 +28,16 @@ _RULES = {
     "history_gap": ("warning", "Change history is incomplete", "Change History reported a gap.", "/changes"),
     "import_recovery": ("danger", "Backup import needs recovery", "An interrupted restore needs administrator attention.", "/changes"),
 }
+_RULES.update({
+    "phone_line_down": ("danger", "Phone line needs checking", "The observed line is down. Check Asterisk; missed calls are unknown unless independently counted.", "/asterisk"),
+    "extension_offline": ("warning", "Transfer endpoint offline", "A configured transfer endpoint stopped being reachable. Check Asterisk and the destination device.", "/asterisk"),
+    "unanswered_transfer": ("warning", "Transfer unanswered", "A recorded transfer was not answered. Open Call History to check the attempt.", "/history"),
+    "caller_waiting": ("warning", "Caller waiting", "An observed caller has waited beyond the threshold. Check the PBX queue.", "/history"),
+    "callback_requested": ("warning", "Callback requested", "An operator-authored callback is pending. Open Call History to review the request.", "/history"),
+    "unusual_activity": ("warning", "Unusual call activity", "Verified call counts exceed the activity threshold. Review Call History.", "/history"),
+    "daily_all_is_well": ("info", "Observed systems healthy", "Complete fresh observations report healthy systems. Open Home to inspect the evidence.", "/"),
+})
+_CALL_KINDS = "'agent_failing','unanswered_transfer','caller_waiting','callback_requested','unusual_activity'"
 _CONTAINERS = {"ai_engine", "admin_ui", "local_ai_server"}
 _EVENT_TTL = 24 * 3600
 _now = time.time
@@ -225,9 +235,12 @@ def _apply(claim, facts, now):
         _providers(db, facts, now)
         if facts.agents is not None:
             active = {r[0] for r in db.execute("SELECT subject FROM alerts WHERE kind='agent_failing' AND state!='resolved'")}
+            from services.chat_alert_evaluator import owns_agent
             for subject in active - facts.agents.keys():
+                if owns_agent(db,subject):continue
                 _episode(db,"agent_failing",subject,False,now)
             for subject, counts in facts.agents.items():
+                if owns_agent(db,subject):continue
                 if display_id(subject,None):
                     failed, unknown = counts["failed"], counts["unknown"]
                     condition = True if failed>=2 else (False if failed+unknown<2 else None)
@@ -288,7 +301,7 @@ def _read(state,limit,include_actor,include_calls,priority):
         rows=db.execute(f"""WITH events AS (SELECT *, kind='service_restarted' AND state='open'
                                 AND first_seen<=? AS expired FROM alerts)
                            SELECT * FROM events WHERE (? IS NULL OR (CASE WHEN expired THEN 'resolved' ELSE state END)=?)
-                               AND (? OR kind!='agent_failing')
+                               AND (? OR kind NOT IN ({_CALL_KINDS}))
                            ORDER BY {order} (CASE WHEN expired THEN first_seen+? ELSE last_seen END) DESC,first_seen DESC,id LIMIT ?""",
                         (_now()-_EVENT_TTL,state,state,include_calls,_EVENT_TTL,min(100,max(1,limit))))
         result = [_public(row,include_actor) for row in rows]
@@ -339,10 +352,20 @@ async def periodic():
 @asynccontextmanager
 async def background():
     from api import live_status
+    from services import chat_alert_evaluator
+    pbx_timer = None
+    try:
+        await asyncio.to_thread(chat_alert_evaluator.initialize)
+    except (OSError,sqlite3.Error,ValueError):
+        import logging
+        logging.getLogger(__name__).warning("PBX alerts are unavailable; check private alert storage")
+    else:
+        pbx_timer = asyncio.create_task(chat_alert_evaluator.periodic(), name="pbx-alert-evaluator")
     timer = asyncio.create_task(periodic(), name="home-alert-evaluator")
     try:
         yield
     finally:
         timer.cancel()
-        await asyncio.gather(timer, return_exceptions=True)
+        if pbx_timer is not None:pbx_timer.cancel()
+        await asyncio.gather(timer, *([pbx_timer] if pbx_timer is not None else []), return_exceptions=True)
         await live_status.stop_probe_loop()

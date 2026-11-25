@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Home tracks alert episodes for observed queue waits, configured extensions going offline, confirmed call-stage failures and operator-recorded callback requests. An observation gap leaves an existing episode open.
 - A local Asterisk helper can read outbound PJSIP registration status when enabled. Only registration status and opaque identifiers leave the helper.
 - Ask AVA can check observed endpoint availability, live channel counts and queue waits. Group chats with counts-only access receive a health indicator.
 - AVA can observe endpoint availability and queue entries through its Asterisk connection. After a connection gap it reports what it can verify, including when a caller’s waiting time is unknown.

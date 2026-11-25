@@ -232,13 +232,16 @@ async def test_home_lifespan_tears_down_shared_probe_and_alert_timers(monkeypatc
     async def forever():
         await asyncio.Event().wait()
     monkeypatch.setattr(alerts, "periodic", forever)
+    from services import chat_alert_evaluator
+    monkeypatch.setattr(chat_alert_evaluator,"initialize",lambda:None)
+    monkeypatch.setattr(chat_alert_evaluator,"periodic",forever)
     probe=asyncio.create_task(forever())
     monkeypatch.setattr(live_status,"_probe_task",probe)
     try:
         before=asyncio.all_tasks()
         async with alerts.background():
             background = asyncio.all_tasks()-before
-            assert len(background)==1
+            assert len(background)==2
         assert all(job.done() for job in background)
         assert probe.cancelled() and live_status._probe_task is None
     finally:

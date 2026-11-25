@@ -790,7 +790,12 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
                 detail = json.loads(message["result"]["content"][0]["text"])["call"]
                 assert ("conversation_history" in detail) == content
     report["mcp_tool_checks"] = 2 * len(inputs)
-    inputs = {**inputs, "find_contact": {"name": "Privacy Fixture"}}
+    from services.pbx_state import PBXStateClient, PBXState
+    async def unknown_pbx(self):
+        return PBXState(coverage={"state":"unknown","since":float(now)})
+    PBXStateClient.read = unknown_pbx  # Isolated scanner process; no engine read.
+    inputs = {**inputs, "find_contact": {"name": "Privacy Fixture"},
+              "pbx_trunk_status":{}, "pbx_extension_status":{}, "pbx_live_calls":{}, "pbx_diagnose":{"subject":"pbx"}}
     checked = 0
     for mode, token, headers in (("assistant", assistant, {}), ("gateway-viewer", gateway, {"X-AVA-On-Behalf-Of": viewer.id}),
                                ("gateway-admin", gateway, {"X-AVA-On-Behalf-Of": administrator.id})):

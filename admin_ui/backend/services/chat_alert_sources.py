@@ -1,0 +1,172 @@
+"""Bounded read-only adapters for P2. No transcript/number/tool-text inference."""
+import asyncio
+from concurrent.futures import Future
+from contextlib import closing
+from dataclasses import dataclass
+from datetime import datetime,timezone
+import hashlib,hmac,json,os,re,sqlite3,threading,time
+from pathlib import Path
+from services import chat_alert_conditions as rules
+from services.pbx_state import PBXStateClient
+
+MAX_ROWS=500
+LOCAL_TIMEOUT=4
+_client=PBXStateClient()
+_client_lock=asyncio.Lock()
+_io=threading.BoundedSemaphore(1)
+
+@dataclass(frozen=True)
+class Observation:
+    evidence:object
+    driver:str
+
+@dataclass(frozen=True)
+class Batch:
+    observations:tuple[Observation,...]
+    queues_known:bool=False
+    queue_observed_at:float|None=None
+
+
+def reference(key,kind,value):
+    digest=hmac.new(key,(kind+'\0'+str(value)).encode(),hashlib.sha256).hexdigest()
+    # Alphabetic encoding avoids phone-shaped numeric runs in opaque keys.
+    return kind+':'+''.join(chr(97+int(c,16)) for c in digest)
+
+
+def _config():
+    from services.onboarding import effective_config
+    return effective_config()
+
+
+def _roster():
+    from services.agent_writes import _agent_reader
+    from services.viewer_projection import display_id
+    with _agent_reader() as db:
+        if db is None:return None
+        rows=db.execute('SELECT slug,tools_json,tool_configs_json FROM agents WHERE is_active=1 ORDER BY slug LIMIT 501').fetchall()
+        if len(rows)>MAX_ROWS:return None
+        return [dict(row) for row in rows if display_id(row['slug'],None)]
+
+
+def _extension_targets(roster):
+    from src.tools.runtime_config import resolve_agent_tool_config
+    cfg=_config();targets=set()
+    for agent in roster or ():
+        selected=json.loads(agent['tools_json'] or '[]')
+        if not isinstance(selected,list) or not {'blind_transfer','attended_transfer','live_agent_transfer'}.intersection(selected):continue
+        effective=resolve_agent_tool_config(cfg,agent['tool_configs_json']).config
+        transfer=(effective.get('tools') or {}).get('transfer') or {}
+        technology=transfer.get('technology','PJSIP')
+        if technology not in {'PJSIP','SIP'}:continue
+        for destination in (transfer.get('destinations') or {}).values():
+            if isinstance(destination,dict) and destination.get('type')=='extension':
+                target=destination.get('target')
+                if isinstance(target,str) and re.fullmatch(r'[0-9]{1,6}',target):targets.add((technology,target))
+                if len(targets)>MAX_ROWS:return None
+    return targets
+
+
+def _stamp(value):
+    try:
+        date=datetime.fromisoformat(value.replace('Z','+00:00'))
+        return date.replace(tzinfo=timezone.utc).timestamp() if date.tzinfo is None else date.timestamp()
+    except (TypeError,ValueError,OverflowError,AttributeError):return None
+
+
+def _history(now,roster,key):
+    if os.getenv('CALL_HISTORY_ENABLED','true').lower() not in {'1','yes','true'}:return (),False
+    path=Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db')
+    if path.is_symlink() or not path.is_file():return (),False
+    from src.core.call_history import ordinary_call_predicate
+    from src.core.call_stages import compute_stages
+    slugs={r['slug'] for r in roster or ()};grouped={slug:[] for slug in slugs};observations=[]
+    with closing(sqlite3.connect(path.absolute().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
+        db.row_factory=sqlite3.Row;db.execute('BEGIN')
+        deadline=time.monotonic()+2
+        db.set_progress_handler(lambda:int(time.monotonic()>deadline),10000)
+        predicate=ordinary_call_predicate(db)
+        cutoff=datetime.fromtimestamp(now-300,timezone.utc).isoformat()
+        rows=db.execute(f'''SELECT id,call_id,context_name,routing_method,start_time,end_time,
+            CASE WHEN length(diagnostics_snapshot)<=65536 THEN diagnostics_snapshot END AS diagnostics_snapshot
+            FROM call_records WHERE {predicate} AND julianday(end_time)>=julianday(?)
+            ORDER BY end_time DESC,id LIMIT 501''',(cutoff,)).fetchall()
+        complete=len(rows)<=MAX_ROWS
+        if complete:
+            for row in rows:
+                agent=row['context_name'];start=_stamp(row['start_time']);end=_stamp(row['end_time'])
+                if not isinstance(row['call_id'],str) or not 1<=len(row['call_id'])<=256:continue
+                if agent not in slugs or row['routing_method']!='ai_agent' or start is None or end is None or not start<=end<=now:continue
+                try:snapshot=json.loads(row['diagnostics_snapshot'] or '{}')
+                except (ValueError,TypeError):continue
+                if not isinstance(snapshot,dict) or not isinstance(snapshot.get('stage_events'),dict) or snapshot['stage_events'].get('v')!=1:continue
+                for stage in compute_stages(dict(row)):
+                    if stage.status not in {'failed','ok'} or stage.at_ms is None:continue
+                    at=start+stage.at_ms/1000
+                    if not start<=at<=end:continue
+                    grouped[agent].append(rules.Call(id=reference(key,'call',row['call_id']),at=at,stage=stage.name,outcome='failed' if stage.status=='failed' else 'succeeded',verified=True))
+                # Current transfer records distinguish answered/PBX accepted /
+                # generic failed, but no verified unanswered reason. Do not
+                # turn generic failure or a request into a missed transfer.
+                transfer=snapshot['stage_events'].get('transfer')
+                if (isinstance(transfer,dict) and transfer.get('source')=='asterisk' and transfer.get('state')=='answered'
+                        and type(transfer.get('attempt')) is int and 1<=transfer['attempt']<=100
+                        and isinstance(transfer.get('kind'),str) and len(transfer['kind'])<=64):
+                    observations.append(Observation(rules.Transfer(subject=reference(key,'transfer',row['call_id']+'\0'+transfer['kind']+'\0'+str(transfer['attempt'])),observed_at=now,known=True,outcome='answered'),'history_transfer'))
+        note_columns={r[1] for r in db.execute("PRAGMA table_info(call_notes)")}
+        if {"id","record_id","done","kind","origin","follow_up"}<=note_columns:
+            cutoff=datetime.fromtimestamp(now-7*86400,timezone.utc).isoformat()
+            notes=db.execute(f'''SELECT n.id,n.done FROM call_notes n JOIN call_records c ON c.id=n.record_id
+                WHERE n.kind='call_back' AND n.origin='operator' AND n.follow_up=1
+                AND c.routing_method IS NOT 'system_phone' AND julianday(c.start_time)>=julianday(?)
+                ORDER BY n.id LIMIT 501''',(cutoff,)).fetchall()
+            if len(notes)<=MAX_ROWS:
+                observations += [Observation(rules.Callback(subject=reference(key,'callback',r['id']),observed_at=now,known=True,source='authored_callback_note',completed=bool(r['done'])),'callback_note') for r in notes if r['done'] in (0,1)]
+    if roster is not None:
+        observations += [Observation(rules.Failures(subject=slug,observed_at=now,known=complete and len(grouped[slug])<=500,calls=tuple(grouped[slug]) if len(grouped[slug])<=500 else ()),'history_agent') for slug in sorted(slugs)]
+    return tuple(observations),complete
+
+
+def _local(now,key):
+    roster=_roster();targets=None
+    try:targets=_extension_targets(roster) if roster is not None else None
+    except (ValueError,TypeError,OSError,KeyError):pass
+    try:history,_=_history(now,roster,key)
+    except (sqlite3.Error,OSError,ValueError,TypeError):
+        history=tuple(Observation(rules.Failures(subject=r['slug'],observed_at=now,known=False,calls=()),'history_agent') for r in roster or ())
+    return targets,history
+
+async def _bounded_local(now,key):
+    if not _io.acquire(blocking=False):return None,()
+    future=Future()
+    def worker():
+        try:
+            if not future.set_running_or_notify_cancel():return
+            future.set_result(_local(now,key))
+        except Exception:future.set_result((None,()))
+        finally:_io.release()
+    try:threading.Thread(target=worker,daemon=True,name='pbx-alert-evidence').start()
+    except Exception:_io.release();return None,()
+    try:return await asyncio.wait_for(asyncio.wrap_future(future),LOCAL_TIMEOUT)
+    except TimeoutError:return None,()
+
+async def collect(*,now,key):
+    async def pbx():
+        try:
+            async with asyncio.timeout(4):
+                async with _client_lock:return await _client.read()
+        except (TimeoutError,OSError,ValueError):return None
+    snapshot,(targets,history)=await asyncio.gather(pbx(),_bounded_local(now,key))
+    observations=list(history)
+    known=snapshot is not None and snapshot.coverage.state=='known'
+    if snapshot is not None:
+        stamp=snapshot.observed_at if snapshot.observed_at is not None else now
+        if targets is not None:
+            lookup={(e.technology,e.resource):e for e in snapshot.endpoints}
+            for identity in sorted(targets):
+                endpoint=lookup.get(identity)
+                observations.append(Observation(rules.Extension(subject=reference(key,'extension','/'.join(identity)),observed_at=stamp,known=known,state={'online':'good','offline':'bad'}.get(endpoint.state if endpoint else '', 'unknown'),configured=True),'configured_extension'))
+        for queue in snapshot.queues:
+            subject=reference(key,'wait',queue.channel_id+'\0'+queue.queue)
+            start=stamp-queue.wait_seconds if known and queue.state=='known' and queue.wait_seconds is not None and 0<=queue.wait_seconds<=stamp else None
+            observations.append(Observation(rules.Waiter(subject=subject,observed_at=stamp,known=known,reason='queue',start_at=start,coverage_since=start),'p1_queue'))
+    return Batch(tuple(observations),bool(known),snapshot.observed_at if snapshot is not None else None)
