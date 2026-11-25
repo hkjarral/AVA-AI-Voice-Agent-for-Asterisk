@@ -1,3 +1,4 @@
+from .installations import activate, source
 from concurrent.futures import ThreadPoolExecutor
 import json
 import sqlite3
@@ -16,6 +17,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
     store = AccountStore()
+    activate(store, extra_channels=("slack", "whatsapp"))
     a = store.create("desk-one","synthetic-password","viewer",())
     b = store.create("desk-two","synthetic-password","viewer",())
     now = [1000000.]
@@ -28,22 +30,22 @@ def test_code_is_shown_once_usable_only_in_channel_and_expires(site):
     issued = links.issue(owner,"telegram")
     code = issued["code"]
     assert code.encode() not in store.path.read_bytes()
-    assert not links.redeem("slack","first",code)
-    assert links.redeem("telegram","first",code)
-    assert not links.redeem("telegram","second",code)
+    assert not links.redeem("slack","first",code, **source('slack'))
+    assert links.redeem("telegram","first",code, **source())
+    assert not links.redeem("telegram","second",code, **source())
     assert code not in json.dumps(links.list_links(owner))
     other = links.issue(owner,"slack")["code"]
     now[0] += 600
-    assert not links.redeem("slack","first",other)
+    assert not links.redeem("slack","first",other, **source('slack'))
 
 
 def test_racing_redemption_has_one_owner_and_does_not_replace_existing_link(site):
     _, owner, other, _ = site
     code = links.issue(owner,"telegram")["code"]
     with ThreadPoolExecutor(2) as pool:
-        outcomes = list(pool.map(lambda _: links.redeem("telegram","person",code),range(2)))
+        outcomes = list(pool.map(lambda _: links.redeem("telegram","person",code, **source()),range(2)))
     assert sorted(outcomes)==[False,True]
-    assert not links.redeem("telegram","person",links.issue(other,"telegram")["code"])
+    assert not links.redeem("telegram","person",links.issue(other,"telegram")["code"], **source())
     own=links.list_links(owner)
     assert len(own)==1 and own[0]["external_id"]=="person"
     assert not links.remove_link(own[0]["id"],owner=other)
@@ -53,13 +55,13 @@ def test_racing_redemption_has_one_owner_and_does_not_replace_existing_link(site
 
 def test_disable_and_delete_revoke_pending_code_and_stop_identity_resolution(site):
     store, owner, _, _ = site
-    assert links.redeem("slack","user",links.issue(owner,"slack")["code"])
+    assert links.redeem("slack","user",links.issue(owner,"slack")["code"], **source('slack'))
     code=links.issue(owner,"whatsapp")["code"]
     assert links.resolve_account("slack","user")==owner
     store.set_disabled(owner,True)
-    assert links.resolve_account("slack","user") is None and not links.redeem("whatsapp","user",code)
+    assert links.resolve_account("slack","user") is None and not links.redeem("whatsapp","user",code, **source('whatsapp'))
     store.set_disabled(owner,False)
-    assert not links.redeem("whatsapp","user",code)
+    assert not links.redeem("whatsapp","user",code, **source('whatsapp'))
     store.delete(owner)
     assert links.resolve_account("slack","user") is None
     with sqlite3.connect(store.path) as db:

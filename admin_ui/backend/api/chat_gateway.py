@@ -25,6 +25,8 @@ SLOW = "Too many requests. Please try again later."
 class Sender(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     channel: Literal["telegram","slack","whatsapp"]
+    generation: bot_control.Count
+    installation_binding: bot_control.Install
     external_id: str = Field(pattern=r"^[!-~]{1,200}$")
     conversation_id: str = Field(pattern=r"^[!-~]{1,200}$")
     is_group: bool
@@ -34,11 +36,13 @@ class Sender(BaseModel):
     def destination(self):
         if self.is_group != (self.group_id is not None) or (self.is_group and self.group_id != self.conversation_id):
             raise ValueError("Invalid conversation")
+        if self.channel == "telegram" and not self.is_group and self.external_id != self.conversation_id:
+            raise ValueError("Invalid private conversation")
         return self
 
 
 class Delivery(Sender):
-    kind: Literal["delivered"]
+    kind: Literal["check_delivery", "delivered"]
     receipt: str = Field(pattern=r"^[a-zA-Z0-9_-]{32}$")
 
 
@@ -60,7 +64,8 @@ def reply(text):
 async def redeem(request: Request):
     try:
         body = Redemption.model_validate(verified_chat_body(request))
-        ok = not body.is_group and await asyncio.to_thread(chat_links.redeem, body.channel, body.external_id, body.code)
+        ok = not body.is_group and await asyncio.to_thread(chat_links.redeem, body.channel, body.external_id, body.code,
+                                                          generation=body.generation, installation_binding=body.installation_binding)
     except ValidationError:
         ok = False
     except (AdminStateError, sqlite3.Error, OSError):
@@ -69,34 +74,41 @@ async def redeem(request: Request):
 
 
 async def handle_message(payload):
-    if payload.get("kind") == "delivered":
+    if payload.get("kind") in {"check_delivery", "delivered"}:
         try:
             event = Delivery.model_validate(payload)
         except ValidationError:
-            raise HTTPException(422, "Invalid delivery receipt.") from None
-        sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id)
+            return {"accepted":False}
+        sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
+                                         generation=event.generation, installation_binding=event.installation_binding)
         accepted = bool(sender and await asyncio.to_thread(
-            bot_control.accept_receipt, sender, event.conversation_id, event.receipt))
+            bot_control.accept_receipt, sender, event.conversation_id, event.receipt, check_delivery=event.kind == "check_delivery"))
         return {"accepted":accepted}
     try:
         body = Message.model_validate(payload)
     except ValidationError:
         raise HTTPException(422, "Invalid chat message.") from None
     principal = await asyncio.to_thread(chat_authority.resolve, body.channel, body.external_id,
-                                        body.group_id, record_use=True)
+                                        body.group_id, record_use=True, generation=body.generation,
+                                        installation_binding=body.installation_binding)
     account_id = principal.on_behalf_of.id if principal else None
 
     setup_test = False
 
     async def finish(result, text, card=None):
+        receipt = None
+        if body.want_receipt and principal and result == "completed":
+            receipt = await asyncio.to_thread(bot_control.issue_receipt,principal,body.conversation_id,setup_test)
+            if receipt is None:
+                result, text, card = "withheld", UNLINKED, None
         await asyncio.to_thread(
             assistant_actions.record, account_id=account_id, channel=body.channel,
             kind="message", result=result,
             message_text=body.text if result == "completed" else None,
         )
         response = card if card is not None else reply(text)
-        if body.want_receipt and principal and result == "completed":
-            response["receipt"] = await asyncio.to_thread(bot_control.issue_receipt,principal,body.conversation_id,setup_test)
+        if receipt:
+            response["receipt"] = receipt
         return response
 
     if principal is None:

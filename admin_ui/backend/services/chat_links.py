@@ -41,13 +41,23 @@ def _enabled(db, account_id):
     return None
 
 
+def active(db, channel, *, generation=None, installation_binding=None):
+    row = db.execute("SELECT * FROM active_chat_installations WHERE channel=?", (channel,)).fetchone()
+    if row is None or (generation is not None and row["generation"] != generation):
+        return None
+    if installation_binding is not None and row["binding"] != installation_binding:
+        return None
+    return row
+
+
 def issue(owner, channel):
     if channel not in CHANNELS:
         raise Refused()
     now = _now()
     with _store().transaction() as db:
         account = _enabled(db, owner)
-        if account is None:
+        install = active(db, channel)
+        if account is None or install is None:
             raise Refused()
         db.execute("DELETE FROM chat_link_codes WHERE expires<=?", (now,))
         count = db.execute("SELECT COUNT(*) FROM chat_link_codes WHERE account_id=?", (owner,)).fetchone()[0]
@@ -55,38 +65,46 @@ def issue(owner, channel):
             raise RateLimited()
         value = "avl_" + secrets.token_urlsafe(16)
         expires = now + 600
-        db.execute("""INSERT INTO chat_link_codes(digest,account_id,auth_version,channel,expires)
-                      VALUES(?,?,?,?,?)""", (hashlib.sha256(value.encode()).digest(), owner,
-                                             account["token_version"], channel, expires))
-    return {"code": value, "expires_at": expires}
+        db.execute("""INSERT INTO chat_link_codes(digest,account_id,auth_version,channel,expires,installation_binding)
+                      VALUES(?,?,?,?,?,?)""", (hashlib.sha256(value.encode()).digest(), owner,
+                                             account["token_version"], channel, expires, install["binding"]))
+        result = {"code": value, "expires_at": expires}
+        if channel == "telegram":
+            username = db.execute("SELECT telegram_username FROM bot_install WHERE id=1").fetchone()[0]
+            if username:
+                result["start_url"] = f"https://t.me/{username}?start={value}"
+    return result
 
 
-def redeem(channel, external_id, code):
+def redeem(channel, external_id, code, *, generation, installation_binding):
     if not _identity(channel, external_id) or not isinstance(code, str) or not re.fullmatch(r"avl_[A-Za-z0-9_-]{22}", code):
         return False
     now = _now()
     digest = hashlib.sha256(code.encode()).digest()
     with _store().transaction() as db:
+        if not active(db, channel, generation=generation, installation_binding=installation_binding):
+            return False
         row = db.execute("""SELECT * FROM chat_link_codes WHERE digest=? AND channel=?
-                            AND consumed=0 AND expires>?""", (digest, channel, now)).fetchone()
+                            AND installation_binding=? AND consumed=0 AND expires>?""", (digest, channel, installation_binding, now)).fetchone()
         if row is None:
             return False
         account = _enabled(db, row["account_id"])
         if account is None or row["auth_version"] != account["token_version"]:
             return False
         db.execute("UPDATE chat_link_codes SET consumed=1 WHERE digest=?", (digest,))
-        inserted = db.execute("""INSERT INTO chat_links(id,account_id,channel,external_id,linked_at)
-                                 VALUES(?,?,?,?,?) ON CONFLICT(channel,external_id) DO NOTHING""",
-                              (uuid.uuid4().hex, account["id"], channel, external_id, now))
+        inserted = db.execute("""INSERT INTO chat_links(id,account_id,channel,external_id,linked_at,installation_binding)
+                                 VALUES(?,?,?,?,?,?) ON CONFLICT(channel,external_id) DO NOTHING""",
+                              (uuid.uuid4().hex, account["id"], channel, external_id, now, installation_binding))
         return inserted.rowcount == 1
 
 
 def list_links(owner=None):
     with closing(_store()._connect()) as db:
-        sql = "SELECT id,account_id,channel,external_id,linked_at,last_used_at FROM chat_links"
+        sql = "SELECT id,account_id,channel,external_id,linked_at,last_used_at FROM chat_links "
+        sql += "WHERE installation_binding IN (SELECT binding FROM active_chat_installations)"
         params = ()
         if owner is not None:
-            sql += " WHERE account_id=?"
+            sql += " AND account_id=?"
             params = (owner,)
         return [dict(row) for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
 
@@ -105,27 +123,38 @@ def resolve_account(channel, external_id):
         return None
     with closing(_store()._connect()) as db:
         db.execute("BEGIN")
-        row = db.execute("SELECT account_id FROM chat_links WHERE channel=? AND external_id=?",
+        row = db.execute("SELECT account_id FROM chat_links WHERE channel=? AND external_id=? "
+                         "AND installation_binding IN (SELECT binding FROM active_chat_installations)",
                          (channel, external_id)).fetchone()
         if row and _enabled(db, row[0]):
             return row[0]
     return None
 
 
-def allow_group(channel, group_id, *, owner, audience="counts"):
+def allow_group(channel, group_id, *, owner, audience="counts", expected_epoch=None):
     if not _identity(channel, group_id) or audience not in AUDIENCES:
         raise Refused()
     with _store().transaction() as db:
-        db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by) VALUES(?,?,?,?)
+        install = active(db, channel)
+        if not install or (expected_epoch is not None and install["epoch"] != expected_epoch):
+            raise Refused()
+        db.execute("""INSERT INTO chat_groups(channel,group_id,audience,added_by,installation_binding) VALUES(?,?,?,?,?)
                       ON CONFLICT(channel,group_id) DO UPDATE SET audience=excluded.audience,added_by=excluded.added_by""",
-                   (channel, group_id, audience, owner))
+                   (channel, group_id, audience, owner, install["binding"]))
 
 
 def groups():
     with closing(_store()._connect()) as db:
-        return [dict(row) for row in db.execute("SELECT * FROM chat_groups ORDER BY channel,group_id")]
+        rows = db.execute("""SELECT g.channel,group_id,audience,added_by,i.epoch AS installation_epoch
+            FROM chat_groups g JOIN active_chat_installations i ON i.binding=g.installation_binding
+            ORDER BY g.channel,group_id""")
+        return [dict(row) for row in rows]
 
 
-def remove_group(channel, group_id):
+def remove_group(channel, group_id, *, expected_epoch=None):
     with _store().transaction() as db:
-        return db.execute("DELETE FROM chat_groups WHERE channel=? AND group_id=?", (channel, group_id)).rowcount == 1
+        install = active(db, channel)
+        if not install or (expected_epoch is not None and install["epoch"] != expected_epoch):
+            return False
+        return db.execute("DELETE FROM chat_groups WHERE channel=? AND group_id=? AND installation_binding=?",
+                          (channel, group_id, install["binding"])).rowcount == 1

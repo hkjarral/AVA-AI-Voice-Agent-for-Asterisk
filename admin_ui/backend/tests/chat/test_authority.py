@@ -1,3 +1,4 @@
+from .installations import activate, source
 from unittest.mock import AsyncMock
 
 import pytest
@@ -13,8 +14,9 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
     store = AccountStore()
+    activate(store)
     operator = store.create("frontdesk", "fixture-password", "admin", ())
-    assert chat_links.redeem("telegram","desk",chat_links.issue(operator.id,"telegram")["code"])
+    assert chat_links.redeem("telegram","desk",chat_links.issue(operator.id,"telegram")["code"], **source())
     return store, operator
 
 
@@ -23,7 +25,7 @@ async def test_unlinked_or_disallowed_group_never_dispatches(site, monkeypatch):
     from api import chat_gateway as gateway
     ask = AsyncMock()
     monkeypatch.setattr(gateway,"ask",ask)
-    dm = {"channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":"health"}
+    dm = {**source(), "channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":"health"}
     assert (await gateway.handle_message(dm))["kind"] == "text"
     group = {**dm,"external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team"}
     assert (await gateway.handle_message(group))["text"] == (await gateway.handle_message(dm))["text"]
@@ -36,7 +38,7 @@ async def test_group_audience_schema_and_runtime_are_both_count_only(site, monke
     from services import chat_authority as authority
     store, account = site
     chat_links.allow_group("telegram","team",owner=account.id)
-    principal = authority.resolve("telegram","desk","team")
+    principal = authority.resolve("telegram","desk","team", **source())
     assert principal.on_behalf_of.id == account.id
     assert {x["function"]["name"] for x in registry.tool_schemas(principal)} == {"system_health","call_stats","list_active_calls"}
     with pytest.raises(dispatcher.ToolError):
@@ -60,7 +62,7 @@ async def test_group_removal_during_completion_discards_reply(site, monkeypatch)
         chat_links.remove_group("telegram","team")
         return Answer(text="sensitive fixture response")
     monkeypatch.setattr(gateway,"ask",answer)
-    data={"channel":"telegram","external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team","text":"summary"}
+    data={**source(), "channel":"telegram","external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team","text":"summary"}
     assert "sensitive fixture" not in str(await gateway.handle_message(data))
 
 
@@ -86,10 +88,10 @@ async def test_grants_are_intersected_for_call_content_and_identity_is_never_a_d
     from services import chat_authority as authority
     store, admin = site
     viewer = store.create("observer", "fixture-password", "viewer", ())
-    assert chat_links.redeem("telegram","observer",chat_links.issue(viewer.id,"telegram")["code"])
+    assert chat_links.redeem("telegram","observer",chat_links.issue(viewer.id,"telegram")["code"], **source())
     chat_links.allow_group("telegram","team",owner=admin.id,audience="call_content")
-    admin_group = authority.resolve("telegram","desk","team")
-    viewer_group = authority.resolve("telegram","observer","team")
+    admin_group = authority.resolve("telegram","desk","team", **source())
+    viewer_group = authority.resolve("telegram","observer","team", **source())
     assert admin_group.has("calls.content") and not viewer_group.has("calls.content")
     assert not registry.direct_admin(admin_group) and not registry.direct_admin(viewer_group)
     assert "get_call_logs" not in {s["function"]["name"] for s in registry.tool_schemas(viewer_group)}
@@ -103,7 +105,7 @@ async def test_invalid_destination_is_rejected_before_dispatch(site,monkeypatch,
     fake = AsyncMock()
     monkeypatch.setattr(gateway,"ask",fake)
     with pytest.raises(HTTPException) as refused:
-        await gateway.handle_message({"channel":"telegram","external_id":"desk","conversation_id":"team",
+        await gateway.handle_message({**source(), "channel":"telegram","external_id":"desk","conversation_id":"team",
                                      "group_id":group_id,"is_group":is_group,"text":"summary"})
     assert refused.value.status_code == 422
     fake.assert_not_awaited()
@@ -130,7 +132,7 @@ async def test_each_chat_delivery_records_one_safe_outcome(site, monkeypatch, ou
     _, operator = site
     assistant_actions.set_capture(True, expected=False, actor=operator.id)
     question = "What does the dashboard show?"
-    payload = {"channel": "telegram", "external_id": "desk", "conversation_id": "desk",
+    payload = {**source(), "channel": "telegram", "external_id": "desk", "conversation_id": "desk",
                "is_group": False, "text": question}
 
     async def respond(principal, text):
@@ -143,7 +145,7 @@ async def test_each_chat_delivery_records_one_safe_outcome(site, monkeypatch, ou
         return Answer(text="A private reply.", model={"provider":"fixture", "model":"local"})
 
     if outcome == "unlinked":
-        payload["external_id"] = "unknown"
+        payload["external_id"] = payload["conversation_id"] = "unknown"
     if outcome == "rate_limited":
         monkeypatch.setattr(chat_authority, "admit", lambda *_: False)
     monkeypatch.setattr(gateway, "ask", respond)
@@ -167,7 +169,7 @@ async def test_today_uses_scoped_aggregate_without_model(site, monkeypatch, valu
     aggregate = AsyncMock(return_value={"total": value, "fixture_private": "never display"})
     monkeypatch.setattr(gateway, "ask", ask)
     monkeypatch.setattr(dispatcher, "call_tool", aggregate)
-    payload = {"channel":"telegram", "external_id":"desk", "conversation_id":"desk",
+    payload = {**source(), "channel":"telegram", "external_id":"desk", "conversation_id":"desk",
                "is_group":False, "text":"  How many calls today?  "}
     assert (await gateway.handle_message(payload))["text"] == text
     principal, tool, arguments = aggregate.await_args.args
@@ -190,7 +192,7 @@ async def test_counts_from_revoked_group_are_withheld(site, monkeypatch):
 
     monkeypatch.setattr(dispatcher, "call_tool", aggregate)
     monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
-    payload = {"channel":"telegram", "external_id":"desk", "conversation_id":"team", "group_id":"team",
+    payload = {**source(), "channel":"telegram", "external_id":"desk", "conversation_id":"team", "group_id":"team",
                "is_group":True, "text":"How many calls today?"}
     assert (await gateway.handle_message(payload))["text"] == gateway.UNLINKED
 
@@ -210,7 +212,7 @@ async def test_gateway_only_sends_code_built_contact_choices_to_the_same_human(s
 
     fake = AsyncMock(side_effect=respond)
     monkeypatch.setattr(gateway, "ask", fake)
-    data = {"channel":"telegram", "external_id":"desk", "conversation_id":"desk", "is_group":False, "text":"Find Desk"}
+    data = {**source(), "channel":"telegram", "external_id":"desk", "conversation_id":"desk", "is_group":False, "text":"Find Desk"}
     presented = await gateway.handle_message(data)
     assert presented["card"]["kind"] == "contact_candidates"
     assert "Desk Fixture" in str(presented["card"]["fields"])
@@ -226,12 +228,13 @@ async def test_acknowledged_linked_reply_updates_only_its_own_operator_once(site
     from assistant import dispatcher
     from services import bot_control
     monkeypatch.setattr(dispatcher,'call_tool',AsyncMock(return_value={'total':2}))
-    payload = {'channel':'telegram','external_id':'desk','conversation_id':'desk','is_group':False}
+    payload = {**source(), 'channel':'telegram','external_id':'desk','conversation_id':'desk','is_group':False}
     reply = await gateway.handle_message({**payload,'text':'How many calls today?','want_receipt':True})
     receipt = reply['receipt']
     ack = {**payload,'kind':'delivered','receipt':receipt}
     assert bot_control.public()['exchange_count'] == 0
     assert (await gateway.handle_message({**ack,'conversation_id':'other'})) == {'accepted':False}
+    assert (await gateway.handle_message({**ack,'kind':'check_delivery'})) == {'accepted':True}
     assert (await gateway.handle_message(ack)) == {'accepted':True}
     assert (await gateway.handle_message(ack)) == {'accepted':False}
     assert bot_control.public()['exchange_count'] == 1
@@ -246,10 +249,11 @@ async def test_group_count_reply_does_not_complete_private_setup_exchange(site, 
     chat_links.allow_group('telegram','team',owner=owner.id)
     monkeypatch.setattr(dispatcher,'call_tool',AsyncMock(return_value={'total':2}))
     for group in (True,False):
-        payload = {'channel':'telegram','external_id':'desk','conversation_id':'team' if group else 'desk','is_group':group}
+        payload = {**source(), 'channel':'telegram','external_id':'desk','conversation_id':'team' if group else 'desk','is_group':group}
         if group:
             payload['group_id']='team'
         reply = await gateway.handle_message({**payload,'text':'How many calls today?','want_receipt':True})
+        assert (await gateway.handle_message({**payload,'kind':'check_delivery','receipt':reply['receipt']}))['accepted']
         assert (await gateway.handle_message({**payload,'kind':'delivered','receipt':reply['receipt']}))['accepted']
         stats = bot_control.public(owner.id)
         assert stats['my_test_exchange_count'] == (0 if group else 1)

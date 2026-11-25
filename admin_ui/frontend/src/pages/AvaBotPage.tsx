@@ -67,8 +67,8 @@ export default function AvaBotPage({named}: {named:boolean}) {
                         <p>Chat requests today · {status.activity_today}</p><p>Delivered replies · {status.exchange_count}</p><TestChat status={status}/>
                     </section><License key={status.generation} status={status} saved={saved}/></>}
                     <Button variant="secondary" onClick={()=>void refresh()}>Refresh bot status</Button></>}
-                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/><TelegramGroups/></>}
-                {tab === 'People' && <BotPeople named={named}/>}
+                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/>{status.installation_epoch != null ? <TelegramGroups key={status.installation_epoch} epoch={status.installation_epoch}/> : <p>Connect Telegram to approve groups for this bot.</p>}</>}
+                {tab === 'People' && <BotPeople key={status?.installation_epoch ?? "unverified"} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
                 {tab === 'Reports' && <p>No scheduled chat reports.</p>}
                 {tab === 'Calling' && <p>No calls requested from chat.</p>}

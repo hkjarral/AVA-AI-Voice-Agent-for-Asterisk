@@ -20,7 +20,7 @@ def test_handshake_alone_exposes_only_enabled_adapter_secrets(site):
     initial = bot_control.public()
     tok = '123456789:synthetic_telegram_token_for_testing'
     key = 'ava-license-v1.fixture.signature'
-    handshake = {'op':'handshake','api_version':1}
+    handshake = {'op':'handshake','api_version':2}
     assert bot_control.control(handshake)['channels'] == {}
     settings = bot_control.configure({'expected':initial['generation'],'enabled':True,
                                       'telegram_token':tok,'license_key':key}, actor='fixture')
@@ -29,7 +29,7 @@ def test_handshake_alone_exposes_only_enabled_adapter_secrets(site):
     private = bot_control.control(handshake)
     assert private['channels'] == {'telegram':{'token':tok}} and private['license_key'] == key
     assert tok not in repr(bot_control.public())
-    mismatch = bot_control.control({'op':'handshake','api_version':2})
+    mismatch = bot_control.control({'op':'handshake','api_version':1})
     assert mismatch['compatible'] is False and tok not in repr(mismatch) and key not in repr(mismatch)
     with pytest.raises(bot_control.Stale):
         bot_control.configure({'expected':0,'enabled':False}, actor='fixture')
@@ -41,7 +41,7 @@ def test_handshake_alone_exposes_only_enabled_adapter_secrets(site):
 def test_first_ack_is_version_bound_durable_and_cannot_move_clock(site, monkeypatch):
     tok = '123456789:synthetic_telegram_token_for_testing'
     cfg = bot_control.configure({'expected':0,'enabled':True,'telegram_token':tok}, actor='fixture')
-    body = {'op':'connected','api_version':1,'generation':cfg['generation'],'install_id':cfg['install_id'],'channel':'telegram'}
+    body = {'op':'connected','bot_id':'123456789','api_version':2,'generation':cfg['generation'],'install_id':cfg['install_id'],'channel':'telegram'}
     now = [100]
     monkeypatch.setattr(bot_control, '_now', lambda: now[0])
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -58,7 +58,7 @@ def test_first_ack_is_version_bound_durable_and_cannot_move_clock(site, monkeypa
 
 def test_health_is_bounded_and_value_free(site):
     initial = bot_control.public()
-    base = {'op':'health','api_version':1,'generation':initial['generation'],'install_id':initial['install_id'],
+    base = {'op':'health','api_version':2,'generation':initial['generation'],'install_id':initial['install_id'],
             'channel':'telegram','state':'stopped','last_error':None,'count':0,
             'license_state':'idle','days_remaining':0,'warn':False}
     assert bot_control.control(base) == {'ok':True}
@@ -74,9 +74,9 @@ def test_home_progress_reads_only_fresh_confirmed_state(site,monkeypatch):
     assert bot_control.home_progress() == (False,False)
     cfg = bot_control.configure({'expected':0,'enabled':True,'telegram_token':'123456789:synthetic_telegram_token_for_testing'},actor='fixture')
     assert bot_control.home_progress() == (False,None)
-    ident = {'api_version':1,'generation':cfg['generation'],'install_id':cfg['install_id'],'channel':'telegram'}
-    bot_control.control({'op':'handshake','api_version':1})
-    bot_control.control({'op':'connected',**ident})
+    ident = {'api_version':2,'generation':cfg['generation'],'install_id':cfg['install_id'],'channel':'telegram'}
+    bot_control.control({'op':'handshake','api_version':2})
+    bot_control.control({'op':'connected','bot_id':'123456789',**ident})
     bot_control.control({'op':'health',**ident,'state':'ready','last_error':None,'count':0,
                          'license_state':'trial','days_remaining':30,'warn':False})
     assert bot_control.home_progress() == (True,True)
@@ -109,7 +109,7 @@ def test_verified_control_reply_is_the_only_route_returning_the_telegram_token(s
     app.add_middleware(ChatBoundary,verifier=ChatVerifier(path),peer_ip='172.31.4.2')
     async def ingress(scope, receive, send):
         await app({**scope,'ava.socket_peer':tuple(scope['client'])}, receive, send)
-    data = b'{"op":"handshake","api_version":1}'
+    data = b'{"op":"handshake","api_version":2}'
     dest = '/internal/chat/control'
     client = TestClient(ingress, client=('172.31.4.2',3))
     def headers():
@@ -135,14 +135,19 @@ def test_storage_failure_preserves_unknown_first_connection(site, monkeypatch):
 
 def test_start_link_uses_only_current_connected_bot_username(site):
     cfg = bot_control.configure({'expected':0,'enabled':True,'telegram_token':'123456789:synthetic_telegram_token_for_testing'},actor='fixture')
-    assert bot_control.telegram_start_link('avl_example') is None
-    body = {'op':'connected','api_version':1,'channel':'telegram','install_id':cfg['install_id'],'generation':cfg['generation']}
+    from services import chat_links
+    user = AccountStore().create('operator', 'fixture-password', 'viewer', ())
+    with pytest.raises(chat_links.Refused):
+        chat_links.issue(user.id, 'telegram')
+    body = {'op':'connected','bot_id':'123456789','api_version':2,'channel':'telegram','install_id':cfg['install_id'],'generation':cfg['generation']}
     with pytest.raises(ValueError):
         bot_control.control({**body,'bot_username':'path/example.com'})
     bot_control.control({**body,'bot_username':'FixtureBot'})
-    assert bot_control.telegram_start_link('avl_example') == 'https://t.me/FixtureBot?start=avl_example'
+    issued = chat_links.issue(user.id, 'telegram')
+    assert issued['start_url'] == 'https://t.me/FixtureBot?start=' + issued['code']
     bot_control.configure({'expected':1,'enabled':False},actor='fixture')
-    assert bot_control.telegram_start_link('avl_example') is None
+    with pytest.raises(chat_links.Refused):
+        chat_links.issue(user.id, 'telegram')
 
 
 def test_bot_configuration_and_activity_setting_publish_value_free_revisions(site):
@@ -177,6 +182,6 @@ def test_retry_uses_only_the_fixed_optional_installer_and_withholds_its_output(s
     run.return_value=(1,'private fixture output')
     with pytest.raises(bot_control.PackageUnavailable):
         bot_control.retry_install()
-    bot_control.control({'op':'handshake','api_version':1})
+    bot_control.control({'op':'handshake','api_version':2})
     with pytest.raises(bot_control.Stale):
         bot_control.retry_install()

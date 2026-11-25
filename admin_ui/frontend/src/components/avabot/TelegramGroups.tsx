@@ -4,7 +4,7 @@ import { Button, Field, Select, TextInput } from '../ui';
 
 type Group = {group_id:string; channel:string; audience:'counts'|'call_content'};
 
-export default function TelegramGroups() {
+export default function TelegramGroups({epoch}: {epoch:number}) {
     const [groups,setGroups]=useState<Group[] | null>(null);
     const [id,setId]=useState('');
     const [audience,setAudience]=useState<Group['audience']>('counts');
@@ -23,8 +23,8 @@ export default function TelegramGroups() {
     async function change(remove?:string) {
         setBusy(true);setError('');
         try {
-            if (remove) {await axios.delete('/api/chat/groups/telegram/'+encodeURIComponent(remove)); setRemoval(null);}
-            else {await axios.put('/api/chat/groups',{channel:'telegram',group_id:id,audience});setId('');setAudience('counts');}
+            if (remove) {await axios.delete('/api/chat/groups/telegram/'+encodeURIComponent(remove),{params:{expected_epoch:epoch}}); setRemoval(null);}
+            else {await axios.put('/api/chat/groups',{channel:'telegram',group_id:id,audience,expected_epoch:epoch});setId('');setAudience('counts');}
             await reload();
         } catch {setError('Could not update this Telegram group.');}
         finally {setBusy(false);}

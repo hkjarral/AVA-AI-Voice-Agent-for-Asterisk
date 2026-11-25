@@ -6,7 +6,7 @@ import { Button, Field, Toggle } from '../ui';
 import { SecretInput } from '../ui/SecretInput';
 
 export type BotStatus = {
-    generation: number; enabled: boolean; telegram_token_set: boolean; license_key_set: boolean;
+    installation_epoch: number | null; generation: number; enabled: boolean; telegram_token_set: boolean; license_key_set: boolean;
     install_id: string; core_version: string; telegram_username: string | null;
     channel_state: string; last_error: string | null; first_connected_at: number | null;
     exchange_count: number; my_exchange_count: number; my_test_exchange_count: number; activity_today: number; last_seen_at: number | null;
@@ -76,19 +76,22 @@ export function TestChat({status}: {status:BotStatus}) {
 export default function BotSetup({compact = false, onExchange}: {compact?:boolean; onExchange?:(ready:boolean)=>void}) {
     const {user} = useAuth();
     const {status,error,refresh,saved} = useBotStatus();
-    const initial = useRef<number | null>(null);
+    const baseline = useRef<{epoch:number; count:number} | null>(null);
+    const complete = status?.installation_epoch != null && baseline.current?.epoch === status.installation_epoch
+        && status.my_test_exchange_count > baseline.current.count;
     useEffect(() => {
         if (!status) return;
-        if (initial.current === null) initial.current = status.my_test_exchange_count;
-        onExchange?.(status.my_test_exchange_count > initial.current);
-    }, [status,onExchange]);
+        if (status.installation_epoch != null && baseline.current?.epoch !== status.installation_epoch)
+            baseline.current = {epoch:status.installation_epoch, count:status.my_test_exchange_count};
+        onExchange?.(complete);
+    }, [status,complete,onExchange]);
     return <div className="space-y-4">
         {error && <p role="alert">{error}</p>}
         {status && <>
             <TelegramSettings key={status.generation} status={status} saved={saved}/>
             {compact && <MyChatPanel named={user?.is_recovery === false} telegramOnly/>}
             <TestChat status={status}/>
-            {compact && initial.current !== null && status.my_test_exchange_count > initial.current && <p role="status">Your Telegram reply was delivered.</p>}
+            {compact && complete && <p role="status">Your Telegram reply was delivered.</p>}
         </>}
         <Button variant="secondary" onClick={() => void refresh()}>Refresh chat status</Button>
     </div>;

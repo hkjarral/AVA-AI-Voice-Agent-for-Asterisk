@@ -22,6 +22,7 @@ class CodeInput(BaseModel):
 
 
 class GroupInput(CodeInput):
+    expected_epoch: int = Field(ge=1)
     group_id: str = Field(pattern=r"^[!-~]{1,200}$")
     audience: Literal["counts", "call_content"] = "counts"
 
@@ -31,7 +32,7 @@ def storage():
     try:
         yield
     except chat_links.Refused:
-        raise HTTPException(403, "A named operator account is required.") from None
+        raise HTTPException(403, "A named operator and a verified channel installation are required.") from None
     except chat_links.RateLimited:
         raise HTTPException(429, "Too many linking codes. Try again later.") from None
     except (AdminStateError, sqlite3.Error, OSError):
@@ -49,12 +50,7 @@ def own(principal: Principal = Depends(get_principal)):
 def issue_code(body: CodeInput, response: Response, owner: str = Depends(own)):
     response.headers["Cache-Control"] = "no-store"
     with storage():
-        issued = chat_links.issue(owner, body.channel)
-        if body.channel == "telegram":
-            link = bot_control.telegram_start_link(issued["code"])
-            if link:
-                issued["start_url"] = link
-        return issued
+        return chat_links.issue(owner, body.channel)
 
 
 @router.get("/me/links")
@@ -100,14 +96,15 @@ def list_groups():
 @policy(SESSION_APPROVAL)
 def allow_group(body: GroupInput, admin: str = Depends(own)):
     with storage():
-        chat_links.allow_group(body.channel, body.group_id, owner=admin, audience=body.audience)
+        chat_links.allow_group(body.channel, body.group_id, owner=admin, audience=body.audience,
+                               expected_epoch=body.expected_epoch)
 
 
 @router.delete("/groups/{channel}/{group_id}", status_code=204)
 @policy(SESSION_APPROVAL)
-def remove_group(channel: Channel, group_id: str):
+def remove_group(channel: Channel, group_id: str, expected_epoch: int):
     with storage():
-        if not chat_links.remove_group(channel, group_id):
+        if not chat_links.remove_group(channel, group_id, expected_epoch=expected_epoch):
             raise HTTPException(404, "Chat group unavailable.")
 
 

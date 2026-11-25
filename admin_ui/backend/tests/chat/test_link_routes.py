@@ -1,3 +1,4 @@
+from .installations import activate, source
 import pytest
 from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
@@ -17,6 +18,7 @@ def site(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(root))
     monkeypatch.setattr(auth, "USERS_PATH", str(tmp_path / "users.json"))
     store = AccountStore()
+    activate(store)
     viewer = store.create("frontdesk", "fixture-password", "viewer", ())
     admin = store.create("supervisor", "fixture-password", "admin", ())
     actors = {v.role: Principal("user", v.id, v.username, frozenset(v.capabilities), v.role == "admin")
@@ -36,19 +38,19 @@ def test_link_lifecycle_keeps_named_sessions_and_admin_controls_separate(site):
     client, who, actors = site
     res = client.post("/api/chat/me/codes", json={"channel":"telegram"})
     assert res.status_code == 200 and res.headers["cache-control"] == "no-store"
-    assert chat_links.redeem("telegram", "synthetic-sender", res.json()["code"])
+    assert chat_links.redeem("telegram", "synthetic-sender", res.json()["code"], **source())
     own = client.get("/api/chat/me/links")
     assert len(own.json()) == 1 and res.json()["code"] not in own.text
     link = own.json()[0]["id"]
     assert client.get("/api/chat/links").status_code == 403
-    assert client.put("/api/chat/groups", json={"channel":"telegram","group_id":"test-room"}).status_code == 403
+    assert client.put("/api/chat/groups", json={"channel":"telegram","group_id":"test-room","expected_epoch":1}).status_code == 403
     who[0] = "admin"
     assert client.get("/api/chat/me/links").json() == []
     assert client.delete("/api/chat/me/links/"+link).status_code == 404
     assert client.get("/api/chat/links").json()[0]["account_id"] == actors["viewer"].id
-    assert client.put("/api/chat/groups", json={"channel":"telegram","group_id":"test-room"}).status_code == 204
+    assert client.put("/api/chat/groups", json={"channel":"telegram","group_id":"test-room","expected_epoch":1}).status_code == 204
     assert client.get("/api/chat/groups").json()[0]["audience"] == "counts"
-    assert client.delete("/api/chat/groups/telegram/test-room").status_code == 204
+    assert client.delete("/api/chat/groups/telegram/test-room?expected_epoch=1").status_code == 204
     assert client.delete("/api/chat/links/"+link).status_code == 204
     assert chat_links.resolve_account("telegram", "synthetic-sender") is None
 
@@ -65,5 +67,5 @@ def test_cannot_issue_for_a_different_account_or_echo_submitted_values(site):
     res = client.post("/api/chat/me/codes",json={"channel":"slack","account_id":actors["admin"].id})
     assert res.status_code == 422 and actors["admin"].id not in res.text
     for _ in range(5):
-        assert client.post("/api/chat/me/codes", json={"channel":"slack"}).status_code == 200
-    assert client.post("/api/chat/me/codes", json={"channel":"slack"}).status_code == 429
+        assert client.post("/api/chat/me/codes", json={"channel":"telegram"}).status_code == 200
+    assert client.post("/api/chat/me/codes", json={"channel":"telegram"}).status_code == 429

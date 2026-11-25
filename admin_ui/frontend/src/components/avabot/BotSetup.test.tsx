@@ -10,7 +10,7 @@ vi.mock('axios');
 vi.mock('../../auth/AuthContext', () => ({useAuth: () => ({user:{is_recovery:false}})}));
 vi.mock('../account/MyChatPanel', () => ({default: () => <p>My Telegram link</p>}));
 afterEach(cleanup);
-const status = {enabled: false, generation: 2, telegram_token_set: false, license_key_set: false, telegram_username: null,
+const status = {installation_epoch:1, enabled: false, generation: 2, telegram_token_set: false, license_key_set: false, telegram_username: null,
     core_version:'fixture', install_id:'a'.repeat(32), channel_state:'stopped', last_error:null,
     exchange_count:2, my_exchange_count:0, my_test_exchange_count:0, license_state:'idle', days_remaining:0, warn:false};
 beforeEach(() => {vi.clearAllMocks(); vi.mocked(axios.get).mockResolvedValue({data:status}); vi.mocked(axios.put).mockResolvedValue({data:{...status,enabled:true,generation:3,telegram_token_set:true}});});
@@ -40,4 +40,21 @@ it('reports success only after this administrator receives a later reply',async(
 it('admits the bot page only for an administrator',()=>{
     expect(canVisitPage('/ava-bot',{isAdmin:false,capabilities:['calls.read','config.read']})).toBe(false);
     expect(canVisitPage('/ava-bot',{isAdmin:true,capabilities:[]})).toBe(true);
+});
+it('requires a reply from the currently verified Telegram installation',async()=>{
+    const onExchange=vi.fn();
+    vi.mocked(axios.get).mockResolvedValue({data:{...status,installation_epoch:1,my_test_exchange_count:2}});
+    render(<BotSetup compact onExchange={onExchange}/>);
+    await screen.findByText('My Telegram link');
+    const refresh=async(epoch:number, count:number)=>{
+        vi.mocked(axios.get).mockResolvedValue({data:{...status,installation_epoch:epoch,my_test_exchange_count:count}});
+        fireEvent.click(screen.getByRole('button',{name:'Refresh chat status'}));
+        await waitFor(()=>expect(onExchange).toHaveBeenCalled());
+    };
+    onExchange.mockClear();
+    await refresh(2,5);
+    expect(onExchange).toHaveBeenLastCalledWith(false);
+    onExchange.mockClear();
+    await refresh(2,6);
+    expect(onExchange).toHaveBeenLastCalledWith(true);
 });

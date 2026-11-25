@@ -11,13 +11,13 @@ import time
 from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
-from services import chat_links
+from services import chat_authority, chat_links
 from services.admin_state import AdminStateError, configured_state_dir, validate_admin_state
 from services.accounts import account_db_path
 from services.account_audit import deliver_after_write, enqueue
 from src import __version__
 
-API_VERSION = 1
+API_VERSION = 2
 _now = time.time
 Install = Annotated[str, Field(pattern=r"^[a-f0-9]{32}$")]
 Count = Annotated[int, Field(ge=0, le=2**31-1)]
@@ -56,6 +56,7 @@ class Active(Strict):
 
 
 class Connected(Active):
+    bot_id: str = Field(pattern=r"^[1-9][0-9]{0,15}$")
     bot_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]$")
     op: Literal["connected"]
 
@@ -73,7 +74,7 @@ class Health(Active):
 _COMMAND = TypeAdapter(Annotated[Handshake | Connected | Health, Field(discriminator="op")])
 
 
-def _public(row, total, mine, tests, today):
+def _public(row, total, mine, tests, today, install):
     h = json.loads(row["health"] or "{}")
     seen = row["last_seen_at"]
     state = h.get("state", "stopped")
@@ -82,8 +83,9 @@ def _public(row, total, mine, tests, today):
     elif row["api_version"] != API_VERSION:
         state = "version_mismatch"
     return {
+        "installation_epoch": install["epoch"] if install else None,
         "generation": row["generation"], "enabled": bool(row["enabled"]), "install_id": row["install_id"],
-        "core_version": __version__, "api_version": API_VERSION, "telegram_username": row["telegram_username"] if row["enabled"] else None, "telegram_token_set": bool(row["telegram_token"]),
+        "core_version": __version__, "api_version": API_VERSION, "telegram_username": row["telegram_username"] if install else None, "telegram_token_set": bool(row["telegram_token"]),
         "license_key_set": bool(row["license_key"]), "first_connected_at": row["first_connected_at"],
         "last_seen_at": seen, "channel_state": state, "last_error": h.get("last_error"),
         "license_state": h.get("license_state"), "days_remaining": h.get("days_remaining"),
@@ -124,13 +126,16 @@ def public(account_id=None):
     now = datetime.now(timezone.utc)
     midnight = now.astimezone(_get_server_timezone()).replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
     with closing(chat_links._store()._connect()) as db:
+        db.execute("BEGIN")
         row = db.execute("SELECT * FROM bot_install WHERE id=1").fetchone()
+        install = chat_links.active(db, "telegram")
         total,mine,tests = db.execute("SELECT coalesce(sum(delivered),0),coalesce(sum(CASE WHEN account_id=? "
                                 "THEN delivered END),0), coalesce(sum(CASE WHEN account_id=? THEN tests_delivered END),0) "
-                                "FROM bot_exchange_counts", (account_id,account_id)).fetchone()
+                                "FROM bot_exchange_counts WHERE installation_binding=?",
+                                (account_id,account_id,install["binding"] if install else None)).fetchone()
         today = db.execute("SELECT count(*) FROM assistant_actions WHERE at>=? AND at<=?",
                            (midnight.astimezone(timezone.utc).isoformat(),now.isoformat())).fetchone()[0]
-    return _public(row,total,mine,tests,today)
+    return _public(row, total, mine, tests, today, install)
 
 
 def configure(payload, *, actor, account_id=None):
@@ -183,10 +188,26 @@ def control(payload):
                 or cmd.generation != row["generation"]):
             raise Stale
         if isinstance(cmd, Connected):
-            if not row["enabled"] or not row["telegram_token"]:
+            if (not row["enabled"] or not row["telegram_token"] or int(cmd.bot_id) >= 2**52
+                    or cmd.bot_id != row["telegram_token"].partition(":")[0]):
                 raise Stale
+            prior = db.execute("SELECT * FROM chat_installations WHERE channel=?", (cmd.channel,)).fetchone()
+            if prior and prior["identity"] == cmd.bot_id:
+                binding = prior["binding"]
+                db.execute("UPDATE chat_installations SET generation=? WHERE channel=?", (cmd.generation,cmd.channel))
+            else:
+                binding = secrets.token_hex(16)
+                epoch = prior["epoch"] + 1 if prior else 1
+                for table in ("chat_link_codes", "chat_links", "chat_groups", "bot_exchange_receipts"):
+                    db.execute(f"DELETE FROM {table} WHERE channel=?", (cmd.channel,))
+                if prior:
+                    db.execute("DELETE FROM bot_exchange_counts WHERE installation_binding=?", (prior["binding"],))
+                db.execute("INSERT OR REPLACE INTO chat_installations(channel,identity,binding,generation,epoch) "
+                           "VALUES(?,?,?,?,?)", (cmd.channel,cmd.bot_id,binding,cmd.generation,epoch))
             db.execute("UPDATE bot_install SET first_connected_at=coalesce(first_connected_at,?),last_seen_at=?,telegram_username=? WHERE id=1",(now,now,cmd.bot_username))
-            return {"first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else now}
+            return {"installation_binding":binding, "first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else now}
+        if cmd.state == "ready" and not chat_links.active(db, cmd.channel):
+            raise Stale
         health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
         db.execute("UPDATE bot_install SET health=?,last_seen_at=? WHERE id=1",(json.dumps(health),now))
         return {"ok":True}
@@ -195,35 +216,48 @@ def control(payload):
 def issue_receipt(principal, conversation, setup_test=False):
     now = int(_now())
     token = secrets.token_urlsafe(24)
-    with chat_links._store().transaction() as db:
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not chat_authority.current_in(db, store, principal):
+            return None
         db.execute("DELETE FROM bot_exchange_receipts WHERE expires_at<=?", (now,))
-        db.execute("INSERT INTO bot_exchange_receipts VALUES(?,?,?,?,?,?,?)", (
-            hashlib.sha256(token.encode()).hexdigest(),principal.on_behalf_of.id,principal.link_id,
-            principal.channel,conversation,now+600,int(setup_test)))
+        db.execute("""INSERT INTO bot_exchange_receipts(
+            receipt, account_id, link_id, channel, conversation, expires_at, setup_test,
+            installation_binding, generation, audience, account_version
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (
+            hashlib.sha256(token.encode()).hexdigest(), principal.on_behalf_of.id, principal.link_id,
+            principal.channel, conversation, now + 600, int(setup_test), principal.installation_binding,
+            principal.generation, principal.audience, principal.account_version,
+        ))
         db.execute("DELETE FROM bot_exchange_receipts WHERE rowid <= (SELECT rowid FROM bot_exchange_receipts "
                    "ORDER BY rowid DESC LIMIT 1 OFFSET 4096)")
     return token
 
 
-def accept_receipt(principal, conversation, token):
-    with chat_links._store().transaction() as db:
+def accept_receipt(principal, conversation, token, *, check_delivery):
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not chat_authority.current_in(db, store, principal):
+            return False
         digest = hashlib.sha256(token.encode()).hexdigest()
-        row = db.execute("SELECT setup_test FROM bot_exchange_receipts WHERE receipt=? AND account_id=? AND "
-            "link_id=? AND channel=? AND conversation=? AND expires_at>?", (
-                digest,principal.on_behalf_of.id,principal.link_id,principal.channel,conversation,int(_now()))).fetchone()
+        row = db.execute("""SELECT setup_test FROM bot_exchange_receipts
+            WHERE receipt=? AND account_id=? AND link_id=? AND channel=? AND conversation=? AND expires_at>?
+            AND installation_binding=? AND generation=? AND admitted=? AND audience=? AND account_version=?""", (
+                digest, principal.on_behalf_of.id, principal.link_id, principal.channel, conversation, int(_now()),
+                principal.installation_binding, principal.generation, int(not check_delivery), principal.audience,
+                principal.account_version,
+        )).fetchone()
         if row is None:
             return False
+        if check_delivery:
+            db.execute("UPDATE bot_exchange_receipts SET admitted=1 WHERE receipt=?", (digest,))
+            return True
         db.execute("DELETE FROM bot_exchange_receipts WHERE receipt=?", (digest,))
-        db.execute("INSERT INTO bot_exchange_counts VALUES(?,1,?) ON CONFLICT(account_id) DO UPDATE SET "
+        db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
                    "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",
-                   (principal.on_behalf_of.id, row[0]))
+                   (principal.on_behalf_of.id, principal.installation_binding, row[0]))
         return True
 
-
-def telegram_start_link(code):
-    with closing(chat_links._store()._connect()) as db:
-        row = db.execute("SELECT telegram_username FROM bot_install WHERE id=1 AND enabled=1").fetchone()
-    return "https://t.me/" + row[0] + "?start=" + code if row and row[0] else None
 
 def retry_install():
     """Run the existing fixed optional installer only after an explicit administrator retry."""

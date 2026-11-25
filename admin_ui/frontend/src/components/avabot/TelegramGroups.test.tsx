@@ -13,14 +13,14 @@ it('defaults new Telegram groups to counts and requires a separate explicit remo
     vi.mocked(axios.get).mockImplementation(async()=>({data:rows}));
     vi.mocked(axios.put).mockImplementation(async(_url, body)=>{rows=[body as typeof rows[number]];return {data:null};});
     vi.mocked(axios.delete).mockImplementation(async()=>{rows=[];return {data:null};});
-    render(<TelegramGroups/>);
+    render(<TelegramGroups epoch={2}/>);
     await screen.findByText('No Telegram groups allowed.');
     fireEvent.change(screen.getByLabelText('Telegram group ID'),{target:{value:'-100123'}});
     fireEvent.click(screen.getByRole('button',{name:'Save group'}));
-    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'telegram',group_id:'-100123',audience:'counts'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'telegram',group_id:'-100123',audience:'counts',expected_epoch:2}));
     fireEvent.click(await screen.findByRole('button',{name:'Remove -100123'}));
     expect(axios.delete).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Confirm removal'}));
     await screen.findByText('No Telegram groups allowed.');
-    expect(axios.delete).toHaveBeenCalledWith('/api/chat/groups/telegram/-100123');
+    expect(axios.delete).toHaveBeenCalledWith('/api/chat/groups/telegram/-100123',{params:{expected_epoch:2}});
 });

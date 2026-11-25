@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Core binds chat links, group approvals, one-time codes and reply delivery to the verified Telegram bot. Earlier unbound installations require fresh links and group approval after reconnecting. Rotating a token for the same bot preserves its links.
+
 - AVA Bot verifies the Telegram bot ID on connection and obtains fresh delivery approval from Core before sending protected replies. Replacing a bot requires new chat links.
 
 - The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
