@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Vertex AI, Azure Speech, Fish Audio, Kroko Cloud and remote Kokoro now have credential and region or endpoint setup instructions at their operator controls.
+
 - Setup and credential forms include the provider console steps, protected storage choices and access checks for OpenAI, Groq, Deepgram, Google Gemini, ElevenLabs and xAI.
 
 - Raw YAML now includes a numbered configuration backup and restore guide with offline archive review, account recovery and post-import checks.

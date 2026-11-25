@@ -56,6 +56,51 @@ Checked on November 24, 2026 against the provider documentation and the AVA cred
 
 [xAI API quickstart](https://docs.x.ai/developers/quickstart)
 
+## Vertex AI
+
+1. In Google Cloud Console, select the billed project for the AVA Agent. Open the **Vertex AI API** page in the API Library and enable it for this project. Note the project ID and the region where your selected Live model is available.
+2. Open **IAM & Admin → Service Accounts**. Choose the account dedicated to AVA or create one. Ask the project administrator to grant the intended service account **Vertex AI User** on this project.
+3. If your organization's policy permits downloaded keys, open that service account's **Keys** tab. Select **Add key → Create new key → JSON**, then download the file into protected storage. If key creation is disabled, consult the project administrator about an approved credential arrangement.
+4. In AVA, open your saved Google Live provider and turn on **Use Vertex AI**. Choose **Upload Service Account JSON** and select the downloaded file. Check the displayed account and project. For an existing host-managed credential, use its configured protected file path.
+5. Check **GCP Project ID**, choose a supported **region** and model, save the provider, then select **Verify Credentials**. Follow any required service apply prompt. A credential check and model availability are separate checks.
+6. On a permission error, check the enabled API, project and role of the service account in the file. If the model cannot be found, check availability for the selected region. If the editor shows an unreferenced file, use **Upload Service Account JSON** on the intended provider again and save its path.
+
+[Google Cloud service account keys](https://cloud.google.com/iam/docs/keys-create-delete) · [Vertex authentication](https://cloud.google.com/vertex-ai/generative-ai/docs/start/gcp-auth)
+
+## Azure Speech
+
+1. In Azure Portal, open the Speech resource for your installation. If your organization has no resource, ask its Azure administrator to create one in the subscription and region approved for this traffic.
+2. Open **Keys and Endpoint** on the resource. Copy one active key into your password manager and note the exact region identifier shown for this resource.
+3. Have the AVA host operator set the protected environment variable `AZURE_SPEECH_KEY` for this installation. In the AVA Azure provider, choose the matching **Azure Region** and save the provider. Apply the environment change when safe.
+4. Verify the selected speech adapter using the installation's normal test pipeline and synthetic speech. If the service rejects the key, check that the region belongs to the same resource as the key. For a missing voice or feature, verify its availability in that region.
+
+[Azure Speech resources and regions](https://learn.microsoft.com/en-us/azure/ai-services/speech-service/regions)
+
+## Fish Audio
+
+1. Open the Fish Audio developer console and select the approved account. Verified accounts can open **Get Started** to create a key.
+2. Select **Get your API key** and copy the one-time value into your password manager. Return to **API Keys** to manage or revoke it.
+3. Open the AVA modular Fish Audio TTS provider. Save the provider first if necessary, then select **Upload Fish Audio API Key**, paste the key and select **Save**. If using a shared credential, configure `FISH_AUDIO_API_KEY` through your approved environment settings.
+4. Reopen the provider and check its saved marker and selected Fish Audio model and voice reference. If synthesis is refused, verify key status, service access and that the reference belongs to an available voice. A stored marker only confirms the credential was saved.
+
+[Fish Audio developer key instructions](https://docs.fish.audio/developer-guide/getting-started/api-key)
+
+## Kroko Cloud
+
+1. Open the [Kroko dashboard](https://app.kroko.ai/) using the account approved for transcription. Use these steps for hosted Kroko STT.
+2. Open the API key controls and choose **Generate new API key**. Copy the newly displayed key to your password manager before closing the page.
+3. In AVA's wizard or local speech provider, select Kroko's cloud/API mode. Set the secure **Kroko URL** supplied by the service and paste the value in **Kroko API Key** in the wizard or Environment. In the provider YAML-backed field, reference `${KROKO_API_KEY}`.
+4. Save and apply the configuration. Test the selected STT service with synthetic speech and check the recognized words. For an authentication close, check the key and cloud endpoint. For embedded mode, select the installed local model and its endpoint instead of configuring a cloud key.
+
+[Kroko hosted transcription and key controls](https://docs.kroko.ai/api/)
+
+## Kokoro API
+
+1. Ask the operator of the remote Kokoro speech server for its OpenAI-compatible speech endpoint, an available voice, and the authentication method. The operator who configured that server issues any required bearer credential.
+2. Store the provided bearer key in your password manager. Confirm the endpoint belongs to the same server and that the AVA speech service can reach it.
+3. In AVA choose Kokoro **API** mode. Enter the remote service's base URL and, if required by that service, paste its key in **Kokoro API Key**. Save and apply the configuration.
+4. Test a short synthetic phrase with the selected voice through that installation's speech test. If it fails to connect, check the base URL and route from the speech service. For a rejected request, verify the server's bearer policy and voice name with its operator.
+
 ## Save and verify in AVA
 
 5. Keep the newly issued key in your approved password manager. Use the field on the AVA screen you are setting up. In the wizard, paste the key into the selected provider's password field and choose **Test** where offered. This contacts the selected provider. A successful credential check verifies access to the tested resource.

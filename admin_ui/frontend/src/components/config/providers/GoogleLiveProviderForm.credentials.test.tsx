@@ -45,7 +45,10 @@ describe('GoogleLiveProviderForm Vertex credentials', () => {
             />
         );
 
-        await screen.findByText('Upload Service Account JSON');
+        await screen.findByLabelText('Upload Service Account JSON');
+        const setup=screen.getByText('Set up Vertex AI credentials',{selector:'summary'}).closest('details')!;
+        for(const text of ['Vertex AI User','Create new key','GCP Project ID','Verify Credentials','region'])
+            expect(setup.textContent).toContain(text);
         const input = container.querySelector('#vertex-json-upload') as HTMLInputElement;
         fireEvent.change(input, {
             target: {
