@@ -313,29 +313,49 @@ class ChatDecision(Sender):
 @chat_router.post(CHAT_DECISION_PATH)
 @policy(CHAT_APPROVAL)
 def chat_decision(request: Request):
+    from api.chat_gateway import ChatIdentity
     from pydantic import ValidationError
     from services import chat_approval, chat_authority, bot_control
     from services.chat_boundary import verified_chat_body
 
     unavailable = {"kind": "text", "text": "This change is unavailable. Open AVA to review it."}
+    payload = verified_chat_body(request)
     try:
-        cmd = ChatDecision.model_validate(verified_chat_body(request))
+        sender = ChatIdentity.model_validate(
+            {k: payload[k] for k in ChatIdentity.model_fields if k in payload}
+        )
     except ValidationError:
         return unavailable
-    if cmd.is_group:
-        return unavailable
+    # Resolve the linked account only for audit when the conversation is ineligible.
     person = chat_authority.resolve(
-        cmd.channel,
-        cmd.external_id,
-        cmd.group_id,
-        generation=cmd.generation,
-        installation_binding=cmd.installation_binding,
+        sender.channel,
+        sender.external_id,
+        None,
+        generation=sender.generation,
+        installation_binding=sender.installation_binding,
     )
-    if not chat_approval.eligible(person):
-        return unavailable
+
+    def withheld(response=unavailable):
+        if person is not None:
+            from services import assistant_actions
+
+            assistant_actions.record(
+                account_id=person.on_behalf_of.id,
+                channel=person.channel,
+                kind="approval",
+                result="withheld",
+            )
+        return response
+
+    try:
+        cmd = ChatDecision.model_validate(payload)
+    except ValidationError:
+        return withheld()
+    if cmd.is_group or not chat_approval.eligible(person, undo=cmd.action == "undo"):
+        return withheld()
     if not chat_authority.admit(person.on_behalf_of.id, person.channel):
         chat_approval.begin_turn(person, cmd.delivery_room)
-        return {"kind": "text", "text": SLOW}
+        return withheld({"kind": "text", "text": SLOW})
     result = chat_approval.decide(
         person,
         cmd.delivery_room,
@@ -345,15 +365,37 @@ def chat_decision(request: Request):
         implicit=cmd.implicit,
     )
     if not result:
-        return unavailable
+        return withheld()
     rev = result["revision"]
+    from services.chat_approval_settings import FIRST_USE
+
+    if result.get("replayed"):
+        label = "applied" if cmd.action == "apply" else "undone"
+        receipt = bot_control.issue_receipt(person, cmd.delivery_room)
+        text = f"Already {label} in revision {rev}."
+        if result.get("first_use"):
+            text += " " + FIRST_USE
+        return {"kind": "text", "text": text, "receipt": receipt} if receipt else withheld()
     if cmd.action == "apply":
         bound = {"action": "undo", "id": result["id"], "version": rev, "hash": result["hash"]}
-        fields = [["Result", "Applied"], ["Revision", str(rev)]]
+        fields = [
+            ["Result", "Applied"],
+            ["Revision", str(rev)],
+            ["Undo", "Only you, the approver, can undo from this result card within 10 minutes."],
+        ]
+        if result["first_use"]:
+            fields.append(
+                [
+                    "Chat approval",
+                    FIRST_USE + " Anyone who takes over the bot service could apply these changes.",
+                ]
+            )
         for step in result["steps"]:
             if step["service"] == "ai_engine":
                 if step["method"] in {"restart", "recreate"}:
-                    fields.append(["Next step", "Restart the engine from AVA after active calls finish."])
+                    fields.append(
+                        ["Next step", "Restart the engine from AVA after active calls finish."]
+                    )
                 elif step["method"] == "hot_reload":
                     fields.append(["Next step", "Reload the engine from AVA for new calls."])
         response = chat_approval.make_card("change_applied", fields, bound)

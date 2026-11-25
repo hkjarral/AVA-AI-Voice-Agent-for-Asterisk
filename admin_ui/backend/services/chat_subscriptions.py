@@ -365,6 +365,9 @@ def _prepare(cmd):
             if cmd.outcome=="held":
                 reason = "template_unavailable" if row["delivery_mode"]=="template" else "delivery_unavailable"
                 return _held(db,row,now,reason)
+            if cmd.outcome in {"sent","uncertain"} and row["group_id"] is None:
+                from services.chat_approval import advance_outbound
+                advance_outbound(db,row["link_id"])
             if cmd.outcome=="sent" and row["delivery_mode"]=="template":
                 db.execute("UPDATE chat_channel_settings SET template_verified=1 WHERE channel='whatsapp'")
                 db.execute("UPDATE chat_subscriptions SET notice_accepted=1 WHERE handle=?", (row["handle"],))
@@ -452,6 +455,9 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
         if _delivery_mode(db,actor,now) != mode:
             return _held(db,row,now,"customer_window_unverified")
         if cmd.op=="attempt":
+            if row["group_id"] is None:
+                from services.chat_approval import advance_outbound
+                advance_outbound(db,row["link_id"])
             db.execute("UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=?,delivery_mode=? WHERE handle=?",
                        (now+LEASE,now,mode["mode"],row["handle"]))
         return {"receipt":receipt,"destination":actor.group_id or actor.external_id,

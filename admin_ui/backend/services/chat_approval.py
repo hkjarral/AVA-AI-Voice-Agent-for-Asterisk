@@ -12,6 +12,7 @@ import time
 from services import chat_authority, chat_links
 from services.chat_authority import ChatPrincipal
 
+DAILY_APPLIES = 5
 TTL = 600
 DIGEST = re.compile(r"[a-f0-9]{64}")
 PROPOSAL = re.compile(r"[a-f0-9]{32}")
@@ -35,7 +36,7 @@ def create_tables(db):
 
 def upgrade_tables(db):
     # Old card rows lack evidence that the underlying diff belonged in this conversation.
-    columns={r[1] for r in db.execute("PRAGMA table_info(chat_decision_turns)")}
+    columns = {r[1] for r in db.execute("PRAGMA table_info(chat_decision_turns)")}
     if "link_id" not in columns:
         db.execute("ALTER TABLE chat_decision_turns ADD COLUMN link_id TEXT")
         db.execute("DELETE FROM chat_decision_cards")
@@ -43,14 +44,20 @@ def upgrade_tables(db):
         db.execute("ALTER TABLE chat_decision_turns ADD COLUMN threaded INTEGER NOT NULL DEFAULT 0")
     receipts = {r[1] for r in db.execute("PRAGMA table_info(bot_exchange_receipts)")}
     if "privacy_notice" not in receipts:
-        db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN privacy_notice INTEGER NOT NULL DEFAULT 0")
+        db.execute(
+            "ALTER TABLE bot_exchange_receipts ADD COLUMN privacy_notice INTEGER NOT NULL DEFAULT 0"
+        )
     db.execute("""CREATE TABLE IF NOT EXISTS chat_privacy_notices(
        link_id TEXT NOT NULL REFERENCES chat_links(id) ON DELETE CASCADE,
        account_version INTEGER NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(link_id))""")
-    db.execute("""CREATE TABLE IF NOT EXISTS chat_apply_usage(day INTEGER PRIMARY KEY, count INTEGER NOT NULL)""")
-    db.execute("""INSERT OR IGNORE INTO chat_apply_usage SELECT CAST(strftime('%s',at) AS INTEGER)/86400,COUNT(DISTINCT revision)
+    db.execute(
+        """CREATE TABLE IF NOT EXISTS chat_apply_usage(day INTEGER PRIMARY KEY, count INTEGER NOT NULL)"""
+    )
+    db.execute(
+        """INSERT OR IGNORE INTO chat_apply_usage SELECT CAST(strftime('%s',at) AS INTEGER)/86400,COUNT(DISTINCT revision)
         FROM assistant_actions WHERE kind='approval' AND result='approved' AND revision IS NOT NULL
-        GROUP BY CAST(strftime('%s',at) AS INTEGER)/86400""")
+        GROUP BY CAST(strftime('%s',at) AS INTEGER)/86400"""
+    )
     db.execute("""CREATE TABLE IF NOT EXISTS chat_review_grants(
        item TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,link_id TEXT NOT NULL,
        account_version INTEGER NOT NULL,generation INTEGER NOT NULL,scope TEXT NOT NULL,
@@ -61,7 +68,9 @@ def upgrade_tables(db):
        day INTEGER NOT NULL,PRIMARY KEY(item,action,version,digest))""")
 
 
-def eligible(person):
+def eligible(person, db=None, *, undo=False):
+    from services import chat_approval_settings
+
     return (
         isinstance(person, ChatPrincipal)
         and person.kind == "service"
@@ -72,6 +81,7 @@ def eligible(person):
         and person.on_behalf_of.is_admin
         and person.has("config.approve")
         and person.on_behalf_of.has("config.approve")
+        and (undo or chat_approval_settings.enabled(db))
     )
 
 
@@ -89,27 +99,32 @@ def _scope(person, room):
     return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest()
 
 
-def _advance(db, scope):
+def _advance(db, scope, link_id, room):
     now = int(_now())
     turn = secrets.token_hex(16)
     db.execute("DELETE FROM chat_decision_turns WHERE expires<=?", (now,))
     db.execute(
-        """INSERT INTO chat_decision_turns VALUES(?,?,?)
-        ON CONFLICT(scope) DO UPDATE SET turn=excluded.turn, expires=excluded.expires""",
-        (scope, turn, now + TTL),
+        """INSERT INTO chat_decision_turns(scope,turn,expires,link_id,threaded) VALUES(?,?,?,?,?)
+        ON CONFLICT(scope) DO UPDATE SET turn=excluded.turn, expires=excluded.expires,link_id=excluded.link_id,threaded=excluded.threaded""",
+        (scope, turn, now + TTL, link_id, int("\n" in room)),
     )
     db.execute("""DELETE FROM chat_decision_turns WHERE rowid <=
         (SELECT rowid FROM chat_decision_turns ORDER BY rowid DESC LIMIT 1 OFFSET 4096)""")
     return turn
 
 
+def advance_outbound(db, link_id):
+    """A proactive DM has no native thread, and can interrupt only that link's direct room."""
+    db.execute("DELETE FROM chat_decision_turns WHERE link_id=? AND threaded=0", (link_id,))
+
+
 def begin_turn(person, room):
-    if not eligible(person):
+    if not eligible(person, undo=True):
         return None
     store = chat_links._store()
     with store.transaction() as db:
         if chat_authority.current_in(db, store, person):
-            return _advance(db, _scope(person, room))
+            return _advance(db, _scope(person, room), person.link_id, room)
     return None
 
 
@@ -132,7 +147,7 @@ def _receipt(token):
 
 
 def stage(db, person, room, receipt, turn, ref):
-    if not eligible(person) or not turn or not _valid(ref):
+    if not turn or not _valid(ref) or not eligible(person, db, undo=ref["action"] == "undo"):
         raise ValueError("invalid_approval_card")
     now = int(_now())
     db.execute("DELETE FROM chat_decision_cards WHERE expires<=?", (now,))
@@ -155,33 +170,58 @@ def stage(db, person, room, receipt, turn, ref):
 
 
 def displayed(db, person, room, receipt, native):
-    if eligible(person) and isinstance(native, str) and NATIVE.fullmatch(native):
+    if not eligible(person, db, undo=True):
+        return
+    scope = _scope(person, room)
+    receipt_hash = _receipt(receipt)
+    if isinstance(native, str) and NATIVE.fullmatch(native):
         db.execute(
             """UPDATE chat_decision_cards SET native=? WHERE receipt=? AND scope=?
             AND expires>? AND native IS NULL""",
-            (native, _receipt(receipt), _scope(person, room), int(_now())),
+            (native, receipt_hash, scope, int(_now())),
         )
+    # Delayed replies can arrive after a newer review. Preserve its bare-response
+    # window only when this delivery is that very decision card.
+    db.execute(
+        """DELETE FROM chat_decision_turns WHERE scope=? AND NOT EXISTS (
+        SELECT 1 FROM chat_decision_cards WHERE receipt=? AND scope=chat_decision_turns.scope
+        AND turn=chat_decision_turns.turn AND native IS NOT NULL)""",
+        (scope, receipt_hash),
+    )
 
 
-def take(db, store, person, room, *, action, native, proof, implicit=False):
-    if not eligible(person) or not chat_authority.current_in(db, store, person):
+def take(db, store, person, room, *, action, native, proof, implicit=False, for_write=False):
+    if not eligible(person, db, undo=action == "undo") or not chat_authority.current_in(
+        db, store, person
+    ):
         return None
     scope = _scope(person, room)
     now = int(_now())
     turn = db.execute(
         "SELECT turn FROM chat_decision_turns WHERE scope=? AND expires>?", (scope, now)
     ).fetchone()
-    _advance(db, scope)
+    _advance(db, scope, person.link_id, room)
     if action not in {"apply", "undo"} or (proof is not None and (not native or not _valid(proof))):
         return None
     sql = """SELECT * FROM chat_decision_cards WHERE scope=? AND expires>? AND action=?
-           AND used=0 AND native IS NOT NULL"""
+           AND native IS NOT NULL"""
+    if not for_write:
+        sql += " AND used=0"
     if implicit:
-        if not turn or not native or not proof:
+        if not native or not proof:
             return None
-        rows = db.execute(sql + " AND turn=? LIMIT 2", (scope, now, action, turn[0])).fetchall()
+        rows = (
+            db.execute(sql + " AND turn=? LIMIT 2", (scope, now, action, turn[0])).fetchall()
+            if turn
+            else []
+        )
         if len(rows) != 1 or rows[0]["native"] != native:
-            return None
+            if not for_write:
+                return None
+            # A repeated bound implicit press can return only an already-completed result.
+            rows = db.execute(
+                sql + " AND native=? AND used=1 LIMIT 2", (scope, now, action, native)
+            ).fetchall()
     elif isinstance(native, str) and NATIVE.fullmatch(native):
         rows = db.execute(sql + " AND native=? LIMIT 2", (scope, now, action, native)).fetchall()
     else:
@@ -197,6 +237,8 @@ def take(db, store, person, room, *, action, native, proof, implicit=False):
     }
     if proof is not None and proof != bound:
         return None
+    if for_write:
+        return bound, row["receipt"]
     db.execute("UPDATE chat_decision_cards SET used=1 WHERE receipt=?", (row["receipt"],))
     return bound
 
@@ -221,7 +263,9 @@ def _outbox(journal):
         db.execute("""CREATE TABLE IF NOT EXISTS chat_decision_outbox(
             item TEXT NOT NULL, action TEXT NOT NULL, version INTEGER NOT NULL,
             account TEXT NOT NULL, channel TEXT NOT NULL, actor_name TEXT NOT NULL,
-            PRIMARY KEY(item,action,version))""")
+            digest TEXT, PRIMARY KEY(item,action,version))""")
+        if "digest" not in {r[1] for r in db.execute("PRAGMA table_info(chat_decision_outbox)")}:
+            db.execute("ALTER TABLE chat_decision_outbox ADD COLUMN digest TEXT")
 
 
 def _revision(journal, intent):
@@ -231,21 +275,23 @@ def _revision(journal, intent):
         else:
             condition, value = "undo_of", intent["version"]
         return db.execute(
-            f"""SELECT rev FROM config_revisions WHERE {condition}=? AND
+            f"""SELECT rev, CAST(strftime('%s',ts) AS INTEGER)/86400 AS day FROM config_revisions WHERE {condition}=? AND
             actor_principal_id=? AND actor_id=? AND state='committed' ORDER BY rev DESC LIMIT 1""",
             (value, intent["account"], intent["actor_name"]),
         ).fetchone()
 
 
-def _record(db, account, channel, revision, action):
+def _record(db, account, channel, revision, action, bound, day):
+    from services import chat_approval_settings
     from services.assistant_actions import MAX_ACTIONS
 
     result = "approved" if action == "apply" else "undone"
-    if not db.execute(
+    already_audited = db.execute(
         """SELECT 1 FROM assistant_actions WHERE kind='approval' AND result=?
         AND revision=? AND account_id=? AND channel=?""",
         (result, revision, account, channel),
-    ).fetchone():
+    ).fetchone()
+    if not already_audited:
         db.execute(
             """INSERT INTO assistant_actions(at,account_id,channel,kind,result,revision)
             VALUES(strftime('%Y-%m-%dT%H:%M:%SZ','now'),?,?,'approval',?,?)""",
@@ -255,6 +301,27 @@ def _record(db, account, channel, revision, action):
             """DELETE FROM assistant_actions WHERE id <=
             (SELECT id FROM assistant_actions ORDER BY id DESC LIMIT 1 OFFSET ?)""",
             (MAX_ACTIONS,),
+        )
+
+    inserted = db.execute(
+        """INSERT OR IGNORE INTO chat_approval_results VALUES(?,?,?,?,?,?,?,?)""",
+        (bound["id"], action, bound["version"], bound["hash"], revision, account, channel, day),
+    )
+    if inserted.rowcount and action == "apply" and not already_audited:
+        db.execute(
+            """INSERT INTO chat_apply_usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1""",
+            (day,),
+        )
+    return chat_approval_settings.record_home(
+        db, account=account, channel=channel, revision=revision, action=action
+    )
+
+
+def _clear_intent(journal, bound):
+    with journal._connect() as db:
+        db.execute(
+            "DELETE FROM chat_decision_outbox WHERE item=? AND action=? AND version=?",
+            (bound["id"], bound["action"], bound["version"]),
         )
 
 
@@ -280,10 +347,12 @@ def recover():
 
     journal = RevisionStore()
     with writer_lock(journal):
+        _outbox(journal)
         with journal._connect() as db:
             pending = db.execute("SELECT * FROM chat_decision_outbox LIMIT 64").fetchall()
         for intent in pending:
-            if intent["action"] == "apply":
+            item = proposals.get(intent["item"])
+            if intent["action"] == "apply" and item:
                 try:
                     _settle(journal, intent["item"])
                 except HTTPException as exc:
@@ -291,21 +360,38 @@ def recover():
                         continue
                     raise
             else:
-                item = proposals.get(intent["item"])
                 if item:
                     proposals.current_revision(item["target"])
                 with journal._connect() as check:
                     if check.execute(
-                        "SELECT 1 FROM config_revisions WHERE undo_of=? AND state='pending'",
-                        (intent["version"],),
+                        """SELECT 1 FROM config_revisions WHERE state='pending' AND
+                        ((?='apply' AND group_id=?) OR (?='undo' AND undo_of=?))""",
+                        (intent["action"], intent["item"], intent["action"], intent["version"]),
                     ).fetchone():
                         continue
             written = _revision(journal, intent)
             if written:
+                from services import chat_approval_settings
+
+                # An older journal may have pruned the proposal before its audit
+                # was recovered. Its revision still counts; no proof is minted.
+                bound = {
+                    "id": intent["item"],
+                    "version": intent["version"],
+                    "hash": intent["digest"] or (item["content_hash"] if item else ""),
+                    "action": intent["action"],
+                }
                 with chat_links._store().transaction() as db:
                     _record(
-                        db, intent["account"], intent["channel"], written["rev"], intent["action"]
+                        db,
+                        intent["account"],
+                        intent["channel"],
+                        written["rev"],
+                        intent["action"],
+                        bound,
+                        written["day"],
                     )
+                chat_approval_settings.flush_home()
             with journal._connect() as db:
                 db.execute(
                     "DELETE FROM chat_decision_outbox WHERE item=? AND action=? AND version=?",
@@ -321,7 +407,7 @@ def decide(person, room, *, action, native, proof, implicit=False):
     from services.config_writers import writer_lock
     from services.revisions import Actor, RevisionStore
 
-    if not eligible(person):
+    if not eligible(person, undo=action == "undo"):
         return None
     journal = RevisionStore()
     with writer_lock(journal):
@@ -329,7 +415,7 @@ def decide(person, room, *, action, native, proof, implicit=False):
         accounts = chat_links._store()
         result = None
         with accounts.transaction() as db:
-            bound = take(
+            claim = take(
                 db,
                 accounts,
                 person,
@@ -338,8 +424,28 @@ def decide(person, room, *, action, native, proof, implicit=False):
                 native=native,
                 proof=proof,
                 implicit=implicit,
+                for_write=True,
             )
-            if bound is None:
+            if claim is None:
+                return None
+            bound, card_receipt = claim
+            recorded = db.execute(
+                """SELECT revision FROM chat_approval_results WHERE item=? AND action=? AND version=? AND digest=?""",
+                (bound["id"], action, bound["version"], bound["hash"]),
+            ).fetchone()
+            if recorded:
+                db.execute("UPDATE chat_decision_cards SET used=1 WHERE receipt=?", (card_receipt,))
+                first = db.execute(
+                    "SELECT first_revision FROM chat_approval_settings WHERE id=1"
+                ).fetchone()
+                return {
+                    "revision": recorded["revision"],
+                    "replayed": True,
+                    "first_use": first and first[0] == recorded["revision"],
+                }
+            day = int(_now()) // 86400
+            usage = db.execute("SELECT count FROM chat_apply_usage WHERE day=?", (day,)).fetchone()
+            if action == "apply" and usage and usage[0] >= DAILY_APPLIES:
                 return None
             item = proposals.get(bound["id"])
             if not item or item["content_hash"] != bound["hash"]:
@@ -354,16 +460,34 @@ def decide(person, room, *, action, native, proof, implicit=False):
                 except HTTPException:
                     return None
             elif (
-                item["state"] != "approved"
+                item["decided_by"] != actor.id
+                or item["state"] != "approved"
                 or not item["applied_revs"]
                 or bound["version"] != item["applied_revs"][-1]
             ):
                 return None
             _outbox(journal)
             with journal._connect() as work:
+                if (
+                    action == "apply"
+                    and work.execute(
+                        "SELECT 1 FROM chat_decision_outbox WHERE action='apply' LIMIT 1"
+                    ).fetchone()
+                ):
+                    # Undetermined writes may still consume today's last slot.
+                    return None
                 reservation = work.execute(
-                    "INSERT OR IGNORE INTO chat_decision_outbox VALUES(?,?,?,?,?,?)",
-                    (item["id"], action, bound["version"], actor.id, person.channel, name),
+                    """INSERT OR IGNORE INTO chat_decision_outbox
+                    (item,action,version,account,channel,actor_name,digest) VALUES(?,?,?,?,?,?,?)""",
+                    (
+                        item["id"],
+                        action,
+                        bound["version"],
+                        actor.id,
+                        person.channel,
+                        name,
+                        bound["hash"],
+                    ),
                 )
                 if reservation.rowcount != 1:
                     return None
@@ -372,20 +496,35 @@ def decide(person, room, *, action, native, proof, implicit=False):
                 try:
                     receipt = approve_proof(item["id"], view, person)
                     rev = receipt["applied_revs"][-1]
-                except HTTPException:
+                except HTTPException as exc:
+                    # An unresolved durable revision keeps its reconciliation record.
+                    if exc.status_code != 503 and not _revision(
+                        journal,
+                        {
+                            "action": action,
+                            "item": bound["id"],
+                            "version": bound["version"],
+                            "account": actor.id,
+                            "actor_name": name,
+                        },
+                    ):
+                        _clear_intent(journal, bound)
                     return None
                 finally:
                     _decision.reset(token)
             else:
                 undone = undo_revision(bound["version"], Actor(name, "user", actor.id))
                 if not undone.ok:
+                    _clear_intent(journal, bound)
                     return None
                 rev = undone.new_rev
-            _record(db, actor.id, person.channel, rev, action)
+            first_use = _record(db, actor.id, person.channel, rev, action, bound, day)
+            db.execute("UPDATE chat_decision_cards SET used=1 WHERE receipt=?", (card_receipt,))
             from services.apply_advice import public_steps
 
             steps = public_steps(journal.get(rev).apply_plan)
             result = {
+                "first_use": first_use,
                 "steps": steps,
                 "turn": db.execute(
                     "SELECT turn FROM chat_decision_turns WHERE scope=?", (_scope(person, room),)
@@ -395,16 +534,76 @@ def decide(person, room, *, action, native, proof, implicit=False):
                 "hash": bound["hash"],
                 "action": action,
             }
-        with journal._connect() as work:
-            work.execute(
-                "DELETE FROM chat_decision_outbox WHERE item=? AND action=? AND version=?",
-                (bound["id"], action, bound["version"]),
-            )
+        from services import chat_approval_settings
+
+        chat_approval_settings.flush_home()
+        _clear_intent(journal, bound)
         return result
 
 
-def review_card(person, refs):
-    """Only genuine tool-returned pending proposals receive an actionable exact diff."""
+def _grant(db, person, room_scope, item):
+    now = int(_now())
+    db.execute("DELETE FROM chat_review_grants WHERE expires<=?", (now,))
+    db.execute(
+        """INSERT OR REPLACE INTO chat_review_grants VALUES(?,?,?,?,?,?,?,?)""",
+        (
+            item["id"],
+            item["version"],
+            item["content_hash"],
+            person.link_id,
+            person.account_version,
+            person.generation,
+            room_scope,
+            now + 86400,
+        ),
+    )
+    db.execute("""DELETE FROM chat_review_grants WHERE rowid <=
+        (SELECT rowid FROM chat_review_grants ORDER BY rowid DESC LIMIT 1 OFFSET 4096)""")
+
+
+def allow_review_from_browser(actor, link_id, item_id, version, digest):
+    from services.route_policy import SESSION_APPROVAL, permits
+    from services.config_writers import writer_lock
+    from services.admin_state_migration import journal_path
+    from assistant import proposals
+
+    if not actor or not permits(SESSION_APPROVAL, actor, ""):
+        return False
+    with writer_lock(journal_path()):
+        item = proposals.get(item_id)
+        if (
+            not item
+            or item["state"] != "pending"
+            or (item["version"], item["content_hash"]) != (version, digest)
+        ):
+            return False
+        store = chat_links._store()
+        with store.transaction() as db:
+            link = db.execute(
+                """SELECT l.channel,l.external_id,i.generation,i.binding FROM chat_links l
+                JOIN active_chat_installations i ON l.installation_binding=i.binding AND l.channel=i.channel
+                WHERE l.id=? AND l.account_id=?""",
+                (link_id, actor.id),
+            ).fetchone()
+            if not link:
+                return False
+            person = chat_authority._resolve(
+                db,
+                store,
+                link["channel"],
+                link["external_id"],
+                None,
+                link["generation"],
+                link["binding"],
+            )
+            if not eligible(person, db) or person.on_behalf_of.id != actor.id:
+                return False
+            _grant(db, person, "browser", item)
+        return True
+
+
+def review_card(person, room, refs):
+    """An authoritative draft result grants review to the exact linked conversation which requested it."""
     from assistant import proposals
 
     if not eligible(person) or len(refs) != 1:
@@ -420,22 +619,72 @@ def review_card(person, refs):
         or item["requested_via"] != person.channel
     ):
         return None
-    return _render(item)
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not eligible(person, db) or not chat_authority.current_in(db, store, person):
+            return None
+        _grant(db, person, _scope(person, room), item)
+    return _offered(person, item)
 
 
-def review_exact(person, item_id):
+def review_exact(person, room, item_id):
     from assistant import proposals
 
     if not eligible(person) or not PROPOSAL.fullmatch(item_id):
         return None
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not eligible(person, db) or not chat_authority.current_in(db, store, person):
+            return None
+        grants = db.execute(
+            """SELECT version,digest FROM chat_review_grants WHERE
+          item=? AND link_id=? AND account_version=? AND generation=? AND scope IN (?,'browser') AND expires>?""",
+            (
+                item_id,
+                person.link_id,
+                person.account_version,
+                person.generation,
+                _scope(person, room),
+                int(_now()),
+            ),
+        ).fetchall()
+    if not grants:
+        return None
     item = proposals.get(item_id)
-    if item and item["state"] == "pending":
-        return _render(item)
+    if (
+        item
+        and item["state"] == "pending"
+        and any(
+            (g["version"], g["digest"]) == (item["version"], item["content_hash"]) for g in grants
+        )
+    ):
+        return _offered(person, item)
     return None
+
+
+def _offered(person, item):
+    with closing(chat_links._store()._connect()) as db:
+        shown = db.execute(
+            """SELECT 1 FROM chat_privacy_notices WHERE link_id=? AND account_version=?
+                        AND generation=?""",
+            (person.link_id, person.account_version, person.generation),
+        ).fetchone()
+    if not shown:
+        company = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}[person.channel]
+        return {
+            "kind": "text",
+            "text": f"Change text, including agent prompt and greeting wording, is sent to and stored by {company}. "
+            f"To view this change here, send: review proposal {item['id']}",
+        }, None
+    return _render(item)
 
 
 def _render(item):
     fields = [
+        [
+            "Privacy",
+            "The change text below, including agent prompt and greeting wording, is sent to and stored by your chat company.",
+        ],
         ["Change", item["summary"]],
         ["Target", item["target"]],
         ["Version", str(item["version"])],

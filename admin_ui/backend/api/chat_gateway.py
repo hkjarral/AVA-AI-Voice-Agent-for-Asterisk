@@ -24,12 +24,15 @@ UNLINKED = "This chat has no access. Link your account in AVA or ask your admini
 SLOW = "Too many requests. Please try again later."
 
 
-class Sender(BaseModel):
+class ChatIdentity(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     channel: Literal["telegram","slack","whatsapp"]
     generation: bot_control.Count
     installation_binding: bot_control.Install
     external_id: str = Field(pattern=r"^[!-~]{1,200}$")
+
+
+class Sender(ChatIdentity):
     conversation_id: str = Field(pattern=r"^[!-~]{1,200}$")
     is_group: bool
     thread_ts: str | None = Field(None, pattern=r"^[0-9]{1,12}\.[0-9]{6}$")
@@ -143,6 +146,7 @@ async def handle_message(payload):
     )
     decision = None
     setup_test = False
+    privacy_notice = False
 
     async def finish(result, text, card=None):
         receipt = None
@@ -154,6 +158,7 @@ async def handle_message(payload):
                 setup_test,
                 turn=turn,
                 decision=decision,
+                privacy_notice=privacy_notice,
             )
             if receipt is None:
                 result, text, card = "withheld", UNLINKED, None
@@ -189,10 +194,11 @@ async def handle_message(payload):
         if report_reply is not None:
             text, outcome = report_reply, "completed"
         elif review:
-            offered = await asyncio.to_thread(chat_approval.review_exact, principal, review.group(1))
+            offered = await asyncio.to_thread(chat_approval.review_exact, principal, body.delivery_room, review.group(1))
             if not offered:
                 return await finish("withheld", "This change is unavailable. Open AVA to review it.")
             card, decision = offered
+            privacy_notice = card["kind"] == "text"
             text, outcome = "", "completed"
         elif question == "how many calls today":
             stats = await dispatcher.call_tool(principal, "call_stats", {"period": "today"})
@@ -215,10 +221,11 @@ async def handle_message(payload):
                     card = lookup.card()
                     if answer.proposals and not card:
                         offered = await asyncio.to_thread(
-                            chat_approval.review_card, principal, answer.proposals
+                            chat_approval.review_card, principal, body.delivery_room, answer.proposals
                         )
                         if offered:
                             card, decision = offered
+                            privacy_notice = card["kind"] == "text"
                     text = "" if card else redact_for(principal, answer.text)
                     outcome = "completed" if card or answer.model or answer.proposals else "unavailable"
     except Limited:

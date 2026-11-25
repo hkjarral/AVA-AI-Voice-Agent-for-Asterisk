@@ -151,7 +151,31 @@ def draft(people, tmp_path, monkeypatch):
         "version": item["version"],
         "hash": item["content_hash"],
     }
+    grant(person, bound)
     return store, person, bound
+
+
+def grant(person, bound):
+    assert chat_approval.allow_review_from_browser(
+        person.on_behalf_of, person.link_id, bound["id"], bound["version"], bound["hash"]
+    )
+
+
+def acknowledge(signed, identity, notice):
+    for kind in ("check_delivery", "delivered"):
+        assert signed(
+            "/internal/chat/message", {**identity, "kind": kind, "receipt": notice["receipt"]}
+        ).json()["accepted"]
+
+
+def review(signed, identity, bound):
+    ask = {**identity, "text": "review proposal " + bound["id"], "want_receipt": True}
+    reply = signed("/internal/chat/message", ask).json()
+    if reply["kind"] == "text" and "stored" in reply["text"]:
+        assert "card" not in reply
+        acknowledge(signed, identity, reply)
+        reply = signed("/internal/chat/message", ask).json()
+    return reply
 
 
 def delivered(store, p, bound, native):
@@ -180,7 +204,8 @@ def test_real_agent_approval_and_undo_have_one_revision_and_attributed_audit(dra
             )
         )
     approved = [r for r in results if r and r.get("revision")]
-    assert len(approved) == 1
+    assert len(approved) == 2 and sum(bool(r.get("replayed")) for r in approved) == 1
+    assert approved[0]["revision"] == approved[1]["revision"]
     revision = approved[0]["revision"]
     assert RevisionStore().get(revision).approved_by == p.on_behalf_of.id
     with store.transaction() as db:
@@ -197,7 +222,10 @@ def test_real_agent_approval_and_undo_have_one_revision_and_attributed_audit(dra
     delivered(store, p, undo, "4")
     reverted = chat_approval.decide(p, p.external_id, action="undo", native="4", proof=undo)
     assert reverted and reverted["revision"] > revision
-    assert not chat_approval.decide(p, p.external_id, action="undo", native="4", proof=undo)
+    assert (
+        chat_approval.decide(p, p.external_id, action="undo", native="4", proof=undo)["revision"]
+        == reverted["revision"]
+    )
     with AgentsStore() as agents:
         assert agents.get_by_slug("desk")["greeting"] == "Welcome"
     with store.transaction() as db:
@@ -334,16 +362,14 @@ def test_real_signed_approval_requires_native_delivery_and_current_authority(dra
     )
     result = signed(route, {**wire(p), **proof}).json()
     assert result["card"]["kind"] == "change_applied" and result["receipt"]
-    assert not signed(route, {**wire(p), **proof}).json().get("receipt")
+    assert "Already applied" in signed(route, {**wire(p), **proof}).json()["text"]
     with AgentsStore() as agents:
         assert agents.get_by_slug("desk")["greeting"] == "Hello"
 
 
 def review_and_deliver(signed, person, bound, native):
     path = "/internal/chat/message"
-    reviewed = signed(
-        path, {**wire(person), "text": "review proposal " + bound["id"], "want_receipt": True}
-    ).json()
+    reviewed = review(signed, wire(person), bound)
     assert reviewed["card"]["buttons"][0]["hash"] == bound["hash"]
     for kind in ("check_delivery", "delivered"):
         args = {"native_ref": native} if kind == "delivered" else {}
@@ -358,6 +384,7 @@ def test_two_signed_admins_approving_independent_deliveries_write_once(draft, pe
     store, p, ref = draft
     _, (_, other, _) = people
     route = "/internal/chat/proposal-decision"
+    grant(other, ref)
     for person, native in ((p, "23"), (other, "31")):
         review_and_deliver(signed, person, ref, native)
 
@@ -369,10 +396,14 @@ def test_two_signed_admins_approving_independent_deliveries_write_once(draft, pe
 
     with ThreadPoolExecutor(2) as pool:
         answers = list(pool.map(approve, ((p, "23"), (other, "31"))))
-    assert sum("receipt" in answer for answer in answers) == 1
+    assert all("receipt" in a for a in answers) and sum("card" in a for a in answers) == 1
+    winner = next(a for a in answers if "card" in a)
+    assert dict(winner["card"]["fields"])["Revision"] in next(
+        a["text"] for a in answers if "text" in a
+    )
     with store.transaction() as db:
         rows = db.execute(
-            "SELECT account_id,channel,revision FROM assistant_actions WHERE kind='approval'"
+            "SELECT account_id,channel,revision FROM assistant_actions WHERE kind='approval' AND result='approved'"
         ).fetchall()
     assert len(rows) == 1
     revision = RevisionStore().get(rows[0]["revision"])
@@ -434,11 +465,13 @@ def test_signed_handshake_recovers_activity_after_committed_change(draft, signed
         ]
     with store.transaction() as db:
         assert (
-            db.execute("SELECT count(*) FROM assistant_actions WHERE kind='approval'").fetchone()[0]
+            db.execute(
+                "SELECT count(*) FROM assistant_actions WHERE kind='approval' AND result='approved'"
+            ).fetchone()[0]
             == 1
         )
     assert (
-        not signed(
+        signed(
             "/internal/chat/proposal-decision",
             {**wire(p), "action": "apply", "native": "51", "proof": ref},
         )
@@ -508,6 +541,9 @@ def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, 
             and rows[0]["requested_by"] == p.on_behalf_of.id
             and rows[0]["requested_via"] == "telegram"
         )
+        assert "stored" in answer["text"] and "Hello there" not in str(answer)
+        acknowledge(signed, wire(p), answer)
+        answer = review(signed, wire(p), {"id": rows[0]["id"]})
         assert answer["card"]["buttons"][0]["hash"] == rows[0]["content_hash"]
         assert any(
             "Welcome" in v and "Hello there" in v
@@ -569,7 +605,9 @@ def test_signed_undo_refuses_after_intervening_field_edit(draft, signed):
         assert agents.get_by_slug("desk")["greeting"] == "Operator edit"
     with store.transaction() as db:
         assert (
-            db.execute("SELECT count(*) FROM assistant_actions WHERE kind='approval'").fetchone()[0]
+            db.execute(
+                "SELECT count(*) FROM assistant_actions WHERE kind='approval' AND result='approved'"
+            ).fetchone()[0]
             == 1
         )
 
@@ -635,9 +673,11 @@ def test_slack_card_stays_in_its_delivered_thread_room_and_installation(draft, s
     code = chat_links.issue(owner.on_behalf_of.id, "slack")["code"]
     assert signed("/internal/chat/redeem", {**identity, "code": code}).json()["linked"]
     msg = "/internal/chat/message"
-    result = signed(
-        msg, {**identity, "text": "review proposal " + proof["id"], "want_receipt": True}
-    ).json()
+    requester = chat_authority.resolve(
+        "slack", "U001", generation=generation, installation_binding=binding
+    )
+    grant(requester, proof)
+    result = review(signed, identity, proof)
     native = "200.000001"
     for kind in ("check_delivery", "delivered"):
         assert signed(
@@ -670,7 +710,9 @@ def test_signed_decision_observes_existing_per_account_chat_limit(draft, signed)
     ).json()
     assert result == {"kind": "text", "text": "Too many requests. Please try again later."}
     with store.transaction() as db:
-        assert not db.execute("SELECT id FROM assistant_actions WHERE kind='approval'").fetchone()
+        assert not db.execute(
+            "SELECT id FROM assistant_actions WHERE kind='approval' AND result='approved'"
+        ).fetchone()
 
 
 @pytest.mark.parametrize("section,action", [("vad", "Restart"), ("barge_in", "Reload")])
@@ -700,9 +742,300 @@ def test_signed_setting_receipt_explains_existing_apply_plan(draft, signed, sect
         "version": item["version"],
         "hash": item["content_hash"],
     }
+    grant(p, ref)
     review_and_deliver(signed, p, ref, "104")
     result = signed(
         "/internal/chat/proposal-decision",
         {**wire(p), "action": "apply", "native": "104", "proof": ref},
     ).json()
     assert action in dict(result["card"]["fields"])["Next step"]
+
+
+def test_known_refused_sender_has_only_metadata_in_activity(draft, people, signed):
+    from services import assistant_actions
+
+    _, p, proof = draft
+    _, (_, other, viewer) = people
+    for sender in (p, other, viewer):
+        response = signed(
+            "/internal/chat/proposal-decision",
+            {**wire(sender), "action": "apply", "native": "missing", "proof": proof},
+        )
+        assert "receipt" not in response.json()
+    rows = assistant_actions.recent()["actions"]
+    held = [row for row in rows if row["kind"] == "approval" and row["result"] == "withheld"]
+    assert {row["actor"] for row in held} == {x.on_behalf_of.name for x in (p, other, viewer)}
+    assert all(
+        row["channel"] == "telegram" and not row["message_text"] and not row["revision"]
+        for row in held
+    )
+
+
+def test_plain_id_and_same_channel_without_own_request_never_disclose(draft, people, signed):
+    _, p, proof = draft
+    _, (_, other, viewer) = people
+    for who in (other, viewer):
+        response = signed(
+            "/internal/chat/message",
+            {**wire(who), "text": "review proposal " + proof["id"], "want_receipt": True},
+        ).json()
+        assert "card" not in response and "Welcome" not in str(response)
+    # An admin can authorize their own specific link from their own browser only.
+    assert not chat_approval.allow_review_from_browser(
+        p, other.link_id, proof["id"], proof["version"], proof["hash"]
+    )
+    assert not chat_approval.allow_review_from_browser(
+        p.on_behalf_of, other.link_id, proof["id"], proof["version"], proof["hash"]
+    )
+    assert chat_approval.allow_review_from_browser(
+        other.on_behalf_of, other.link_id, proof["id"], proof["version"], proof["hash"]
+    )
+    review_and_deliver(signed, other, proof, "grant")
+
+
+def test_failed_undo_keeps_card_and_clears_unwritten_intent(draft, monkeypatch):
+    from services import config_undo
+    from services.revisions import RevisionStore
+    from types import SimpleNamespace
+
+    store, p, proof = draft
+    delivered(store, p, proof, "1")
+    result = chat_approval.decide(p, p.external_id, action="apply", native="1", proof=proof)
+    undo = {**proof, "action": "undo", "version": result["revision"]}
+    delivered(store, p, undo, "2")
+    with monkeypatch.context() as m:
+        m.setattr(config_undo, "undo_revision", lambda *a: SimpleNamespace(ok=False))
+        assert not chat_approval.decide(p, p.external_id, action="undo", native="2", proof=undo)
+    with RevisionStore()._connect() as db:
+        assert db.execute("SELECT count(*) FROM chat_decision_outbox").fetchone()[0] == 0
+    assert (
+        chat_approval.decide(p, p.external_id, action="undo", native="2", proof=undo)["revision"]
+        > result["revision"]
+    )
+
+
+def test_each_review_and_result_carries_disclosure_and_owner_undo_window(draft, signed):
+    _, p, proof = draft
+    review = signed(
+        "/internal/chat/message",
+        {**wire(p), "text": "review proposal " + proof["id"], "want_receipt": True},
+    ).json()
+    assert (
+        "greeting" in review["text"] and "stored" in review["text"] and "Telegram" in review["text"]
+    )
+    assert "Welcome" not in str(review) and "Desk" not in str(review) and "card" not in review
+    pending = signed(
+        "/internal/chat/message",
+        {**wire(p), "text": "review proposal " + proof["id"], "want_receipt": True},
+    ).json()
+    assert "card" not in pending
+    acknowledge(signed, wire(p), review)
+    review_and_deliver(signed, p, proof, "9")
+    result = signed(
+        "/internal/chat/proposal-decision",
+        {**wire(p), "action": "apply", "native": "9", "proof": proof},
+    ).json()
+    fields = dict(result["card"]["fields"])
+    assert "10 minutes" in fields["Undo"] and "you" in fields["Undo"].lower()
+    assert "bot service" in fields["Chat approval"]
+
+
+def test_daily_fifth_slot_is_shared_and_undo_is_available(draft, people, monkeypatch):
+    from assistant import proposals
+    from agents_store import AgentsStore
+
+    _, (_, second, _) = people
+    store, first, _ = draft
+    with store.transaction() as db:
+        db.execute("UPDATE chat_channel_settings SET enabled=1,generation=1 WHERE channel='slack'")
+        binding = chat_links.bind_verified(db, "slack", "synthetic-install", 1)
+    assert chat_links.redeem(
+        "slack",
+        "U002",
+        chat_links.issue(second.on_behalf_of.id, "slack")["code"],
+        generation=1,
+        installation_binding=binding,
+    )
+    second = chat_authority.resolve("slack", "U002", generation=1, installation_binding=binding)
+    now = [(int(chat_approval._now()) // 86400 + 1) * 86400 - 8]
+    monkeypatch.setattr(chat_approval, "_now", lambda: now[0])
+
+    def new(i):
+        slug = f"another_{i}"
+        owner = first if i % 2 == 0 else second
+        with AgentsStore() as agents:
+            agents.create(
+                display_name=slug, slug=slug, provider="local", prompt="Help.", greeting="Hello"
+            )
+        item = proposals.create(
+            "agent_update",
+            "agent:" + slug,
+            [{"path": "greeting", "before": "Hello", "after": "Welcome"}],
+            {"greeting": "Update greeting."},
+            "Update agent greeting",
+            requested_by=owner.on_behalf_of,
+            requested_via=owner.channel,
+        )
+        bound = {
+            "id": item["id"],
+            "hash": item["content_hash"],
+            "version": item["version"],
+            "action": "apply",
+        }
+        delivered(store, owner, bound, str(i))
+        return owner, bound, str(i)
+
+    def press(args):
+        owner, bound, native = args
+        return chat_approval.decide(
+            owner, owner.external_id, action=bound["action"], native=native, proof=bound
+        )
+
+    cases = [new(i) for i in range(6)]
+    four = [press(c) for c in cases[:4]]
+    assert all(r and r["revision"] for r in four)
+    with ThreadPoolExecutor(2) as pool:
+        last = list(pool.map(press, cases[4:]))
+    assert sum(bool(r) for r in last) == 1
+    pending = cases[4 + last.index(None)]
+    assert press(cases[0])["revision"] == four[0]["revision"]
+    human, bound, _ = cases[0]
+    undo = {**bound, "version": four[0]["revision"], "action": "undo"}
+    delivered(store, human, undo, "undo")
+    assert press((human, undo, "undo"))["revision"] > four[0]["revision"]
+    assert press(pending) is None
+    now[0] += 10
+    assert press(pending)["revision"] > four[0]["revision"]
+
+
+def test_known_proactive_delivery_advances_only_its_direct_conversation(
+    draft, people, signed, monkeypatch
+):
+    from services import chat_subscriptions as reports
+
+    _, p, proof = draft
+    _, (_, other, _) = people
+    handle = reports.subscribe(p.on_behalf_of.id, reports.ReportInput(link_id=p.link_id))["handle"]
+    reports.send_now(p.on_behalf_of.id, handle)
+
+    async def text(*args):
+        return "Synthetic scheduled report."
+
+    monkeypatch.setattr(reports, "_report_text", text)
+    grant(other, proof)
+    review_and_deliver(signed, p, proof, "31")
+    review_and_deliver(signed, other, proof, "41")
+
+    def post(op, **kwargs):
+        return signed(
+            "/internal/chat/deliveries", {"channel": "telegram", **source(), "op": op, **kwargs}
+        ).json()
+
+    lease = post("claim", handle=handle)
+    assert post("attempt", receipt=lease["receipt"])["text"] == "Synthetic scheduled report."
+    # A new card could arrive during native network I/O.
+    review_and_deliver(signed, p, proof, "32")
+    assert post("finish", receipt=lease["receipt"], outcome="sent") == {"state": "sent"}
+
+    def implicit(who, native):
+        return signed(
+            "/internal/chat/proposal-decision",
+            {**wire(who), "action": "apply", "native": native, "implicit": True, "proof": proof},
+        ).json()
+
+    assert "receipt" not in implicit(p, "32")
+    assert implicit(other, "41")["card"]["kind"] == "change_applied"
+
+
+def test_disabling_new_changes_preserves_only_original_approvers_undo(draft, people):
+    from services import chat_approval_settings
+
+    store, p, bound = draft
+    _, (_, other, _) = people
+    delivered(store, p, bound, "approval")
+    result = chat_approval.decide(p, p.external_id, action="apply", native="approval", proof=bound)
+    undo = {**bound, "action": "undo", "version": result["revision"]}
+    delivered(store, p, undo, "undo")
+    delivered(store, other, undo, "other")
+    chat_approval_settings.configure(False, expected=1, actor=p.on_behalf_of)
+    assert (
+        chat_approval.decide(other, other.external_id, action="undo", native="other", proof=undo)
+        is None
+    )
+    assert (
+        chat_approval.decide(p, p.external_id, action="undo", native="undo", proof=undo)["revision"]
+        > result["revision"]
+    )
+
+
+def test_an_older_ordinary_reply_delivered_after_the_review_interrupts_implicit_apply(
+    draft, signed
+):
+    from services import bot_control
+
+    _, p, proof = draft
+    receipt = bot_control.issue_receipt(p, p.external_id)
+    assert signed(
+        "/internal/chat/message", {**wire(p), "kind": "check_delivery", "receipt": receipt}
+    ).json()["accepted"]
+    review_and_deliver(signed, p, proof, "fresh")
+    assert signed(
+        "/internal/chat/message",
+        {**wire(p), "kind": "delivered", "receipt": receipt, "native_ref": "regular"},
+    ).json()["accepted"]
+    route = "/internal/chat/proposal-decision"
+    request = {**wire(p), "action": "apply", "native": "fresh", "proof": proof}
+    assert "receipt" not in signed(route, {**request, "implicit": True}).json()
+    assert signed(route, request).json()["card"]["kind"] == "change_applied"
+
+
+def test_definite_unwritten_apply_failure_releases_its_exact_card(draft, monkeypatch):
+    from api import proposals as decisions
+    from fastapi import HTTPException
+    from services.revisions import RevisionStore
+
+    store, p, bound = draft
+    delivered(store, p, bound, "available")
+
+    def press():
+        return chat_approval.decide(
+            p, p.external_id, action="apply", native="available", proof=bound
+        )
+
+    def refuse(*args):
+        raise HTTPException(409, "unwritten")
+
+    with monkeypatch.context() as m:
+        m.setattr(decisions, "approve_proof", refuse)
+        assert press() is None
+    with RevisionStore()._connect() as db:
+        assert db.execute("SELECT count(*) FROM chat_decision_outbox").fetchone()[0] == 0
+    assert press()["revision"] > 0
+
+
+def test_written_apply_reconciles_after_expired_proposal_rows_are_pruned(draft, monkeypatch):
+    from services.revisions import RevisionStore
+
+    store, p, bound = draft
+    delivered(store, p, bound, "applied")
+    with monkeypatch.context() as m:
+
+        def interrupted(*args):
+            raise OSError("synthetic interruption")
+
+        m.setattr(chat_approval, "_record", interrupted)
+        with pytest.raises(OSError):
+            chat_approval.decide(p, p.external_id, action="apply", native="applied", proof=bound)
+    journal = RevisionStore()
+    with journal._connect() as db:
+        db.execute("DELETE FROM proposals WHERE id=?", (bound["id"],))
+    chat_approval.recover()
+    with store.transaction() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM chat_approval_results WHERE digest=?", (bound["hash"],)
+            ).fetchone()[0]
+            == 1
+        )
+    with journal._connect() as db:
+        assert db.execute("SELECT count(*) FROM chat_decision_outbox").fetchone()[0] == 0

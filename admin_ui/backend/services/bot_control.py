@@ -256,7 +256,7 @@ def control(payload):
         return {"ok":True}
 
 
-def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None):
+def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False):
     now = int(_now())
     token = secrets.token_urlsafe(24)
     store = chat_links._store()
@@ -266,11 +266,11 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
         db.execute("DELETE FROM bot_exchange_receipts WHERE expires_at<=?", (now,))
         db.execute("""INSERT INTO bot_exchange_receipts(
             receipt, account_id, link_id, channel, conversation, expires_at, setup_test,
-            installation_binding, generation, audience, account_version
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?)""", (
+            installation_binding, generation, audience, account_version, privacy_notice
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
             hashlib.sha256(token.encode()).hexdigest(), principal.on_behalf_of.id, principal.link_id,
             principal.channel, conversation, now + 600, int(setup_test), principal.installation_binding,
-            principal.generation, principal.audience, principal.account_version,
+            principal.generation, principal.audience, principal.account_version, int(privacy_notice),
         ))
         if decision is not None:
             from services.chat_approval import stage
@@ -287,7 +287,7 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         if not chat_authority.current_in(db, store, principal):
             return False
         digest = hashlib.sha256(token.encode()).hexdigest()
-        row = db.execute("""SELECT setup_test FROM bot_exchange_receipts
+        row = db.execute("""SELECT setup_test, privacy_notice FROM bot_exchange_receipts
             WHERE receipt=? AND account_id=? AND link_id=? AND channel=? AND conversation=? AND expires_at>?
             AND installation_binding=? AND generation=? AND admitted=? AND audience=? AND account_version=?""", (
                 digest, principal.on_behalf_of.id, principal.link_id, principal.channel, conversation, int(_now()),
@@ -299,10 +299,11 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         if check_delivery:
             db.execute("UPDATE bot_exchange_receipts SET admitted=1 WHERE receipt=?", (digest,))
             return True
-        if native_ref is not None:
-            from services.chat_approval import displayed
-
-            displayed(db, principal, conversation, token, native_ref)
+        if row["privacy_notice"]:
+            db.execute("""INSERT OR REPLACE INTO chat_privacy_notices(link_id,account_version,generation)
+                         VALUES(?,?,?)""",(principal.link_id,principal.account_version,principal.generation))
+        from services.chat_approval import displayed
+        displayed(db, principal, conversation, token, native_ref)
         db.execute("DELETE FROM bot_exchange_receipts WHERE receipt=?", (digest,))
         db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
                    "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",
