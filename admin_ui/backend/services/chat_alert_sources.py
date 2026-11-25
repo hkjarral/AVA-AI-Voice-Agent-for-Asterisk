@@ -189,7 +189,9 @@ async def collect(*,now,key):
                 async with _client_lock:return await _client.read()
         except (TimeoutError,OSError,ValueError):return None
     snapshot,(targets,history)=await asyncio.gather(pbx(),_bounded_local(now,key))
-    observations=list(history)
+    from services import pbx_registration_monitor
+    registration = await asyncio.to_thread(pbx_registration_monitor.observations, key, now)
+    observations = [*history, *registration]
     known=snapshot is not None and snapshot.coverage.state=='known'
     if snapshot is not None:
         stamp=snapshot.observed_at if snapshot.observed_at is not None else now

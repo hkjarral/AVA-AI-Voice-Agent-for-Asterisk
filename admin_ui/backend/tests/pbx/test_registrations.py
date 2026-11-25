@@ -227,6 +227,11 @@ async def test_root_identity_refused_timeout_unknown(site):
 
 
 def test_fixed_control_socket_frame_and_no_freeform_arguments(monkeypatch):
+    import stat
+    from types import SimpleNamespace
+    monkeypatch.setattr(ctl, "lstat", lambda path: SimpleNamespace(st_mode=stat.S_IFSOCK, st_uid=991, st_gid=992))
+    monkeypatch.setattr(ctl, "geteuid", lambda: 991)
+    monkeypatch.setattr(ctl, "getegid", lambda: 992)
     sent = []
 
     class Socket:

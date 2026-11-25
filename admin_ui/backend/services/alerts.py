@@ -353,19 +353,23 @@ async def periodic():
 async def background():
     from api import live_status
     from services import chat_alert_evaluator
-    pbx_timer = None
+    extra_timers = []
     try:
         await asyncio.to_thread(chat_alert_evaluator.initialize)
     except (OSError,sqlite3.Error,ValueError):
         import logging
         logging.getLogger(__name__).warning("PBX alerts are unavailable; check private alert storage")
     else:
-        pbx_timer = asyncio.create_task(chat_alert_evaluator.periodic(), name="pbx-alert-evaluator")
+        from services import pbx_commands, pbx_registration_monitor
+        extra_timers.append(asyncio.create_task(chat_alert_evaluator.periodic(), name="pbx-alert-evaluator"))
+        if pbx_commands.registration_reads_enabled():
+            extra_timers.append(asyncio.create_task(pbx_registration_monitor.periodic(), name="pbx-registration-monitor"))
     timer = asyncio.create_task(periodic(), name="home-alert-evaluator")
     try:
         yield
     finally:
         timer.cancel()
-        if pbx_timer is not None:pbx_timer.cancel()
-        await asyncio.gather(timer, *([pbx_timer] if pbx_timer is not None else []), return_exceptions=True)
+        for task in extra_timers:
+            task.cancel()
+        await asyncio.gather(timer, *extra_timers, return_exceptions=True)
         await live_status.stop_probe_loop()

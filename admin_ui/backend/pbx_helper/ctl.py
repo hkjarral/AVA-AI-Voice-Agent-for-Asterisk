@@ -2,6 +2,8 @@
 from dataclasses import dataclass
 from enum import Enum
 import math
+from os import getegid, geteuid, lstat
+import stat
 import hashlib
 import re
 import socket
@@ -50,6 +52,11 @@ def run(command: Command, arg: str | None = None, *, timeout_s: float = 10) -> s
         raise ValueError("unexpected_argument")
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or not 0 < timeout_s <= 60:
         raise ValueError("invalid_timeout")
+    if command is Command.REGISTRATIONS:
+        info = lstat(SOCKET_PATH)
+        if (not stat.S_ISSOCK(info.st_mode) or info.st_uid == 0 or info.st_gid == 0
+                or (info.st_uid, info.st_gid) != (geteuid(), getegid())):
+            raise PermissionError("socket_identity_unverified")
     line = command.value if arg is None else f"{command.value} {arg}"
     if command is Command.EXTENSION_SHOW:
         line = command.value.format(number=arg)

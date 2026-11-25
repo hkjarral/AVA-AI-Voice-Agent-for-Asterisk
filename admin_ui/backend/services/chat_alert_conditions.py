@@ -152,8 +152,13 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
     def finish(condition=None,duration=None,missed=None):
         return Evaluation(Condition(kind,evidence.subject,condition,source,duration,missed),memory)
     stamp=evidence.observed_at
-    stale=not evidence.known or not now-settings.freshness<=stamp<=now or memory.last_sample is not None and stamp<memory.last_sample
-    gap=memory.last_sample is not None and (stamp-memory.last_sample>settings.freshness or memory.evidence_source!=source)
+    freshness = settings.freshness
+    registration = isinstance(evidence, Line) and evidence.source == "registration"
+    if registration:
+        from services.pbx_registration_monitor import MAX_AGE
+        freshness = MAX_AGE
+    stale=not evidence.known or not now-freshness<=stamp<=now or memory.last_sample is not None and stamp<memory.last_sample
+    gap=memory.last_sample is not None and (stamp-memory.last_sample>freshness or memory.evidence_source!=source)
     if stale:
         memory=replace(memory,pending=None,pending_since=None,was_online=False,bad_since=None,unknown_since=memory.unknown_since if memory.unknown_since is not None else now)
         return finish()
@@ -163,16 +168,18 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
         if evidence.state=='unknown':
             memory=replace(memory,pending=None,pending_since=None,was_online=False,bad_since=None,unknown_since=now)
             return finish()
-        if isinstance(evidence,Extension):
-            if not evidence.configured:return finish()
+        missed=evidence.missed_calls if isinstance(evidence,Line) and evidence.missed_source=='call_records' else None
+        if isinstance(evidence, Extension) and not evidence.configured:
+            return finish()
+        # A stopped or never-registered entry is not proof that a working line went down.
+        if isinstance(evidence, Extension) or registration:
             if evidence.state=='good':memory=replace(memory,was_online=True)
-            if evidence.state=='bad' and not memory.was_online:return finish()
+            if evidence.state=='bad' and not memory.was_online:return finish(missed=missed)
         desired=evidence.state=='bad'
         if desired and memory.bad_since is None:memory=replace(memory,bad_since=stamp)
         if not desired:memory=replace(memory,bad_since=None)
         hold=settings.recovery_hold if not desired else settings.line_hold if isinstance(evidence,Line) else settings.offline_hold
         condition,memory=_held(memory,desired,stamp,hold)
-        missed=evidence.missed_calls if isinstance(evidence,Line) and evidence.missed_source=='call_records' else None
         # Duration refers only to continuously observed down evidence, never to
         # the whole episode across gaps, and never estimates missed calls.
         return finish(condition,stamp-memory.bad_since if desired else None,missed)

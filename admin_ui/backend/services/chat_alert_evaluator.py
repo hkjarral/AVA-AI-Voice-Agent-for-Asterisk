@@ -68,6 +68,15 @@ def _apply_one(db,observation,now,thresholds):
     else:return
     # The episode and unique transition commit in the same SQLite transaction.
     db.execute('INSERT OR IGNORE INTO chat_alert_transitions VALUES(?,?,?)',(new['id'],phase,now))
+    if observation.driver == "pjsip_registration":
+        detail = (
+            "A previously registered outbound line lost its PJSIP registration. "
+            "Check its registration in Asterisk. AVA cannot count calls that never reached it."
+            if phase == "opened" else
+            "Asterisk reports that the outbound line regained its PJSIP registration. "
+            "Incoming calls and missed calls were not measured by this check."
+        )
+        db.execute("UPDATE alerts SET detail=? WHERE id=?", (detail, new["id"]))
     if kind=='agent_failing':
         db.execute('UPDATE alerts SET detail=? WHERE id=?',(f'Distinct failed calls at one recorded stage met the configured threshold ({(thresholds or rules.Thresholds()).failure_count} in {(thresholds or rules.Thresholds()).failure_window} seconds). Check Call History. Recovery requires a new positive stage observation.',new['id']))
 
