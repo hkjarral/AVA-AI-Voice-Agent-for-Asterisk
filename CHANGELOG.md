@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI setup and build retries honor the selected Compose project, including ordered environment files and safe files in subdirectories. Setup explains when its default environment file differs from the one the installation uses, before saving credentials.
+
 - Updates and rollback use the installation’s recorded Compose project for service discovery, builds and restarts. Rollback checks the identified engine for active calls before switching code and again after the build. If AVA cannot identify the engine or confirm call state, it stops and explains what to inspect.
 
 - The 7.x recovery tools now check whether a backup can actually restore the installation before certifying it. They track interrupted restores, protect the original services during a terminal disconnect, and report where to find the recovery record if a step fails.

@@ -199,6 +199,7 @@ func TestBuildRetryThreeFailedRetriesStop(t *testing.T) {
 }
 
 func TestBuildRetryLiveRuntimeReadOnlyFence(t *testing.T) {
+	withInjectedComposePolicy(t)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	os.Mkdir(bin, 0700)
@@ -223,6 +224,7 @@ func TestBuildRetryLiveRuntimeReadOnlyFence(t *testing.T) {
 }
 
 func TestBuildRetryHealthWithoutDockerHealthcheckUsesFixedLoopbackProbe(t *testing.T) {
+	withInjectedComposePolicy(t)
 	root := t.TempDir()
 	bin := filepath.Join(root, "bin")
 	os.Mkdir(bin, 0700)

@@ -12,6 +12,9 @@ import (
 
 func topologyFixture(t *testing.T) (string, composeContainer) {
 	t.Helper()
+	oldHost := composeLocalHostRoot
+	composeLocalHostRoot = func(root string) (string, error) { return root, nil }
+	t.Cleanup(func() { composeLocalHostRoot = oldHost })
 	root, err := filepath.EvalSymlinks(t.TempDir())
 	if err != nil {
 		t.Fatal(err)
@@ -289,7 +292,7 @@ func TestCheckFixRefusesTopologyBeforeRestoringFiles(t *testing.T) {
 
 func TestComposeTopologyAcceptsStandardGPUSiblingsAndVerifiedRecovery(t *testing.T) {
 	root, row := topologyFixture(t)
-	os.WriteFile(filepath.Join(root, ".env"), []byte("GPU_AVAILABLE=true\n"), 0600)
+	os.WriteFile(filepath.Join(root, "operator.env"), []byte("GPU_AVAILABLE=true\n"), 0600)
 	os.WriteFile(filepath.Join(root, "docker-compose.gpu.yml"), []byte("services: {}\n"), 0600)
 	base := filepath.Join(root, "docker-compose.yml")
 	row.Config.Labels["com.docker.compose.project.config_files"] = base

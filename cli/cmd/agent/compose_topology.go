@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/composehint"
 	"gopkg.in/yaml.v3"
 )
 
@@ -140,8 +141,11 @@ func verifiedComposeHostRoot(root string) (string, error) {
 	}
 	return found, nil
 }
+
+const composeInspectionCommand = composehint.Inspection
+
 func composeRefusal(reason string) error {
-	return fmt.Errorf("Compose topology could not be verified: %s. No further Compose action was started. Restore the original files and use this installation's original Compose command on the host", reason)
+	return fmt.Errorf("Compose topology could not be verified: %s. No further Compose action was started. On the installation host, inspect the actual stack with: %s. Restore the recorded files or review that selection before retrying", reason, composeInspectionCommand)
 }
 func resolveComposeTopology(root string) (*composeTopology, error) {
 	if root == "" {
@@ -230,16 +234,17 @@ func resolveComposeTopology(root string) (*composeTopology, error) {
 		return nil, err
 	}
 	if selected != nil && standardComposeFiles(b.files) {
-		if _, e := os.Lstat(filepath.Join(real, ".env")); e == nil {
-			b.selectorFiles = append(b.selectorFiles, filepath.Join(real, ".env"))
-		}
 		selectedFiles := []string{}
 		for _, file := range b.files {
 			if filepath.Base(file) != "docker-compose.gpu.yml" {
 				selectedFiles = append(selectedFiles, file)
 			}
 		}
-		if strings.EqualFold(dotenvSelectors(filepath.Join(b.root, ".env"))["GPU_AVAILABLE"], "true") {
+		gpuValue := b.environmentSelectors()["GPU_AVAILABLE"]
+		if strings.Contains(gpuValue, "$") {
+			return nil, composeRefusal("GPU_AVAILABLE in the selected environment uses expansion that this CLI cannot verify; use an explicit true or false value in that file before retrying")
+		}
+		if isComposeTruthy(gpuValue) {
 			selectedFiles = append(selectedFiles, filepath.Join(b.root, "docker-compose.gpu.yml"))
 		}
 		b.files = selectedFiles
@@ -276,11 +281,12 @@ func (b *composeTopology) recordedPaths(raw string, env bool) ([]string, error) 
 	out := []string{}
 	for _, path := range parts {
 		rel, err := filepath.Rel(b.hostRoot, path)
-		if path == "" || strings.ContainsAny(path, "\x00\r\n") || !filepath.IsAbs(path) || filepath.Clean(path) != path || err != nil || filepath.Dir(rel) != "." || rel == "." || seen[rel] {
-			return nil, composeRefusal("a recorded file is missing, duplicated or outside the top-level installation folder")
+		if path == "" || strings.ContainsAny(path, "\x00\r\n") || !filepath.IsAbs(path) || filepath.Clean(path) != path || err != nil || (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) || rel == "." || seen[rel] {
+			return nil, composeRefusal("a recorded file is missing, duplicated or outside the installation folder")
 		}
-		if !env && filepath.Ext(rel) != ".yml" && filepath.Ext(rel) != ".yaml" {
-			return nil, composeRefusal("a recorded Compose file has an unsupported name")
+		switch strings.Split(rel, string(filepath.Separator))[0] {
+		case "data", "models", "asterisk_media", "secrets", "logs", "config", "src", "scripts", ".agent":
+			return nil, composeRefusal("a selected file is inside a service-writable directory")
 		}
 		seen[rel] = true
 		out = append(out, filepath.Join(b.root, rel))
@@ -298,11 +304,29 @@ func dotenvSelectors(path string) map[string]string {
 	}
 	for _, line := range strings.Split(string(data), "\n") {
 		kv := strings.SplitN(strings.TrimSpace(line), "=", 2)
+		if len(kv) == 1 && strings.TrimSpace(strings.TrimPrefix(kv[0], "export ")) == "GPU_AVAILABLE" {
+			out["GPU_AVAILABLE"] = ""
+		}
 		if len(kv) == 2 {
 			key := strings.TrimSpace(strings.TrimPrefix(kv[0], "export "))
 			switch key {
 			case "COMPOSE_PROJECT_NAME", "COMPOSE_FILE", "COMPOSE_ENV_FILES", "GPU_AVAILABLE":
-				out[key] = strings.Trim(strings.TrimSpace(kv[1]), "\"'")
+				value := strings.TrimSpace(kv[1])
+				if len(value) > 0 && (value[0] == '"' || value[0] == '\'') {
+					quote := value[0]
+					for i := 1; i < len(value); i++ {
+						if value[i] == quote && (quote == '\'' || value[i-1] != '\\') {
+							value = value[1:i]
+							break
+						}
+					}
+				} else {
+					if at := strings.Index(value, " #"); at >= 0 {
+						value = strings.TrimSpace(value[:at])
+					}
+				}
+
+				out[key] = value
 			}
 		}
 	}
@@ -364,6 +388,12 @@ func (b *composeTopology) freshSelection(rows []composeContainer) error {
 	return nil
 }
 func readComposeProof(path string) (composeFileProof, error) {
+	for parent := filepath.Dir(path); parent != filepath.Dir(parent); parent = filepath.Dir(parent) {
+		info, err := os.Lstat(parent)
+		if err != nil || !info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+			return composeFileProof{}, composeRefusal("a selected path has an unavailable or symlinked parent")
+		}
+	}
 	info, err := os.Lstat(path)
 	if err != nil || !info.Mode().IsRegular() || info.Size() > 2*1024*1024 || info.Mode().Perm()&0002 != 0 {
 		return composeFileProof{}, composeRefusal("a selected file is missing, writable by everyone or not a bounded regular file")
@@ -498,4 +528,42 @@ func normalizedComposeLabels(original map[string]string, host string) (map[strin
 	}
 	labels[key] = strings.Join(files, ",")
 	return labels, nil
+}
+
+func (b *composeTopology) environmentSelectors() map[string]string {
+	values := map[string]string{}
+	for _, path := range b.envFiles {
+		for key, value := range dotenvSelectors(path) {
+			values[key] = value
+		}
+	}
+	return values
+}
+func isComposeTruthy(value string) bool {
+	switch strings.ToLower(value) {
+	case "true", "1", "yes", "on":
+		return true
+	}
+	return false
+}
+
+func (b *composeTopology) hostCommand(command ...string) string {
+	args, err := b.args(command...)
+	if err != nil {
+		return composeInspectionCommand
+	}
+	// A runner socket mount need not have the same host path/context. Do not
+	// invent that selector for a command printed from inside a container.
+	if _, err := os.Stat("/.dockerenv"); err == nil {
+		return composeInspectionCommand
+	}
+	quote := func(value string) string { return "'" + strings.ReplaceAll(value, "'", "'\"'\"'") + "'" }
+	words := []string{"docker"}
+	for _, arg := range args {
+		if arg == b.root || strings.HasPrefix(arg, b.root+string(filepath.Separator)) {
+			arg = b.hostRoot + strings.TrimPrefix(arg, b.root)
+		}
+		words = append(words, quote(arg))
+	}
+	return "cd " + quote(b.hostRoot) + " && " + strings.Join(words, " ")
 }

@@ -100,6 +100,10 @@ func verifyRetryRuntime(root string, expected map[string]*retryRuntimeService) e
 	if expected["ai_engine"] == nil || len(expected) > 3 {
 		return errors.New("retry refused: prior runtime identity unavailable")
 	}
+	bound, err := resolveComposeForUpdate(root)
+	if err != nil {
+		return err
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	read := func(args ...string) (string, error) {
@@ -111,7 +115,14 @@ func verifyRetryRuntime(root string, expected map[string]*retryRuntimeService) e
 		}
 		return strings.TrimSpace(string(out)), err
 	}
-	names, err := read("compose", "ps", "--status", "running", "--services")
+	composeRead := func(args ...string) (string, error) {
+		argv, err := composeArgsForUpdate(bound, args...)
+		if err != nil {
+			return "", err
+		}
+		return read(argv...)
+	}
+	names, err := composeRead("ps", "--status", "running", "--services")
 	if err != nil {
 		return errors.New("retry refused: running services cannot be verified")
 	}
@@ -128,7 +139,7 @@ func verifyRetryRuntime(root string, expected map[string]*retryRuntimeService) e
 		if !present[name] || want == nil || !retryHash.MatchString(want.Container) || !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(want.Image) || want.Health != "healthy" {
 			return errors.New("retry refused: prior runtime was not verified healthy")
 		}
-		id, e := read("compose", "ps", "-q", name)
+		id, e := composeRead("ps", "-q", name)
 		if e != nil || id != want.Container {
 			return errors.New("retry refused: running container changed")
 		}

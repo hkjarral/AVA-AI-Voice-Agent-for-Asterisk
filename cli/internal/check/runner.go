@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/composehint"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -229,7 +230,7 @@ func (r *Runner) inspectContainer(name string) (*containerInspect, Item) {
 			Status:      StatusFail,
 			Message:     "not found (is docker compose up running?)",
 			Details:     strings.TrimSpace(string(out)),
-			Remediation: "Run: docker compose -p asterisk-ai-voice-agent up -d " + name,
+			Remediation: "Before starting this service, inspect its recorded installation selection: " + composehint.Inspection,
 		}
 	}
 	var arr []containerInspect
@@ -274,7 +275,7 @@ func (r *Runner) inspectOptionalContainer(name string) (*containerInspect, Item)
 			Status:      StatusWarn,
 			Message:     "not found (optional)",
 			Details:     strings.TrimSpace(string(out)),
-			Remediation: "Start it when needed: docker compose -p asterisk-ai-voice-agent up -d " + name,
+			Remediation: "This service is optional. Before starting it, inspect its recorded installation selection: " + composehint.Inspection,
 		}
 	}
 	var arr []containerInspect
@@ -288,7 +289,7 @@ func (r *Runner) inspectOptionalContainer(name string) (*containerInspect, Item)
 	if !ci.State.Running {
 		msg = "not running (optional)"
 		st = StatusWarn
-		remediation = "Start it when needed: docker compose -p asterisk-ai-voice-agent up -d " + name
+		remediation = "This service is optional. Before starting it, inspect its recorded installation selection: " + composehint.Inspection
 	}
 
 	health := ""
