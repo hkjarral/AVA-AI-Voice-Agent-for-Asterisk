@@ -307,8 +307,12 @@ def _compose_recovery_files(
                 info = os.fstat(stream.fileno())
                 if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
                     refuse("a recorded Compose file is not a bounded regular file")
+                if info.st_mode & 0o002:
+                    refuse("a recorded Compose or environment file is world-writable")
                 data = stream.read(2 * 1024 * 1024 + 1)
                 after = os.fstat(stream.fileno())
+                if after.st_mode & 0o002:
+                    refuse("a recorded Compose or environment file became world-writable")
                 if len(data) > 2 * 1024 * 1024 or (
                     info.st_ino,
                     info.st_size,
@@ -417,7 +421,9 @@ try:
         fd=os.open(str(path),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
         with os.fdopen(fd,'rb') as stream:
             info=os.fstat(stream.fileno()); assert stat.S_ISREG(info.st_mode) and info.st_size<=2097152
+            assert not info.st_mode & 0o002
             body=stream.read(2097153); assert len(body)<=2097152
+            assert not os.fstat(stream.fileno()).st_mode & 0o002
         assert hashlib.sha256(body).hexdigest()==expected
 except Exception:
     raise SystemExit('Selected Compose or environment files changed; no Compose command was dispatched. Review the files and retry.')

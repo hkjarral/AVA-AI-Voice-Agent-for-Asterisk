@@ -132,23 +132,11 @@ func TestMixedDefaultEnvironmentStillRefusesUnsafeOrDifferentSelections(t *testi
 	}
 }
 
-func TestAllUnlabelledStackWithoutDotenvKeepsVerifiedAbsence(t *testing.T) {
+func TestAllUnlabelledExistingStackWithoutDotenvRefuses(t *testing.T) {
 	root, row := topologyFixture(t)
 	delete(row.Config.Labels, "com.docker.compose.project.environment_file")
 	topologyRows(t, row, cloneTopologyRow(row, "admin_ui"))
-	bound, err := resolveComposeTopology(root)
-	if err != nil {
-		t.Fatal(err)
-	}
-	args, err := bound.args()
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(bound.envFiles) != 0 || containsString(args, "--env-file") {
-		t.Fatalf("invented nonexistent .env: %q", args)
-	}
-	os.WriteFile(filepath.Join(root, ".env"), []byte("SYNTHETIC=new\n"), 0600)
-	if _, err := bound.args("up", "-d", "ai_engine"); err == nil {
-		t.Fatal("new implicit environment did not invalidate absence pin")
+	if _, err := resolveComposeTopology(root); err == nil {
+		t.Fatal("existing stack without a recorded or default environment accepted")
 	}
 }

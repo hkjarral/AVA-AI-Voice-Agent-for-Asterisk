@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Admin and CLI now agree on verified default environment files for existing Compose stacks. Missing environment evidence and world-writable configuration refuse before dispatch; fresh installations retain standard file discovery and supported GPU boolean values.
+
 - Home recovery guidance, recoverable service refusals and standalone restore now share one host-command formatter. Commands clear ambient Docker and Compose selectors, pin the verified host Unix socket and ordered configuration files, and target only the selected service; unverified bindings offer inspection instead.
 
 - Home alerts administrators while the engine is running on a temporary recovery configuration. It shows how to return to the saved configuration and clears the notice once the engine is back on it.

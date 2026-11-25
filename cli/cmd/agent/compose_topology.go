@@ -328,6 +328,9 @@ func dotenvSelectors(path string) map[string]string {
 	}
 	return out
 }
+
+// Conventional files are valid only for a fresh installation with nothing
+// running for this checkout. Existing stacks must prove their recorded selection.
 func (b *composeTopology) freshSelection(rows []composeContainer) error {
 	selectors := dotenvSelectors(filepath.Join(b.root, ".env"))
 	for _, key := range []string{"COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_ENV_FILES"} {
@@ -347,7 +350,7 @@ func (b *composeTopology) freshSelection(rows []composeContainer) error {
 			b.files = append(b.files, filepath.Join(b.root, name))
 		}
 	}
-	if strings.EqualFold(selectors["GPU_AVAILABLE"], "true") {
+	if isComposeTruthy(selectors["GPU_AVAILABLE"]) {
 		b.files = append(b.files, filepath.Join(b.root, "docker-compose.gpu.yml"))
 	}
 	if _, err := os.Lstat(filepath.Join(b.root, ".env")); err == nil {
@@ -576,8 +579,7 @@ func normalizeDefaultComposeEnvironment(labels map[string]string, localRoot, hos
 	local := filepath.Join(localRoot, ".env")
 	if _, err := os.Lstat(local); err != nil {
 		if os.IsNotExist(err) {
-			// Genuine default absence remains unlabelled.
-			return nil
+			return composeRefusal("an existing stack has no recorded environment file and its default .env is missing; restore the original environment file before retrying")
 		}
 		return composeRefusal("the default environment file cannot be inspected")
 	}
