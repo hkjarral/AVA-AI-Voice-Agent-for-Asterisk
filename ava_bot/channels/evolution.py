@@ -15,6 +15,7 @@ from uuid import UUID
 import aiohttp
 import socketio
 
+from . import feed
 from .base import ButtonPress, Capabilities, ChannelHealth, Message, SentRef, register_channel
 from .managed import EventDelivery, ManagedChannel
 from .delivery import DeliveryHeld, valid_template
@@ -503,13 +504,16 @@ class EvolutionChannel(ManagedChannel):
             lines = [f"{label}: {value}" for label, value in card.fields]
             lines.append(f'Reply directly to this message with "{action}".')
             return await super().send_text(room, "\n".join(lines))
-        if len(card.buttons) > 24 or any(b.action != "pick_contact" for b in card.buttons):
+        if len(card.buttons) > 24 or any(
+            b.action != "pick_contact" and (card.kind not in feed.KINDS or not feed.command_for(b))
+            for b in card.buttons
+        ):
             raise ValueError("unsupported_numbered_action")
         old = self._peer.choices.pop(room, None)
         must_quote = old is not None and old[0] > self._clock()
         lines = [f"{label}: {value}" for label, value in card.fields]
         lines.extend(f"{n}. {button.label}" for n, button in enumerate(card.buttons, 1))
-        if must_quote and card.buttons:
+        if card.buttons and (must_quote or card.kind in feed.KINDS):
             lines.append("Reply to this message with the number of your choice.")
         result = await super().send_text(room, "\n".join(lines) or card.kind)
         if card.buttons:

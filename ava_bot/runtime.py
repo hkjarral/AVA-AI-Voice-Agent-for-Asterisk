@@ -9,6 +9,7 @@ import time
 from collections import OrderedDict
 
 from .channels.base import Button, ButtonPress, Card
+from .channels import feed
 from .channels.telegram import TelegramChannel
 from .channels.slack import SlackChannel, SlackInstallation
 from .channels.evolution import BAILEYS, EvolutionChannel
@@ -62,6 +63,8 @@ def _decision_ref(action, item, version, digest):
 
 
 def _card(obj):
+    if isinstance(obj, dict) and isinstance(obj.get("kind"), str) and obj["kind"] in feed.KINDS:
+        return feed.decode(obj)
     if obj["kind"] not in {
         "contact_candidates",
         "contact_selected",
@@ -329,7 +332,9 @@ class ChannelSession:
             elif _contact(event.action, event.item_id, event.version, event.hash):
                 text = "pick " + event.item_id
             else:
-                return
+                text = feed.command_for(event)
+                if text is None or event.group is not None:
+                    return
         else:
             text = event.text.strip()
             action = {"apply": "apply", "approve": "apply", "undo": "undo"}.get(text.casefold())
@@ -355,23 +360,20 @@ class ChannelSession:
                     return
         code = text.removeprefix("/start ") if self.name == "telegram" else text
         if text.startswith("/start avl_") or text.startswith("avl_"):
-            linked = False
+            result = {}
             if event.group is None and LINK.fullmatch(code):
                 result = await self.runtime.core.post(REDEEM, {**sender, "code": code})
-                linked = result.get("linked") is True
-                if linked and self.current(authority):
-                    self.denied.pop(cache_key, None)
-            if self.current(authority):
-                await self.reply(
-                    channel,
-                    event,
-                    (
-                        "Your AVA account is linked."
-                        if linked
-                        else "Send a current linking code in a direct chat."
-                    ),
-                )
-            return
+            linked = result.get("linked") is True
+            if not self.current(authority):
+                return
+            if linked:
+                self.denied.pop(cache_key, None)
+            if linked and result.get("feed_welcome") is True:
+                text = "/feed welcome"
+            else:
+                await self.reply(channel, event, "Your AVA account is linked." if linked else
+                                 "Send a current linking code in a direct chat.")
+                return
         if event.group is None and self.denied.get(cache_key, 0) > self.runtime.monotonic():
             return
         if self.name == "telegram" and event.group is None and text == "/start ava_test_calls":
@@ -449,6 +451,8 @@ class ChannelSession:
         next_card = None
         if result["kind"] == "card":
             card = _card(result["card"])
+            if card.kind in feed.KINDS and event.group is not None:
+                return
             if card.kind in {"proposal_review", "change_applied"}:
                 if event.group is not None:
                     return
@@ -465,6 +469,22 @@ class ChannelSession:
                 sent = await self.reply(channel, event, text[offset : offset + 4096])
                 if sent.conversation != event.conversation:
                     return
+        elif result["kind"] == "audio" and event.group is None and self.name == "telegram":
+            data = result.get("data")
+            if (
+                result.get("filename") != "call.wav"
+                or result.get("mime_type") != "audio/wav"
+                or not isinstance(data, str)
+                or len(data) > 87400
+            ):
+                raise ValueError("recording_format")
+            try:
+                wav = base64.b64decode(data, validate=True)
+            except ValueError:
+                raise ValueError("recording_encoding") from None
+            if not 44 <= len(wav) <= 65536 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
+                raise ValueError("recording_format")
+            sent = await channel.send_call_recording(event.conversation, wav)
         else:
             raise ValueError("unsupported_reply")
         if self.current(authority) and sent.conversation == event.conversation:

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call cards open transcripts, recordings and notes from the linked direct chat. The bot explains chat-provider storage before sharing call content and confirms that the current account may receive each reply.
+
 - Authorized call-feed recipients can read bounded transcript pages and a call overview, receive a small WAV in private Telegram, or listen through an expiring recording link bound to their AVA login.
 
 - Call History now distinguishes notes, follow-ups and call-back requests. Operators can record a callback number and a due time. The call digest counts open requests by type without including numbers or note text. Existing notes and completion states are preserved.

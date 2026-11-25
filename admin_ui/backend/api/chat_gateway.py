@@ -13,7 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import chat_call_feed, chat_report_commands
+from services import call_feed_actions, chat_call_feed, chat_report_commands
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
@@ -149,7 +149,15 @@ async def redeem(request: Request):
         ok = False
     except (AdminStateError, sqlite3.Error, OSError):
         raise HTTPException(503, "Chat linking unavailable.") from None
-    return {"linked":ok}
+    result = {"linked": ok}
+    if ok:
+        actor = await asyncio.to_thread(
+            chat_authority.resolve, body.channel, body.external_id,
+            generation=body.generation, installation_binding=body.installation_binding,
+        )
+        if actor and await asyncio.to_thread(chat_call_feed.settings, actor):
+            result["feed_welcome"] = True
+    return result
 
 
 async def handle_message(payload):
@@ -189,6 +197,8 @@ async def handle_message(payload):
     decision = None
     setup_test = False
     privacy_notice = False
+    feed_protection = None
+    feed_action = call_feed_actions.is_command(body.text)
 
     async def finish(result, text, card=None):
         receipt = None
@@ -201,13 +211,14 @@ async def handle_message(payload):
                 turn=turn,
                 decision=decision,
                 privacy_notice=privacy_notice,
+                feed_protection=feed_protection,
             )
             if receipt is None:
                 result, text, card = "withheld", UNLINKED, None
         await asyncio.to_thread(
             assistant_actions.record, account_id=account_id, channel=body.channel,
             kind="message", result=result,
-            message_text=body.text if result == "completed" else None,
+            message_text=body.text if result == "completed" and not feed_action else None,
         )
         response = card if card is not None else reply(text)
         if receipt:
@@ -225,15 +236,35 @@ async def handle_message(payload):
         return await finish("rate_limited", SLOW)
     card = None
     try:
+        if feed_action:
+            if not body.want_receipt:
+                return await finish("withheld", TRY_AGAIN)
+            offered = await call_feed_actions.dispatch(principal, body.text)
+            if not await asyncio.to_thread(chat_authority.current, principal):
+                return await finish("withheld", UNLINKED)
+            feed_protection = offered.protection
+            return await finish("completed", "", offered.body)
         question = " ".join(body.text.casefold().split()).rstrip(" ?.!")
         if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
                 and not principal.has("calls.content")):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
         review = re.fullmatch(r"review proposal ([0-9a-f]{32})", question)
-        feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, body.text)
+        feed_text = body.text
+        if question == "feed" or question.startswith(("feed quiet hours", "feed digest at ")):
+            feed_text = "/" + feed_text.strip()
+        feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, feed_text)
         report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
         if feed_reply is not None:
             text, outcome = feed_reply, "completed"
+            if question in {"feed", "/feed", "/feed welcome"}:
+                configured = await asyncio.to_thread(chat_call_feed.settings, principal)
+                if configured is not None:
+                    if question == "/feed welcome":
+                        intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
+                        if configured.level != "every_call":
+                            intro = "Your AVA account is linked. Choose what this chat should receive."
+                        text = f"{intro} Choose a feed level below or set quiet hours."
+                    card = call_feed_actions.menu(text.replace("/feed", "feed") if principal.channel == "slack" else text)
         elif report_reply is not None:
             text, outcome = report_reply, "completed"
         elif review:

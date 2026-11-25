@@ -5,7 +5,8 @@ import asyncio
 import re
 import time
 
-from .channels.base import Card, SentRef
+from .channels.base import SentRef
+from .channels.feed import decode as decode_feed_card
 from .channels.delivery import DeliveryHeld, valid_template
 
 PATH = "/internal/chat/deliveries"
@@ -45,32 +46,6 @@ def _route(channel, item):
     if not re.fullmatch(pattern, target):
         raise DeliveryHeld()
     return target
-
-
-def _call_card(value):
-    if (
-        not isinstance(value, dict)
-        or set(value) != {"kind", "fields", "buttons"}
-        or value["kind"] != "call_feed"
-        or value["buttons"] != []
-        or not isinstance(value["fields"], list)
-        or not 1 <= len(value["fields"]) <= 12
-    ):
-        raise DeliveryHeld()
-    fields = []
-    for pair in value["fields"]:
-        if (
-            not isinstance(pair, list)
-            or len(pair) != 2
-            or not all(isinstance(part, str) for part in pair)
-            or not 0 < len(pair[0]) <= 80
-            or not 0 < len(pair[1]) <= 1024
-        ):
-            raise DeliveryHeld()
-        fields.append((pair[0], pair[1]))
-    if sum(len(label) + len(content) + 3 for label, content in fields) > 3800:
-        raise DeliveryHeld()
-    return Card("call_feed", tuple(fields))
 
 
 class DeliveryScheduler:
@@ -176,7 +151,12 @@ class DeliveryScheduler:
             if "card" in item:
                 if text is not None or item["destination_kind"] != "direct":
                     raise DeliveryHeld()
-                card = _call_card(item["card"])
+                try:
+                    card = decode_feed_card(item["card"])
+                except ValueError:
+                    raise DeliveryHeld() from None
+                if card.kind not in {"call_feed", "feed_overflow"}:
+                    raise DeliveryHeld()
             elif not isinstance(text, str) or not 0 < len(text) <= 4096:
                 raise DeliveryHeld()
             if channel.name == "slack" and item["destination_kind"] == "direct":
@@ -190,7 +170,7 @@ class DeliveryScheduler:
                     raise DeliveryHeld()
                 if not current() or not licensed() or not _eligible(channel, item):
                     raise DeliveryHeld()
-            if card is not None and channel.capabilities.buttons:
+            if card is not None and (channel.capabilities.buttons or card.buttons):
                 result = await channel.send_card(target, card)
             else:
                 if card is not None:

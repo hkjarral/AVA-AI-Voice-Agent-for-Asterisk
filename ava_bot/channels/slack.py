@@ -9,6 +9,7 @@ import re
 import secrets
 import time
 
+from . import feed
 from .base import (
     Button,
     ButtonPress,
@@ -223,7 +224,6 @@ class SlackPeer:
         token, at = action.get("value"), action.get("action_ts")
         if (
             action.get("type") != "button"
-            or action.get("action_id") not in {"pick_contact", "apply", "undo"}
             or not _ts(at)
             or not isinstance(token, str)
             or len(token) > 64
@@ -233,8 +233,12 @@ class SlackPeer:
         if not bound:
             return
         button = bound.button
+        if button.action not in {"pick_contact", "apply", "undo"} and (
+            not _id(room, "D") or not feed.command_for(button)
+        ):
+            return
         if (
-            action["action_id"] != button.action
+            action.get("action_id") != button.action
             or bound.expires <= self.clock()
             or bound.ref != SentRef(room, ts)
             or msg.get("thread_ts") != bound.thread_ts
@@ -332,7 +336,9 @@ class SlackPeer:
         if isinstance(value, Card):
             text = "\n".join(f"{k}: {v}" for k, v in value.fields) or value.kind
             if len(value.buttons) > 24 or any(
-                b.action not in {"pick_contact", "apply", "undo"} or not 0 < len(b.label) <= 75
+                (b.action not in {"pick_contact", "apply", "undo"} and
+                 (value.kind not in feed.KINDS or not _id(room, "D") or not feed.command_for(b)))
+                or not 0 < len(b.label) <= 75
                 for b in value.buttons
             ):
                 raise ValueError("unsupported_slack_button")

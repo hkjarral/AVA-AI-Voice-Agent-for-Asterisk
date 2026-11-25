@@ -256,7 +256,7 @@ def control(payload):
         return {"ok":True}
 
 
-def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False):
+def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False, feed_protection=None):
     now = int(_now())
     token = secrets.token_urlsafe(24)
     store = chat_links._store()
@@ -272,6 +272,10 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
             principal.channel, conversation, now + 600, int(setup_test), principal.installation_binding,
             principal.generation, principal.audience, principal.account_version, int(privacy_notice),
         ))
+        if feed_protection is not None:
+            from services.call_feed_actions import stage_reply
+
+            stage_reply(db, principal, hashlib.sha256(token.encode()).hexdigest(), feed_protection, now)
         if decision is not None:
             from services.chat_approval import stage
 
@@ -295,6 +299,10 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
                 principal.account_version,
         )).fetchone()
         if row is None:
+            return False
+        from services.call_feed_actions import check_reply
+
+        if not check_reply(db, principal, digest, delivered=not check_delivery):
             return False
         if check_delivery:
             db.execute("UPDATE bot_exchange_receipts SET admitted=1 WHERE receipt=?", (digest,))
