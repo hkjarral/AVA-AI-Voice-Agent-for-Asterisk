@@ -484,7 +484,15 @@ class ChannelSession:
                 raise ValueError("recording_encoding") from None
             if not 44 <= len(wav) <= 65536 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
                 raise ValueError("recording_format")
-            sent = await channel.send_call_recording(event.conversation, wav)
+            try:
+                sent = await channel.send_call_recording(event.conversation, wav)
+            except (OSError, ValueError):
+                if self.current(authority) and self.runtime._license().allows_messages:
+                    await self.reply(
+                        channel, event,
+                        "Telegram could not confirm audio delivery. Open the call in AVA Call History and select Listen.",
+                    )
+                return
         else:
             raise ValueError("unsupported_reply")
         if self.current(authority) and sent.conversation == event.conversation:

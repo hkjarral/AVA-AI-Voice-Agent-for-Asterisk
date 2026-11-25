@@ -537,3 +537,33 @@ async def test_runtime_relays_only_fixed_contact_permission_and_stale_card_notic
         assert r.channel.sent==[("12",expected)]
     finally:
         await r.close()
+
+
+async def test_unconfirmed_native_audio_gets_an_actionable_fallback():
+    import base64
+
+    core = Core()
+    core.enabled = True
+    prior = core.post
+
+    async def post(path, body):
+        if path.endswith("/message") and body.get("text") == "/call listen " + "a" * 32:
+            wav = b"RIFF" + b"abcd" + b"WAVE" + b"\0" * 50
+            return {"kind": "audio", "filename": "call.wav", "mime_type": "audio/wav",
+                    "data": base64.b64encode(wav).decode(), "receipt": "k" * 32}
+        return await prior(path, body)
+
+    core.post = post
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    try:
+        channel = runtime.channel
+
+        async def upload(room, data):
+            raise ConnectionError("synthetic failure")
+
+        channel.send_call_recording = upload
+        await channel.handler(Message("77", "77", None, "/call listen " + "a" * 32))
+        assert "Open the call in AVA Call History" in channel.sent[-1][1]
+    finally:
+        await runtime.close()

@@ -51,6 +51,8 @@ def migrate(db, applied_at):
         quiet_end TEXT,
         digest_at TEXT NOT NULL DEFAULT '18:00'
     )""")
+    if "viewer_scope" not in {row[1] for row in db.execute("PRAGMA table_info(chat_call_feed)")}:
+        db.execute("ALTER TABLE chat_call_feed ADD COLUMN viewer_scope TEXT")
     db.execute("""CREATE TRIGGER IF NOT EXISTS chat_call_feed_remove_link AFTER DELETE ON chat_links
         BEGIN DELETE FROM chat_call_feed WHERE link_id=OLD.id; END""")
     db.execute("""INSERT OR IGNORE INTO chat_call_feed(link_id, started_at)
@@ -224,14 +226,26 @@ async def read_event(actor, occurrence, zone, level):
 def _settings_in(db, store, actor):
     if (
         actor.audience != "direct"
-        or not actor.on_behalf_of.is_admin
         or not actor.has("calls.read")
         or not chat_authority.current_in(db, store, actor)
     ):
         return None
     row = db.execute("""SELECT level, started_at, quiet_start, quiet_end, digest_at
-        FROM chat_call_feed WHERE link_id=?""", (actor.link_id,)).fetchone()
+        FROM chat_call_feed WHERE link_id=? AND (? OR viewer_scope=?)""", (
+            actor.link_id, actor.on_behalf_of.is_admin, actor.access_version if actor.has("calls.content") else None,
+        )).fetchone()
     return FeedSettings(**dict(row)) if row else None
+
+
+def _enable_for_viewer(db, actor, level):
+    stamp = datetime.now(timezone.utc).timestamp()
+    db.execute("""INSERT INTO chat_call_feed(link_id,level,started_at,viewer_scope) VALUES(?,?,?,?)
+        ON CONFLICT(link_id) DO UPDATE SET level=excluded.level, started_at=excluded.started_at,
+        viewer_scope=excluded.viewer_scope""", (actor.link_id, level, stamp, actor.access_version))
+    provision_delivery_slots(db, actor.link_id)
+    db.execute("""UPDATE chat_subscriptions SET created=? WHERE link_id=?
+        AND json_extract(event_spec,'$.kind') IN ('operator_feed','operator_digest')""",
+        (int(stamp), actor.link_id))
 
 
 def settings(actor):
@@ -255,7 +269,13 @@ def handle(actor, text):
     with store.transaction() as db:
         current = _settings_in(db, store, actor)
         if current is None:
-            return "This link has no call-feed access. Ask your AVA administrator to check your access."
+            if not actor.has("calls.content") or not chat_authority.current_in(db, store, actor):
+                return "This link has no call-feed access. Ask your AVA administrator to grant call content access."
+            if command not in LEVELS:
+                return f"Choose what to receive in this chat before the feed starts. {HELP}"
+            level = LEVELS[command]
+            _enable_for_viewer(db, actor, level)
+            return f"Your feed is set to {_LABELS[level]}. Send /feed to change it again."
         if command == "uncertain" or command.startswith("uncertain "):
             from services import chat_feed_pacing
             from services.chat_subscriptions import _now

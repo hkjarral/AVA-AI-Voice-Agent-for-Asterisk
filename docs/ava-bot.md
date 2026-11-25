@@ -269,6 +269,16 @@ Checked November 25, 2026 against the AVA settings and proposal review flows. Ch
 3. In that linked direct chat, send the exact `review proposal …` command shown on the browser card. On first use, read the privacy notice and repeat the command if you want the chat company to receive the change. Check the proposed values before choosing **Apply**. Changing the draft version or linking a different account requires a new authorization.
 4. Check the result card for the committed revision. The approver can select **Undo** on that card within 10 minutes. In AVA, open the Home item for the revision to inspect Change History and review its current Undo eligibility.
 
+## Follow calls from chat
+
+Newly linked administrators receive a card for each new call handled by an AVA agent. A viewer can opt in from their direct chat after an administrator grants call content access. To change what you receive, send `feed` in your AVA direct chat and choose **Every call**, **Only missed and failed**, or **Digest only**. Group reports use the audience set by the administrator. A counts-only group receives totals.
+
+Choose **Quiet hours** to see how to set them. For example, send `feed quiet hours 22:00-06:00`. Calls that finish during those hours appear in the next digest. Send `feed digest at 18:30` to change delivery time. AVA uses the installation's time zone.
+
+When calls arrive faster than they can be posted, AVA groups them into a **List calls** card. Open it to see the calls in that update and follow the instructions to open a specific card or get the next page. If delivery was interrupted and AVA could not tell whether the provider accepted it, send `feed uncertain` from the same direct chat to recover the list.
+
+Choose **Summary and transcript** to view what was recorded. AVA explains what the chat provider can store before sharing call content for the first time. Use the next-part instruction to keep reading a long transcript. Choose **Add note or follow-up** and follow the reply to save a note, follow-up, or call-back request. Open Call History to edit the entry, record an optional callback number or due time, or mark it done. A call-back request is a reminder for the operator.
+
 ### Listening to a call recording
 
 Listen requires call content access and a recording for the selected call. In a private Telegram chat, AVA can send a PCM WAV of up to 64 KiB as a document named `call.wav`. Larger recordings, other playback formats, and recordings on Slack, WhatsApp or in shared chats open in AVA. A recording link expires after ten minutes or when Admin restarts. Open it while signed in with the AVA account linked to that chat. If it expires, ask for Listen again.

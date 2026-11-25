@@ -6,7 +6,7 @@ import json
 import sqlite3
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from services import call_cards, call_notes, chat_authority, chat_report_events
+from services import call_cards, call_notes, chat_authority, chat_call_feed, chat_report_events
 from src.core.call_history import CALL_END_SECOND, ordinary_call_predicate
 
 
@@ -44,10 +44,9 @@ def _observations(after, occurrence, tz):
 def render(actor, after, occurrence, zone):
     if (
         actor.audience != "direct"
-        or not actor.on_behalf_of.is_admin
         or not actor.has("calls.read")
         or not chat_report_events._history_enabled()
-        or not chat_authority.current(actor)
+        or chat_call_feed.settings(actor) is None
     ):
         return None
     try:

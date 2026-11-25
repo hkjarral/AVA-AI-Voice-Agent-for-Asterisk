@@ -121,3 +121,24 @@ async def test_linked_message_updates_feed_with_delivery_receipt_without_a_model
     assert len(result["receipt"]) == 32
     assert chat_call_feed.settings(actor).level == "missed_failed"
     ask.assert_not_awaited()
+
+
+def test_viewer_needs_explicit_content_grant_and_chooses_to_enable_the_feed(site):
+    from services import chat_call_feed
+
+    store, _, viewer = site
+    masked = link(viewer, "telegram", "viewer-peer")
+    assert chat_call_feed.settings(masked) is None
+    assert "administrator" in chat_call_feed.handle(masked, "/feed every call").lower()
+    store.update(viewer.id, extra_capabilities={"calls.content"})
+    granted = chat_authority.resolve("telegram", "viewer-peer", **source())
+    assert chat_call_feed.settings(granted) is None
+    assert "choose" in chat_call_feed.handle(granted, "/feed").lower()
+    chat_call_feed.handle(granted, "/feed only missed and failed")
+    assert chat_call_feed.settings(granted).level == "missed_failed"
+    store.update(viewer.id, extra_capabilities=())
+    masked = chat_authority.resolve("telegram", "viewer-peer", **source())
+    assert chat_call_feed.settings(masked) is None
+    store.update(viewer.id, extra_capabilities={"calls.content"})
+    granted_again = chat_authority.resolve("telegram", "viewer-peer", **source())
+    assert chat_call_feed.settings(granted_again) is None
