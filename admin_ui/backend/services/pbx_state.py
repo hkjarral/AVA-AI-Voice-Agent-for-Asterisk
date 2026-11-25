@@ -55,15 +55,28 @@ class _Queue(_Data):
 class Waiter(_Data):
     subject: Annotated[StrictStr, Field(pattern=r"^wait:[a-p]{64}$")]
     state: Literal["known", "unknown"]
-    reason: Literal["ringing", "awaiting_acceptance", "awaiting_handoff", "destination_offline", "destination_busy", "no_destination_configured", "ended", "unknown"]
+    reason: Literal[
+        "ringing",
+        "awaiting_acceptance",
+        "awaiting_handoff",
+        "destination_offline",
+        "destination_busy",
+        "no_destination_configured",
+        "ended",
+        "unknown",
+    ]
     wait_seconds: Age | None
 
     @model_validator(mode="after")
     def consistent(self):
         timed = self.reason in {"ringing", "awaiting_acceptance", "awaiting_handoff"}
-        if self.state == "unknown" and (self.reason != "unknown" or self.wait_seconds is not None):
+        if self.state == "unknown" and (
+            self.reason != "unknown" or self.wait_seconds is not None
+        ):
             raise ValueError("Unknown waiter cannot assert a cause or duration")
-        if self.state == "known" and (self.reason == "unknown" or timed != (self.wait_seconds is not None)):
+        if self.state == "known" and (
+            self.reason == "unknown" or timed != (self.wait_seconds is not None)
+        ):
             raise ValueError("Invalid waiter evidence")
         return self
 
@@ -77,7 +90,9 @@ class _Wire(_Data):
     endpoints: Annotated[list[_Endpoint], Field(max_length=500)]
     queues: Annotated[list[_Queue], Field(max_length=500)]
     trunk_registration: Literal["unknown"]
-    waiters: Annotated[list[Waiter], Field(max_length=500)] = Field(default_factory=list)
+    waiters: Annotated[list[Waiter], Field(max_length=500)] = Field(
+        default_factory=list
+    )
 
     @model_validator(mode="after")
     def consistent(self):
@@ -169,6 +184,8 @@ class PBXStateClient:
     def __init__(self, *, clock: Callable[[], float] = time.time):
         self._clock = clock
         self._unknown_since: float | None = None
+        self._last_sample: float | None = None
+        self._last_anchor: float | None = None
 
     def _unknown(self, now: float, since: float | None = None) -> PBXState:
         since = min(now, since) if since is not None else now
@@ -221,21 +238,38 @@ class PBXStateClient:
                 >= MAX_SNAPSHOT_AGE
             ):
                 return self._unknown(now)
+            # Only this authenticated wire reader permits bounded engine clock
+            # skew. Anchor elapsed ages to local receipt time when the engine is
+            # ahead, without adding observation time or hiding reordered samples.
+            if self._last_sample is not None and wire.observed_at < self._last_sample:
+                return self._unknown(now)
+            observed_at = (
+                self._last_anchor
+                if wire.observed_at == self._last_sample
+                else min(now, wire.observed_at)
+            )
+            if now - observed_at > MAX_SAMPLE_AGE or (
+                wire.coverage.state == "known"
+                and now - observed_at + wire.coverage.age_seconds >= MAX_SNAPSHOT_AGE
+            ):
+                return self._unknown(now)
+            self._last_sample = wire.observed_at
+            self._last_anchor = observed_at
             if wire.coverage.state == "unknown":
                 since = (
                     None
                     if wire.coverage.age_seconds is None
-                    else wire.observed_at - wire.coverage.age_seconds
+                    else observed_at - wire.coverage.age_seconds
                 )
                 coverage = self._unknown(now, since).coverage
             else:
                 self._unknown_since = None
                 coverage = Coverage(
                     state="known",
-                    since=min(now, wire.observed_at - wire.coverage.age_seconds),
+                    since=min(now, observed_at - wire.coverage.age_seconds),
                 )
             return PBXState(
-                observed_at=wire.observed_at,
+                observed_at=observed_at,
                 coverage=coverage,
                 live_channels=wire.live_channels,
                 queued_callers=wire.queued_callers,
@@ -245,7 +279,7 @@ class PBXStateClient:
                         resource=e.resource,
                         state=e.state,
                         since=(
-                            min(now, wire.observed_at - e.since_seconds)
+                            min(now, observed_at - e.since_seconds)
                             if e.since_seconds is not None
                             else coverage.since
                         ),

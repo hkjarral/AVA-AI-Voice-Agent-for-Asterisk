@@ -187,7 +187,7 @@ async def evaluate(*,now=None):
     from services import chat_alert_settings
     policy=await asyncio.to_thread(chat_alert_settings.read)
     key=await asyncio.to_thread(_key)
-    batch=await sources.collect(now=stamp,key=key,policy=policy)
+    batch=await sources.collect(now=stamp,key=key,policy=policy,clock=time.time if now is None else None)
     await asyncio.to_thread(apply,batch,now=float(time.time() if now is None else now),
                             policy=policy,thresholds=rules.Thresholds(**policy["thresholds"]))
 

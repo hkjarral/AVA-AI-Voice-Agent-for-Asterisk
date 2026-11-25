@@ -347,3 +347,53 @@ async def test_invalid_or_ambiguous_waiter_fails_closed(site,patch):
     reply['body']['waiters']=[{'subject':'wait:'+'a'*64,'state':'known','reason':'ringing','wait_seconds':60.,**patch}]
     result=await client.read()
     assert result.coverage.state=='unknown' and result.waiters==[]
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [-5.0, 0.05, 5.0])
+async def test_bounded_future_clock_uses_local_receive_anchor_without_gaining_duration(
+    site, offset
+):
+    client, clock, _, _, _, reply = site
+    reply["body"]["observed_at"] = clock[0] + offset
+    result = await client.read()
+    anchor = min(clock[0], clock[0] + offset)
+    assert result.coverage.state == "known"
+    assert result.observed_at == anchor
+    assert result.coverage.since == anchor - 2
+    assert result.endpoints[0].since == anchor - 10
+    assert result.queues[0].wait_seconds == 5
+
+
+@pytest.mark.asyncio
+async def test_future_normalization_does_not_hide_out_of_order_or_old_snapshot(site):
+    client, clock, _, _, _, reply = site
+    reply["body"]["observed_at"] = 1005.0
+    assert (await client.read()).coverage.state == "known"
+    clock[0] = 1001.0
+    reply["body"]["observed_at"] = 1004.0
+    assert (await client.read()).coverage.state == "unknown"
+    reply["body"]["observed_at"] = 1006.0
+    assert (await client.read()).coverage.state == "known"
+    clock[0] = 1022.0
+    assert (await client.read()).coverage.state == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offset", [-15.001, 5.001])
+async def test_clock_outside_existing_signed_bounds_remains_unknown(site, offset):
+    client, clock, _, _, _, reply = site
+    reply["body"]["observed_at"] = clock[0] + offset
+    assert (await client.read()).coverage.state == "unknown"
+
+
+@pytest.mark.asyncio
+async def test_repeated_future_sample_keeps_first_local_anchor(site):
+    client, clock, _, _, _, reply = site
+    reply["body"]["observed_at"] = 1005.0
+    first = await client.read()
+    clock[0] = 1003.0
+    again = await client.read()
+    assert again.observed_at == first.observed_at == 1000.0
+    assert again.endpoints[0].since == first.endpoints[0].since
+    clock[0] = 1020.0
+    assert (await client.read()).coverage.state == "unknown"

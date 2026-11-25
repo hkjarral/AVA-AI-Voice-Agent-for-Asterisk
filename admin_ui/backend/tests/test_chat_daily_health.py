@@ -737,3 +737,29 @@ def test_route_legacy_update_preserves_time_before_full_policy_validation(site):
         response.json()["daily_time"] == "09:00"
         and settings.read()["daily_time"] == "09:00"
     )
+
+
+@pytest.mark.asyncio
+async def test_daily_assesses_after_cached_reads_on_local_receive_clock(monkeypatch):
+    from unittest.mock import AsyncMock
+    from api.live_status import status_hub
+
+    live, pbx, inputs, policy = evidence()
+    policy["enabled"]["daily_all_is_well"] = True
+    policy["daily_time"] = "09:00"
+    pbx = pbx.model_copy(
+        update={
+            "observed_at": NOW + 1,
+            "coverage": pbx.coverage.model_copy(update={"since": NOW + 1}),
+        }
+    )
+    monkeypatch.setattr(daily, "_inputs", lambda *args: inputs)
+    monkeypatch.setattr(status_hub, "snapshot", AsyncMock(return_value=live))
+    result = await daily.collect(
+        now=NOW,
+        policy=policy,
+        pbx=pbx,
+        targets={("PJSIP", "100")},
+        clock=lambda: NOW + 1,
+    )
+    assert result is not None

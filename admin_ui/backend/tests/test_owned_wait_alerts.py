@@ -158,7 +158,11 @@ async def test_normal_tool_signed_state_open_gap_positive_end_and_grants(
         responses.append(json.loads(response.body))
         return httpx.Response(200, stream=httpx.ByteStream(response.body))
 
-    monkeypatch.setattr(sources._client, "_clock", lambda: 1000.0 + clock[0])
+    from services.pbx_state import PBXStateClient
+
+    monkeypatch.setattr(
+        sources, "_client", PBXStateClient(clock=lambda: 1000.0 + clock[0])
+    )
     monkeypatch.setattr(
         "services.pbx_state.model_loopback_targets",
         lambda path: ["http://127.0.0.1:15000" + path],

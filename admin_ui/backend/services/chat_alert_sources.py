@@ -202,7 +202,7 @@ async def _bounded_local(now,key,policy=None):
     try:return await asyncio.wait_for(asyncio.wrap_future(future),LOCAL_TIMEOUT)
     except TimeoutError:return None,()
 
-async def collect(*,now,key,policy=None):
+async def collect(*,now,key,policy=None,clock=None):
     if policy is not None and not any(policy["enabled"].values()):
         return Batch(())
     async def pbx():
@@ -215,6 +215,10 @@ async def collect(*,now,key,policy=None):
                 async with _client_lock:return await _client.read()
         except (TimeoutError,OSError,ValueError):return None
     snapshot,(targets,history)=await asyncio.gather(pbx(),_bounded_local(now,key,policy))
+    # Awaited reads may finish after the cycle began. Use a local receive
+    # clock for freshness/daily assessment, while explicit test clocks stay fixed.
+    if clock is not None:
+        now=clock()
     from services import pbx_registration_monitor
     registration = await asyncio.to_thread(pbx_registration_monitor.observations, key, now)
     observations = [*history, *registration]
@@ -240,5 +244,5 @@ async def collect(*,now,key,policy=None):
             start=stamp-queue.wait_seconds if known and queue.state=='known' and queue.wait_seconds is not None and 0<=queue.wait_seconds<=stamp else None
             observations.append(Observation(rules.Waiter(subject=subject,observed_at=stamp,known=known,reason='queue',start_at=start,coverage_since=start),'p1_queue'))
     from services import chat_daily_health
-    daily=await chat_daily_health.collect(now=now,policy=policy,pbx=snapshot,targets=targets)
+    daily=await chat_daily_health.collect(now=now,policy=policy,pbx=snapshot,targets=targets,clock=clock)
     return Batch(tuple(observations),bool(known),snapshot.observed_at if snapshot is not None else None,daily)

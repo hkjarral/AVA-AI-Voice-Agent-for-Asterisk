@@ -503,7 +503,7 @@ import threading
 _io = threading.BoundedSemaphore(1)
 
 
-async def collect(*, now, policy, pbx, targets):
+async def collect(*, now, policy, pbx, targets, clock=None):
     import asyncio
     from api.live_status import status_hub
     from api.calls import _get_server_timezone
@@ -533,7 +533,12 @@ async def collect(*, now, policy, pbx, targets):
             await status_hub.snapshot()
         )  # cached production status; no health/provider probe
         return assess(
-            now=now, live=live, pbx=pbx, inputs=inputs, policy=policy, targets=targets
+            now=clock() if clock is not None else now,
+            live=live,
+            pbx=pbx,
+            inputs=inputs,
+            policy=policy,
+            targets=targets,
         )
     except Exception:
         return None
