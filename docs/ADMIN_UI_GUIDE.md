@@ -73,6 +73,8 @@ Create and edit operator-managed agents, select their provider or pipeline, conf
 
 ##### Enable HTTPS for browser audio
 
+[Follow the numbered browser microphone setup and test](browser-audio.md).
+
 Open the Admin UI through a trusted HTTPS reverse proxy or through a local tunnel on `localhost`. Configure the proxy to preserve the browser’s `Host`, forward the original HTTPS scheme, and pass WebSocket upgrades under `/api/agents/`. Keep Admin and the engine on the same host with a loopback engine URL. Open the Agent’s test modal, choose **Talk**, press **Start**, and grant microphone permission.
 
 Each test lasts up to five minutes. Two tests can run at once. Use headphones. A hosted ElevenLabs Agent must use **Type** because its dashboard controls tools and AVA cannot disable server-side actions for a test. A provider labelled **Not verified for browser test** has no recorded hosted audio check.
@@ -263,6 +265,8 @@ The "best-effort" framing is genuine: catalog URL liveness, GGUF magic verificat
 
 ## Call AVA
 
+[Follow the numbered Call AVA setup and handset test](call-ava.md).
+
 Open **System → Asterisk → Call AVA** to select the voice engine, set allowed extensions or rotate the six-digit PIN. The default selection follows the active default Agent’s voice engine. The page shows whether an extension is routed. On a split-host installation the phone interface requires a same-host Admin and engine connection. If the page reports a pairing problem, check the trust volume permissions and use **Re-pair phone interface**.
 
 Select **Add an extension for Call AVA**, enter an unused internal number, review the dialplan and approve the change. The ordinary Agent test extension and Call AVA can use different numbers. Each can be changed or removed independently. The page verifies the loaded internal route and its fixed Stasis handler against the managed block. On a plain or remote PBX, the panel provides a dialplan to copy into your internal calling context. Check the number for conflicts, reload and verify the route on that PBX. Manual routes lack an AVA setup receipt.
@@ -445,3 +449,5 @@ Ask AVA starts disabled. In **Providers → Ask AVA**, an administrator can enab
 The chosen provider receives questions and the tool results allowed by the signed-in user's grants. These can include call identifiers, recorded stages, transcript excerpts, phone numbers, logs or redacted configuration changes. Each account can make twenty requests per ten minutes and run two concurrently. Four requests can run across all accounts at once.
 
 **Explain this call** shows the finding from the recorded stages, even with Ask AVA off. The drawer labels model commentary separately and reports when a provider received call data before an interrupted answer.
+
+[Connect and verify an external read-only MCP client](mcp-client.md).

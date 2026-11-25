@@ -76,3 +76,11 @@ it('shows spoofing guidance and clears only the selected lock for an administrat
     rerender(<CallAvaPanel isAdmin={false}/>);
     expect(screen.queryByRole('button',{name:/clear lock/i})).toBeNull();
 });
+it('shows the numbered handset test, PIN privacy and normal verification in the Call AVA panel',async()=>{
+    render(<CallAvaPanel isAdmin/>);
+    const guide=(await screen.findByText('Set up and call AVA from a handset',{selector:'summary'})).closest('details')!;
+    expect(guide.querySelectorAll('ol li').length).toBeGreaterThan(5);
+    expect(guide).toHaveTextContent('Save phone settings');
+    expect(guide).toHaveTextContent('pound key');
+    expect(guide).not.toHaveTextContent(original.pin);
+});

@@ -75,6 +75,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Named operators can link their own chat accounts from My chat, see existing links and confirm removal. Linking codes expire after ten minutes.
 - Named operators can issue single-use chat linking codes and remove their links. Administrators can manage group audiences and revoke links.
 - AVA Bot has a separately licensed channel interface, an offline development adapter and shared delivery and reconnect tests.
+- HTTP tool editors now show how to configure a protected external receiver, preview synthetic data and confirm an explicitly sent test at the destination.
+
+- The MCP access panel and Help include a numbered desktop-client setup, private token storage and a read-only connection check.
+
+- Browser audio and Call AVA now include dated steps for a secure microphone test or a protected internal handset test alongside the controls and in Help.
+
+- The copyable MCP client URL uses the shared accessible form control in Settings.
+
 - MCP clients connect at `/api/v1/mcp`. Users & Roles shows the full URL to copy. The existing `/mcp` settings page opens directly and survives a refresh with protocol access enabled or disabled.
 - Home call trends, latency by stack and the first-call checklist use customer calls when reporting activity or proving a provider route.
 - Browser audio tests retain up to one minute of queued replies and notify the operator when new audio exceeds that limit.

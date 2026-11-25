@@ -1,3 +1,5 @@
+import ReactMarkdown from 'react-markdown';
+import steps from '../../../content/browser-audio.md?raw';
 import { useEffect, useRef, useState } from 'react';
 import { Button } from '../../ui';
 import type { TestSubject } from '../TestAgentModal';
@@ -221,6 +223,9 @@ export default function BrowserAudioTest({ subject, route, onType }: Props) {
                 Talk through your browser’s microphone. No phone call is placed and tools are
                 simulated. This test does not measure phone audio quality or telephony behaviour.
             </p>
+            <details className="rounded-md border p-3 text-sm"><summary className="cursor-pointer font-medium">Set up your microphone for a browser test</summary>
+                <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6 [&_a]:underline"><ReactMarkdown>{steps}</ReactMarkdown></div>
+            </details>
             <p>Use headphones to reduce echo.</p>
             {!secure ? (
                 <p>

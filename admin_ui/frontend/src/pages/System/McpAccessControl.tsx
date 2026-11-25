@@ -1,3 +1,5 @@
+import ReactMarkdown from 'react-markdown';
+import clientGuide from '../../content/mcp-client.md?raw';
 import axios from 'axios';
 import {useEffect, useState} from 'react';
 import {Button, TextInput, Toggle} from '../../components/ui';
@@ -63,6 +65,12 @@ export default function McpAccessControl() {
                 }
             }}>Copy MCP URL</Button>
         </div>
+        <details className="mt-3 text-sm">
+            <summary className="cursor-pointer font-medium">Connect a read-only MCP client</summary>
+            <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                <ReactMarkdown>{clientGuide}</ReactMarkdown>
+            </div>
+        </details>
         {copyMessage && <p role="status" className="mt-1 text-sm">{copyMessage}</p>}
         {message && <p role="status" className="mt-1 text-sm">{message} {enabled === null &&
             <Button variant="secondary" onClick={() => setAttempt(value => value+1)}>Reload</Button>}</p>}

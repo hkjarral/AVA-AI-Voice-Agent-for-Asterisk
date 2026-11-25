@@ -1,3 +1,5 @@
+import ReactMarkdown from 'react-markdown';
+import steps from '../../content/call-ava.md?raw';
 import {useCallback, useEffect, useRef, useState} from 'react';
 import axios from 'axios';
 import {TestExtensionSetup} from '../../components/pbx/SetupPanel';
@@ -123,6 +125,9 @@ export default function CallAvaPanel({isAdmin}:{isAdmin:boolean}) {
             {pair?.topology==='loopback_required' && <p>Call AVA requires Admin and the engine on the same host.</p>}
             {pair?.mounts==='unsafe' && <p>Correct the phone trust volume mounts before re-pairing.</p>}
             {canRepair && <Button variant="secondary" disabled={busy} onClick={()=>setConfirm('pair')}>Re-pair phone interface</Button>}
+            <details className="rounded-md border p-3 text-sm"><summary className="cursor-pointer font-medium">Set up and call AVA from a handset</summary>
+                <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:space-y-2 [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6 [&_a]:underline"><ReactMarkdown>{steps}</ReactMarkdown></div>
+            </details>
             <p className="text-sm">Caller ID can be forged by anyone who can originate calls into the PBX. The PIN protects access.</p>
             {isAdmin ? <>
                 <Button variant="secondary" aria-expanded={showExtension} onClick={()=>setShowExtension(!showExtension)}>

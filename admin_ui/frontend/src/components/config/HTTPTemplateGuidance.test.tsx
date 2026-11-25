@@ -20,6 +20,10 @@ describe('HTTP template configuration guidance', () => {
         const useExample = vi.fn();
         const refresh = vi.fn();
         render(<HTTPTemplateGuidance phase="in_call" review={review} error="" refresh={refresh} onUseExample={useExample} />);
+        const guide=screen.getByText('Connect an external HTTP endpoint',{selector:'summary'}).closest('details')!;
+        expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(7);
+        for(const text of ['Headers','Validate & Preview','Send test request','test receiver','Test Results'])
+            expect(guide).toHaveTextContent(text);
         expect(useExample).not.toHaveBeenCalled();
         expect(screen.getByText(/Runtime enrichment required/)).toHaveClass('text-amber-700');
         fireEvent.click(screen.getByRole('button', { name: 'Validate & Preview' }));
