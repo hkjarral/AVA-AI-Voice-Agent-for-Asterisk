@@ -222,7 +222,10 @@ async def test_abandoned_call_can_open_history_before_engine_warmup(db_path, mon
 
     monkeypatch.setattr(history.CallHistoryStore, "_init_db", init)
     call_id = uuid4().hex
-    await Engine.__new__(Engine)._persist_abandoned_call_history(call_id)
+    from src.core.session_store import SessionStore
+    engine = Engine.__new__(Engine)
+    engine.session_store = SessionStore()
+    await engine._persist_abandoned_call_history(call_id)
     assert len(threads) == 1 and threads[0] != threading.get_ident()
     assert (await history.get_call_history_store().get_by_call_id(call_id)).outcome == "abandoned"
 
