@@ -254,3 +254,22 @@ def test_unknown_storage_backend_is_not_daemon_root_free_space():
             },
         }
     )
+
+
+@pytest.mark.parametrize("report, accepted", [
+    ("Name: default\nDriver: docker\nNodes:\nName: default\n", True),
+    ("Name: default\nDriver: docker-container\n", False),
+    ("Name: default\nNodes:\nDriver: docker\n", False),
+    ("Driver: docker\nDriver: remote\nNodes:\n", False),
+])
+def test_builder_inspection_accepts_only_one_native_driver_header(monkeypatch, report, accepted):
+    def inspect(args):
+        assert args == ["docker", "buildx", "inspect", "default"]
+        return report
+    monkeypatch.setattr(m, "command", inspect)
+    monkeypatch.delenv("BUILDX_BUILDER", raising=False)
+    if accepted:
+        m.check_builder()
+    else:
+        with pytest.raises(m.Refusal):
+            m.check_builder()

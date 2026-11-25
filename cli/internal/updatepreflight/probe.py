@@ -299,10 +299,12 @@ def check_builder():
         raise Refusal(
             "Update preflight: an external/custom build worker is selected. Verify free disk and memory on that worker, or select the ordinary default Docker builder before retrying; daemon free space does not prove worker capacity."
         )
-    driver = command(
-        ["docker", "buildx", "inspect", builder, "--format", "{{.Driver}}"]
-    ).strip()
-    if driver != "docker":
+    # buildx inspect has no universally supported format flag. Only the
+    # top-level Driver header identifies the builder, before its Nodes section.
+    report = command(["docker", "buildx", "inspect", builder])
+    headers = report.split("\nNodes:", 1)[0].splitlines()
+    drivers = [line.partition(":")[2].strip() for line in headers if line.startswith("Driver:")]
+    if drivers != ["docker"]:
         raise Refusal(
             "Update preflight: build worker filesystem is unknown. Select the ordinary default Docker builder or verify resources on the actual worker; no build started."
         )
