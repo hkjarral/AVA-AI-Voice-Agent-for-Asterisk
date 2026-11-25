@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 25
+_SCHEMA_VERSION = 26
 
 
 class AccountStore:
@@ -347,6 +347,10 @@ class AccountStore:
             chat_approval_settings.create_tables(db)
             chat_approval.upgrade_tables(db)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(25,?)", (self._now(),))
+            chat_approval.install_grant_revocation(db)
+            if "limit_reached" not in {r[1] for r in db.execute("PRAGMA table_info(chat_home_outbox)")}:
+                db.execute("ALTER TABLE chat_home_outbox ADD COLUMN limit_reached INTEGER NOT NULL DEFAULT 0")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(26,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

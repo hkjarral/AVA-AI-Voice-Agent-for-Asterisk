@@ -98,3 +98,26 @@ async def test_unsafe_or_deleted_display_name_keeps_an_admin_only_account_refere
         owner.id in row["detail"] and "token-synthetic-private" not in row["detail"] for row in admin
     )
     assert owner.id not in repr(await alerts.list_alerts(include_actor=False))
+
+
+@pytest.mark.asyncio
+async def test_fifth_apply_home_preserves_its_day_limit_notice_on_delayed_delivery_and_replay(site):
+    from services import chat_approval_settings as controls, alerts
+
+    store, owner = site
+    with store.transaction() as db:
+        for revision in range(1, 7):
+            controls.record_home(
+                db,
+                account=owner.id,
+                channel="telegram",
+                revision=revision,
+                action="undo" if revision == 6 else "apply",
+                limit_reached=revision == 5,
+            )
+        controls.record_home(db, account=owner.id, channel="telegram", revision=5, action="apply")
+    controls.flush_home()
+    items = await alerts.list_alerts(include_actor=False)
+    marked = [r for r in items if "daily limit of five" in r["detail"]]
+    assert [r["href"] for r in marked] == ["/changes?rev=5"]
+    assert "00:00 UTC" in marked[0]["detail"]

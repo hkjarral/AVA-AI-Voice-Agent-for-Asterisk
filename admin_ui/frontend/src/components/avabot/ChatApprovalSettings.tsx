@@ -16,7 +16,7 @@ export default function ChatApprovalSettings() {
             if (!control.signal.aborted && typeof data.enabled==='boolean' && Number.isInteger(data.version)) {
                 setPolicy(data);setError('');
             }
-        }).catch(()=>{if (!control.signal.aborted) setError('Unable to read chat approval settings.');});
+        }).catch(()=>{if (!control.signal.aborted) setError('Unable to read chat approval settings. Select Reload chat approval setting to try again.');});
         return ()=>control.abort();
     },[reload]);
     async function change() {

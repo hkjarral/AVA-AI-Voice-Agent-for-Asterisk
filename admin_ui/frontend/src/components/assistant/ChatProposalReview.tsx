@@ -1,6 +1,6 @@
 import axios from 'axios';
 import {useEffect,useState} from 'react';
-import {Button} from '../ui';
+import {Button,Select} from '../ui';
 import type {Proposal} from './proposalReview';
 
 type ChatLink={id:string;channel:string;external_id:string};
@@ -36,10 +36,10 @@ export default function ChatProposalReview({proposal}:{proposal:Proposal}) {
     return <div className="w-full space-y-2">
         <p>The selected chat company will receive and store the proposal text when you retrieve it, including any changes to the Agent’s prompt or greeting.</p>
         {links?.length ? <label className="block">My linked chat
-            <select value={selected} className="block rounded border bg-background p-2" onChange={e=>setSelected(e.target.value)}>
+            <Select value={selected} onChange={e=>setSelected(e.target.value)}>
                 <option value="">Select a linked chat</option>
                 {links.map(link=><option key={link.id} value={link.id}>{channels[link.channel]} · {link.external_id}</option>)}
-            </select></label> : links && <p>Link a direct chat in My Chat first.</p>}
+            </Select></label> : links && <p>Link a direct chat in My Chat first.</p>}
         <Button variant="secondary" disabled={!selected || busy} onClick={()=>void allow()}>Make available in my direct chat</Button>
         {error && <p role="alert">{error}</p>}
     </div>;

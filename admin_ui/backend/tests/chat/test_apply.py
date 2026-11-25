@@ -1039,3 +1039,94 @@ def test_written_apply_reconciles_after_expired_proposal_rows_are_pruned(draft, 
         )
     with journal._connect() as db:
         assert db.execute("SELECT count(*) FROM chat_decision_outbox").fetchone()[0] == 0
+
+
+@pytest.mark.parametrize("access_change", ["role", "capability", "link"])
+def test_changed_and_restored_authority_requires_new_review_and_delivery(
+    draft, signed, access_change
+):
+    store, person, bound = draft
+    review_and_deliver(signed, person, bound, "before")
+    owner = person.on_behalf_of.id
+    if access_change == "role":
+        store.update(owner, role="viewer")
+        store.update(owner, role="admin")
+    elif access_change == "capability":
+        store.update(owner, extra_capabilities=["outbound.call"])
+        store.update(owner, extra_capabilities=[])
+    else:
+        chat_links.remove_link(person.link_id, owner=owner)
+        assert chat_links.redeem(
+            "telegram", person.external_id, chat_links.issue(owner, "telegram")["code"], **source()
+        )
+    with store.transaction() as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM chat_review_grants WHERE link_id=?", (person.link_id,)
+            ).fetchone()[0]
+            == 0
+        )
+    answer = signed(
+        "/internal/chat/message",
+        {**wire(person), "text": "review proposal " + bound["id"], "want_receipt": True},
+    ).json()
+    assert "card" not in answer and "Desk" not in str(answer) and not answer.get("receipt")
+    assert (
+        not signed(
+            "/internal/chat/proposal-decision",
+            {**wire(person), "action": "apply", "native": "before", "proof": bound},
+        )
+        .json()
+        .get("receipt")
+    )
+
+
+def test_non_http_apply_failure_cleans_unwritten_intent_immediately(draft, monkeypatch):
+    from api import proposals as decisions
+    from services.revisions import RevisionStore
+
+    store, person, bound = draft
+    delivered(store, person, bound, "unchanged")
+
+    def no_write(*args):
+        raise RuntimeError("Synthetic local validation error")
+
+    with monkeypatch.context() as local:
+        local.setattr(decisions, "approve_proof", no_write)
+        assert (
+            chat_approval.decide(
+                person, person.external_id, action="apply", native="unchanged", proof=bound
+            )
+            is None
+        )
+    with RevisionStore()._connect() as db:
+        assert db.execute("SELECT count(*) FROM chat_decision_outbox").fetchone()[0] == 0
+    assert (
+        chat_approval.decide(
+            person, person.external_id, action="apply", native="unchanged", proof=bound
+        )["revision"]
+        > 0
+    )
+
+
+def test_non_http_failure_after_durable_apply_returns_journal_revision(draft, monkeypatch):
+    from api import proposals as decisions
+    from services.revisions import RevisionStore
+
+    store, person, bound = draft
+    delivered(store, person, bound, "confirmed")
+    real = decisions.approve_proof
+
+    def written(*args):
+        real(*args)
+        raise RuntimeError("Synthetic interruption while returning receipt")
+
+    monkeypatch.setattr(decisions, "approve_proof", written)
+    result = chat_approval.decide(
+        person, person.external_id, action="apply", native="confirmed", proof=bound
+    )
+    assert result and result["revision"] > 0
+    with RevisionStore()._connect() as db:
+        assert db.execute("SELECT COUNT(*) FROM chat_decision_outbox").fetchone()[0] == 0
+    with store.transaction() as db:
+        assert db.execute("SELECT SUM(count) FROM chat_apply_usage").fetchone()[0] == 1

@@ -1,3 +1,4 @@
+import pytest
 from services.principal import Principal
 from .test_apply import draft, people, signed
 from .test_approval_settings import site
@@ -67,14 +68,25 @@ def test_browser_review_delivery_authorizes_just_the_verified_own_link_and_versi
         assert chat_approval.review_exact(q, q.external_id, body["id"]) is None
 
 
-def test_browser_authorized_signed_dm_apply_and_undo_raise_distinct_core_home_items(draft, signed):
+@pytest.mark.parametrize("already_used", [0, 4])
+def test_browser_authorized_signed_dm_apply_and_undo_raise_distinct_core_home_items(
+    draft, signed, already_used
+):
     from contextlib import closing
     import auth
     from main import app
     from fastapi.testclient import TestClient
     from .test_apply import wire, review_and_deliver
 
-    _, person, proof = draft
+    store, person, proof = draft
+    if already_used:
+        from services import chat_approval
+
+        with store.transaction() as db:
+            db.execute(
+                "INSERT INTO chat_apply_usage(day,count) VALUES(?,?)",
+                (int(chat_approval._now()) // 86400, already_used),
+            )
     auth.save_users({})
     with closing(TestClient(app)) as client:
         login = client.post(
@@ -119,5 +131,40 @@ def test_browser_authorized_signed_dm_apply_and_undo_raise_distinct_core_home_it
         assert feed.json()["attention"]["href"] in {row["href"] for row in events}
     assert len(events) == 2 and all(person.on_behalf_of.name in r["detail"] for r in events)
     assert sum("To turn this off" in r["detail"] for r in events) == 1
+    assert [r["href"] for r in events if "daily limit of five" in r["detail"]] == (
+        [f"/changes?rev={rev}"] if already_used == 4 else []
+    )
     assert any("undid" in r["detail"] for r in events)
     assert next(r for r in events if r["href"] == f"/changes?rev={rev}")["state"] == "open"
+
+
+def test_issued_scoped_api_token_cannot_read_or_change_approval_or_share_a_draft(site):
+    from contextlib import closing
+    from fastapi.testclient import TestClient
+    from main import app
+    from services import api_tokens, chat_approval_settings
+
+    store, owner = site
+    issued = api_tokens.issue(
+        store,
+        name="fixture",
+        scopes=["config.read"],
+        expires_at=None,
+        actor=owner.name,
+        creator_id=owner.id,
+    )
+    assert api_tokens.verify_token(issued["token"])
+    with closing(TestClient(app, headers={"Authorization": "Bearer " + issued["token"]})) as client:
+        assert client.get("/api/chat/approval-settings").status_code == 403
+        assert (
+            client.put("/api/chat/approval-settings", json={"enabled": False, "expected": 1}).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/chat/proposal-review",
+                json={"id": "a" * 32, "link_id": "c" * 32, "version": 1, "content_hash": "b" * 64},
+            ).status_code
+            == 403
+        )
+    assert chat_approval_settings.read() == {"enabled": True, "version": 1}

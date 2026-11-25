@@ -59,3 +59,13 @@ it('exposes each revision and its details in the recent Home list below the prio
         expect(screen.getByRole('link',{name:'Review '+row.subject+' and Undo'})).toHaveAttribute('href',row.href);
     }
 });
+
+it('names the reload control after settings cannot be read',async()=>{
+    vi.mocked(axios.get).mockImplementation(async path=>{
+        if(path.endsWith('approval-settings'))throw new Error('synthetic');
+        return {data:{generation:1,core_version:'test',channel_state:'disabled'}};
+    });
+    render(<AvaBotPage named/>);
+    expect(await screen.findByText(/Select Reload chat approval setting to try again/)).toBeVisible();
+    expect(screen.getByRole('button',{name:'Reload chat approval setting'})).toBeVisible();
+});

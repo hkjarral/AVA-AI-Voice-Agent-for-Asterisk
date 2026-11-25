@@ -68,6 +68,29 @@ def upgrade_tables(db):
        day INTEGER NOT NULL,PRIMARY KEY(item,action,version,digest))""")
 
 
+def install_grant_revocation(db):
+    if not db.execute(
+        "SELECT 1 FROM sqlite_master WHERE type='trigger' AND name='chat_review_account_change'"
+    ).fetchone():
+        # Older grants carry no evidence of intervening role changes.
+        db.execute("DELETE FROM chat_review_grants")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS chat_review_account_change AFTER UPDATE OF
+        role, extra_capabilities, disabled, token_version ON accounts
+        WHEN OLD.role IS NOT NEW.role OR OLD.extra_capabilities IS NOT NEW.extra_capabilities
+        OR OLD.disabled IS NOT NEW.disabled OR OLD.token_version IS NOT NEW.token_version BEGIN
+        DELETE FROM chat_review_grants WHERE link_id IN (SELECT id FROM chat_links WHERE account_id=OLD.id);
+        END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS chat_review_unlink AFTER DELETE ON chat_links BEGIN
+        DELETE FROM chat_review_grants WHERE link_id=OLD.id;
+        END""")
+    db.execute("""CREATE TRIGGER IF NOT EXISTS chat_review_relink AFTER UPDATE OF
+        account_id,channel,external_id,installation_binding ON chat_links
+        WHEN OLD.account_id IS NOT NEW.account_id OR OLD.channel IS NOT NEW.channel
+        OR OLD.external_id IS NOT NEW.external_id OR OLD.installation_binding IS NOT NEW.installation_binding BEGIN
+        DELETE FROM chat_review_grants WHERE link_id=OLD.id;
+        END""")
+
+
 def eligible(person, db=None, *, undo=False):
     from services import chat_approval_settings
 
@@ -89,6 +112,7 @@ def _scope(person, room):
     fields = [
         person.on_behalf_of.id,
         person.account_version,
+        person.access_version,
         person.link_id,
         person.channel,
         person.external_id,
@@ -307,13 +331,20 @@ def _record(db, account, channel, revision, action, bound, day):
         """INSERT OR IGNORE INTO chat_approval_results VALUES(?,?,?,?,?,?,?,?)""",
         (bound["id"], action, bound["version"], bound["hash"], revision, account, channel, day),
     )
+    limit_reached = False
     if inserted.rowcount and action == "apply" and not already_audited:
-        db.execute(
-            """INSERT INTO chat_apply_usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1""",
+        current = db.execute(
+            """INSERT INTO chat_apply_usage VALUES(?,1) ON CONFLICT(day) DO UPDATE SET count=count+1 RETURNING count""",
             (day,),
-        )
+        ).fetchone()
+        limit_reached = current[0] == DAILY_APPLIES
     return chat_approval_settings.record_home(
-        db, account=account, channel=channel, revision=revision, action=action
+        db,
+        account=account,
+        channel=channel,
+        revision=revision,
+        action=action,
+        limit_reached=limit_reached,
     )
 
 
@@ -496,20 +527,43 @@ def decide(person, room, *, action, native, proof, implicit=False):
                 try:
                     receipt = approve_proof(item["id"], view, person)
                     rev = receipt["applied_revs"][-1]
-                except HTTPException as exc:
-                    # An unresolved durable revision keeps its reconciliation record.
-                    if exc.status_code != 503 and not _revision(
+                except Exception:
+                    # The journal owns the outcome when the writer raised after persisting.
+                    # Recover existing writes only. An unknown durable state remains fenced.
+                    from api.proposals import _settle
+
+                    with journal._connect() as work:
+                        states = {
+                            r[0]
+                            for r in work.execute(
+                                "SELECT state FROM config_revisions WHERE group_id=?",
+                                (bound["id"],),
+                            )
+                        }
+                    if "pending" in states or len(states) > 1:
+                        return None
+                    try:
+                        _settle(journal, bound["id"])
+                    except HTTPException as exc:
+                        if exc.status_code == 503:
+                            return None
+                        raise
+                    if states != {"committed"}:
+                        _clear_intent(journal, bound)
+                        return None
+                    written = _revision(
                         journal,
                         {
-                            "action": action,
                             "item": bound["id"],
+                            "action": "apply",
                             "version": bound["version"],
                             "account": actor.id,
                             "actor_name": name,
                         },
-                    ):
-                        _clear_intent(journal, bound)
-                    return None
+                    )
+                    if not written:
+                        return None
+                    rev = written["rev"]
                 finally:
                     _decision.reset(token)
             else:

@@ -68,7 +68,7 @@ def configure(value, *, expected, actor):
     return result
 
 
-def record_home(db, *, account, channel, revision, action):
+def record_home(db, *, account, channel, revision, action, limit_reached=False):
     """Called inside the committed decision's Core activity/receipt transaction."""
     if (
         channel not in _CHANNEL_NAMES
@@ -85,9 +85,9 @@ def record_home(db, *, account, channel, revision, action):
     reference = f"account-{account}" if re.fullmatch(r"[0-9a-f]{32}", account) else "Administrator"
     actor = display_id(row[0] if row else None, reference)
     db.execute(
-        """INSERT OR IGNORE INTO chat_home_outbox(revision,channel,actor,action,occurred)
-               VALUES(?,?,?,?,?)""",
-        (revision, channel, actor, action, time.time()),
+        """INSERT OR IGNORE INTO chat_home_outbox(revision,channel,actor,action,occurred,limit_reached)
+               VALUES(?,?,?,?,?,?)""",
+        (revision, channel, actor, action, time.time(), action == "apply" and limit_reached),
     )
     return (
         db.execute("SELECT first_revision FROM chat_approval_settings WHERE id=1").fetchone()[0] == revision
@@ -116,6 +116,8 @@ def flush_home():
                     detail = f"{row['actor']} {verb} revision {revision} via {channel}."
                     if row["first_use"]:
                         detail += " " + FIRST_USE
+                    if row["limit_reached"]:
+                        detail += " The daily limit of five chat approvals has been reached. Chat approvals resume at 00:00 UTC."
                     dest.execute(
                         """INSERT OR IGNORE INTO alerts(id,kind,subject,severity,summary,detail,
                         first_seen,last_seen,state) VALUES(?,'chat_change',?,'warning',?,?,?,?,'open')""",

@@ -22,6 +22,7 @@ class ChatPrincipal(Principal):
     account_version: int = 0
     generation: int = 0
     installation_binding: str = ""
+    access_version: str = ""
 
 
 def resolve(channel, external_id, group_id=None, *, record_use=False, generation, installation_binding):
@@ -58,7 +59,7 @@ def _resolve(db, store, channel, external_id, group_id, generation, installation
     elif audience == "call_content":
         caps = caps & {"calls.read", "calls.content"}
     return ChatPrincipal("service", "gateway", "gateway", caps, False, person, channel, external_id,
-                         group_id, audience, link["id"], account.token_version, generation, installation_binding)
+                         group_id, audience, link["id"], account.token_version, generation, installation_binding,account.edit_version)
 
 
 def current(principal):
