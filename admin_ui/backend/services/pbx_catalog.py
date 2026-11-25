@@ -169,7 +169,9 @@ async def _observe(key, *, queue=None, module=None, listing_schema=1):
                 and reply.get("error") == "unrecognised_asterisk_output"
                 else "unavailable"
             )
-        projection = {"listing_schema": listing_schema} if listing_schema in {2, 3} else {}
+        projection = (
+            {"listing_schema": listing_schema} if listing_schema in {2, 3} else {}
+        )
         data = validate(key, reply.get("result"), **projection)
         return {
             "coverage": "known",
@@ -191,7 +193,10 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
         principal.kind != "user"
         or not principal.has("config.read")
         or (
-            (catalog.GROUP_FOR.get(key) in {"channels", "queues"} or listing_schema == 3)
+            (
+                catalog.GROUP_FOR.get(key) in {"channels", "queues"}
+                or listing_schema == 3
+            )
             and not principal.has("calls.read")
         )
     ):
@@ -204,9 +209,14 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
         or listing_schema not in {1, 2, 3}
         or listing_schema == 2
         and key not in {"endpoints", "contacts"}
-        or listing_schema == 3 and key != "endpoints"
+        or listing_schema == 3
+        and key != "endpoints"
     ):
         raise HTTPException(400, "Unsupported listing schema.")
+    if key == "registrations":
+        if queue is not None or module is not None:
+            raise HTTPException(400, "Unreviewed display form.")
+        return await registration_counts(principal)
     if key not in catalog.COMMANDS:
         raise HTTPException(400, "Unreviewed display form.")
     if (key == "queue" and not catalog.valid_queue(queue)) or (
@@ -231,8 +241,12 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
     observation = _observe(key, **projection)
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
-    if listing_schema == 3 and (not principal.has("config.read") or not principal.has("calls.read")):
-        raise HTTPException(403, "Current calls read permission is required for active endpoint counts.")
+    if listing_schema == 3 and (
+        not principal.has("config.read") or not principal.has("calls.read")
+    ):
+        raise HTTPException(
+            403, "Current calls read permission is required for active endpoint counts."
+        )
     return result if await asyncio.to_thread(enabled, key) else unknown("disabled")
 
 
@@ -284,9 +298,12 @@ def _validate_pjsip(key, data, *, listing_schema=2):
             raise ValueError()
     elif (
         data["observed_endpoints"]
-        != data["unavailable_endpoints"] + data["not_in_use_endpoints"] + data.get("in_use_endpoints", 0)
+        != data["unavailable_endpoints"]
+        + data["not_in_use_endpoints"]
+        + data.get("in_use_endpoints", 0)
         or data["active_channels"] != data.get("in_use_endpoints", 0)
-        or data.get("in_use_endpoints", 0) > 0 and not data["inventory_complete"]
+        or data.get("in_use_endpoints", 0) > 0
+        and not data["inventory_complete"]
         or data["listed_contacts"]
         != data["available_contacts"]
         + data["nonqualified_contacts"]
@@ -302,3 +319,37 @@ def _validate_pjsip(key, data, *, listing_schema=2):
     ):
         raise ValueError()
     return data
+
+
+async def registration_counts(principal):
+    """One existing bounded reader/switch/task budget; no identities leave this projection."""
+    import math
+
+    try:
+        async with asyncio.timeout(4):
+            sample = await pbx_commands.read_registrations(principal)
+    except Exception:
+        return unknown("unavailable")
+    if not isinstance(sample, pbx_commands.RegistrationObservation):
+        return unknown("invalid_evidence")
+    if sample.coverage != "known":
+        return unknown(sample.reason or "unavailable")
+    if (
+        not math.isfinite(sample.observed_at)
+        or not time.time() - 15 <= sample.observed_at <= time.time() + 5
+    ):
+        return unknown("invalid_evidence")
+    counts = {
+        state + "_registrations": 0
+        for state in ("registered", "unregistered", "rejected", "stopped")
+    }
+    for row in sample.registrations:
+        counts[row.status + "_registrations"] += 1
+    if not await asyncio.to_thread(pbx_commands.registration_reads_enabled):
+        return unknown("disabled")
+    return {
+        "coverage": "known",
+        "observed_at": sample.observed_at,
+        "data": {"observed_registrations": len(sample.registrations), **counts},
+        "reason": None,
+    }

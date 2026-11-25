@@ -28,7 +28,6 @@ class Read(BaseModel):
         return self
 
 
-
 class Update(settings.Policy):
     expected: int = Field(strict=True, ge=1, lt=2**63)
 
@@ -66,7 +65,7 @@ async def save(
         raise HTTPException(503, "Display settings unavailable.") from None
 
 
-async def _active_reader(request: Request, previous: Principal):
+async def _active_reader(request: Request, previous: Principal, *, calls_read=True):
     """Reauthenticate the original session; bypass its per-request cached grants."""
     from auth import oauth2_scheme
     from services.principal import _resolve_session
@@ -77,15 +76,22 @@ async def _active_reader(request: Request, previous: Principal):
         fresh != previous
         or user.must_change_password
         or not fresh.has("config.read")
-        or not fresh.has("calls.read")
+        or calls_read
+        and not fresh.has("calls.read")
     ):
-        raise HTTPException(403, "Access changed during the read. Check your current permissions and retry.")
+        raise HTTPException(
+            403,
+            "Access changed during the read. Check your current permissions and retry.",
+        )
 
 
 @router.post("/catalog/read")
 @policy(cap("config.read"))
 async def read(
-    body: Read, request: Request, response: Response, principal: Principal = Depends(get_principal)
+    body: Read,
+    request: Request,
+    response: Response,
+    principal: Principal = Depends(get_principal),
 ):
     response.headers["Cache-Control"] = "no-store"
     if principal.kind != "user" or not principal.has("config.read"):
@@ -94,10 +100,14 @@ async def read(
         key, queue = resolve_request(body.command)
     except Refused as error:
         raise HTTPException(400, {"reason": str(error)}) from None
-    projection = {"listing_schema": body.listing_schema} if body.listing_schema in {2, 3} else {}
+    projection = (
+        {"listing_schema": body.listing_schema} if body.listing_schema in {2, 3} else {}
+    )
     if queue is not None:
         projection["module" if key == "module" else "queue"] = queue
     result = await catalog.read(principal, key, **projection)
     if body.listing_schema == 3:
         await _active_reader(request, principal)
+    elif key == "registrations":
+        await _active_reader(request, principal, calls_read=False)
     return result

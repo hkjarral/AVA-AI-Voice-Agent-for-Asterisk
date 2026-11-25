@@ -125,6 +125,9 @@ def valid_queue(value):
 
 
 def resolve_request(text):
+    # Alias only: service routes to the existing registration reader, not this helper catalog.
+    if text == "pjsip show registrations":
+        return "registrations", None
     if type(text) is str:
         from .catalog_modules import valid_module
 

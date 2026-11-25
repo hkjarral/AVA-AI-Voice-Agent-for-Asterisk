@@ -65,7 +65,7 @@ export default function AlertSettings(){
                             form.setValue(old=>({...old,registration_reads:enabled,enabled:enabled?old.enabled:{...old.enabled,phone_line_down:false}}));
                         }}/>Read local Asterisk registrations
                 </label>
-                <p className="text-sm text-muted-foreground">Authorized operators can check outbound line registration in Ask AVA.
+                <p className="text-sm text-muted-foreground">Authorized operators can request pjsip show registrations in Ask AVA for aggregate outbound registration counts.
                     A reply in a linked chat sends that status to the chat service. Turn on Phone line down below to check every minute.</p>
             </div>
             <fieldset className="space-y-3" disabled={form.saving}>
