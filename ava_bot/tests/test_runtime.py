@@ -512,10 +512,12 @@ async def test_current_core_delivery_admission_is_required_for_private_replies(r
 
 
 @pytest.mark.parametrize("notice, expected", [
+    ("AVA cannot read its call history right now. Open AVA, go to System and check the connection list.",
+     "AVA cannot read its call history right now. Open AVA, go to System and check the connection list."),
     ("That card is not yours or has expired.", "That card is not yours or has expired."),
     ("Searching contacts by name requires the call content permission.",
      "Searching contacts by name requires the call content permission."),
-    ("That card is not yours or has expired. Contact: private fixture", "This request is unavailable."),
+    ("That card is not yours or has expired. Contact: private fixture", "AVA could not confirm this request. Try again, or open AVA and check System."),
 ])
 async def test_runtime_relays_only_fixed_contact_permission_and_stale_card_notices(notice, expected):
     core=Core()

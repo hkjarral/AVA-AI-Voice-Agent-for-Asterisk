@@ -123,7 +123,7 @@ def _finding(stage_data, trace, disclosure, *, commentary=None, model=None):
                   commentary=commentary, model=model, tool_trace=trace, disclosure=disclosure)
 
 
-_OFF = "Ask AVA is off. An administrator can enable it and choose a text provider on the Providers page."
+ASK_DISABLED = "Ask AVA is off. An administrator can enable it and choose a text provider on the Providers page."
 _CALL_TOOLS = {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}
 
 
@@ -174,8 +174,8 @@ async def ask(principal: Principal, question: str, *, call_id: str | None = None
         policy = {"enabled": False}
     if not policy["enabled"]:
         if call_id:
-            return _finding(stage_data, trace, _OFF + " No model was used.")
-        return Answer(text=_OFF, disclosure="No model was used.")
+            return _finding(stage_data, trace, ASK_DISABLED + " No model was used.")
+        return Answer(text=ASK_DISABLED, disclosure="No model was used.")
     if call_id and not stage_data.get("explain"):
         return _finding(stage_data, trace, "No model was used.")
     # Only a request eligible for model use needs a quota reservation.

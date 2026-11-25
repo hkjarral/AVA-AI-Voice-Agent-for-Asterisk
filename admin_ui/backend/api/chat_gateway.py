@@ -12,7 +12,7 @@ from assistant import dispatcher
 from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
-from assistant.runtime import ask
+from assistant.runtime import ASK_DISABLED, ask
 from services import chat_report_commands
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
@@ -22,6 +22,47 @@ from services.route_policy import CHAT_SIGNED, policy
 router = APIRouter(prefix="/internal/chat")
 UNLINKED = "This chat has no access. Link your account in AVA or ask your administrator."
 SLOW = "Too many requests. Please try again later."
+
+HISTORY_UNREADABLE = "AVA cannot read its call history right now. Open AVA, go to System and check the connection list."
+LIVE_UNREADABLE = "AVA cannot check live calls right now. Open AVA, go to System and check the engine connection."
+STATUS_UNREADABLE = "AVA cannot read system status right now. Open AVA and check System."
+NO_PERMISSION = "This question needs a permission your chat does not have. Ask your AVA administrator to check your access."
+MODEL_HELP = "Ask AVA is off. Try Calls today, Live calls or System status. For other questions, ask an administrator to enable Ask AVA on the Providers page."
+TRY_AGAIN = "AVA could not confirm this request. Try again, or open AVA and check System."
+
+_FIXED_QUESTIONS = {
+    "calls today": "call_stats",
+    "how many calls today": "call_stats",
+    "how many calls did we get today": "call_stats",
+    "how many calls did we receive today": "call_stats",
+    "live calls": "list_active_calls",
+    "active calls": "list_active_calls",
+    "how many calls are active": "list_active_calls",
+    "system status": "system_health",
+    "system health": "system_health",
+}
+
+
+async def _fixed_answer(principal, tool):
+    notice = {"call_stats": HISTORY_UNREADABLE, "list_active_calls": LIVE_UNREADABLE,
+              "system_health": STATUS_UNREADABLE}[tool]
+    try:
+        result = await dispatcher.call_tool(principal, tool, {"period": "today"} if tool == "call_stats" else {})
+    except ToolError as exc:
+        return "unavailable", NO_PERMISSION if exc.code == "forbidden" else notice
+    except (TimeoutError, OSError, sqlite3.Error, AdminStateError):
+        return "unavailable", notice
+    if tool == "system_health":
+        state = result.get("state", result.get("status"))
+        if state in ("ready", "healthy", "degraded", "error", "unreachable", "stale", "warning", "disabled"):
+            return "completed", f"System status is {state}. Open System in AVA for details."
+    else:
+        live = tool == "list_active_calls"
+        count = result.get("active_calls" if live else "total")
+        if type(count) is int and count >= 0 and (not live or result.get("available") is True):
+            unit = "call" if count == 1 else "calls"
+            return "completed", f"{count} active {unit}." if live else f"{count} {unit} today."
+    return "unavailable", notice
 
 
 class ChatIdentity(BaseModel):
@@ -200,15 +241,10 @@ async def handle_message(payload):
             card, decision = offered
             privacy_notice = card["kind"] == "text"
             text, outcome = "", "completed"
-        elif question == "how many calls today":
-            stats = await dispatcher.call_tool(principal, "call_stats", {"period": "today"})
-            total = stats.get("total")
-            if type(total) is not int or total < 0:
-                raise ToolError("unavailable")
-            setup_test = body.channel == "telegram" and not body.is_group
-            unit = "call" if total == 1 else "calls"
-            text = f"{total} {unit} today."
-            outcome = "completed"
+        elif question in _FIXED_QUESTIONS:
+            tool = _FIXED_QUESTIONS[question]
+            outcome, text = await _fixed_answer(principal, tool)
+            setup_test = outcome == "completed" and tool == "call_stats" and body.channel == "telegram" and not body.is_group
         else:
             with contact_candidates.conversation(principal, body.conversation_id, body.text, thread_ts=body.thread_ts) as lookup:
                 card = lookup.pick(body.text)
@@ -228,10 +264,12 @@ async def handle_message(payload):
                             privacy_notice = card["kind"] == "text"
                     text = "" if card else redact_for(principal, answer.text)
                     outcome = "completed" if card or answer.model or answer.proposals else "unavailable"
+                    if outcome == "unavailable" and answer.text == ASK_DISABLED:
+                        text = MODEL_HELP
     except Limited:
         return await finish("rate_limited", SLOW)
     except (ToolError, TimeoutError, OSError, sqlite3.Error, AdminStateError):
-        return await finish("unavailable", "This request is unavailable.")
+        return await finish("unavailable", TRY_AGAIN)
     if not await asyncio.to_thread(chat_authority.current, principal):
         return await finish("withheld", UNLINKED)
     return await finish(outcome, text, card)

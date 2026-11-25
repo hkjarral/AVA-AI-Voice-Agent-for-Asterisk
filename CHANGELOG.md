@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Linked chats can answer Calls today, Live calls and System status without an assistant model. Replies explain where operators can check a failed history or engine connection.
+
 - My Chat and the setup wizard show each Telegram linking step separately, with a primary bot link, a copyable private code and its expiry time. Done refreshes the connected account list.
 
 - My Chat now explains how to recover when code creation fails. Telegram setup shows when linking is ready, and chat settings identify the next step when a change cannot be confirmed.

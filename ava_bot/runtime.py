@@ -409,10 +409,15 @@ class ChannelSession:
                 UNAVAILABLE_CHANGE,
                 "That card is not yours or has expired.",
                 "Searching contacts by name requires the call content permission.",
+                "AVA cannot read its call history right now. Open AVA, go to System and check the connection list.",
+                "AVA cannot check live calls right now. Open AVA, go to System and check the engine connection.",
+                "AVA cannot read system status right now. Open AVA and check System.",
+                "This question needs a permission your chat does not have. Ask your AVA administrator to check your access.",
+                "Ask AVA is off. Try Calls today, Live calls or System status. For other questions, ask an administrator to enable Ask AVA on the Providers page.",
                 "Too many requests. Please try again later.",
             )
             if result.get("kind") != "text" or reason not in safe_refusals:
-                reason = "This request is unavailable."
+                reason = "AVA could not confirm this request. Try again, or open AVA and check System."
             if reason == NO_ACCESS and event.group is None:
                 if self.name == "telegram" and text == "/start":
                     reason = (
