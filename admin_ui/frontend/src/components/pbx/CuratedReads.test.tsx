@@ -7,6 +7,7 @@ import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
     applications: false,
+    bridge_inventory: false,
     workload: false,
     modules:false,
     media_inventory: false,
@@ -295,4 +296,31 @@ it('uses only exact application registration through the separate group', async 
     fireEvent.change(input,{target:{value:'Stasis'}});fireEvent.click(read);
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'core show application Stasis'}));
     expect(await screen.findByText(/exact requested dialplan application is registered/)).toBeInTheDocument();
+});
+
+it('shows partial bridge membership counts and separate technology inventory', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,bridge_inventory:true}}});
+    vi.mocked(axios.post).mockResolvedValueOnce({data:{coverage:'known',observed_at:1,data:{observed_bridges:1,observed_bridge_member_channels:1,inventory_complete:false}}})
+        .mockResolvedValueOnce({data:{coverage:'known',observed_at:2,data:{observed_bridge_technologies:4,observed_suspended_technologies:0,inventory_complete:false}}});
+    render(<CuratedReads canManage={false}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Read Bridge observations'}));
+    expect(await screen.findByText(/1 bridge row with 1 bridge-member channel.*not distinct calls/)).toBeVisible();
+    expect(screen.getByText(/Active bridge counts require call read permission/)).toBeVisible();
+    expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'bridge show all'});
+    fireEvent.change(screen.getByLabelText('Bridge display'),{target:{value:'bridge technology show'}});
+    expect(screen.queryByText(/1 bridge row with/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Read Bridge observations'}));
+    expect(await screen.findByText(/4 bridge technology rows.*no native total/)).toBeVisible();
+    expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'bridge technology show'});
+});
+
+
+it('saves the independent default-off bridge choice without widening other groups', async () => {
+    vi.mocked(axios.put).mockResolvedValue({data:{version:2,enabled:{...enabled,bridge_inventory:true}}});
+    render(<CuratedReads canManage />);
+    fireEvent.click(await screen.findByRole('checkbox',{name:'Enable Bridge observations'}));
+    expect(screen.getByRole('button',{name:'Read Bridge observations'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button',{name:'Save display groups'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/pbx/catalog/settings',{expected:1,enabled:{...enabled,bridge_inventory:true}}));
+    await waitFor(()=>expect(screen.getByRole('button',{name:'Read Bridge observations'})).toBeEnabled());
 });

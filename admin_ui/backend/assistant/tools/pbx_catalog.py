@@ -202,6 +202,20 @@ class Application(BaseModel):
     state: Literal["registered", "not_registered"]
 
 
+class Bridges(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_bridges: int = Field(strict=True,ge=0,le=500)
+    observed_bridge_member_channels: int = Field(strict=True,ge=0,le=500)
+    inventory_complete: Literal[False]
+
+
+class BridgeTechnologies(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_bridge_technologies: int = Field(strict=True,ge=1,le=4)
+    observed_suspended_technologies: Literal[0]
+    inventory_complete: Literal[False]
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
@@ -209,6 +223,8 @@ class Result(BaseModel):
     data: (
         Applications
         | Application
+        | Bridges
+        | BridgeTechnologies
         | Taskprocessors
         | TaskprocessorAlerts
         | Codecs
@@ -235,7 +251,7 @@ class Result(BaseModel):
     ) = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Application registration is point-in-time listing evidence only, not configured routing, functioning ARI/AudioSocket or successful calls. An exact supplied case-sensitive name is required; names/help descriptions never leave the helper. Registration counts describe a current outbound registration observation, not inbound/outbound call reachability or missed calls; unregistered/stopped can be intentional. No per-line registration IDs are returned. Task queues are point-in-time workload counts, not CPU utilization, calls or health. Historical maximum depth and processed tasks are lifetime counters, not current backlog or observed alerts. Only the native zero-alerted-subsystem layout is verified; positive or unfamiliar alert rows return unknown. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Counts cover parsed displayed rows; inventory_complete refers only to that CLI listing when a matching total is present, not overall PBX health. Reviewed ringall queue rows remain restricted; exact named queues may include Local waiting callers. PJSIP listing schema2 distinguishes Unavailable/Not in use endpoint rows and Avail/NonQual/Unavail contacts. Unavail is Asterisk’s reported qualification failure, not proof of carrier or call health. NonQual is unqualified with unknown current reachability; contact presence does not establish registration or phone-line health. Module counts reconcile displayed rows with their native total, not overall health. A named module requires one unique exact match; substring or ambiguous matches yield unknown. Module names/descriptions never leave the helper. Other layouts yield unknown. Do not interpret unknown as offline or empty."
+        "Bridge counts cover displayed rows only, with no native total or completeness claim. Only reviewed one-member holding bridges and unsuspended technology rows qualify; other shapes remain unknown. Bridge memberships are not calls, people, media health or transfer success. No bridge IDs, names or channel details are shared. Only the requested reviewed display is observed. Application registration is point-in-time listing evidence only, not configured routing, functioning ARI/AudioSocket or successful calls. An exact supplied case-sensitive name is required; names/help descriptions never leave the helper. Registration counts describe a current outbound registration observation, not inbound/outbound call reachability or missed calls; unregistered/stopped can be intentional. No per-line registration IDs are returned. Task queues are point-in-time workload counts, not CPU utilization, calls or health. Historical maximum depth and processed tasks are lifetime counters, not current backlog or observed alerts. Only the native zero-alerted-subsystem layout is verified; positive or unfamiliar alert rows return unknown. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Counts cover parsed displayed rows; inventory_complete refers only to that CLI listing when a matching total is present, not overall PBX health. Reviewed ringall queue rows remain restricted; exact named queues may include Local waiting callers. PJSIP listing schema2 distinguishes Unavailable/Not in use endpoint rows and Avail/NonQual/Unavail contacts. Unavail is Asterisk’s reported qualification failure, not proof of carrier or call health. NonQual is unqualified with unknown current reachability; contact presence does not establish registration or phone-line health. Module counts reconcile displayed rows with their native total, not overall health. A named module requires one unique exact match; substring or ambiguous matches yield unknown. Module names/descriptions never leave the helper. Other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -264,7 +280,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show applications; core show application <one exact case-sensitive application name> (registered status only, no help descriptions, no proof of working routing or calls); pjsip show registrations (the existing registration-read switch, aggregate counts only); core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. Explicit listing_schema3 for endpoints additionally requires calls.read and reports reviewed one-channel Up/In use rows as aggregate endpoint counts; other active layouts remain unknown. No call identifiers or caller/dialplan fields are returned. NonQual never means offline or reachable. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: bridge show all (requires current calls.read too); bridge technology show; core show applications; core show application <one exact case-sensitive application name> (registered status only, no help descriptions, no proof of working routing or calls); pjsip show registrations (the existing registration-read switch, aggregate counts only); core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. Explicit listing_schema3 for endpoints additionally requires calls.read and reports reviewed one-channel Up/In use rows as aggregate endpoint counts; other active layouts remain unknown. No call identifiers or caller/dialplan fields are returned. NonQual never means offline or reachable. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
@@ -273,7 +289,8 @@ async def curated_read(principal, args):
     except Refused as error:
         return {"coverage": "unknown", "reason": str(error), "data": None}
     if (
-        pbx_catalog.catalog.GROUP_FOR.get(key) in {"channels", "queues"}
+        key == "bridges"
+        or pbx_catalog.catalog.GROUP_FOR.get(key) in {"channels", "queues"}
         or args.listing_schema == 3
     ) and not person.has("calls.read"):
         raise ToolError("forbidden")

@@ -19,6 +19,7 @@ def test_default_off_and_strict():
             "modules":False,
             "workload":False,
             "applications":False,
+            "bridge_inventory":False,
         },
     }
     for bad in (
@@ -35,6 +36,7 @@ def test_default_off_and_strict():
             "modules":False,
             "workload":False,
             "applications":False,
+            "bridge_inventory":False,
         },
     ):
         with pytest.raises(ValueError):

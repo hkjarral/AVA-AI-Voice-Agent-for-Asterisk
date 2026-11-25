@@ -16,6 +16,8 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 class Command(Enum):
     APPLICATIONS = "core show applications"
+    BRIDGES = "bridge show all"
+    BRIDGE_TECHNOLOGIES = "bridge technology show"
     TASKPROCESSORS = "core show taskprocessors"
     TASKPROCESSOR_ALERTS = "core show taskprocessor alerted subsystems"
     CODECS = "core show codecs"

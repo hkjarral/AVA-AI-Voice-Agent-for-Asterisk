@@ -36,7 +36,10 @@ def validate(key, data, *, listing_schema=1):
         raise ValueError()
     if listing_schema in {2, 3}:
         return _validate_pjsip(key, data, listing_schema=listing_schema)
-    from pbx_helper import catalog_media, catalog_workload
+    from pbx_helper import catalog_media, catalog_workload, catalog_bridges
+
+    if key in catalog_bridges.KEYS:
+        return catalog_bridges.validate(key, data)
 
     if key in catalog_workload.KEYS:
         return catalog_workload.validate(key, data)
@@ -193,6 +196,39 @@ async def _observe(key, *, queue=None, module=None, application=None, listing_sc
         return unknown("unavailable")
 
 
+def _bridge_reader(principal, key):
+    """Re-observe current human grants before/after exposing bridge evidence."""
+    from services.accounts import AccountStore, recovery_account
+
+    account = (
+        recovery_account(principal.name)
+        if principal.id == "recovery"
+        else AccountStore().get(principal.id)
+    )
+    required = {"config.read", "calls.read"} if key == "bridges" else {"config.read"}
+    if (
+        principal.kind != "user"
+        or not required <= principal.capabilities
+        or account is None
+        or account.disabled
+        or account.username != principal.name
+        or not required <= account.capabilities
+    ):
+        raise HTTPException(
+            403, "Current human read permission is required for bridge observations."
+        )
+    if account.is_recovery:
+        import auth
+
+        user = auth.get_user(principal.name)
+        if user is None or user.disabled:
+            raise HTTPException(403, "Current recovery read permission is required.")
+        return "recovery", auth.recovery_password_version(
+            principal.name, user.hashed_password
+        )
+    return account.token_version, account.session_generation
+
+
 async def read(
     principal, key, *, queue=None, module=None, application=None, listing_schema=1
 ):
@@ -221,6 +257,8 @@ async def read(
         and key != "endpoints"
     ):
         raise HTTPException(400, "Unsupported listing schema.")
+    if key in {"bridges", "bridge_technologies"}:
+        bridge_authority = await asyncio.to_thread(_bridge_reader, principal, key)
     if key == "registrations":
         if queue is not None or module is not None:
             raise HTTPException(400, "Unreviewed display form.")
@@ -257,6 +295,9 @@ async def read(
     observation = _observe(key, **projection)
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
+    if key in {"bridges", "bridge_technologies"}:
+        if await asyncio.to_thread(_bridge_reader, principal, key) != bridge_authority:
+            raise HTTPException(403, "Access changed during the read. Retry with current credentials.")
     if listing_schema == 3 and (
         not principal.has("config.read") or not principal.has("calls.read")
     ):

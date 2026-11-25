@@ -6,6 +6,8 @@ from . import ctl
 COMMANDS = {
     "applications": ctl.Command.APPLICATIONS,
     "application": ctl.Command.APPLICATIONS,
+    "bridges": ctl.Command.BRIDGES,
+    "bridge_technologies": ctl.Command.BRIDGE_TECHNOLOGIES,
     "taskprocessors": ctl.Command.TASKPROCESSORS,
     "taskprocessor_alerts": ctl.Command.TASKPROCESSOR_ALERTS,
     "modules": ctl.Command.MODULES,
@@ -59,6 +61,7 @@ GROUP_FOR["pjsip_version"] = "version"
 
 GROUP_FOR["module"] = "modules"
 GROUP_FOR["application"] = "applications"
+GROUP_FOR.update({"bridges": "bridge_inventory", "bridge_technologies": "bridge_inventory"})
 GROUP_FOR.update({"taskprocessors": "workload", "taskprocessor_alerts": "workload"})
 
 
@@ -202,6 +205,12 @@ def parse(key, text, *, queue=None, module=None, application=None, listing_schem
         if queue is not None:
             raise ctl.UnrecognisedOutput()
         return catalog_pjsip.parse(key, text, active=listing_schema == 3)
+    if key in {"bridges", "bridge_technologies"}:
+        from . import catalog_bridges
+
+        if queue is not None or module is not None:
+            raise ctl.UnrecognisedOutput()
+        return catalog_bridges.parse(key, text)
     if key in {"taskprocessors", "taskprocessor_alerts"}:
         from . import catalog_workload
 

@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, Toggle, TextInput, Select} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload' | 'applications';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload' | 'applications' | 'bridge_inventory';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -12,6 +12,7 @@ type Observation = {
 };
 const groups: { key: Key; label: string; command: string }[] = [
     { key: 'applications', label: 'Dialplan application registration', command: 'core show applications' },
+    {key:'bridge_inventory',label:'Bridge observations',command:'bridge show all'},
     { key: 'workload', label: 'PBX workload', command: 'core show taskprocessors' },
     { key: 'media_inventory', label: 'Media inventory', command: 'core show codecs' },
     { key: 'version', label: 'Asterisk version', command: 'core show version' },
@@ -45,6 +46,10 @@ function detail(key: Key, value: Observation) {
         }
     }
     const data = value.data;
+    if (key === 'bridge_inventory') {
+        if ('observed_bridge_technologies' in data) return `Asterisk displayed ${data.observed_bridge_technologies} bridge technology rows with ${data.observed_suspended_technologies} suspended. There is no native total; this is not complete inventory or a readiness check.`;
+        return `Asterisk displayed ${data.observed_bridges} bridge ${data.observed_bridges === 1 ? 'row' : 'rows'} with ${data.observed_bridge_member_channels} bridge-member ${data.observed_bridge_member_channels === 1 ? 'channel' : 'channels'}. Memberships are not distinct calls or people. There is no native total; these rows do not prove complete inventory, media health or transfer success.`;
+    }
     if (key === 'workload') {
         if ('reported_alerted_subsystems' in data) return `Asterisk reported ${data.reported_alerted_subsystems} alerted taskprocessor subsystems. Only the zero-alert listing is currently verified; positive or unfamiliar listings remain unknown. This does not establish PBX health.`;
         return `Asterisk listed ${data.reported_taskprocessors} taskprocessors with ${data.queued_tasks} queued tasks across ${data.nonempty_queues} nonempty queues. The largest current queue is ${data.largest_current_queue}; the historical maximum depth is ${data.historical_max_depth}. The processed-task counter totals ${data.processed_tasks}. Historical counters are not current backlog or reported subsystem alerts.`;
@@ -88,6 +93,7 @@ function detail(key: Key, value: Observation) {
 }
 export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
+    const [bridgeForm, setBridgeForm] = useState('bridge show all');
     const [workloadForm, setWorkloadForm] = useState('core show taskprocessors');
     const [mediaForm, setMediaForm] = useState('core show codecs');
     const [versionForm, setVersionForm] = useState('core show version');
@@ -122,6 +128,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const choices = form.value?.enabled;
     const busy = form.saving || reading;
     async function read(key: Key, command: string) {
+        if (key === 'bridge_inventory') command = bridgeForm;
         if (key === 'workload') command = workloadForm;
         if (key === 'applications' && !applicationValid) return;
         if (key === 'applications' && application) command = `core show application ${application}`;
@@ -207,6 +214,15 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             <TextInput aria-label="One exact queue (optional)" value={queue} maxLength={64} disabled={busy || !settings.enabled.queues}
                                 onChange={event => {setQueue(event.target.value); setResults(previous => ({...previous, queues: undefined}));}} />
                             <span className="block text-sm">Leave blank for the reviewed queue listing. Queue names are case-sensitive; only letters, digits, underscore and hyphen are supported. Other layouts remain unknown.</span>
+                        </label>}
+                        {group.key === 'bridge_inventory' && <label className="w-full space-y-1">
+                            <span>Bridge display</span>
+                            <Select aria-label="Bridge display" aria-describedby="bridge-display-help" value={bridgeForm} disabled={busy || !settings.enabled.bridge_inventory}
+                                onChange={event => {setBridgeForm(event.target.value);setResults(previous=>({...previous,bridge_inventory:undefined}));}}>
+                                <option value="bridge show all">Observed bridge memberships</option>
+                                <option value="bridge technology show">Listed bridge technologies</option>
+                            </Select>
+                            <span id="bridge-display-help" className="block whitespace-normal text-sm">Active bridge counts require call read permission. Both lists have no native total and report displayed rows only. Only reviewed holding-bridge and unsuspended technology layouts qualify; other output remains unknown. Names, IDs and channel details are not shared.</span>
                         </label>}
                         {group.key === 'workload' && <label className="w-full space-y-1">
                             <span>Workload display</span>

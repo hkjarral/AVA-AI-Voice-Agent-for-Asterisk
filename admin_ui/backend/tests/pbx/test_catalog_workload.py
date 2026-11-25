@@ -172,7 +172,7 @@ def test_migration_preserves_all_prior_group_generations_and_defaults_off():
         settings.PREVIOUS_GROUPS,
         settings.VERSION_GROUPS,
         settings.MEDIA_GROUPS,
-        tuple(k for k in settings.GROUPS if k not in {"workload", "applications"}),
+        settings.MODULE_GROUPS,
     ]:
         db = sqlite3.connect(":memory:")
         settings.create_tables(db)

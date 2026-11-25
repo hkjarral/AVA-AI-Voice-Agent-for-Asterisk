@@ -95,7 +95,7 @@ def test_group_migration_preserves_previous_flags():
         settings.VERSION_GROUPS,
         settings.MEDIA_GROUPS,
         settings.MODULE_GROUPS,
-        tuple(k for k in settings.GROUPS if k != "applications"),
+        settings.WORKLOAD_GROUPS,
     ]:
         db = sqlite3.connect(":memory:")
         settings.create_tables(db)

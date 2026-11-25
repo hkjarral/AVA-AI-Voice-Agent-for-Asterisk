@@ -108,7 +108,9 @@ async def read(
             {"module": "module", "application": "application"}.get(key, "queue")
         ] = queue
     result = await catalog.read(principal, key, **projection)
-    if body.listing_schema == 3:
+    if key in {"bridges", "bridge_technologies"}:
+        await _active_reader(request, principal, calls_read=key == "bridges")
+    elif body.listing_schema == 3:
         await _active_reader(request, principal)
     elif key == "registrations":
         await _active_reader(request, principal, calls_read=False)
