@@ -12,7 +12,23 @@ Read [the operator upgrade guide](UPGRADE_8.md) and applicable repository instru
 
 Run the installed binary's `agent update --help`, then `agent update --plan --plan-json --ref <exact-published-tag>` from the installation root. Substitute the reviewed tag. stdout is JSON; progress goes to stderr. Planning fetches refs and inspects state. Do not treat it as an offline/no-network operation or an authorization to apply.
 
-Inventory local changes independently with `git status --porcelain=v1 -z --untracked-files=all`. Compare the filenames with the plan. In v7.7.5, an unstaged tracked edit may lose its leading character in the JSON display. The default plan omits untracked files, and ignored settings need a separate inventory. Keep the original paths in the recovery record without printing credentials.
+Inventory local changes independently before planning. Run these commands from the confirmed installation checkout; they do not update source, images or configuration. The output files may contain passwords, private prompts and other sensitive data: keep them private, outside the checkout, and do not paste them into chat or commit them. The newly created directory avoids overwriting an earlier record.
+
+```bash
+umask 077
+upgrade_record="$(mktemp -d /tmp/ava-upgrade-review.XXXXXX)"
+git --version > "$upgrade_record/git-version.txt"
+git status --porcelain -z --untracked-files=all > "$upgrade_record/local-files.nul"
+git status --porcelain -z --ignored --untracked-files=all > "$upgrade_record/local-and-ignored-files.nul"
+git log --format=fuller origin/main..HEAD > "$upgrade_record/local-commits.txt"
+git diff --binary --full-index > "$upgrade_record/unstaged.patch"
+git diff --cached --binary --full-index > "$upgrade_record/staged.patch"
+printf 'Private inventory: %s\n' "$upgrade_record"
+```
+
+Check every command succeeded. If `origin/main` is absent or is not the installation's actual upstream, stop and ask the operator to confirm the upstream; do not fetch or substitute another branch silently. This comparison uses the currently recorded remote ref, not proof that it is current. `--porcelain` without a version suffix supports older Git; `-z` preserves filename bytes with NUL separators. Review these records with a NUL-aware tool rather than splitting on lines. The ignored inventory identifies paths but does not copy their contents. Patches omit untracked and ignored contents, databases and external stores: preserve those separately in the coherent recovery snapshot. Move the record to agreed durable private storage outside the checkout before proceeding; `/tmp` may be cleared.
+
+Compare the filenames with the plan. In v7.7.5, an unstaged tracked edit may lose its leading character in the JSON display. The default plan omits untracked files, and ignored settings need a separate inventory. Keep the original paths in the recovery record without printing credentials. Plan JSON replaces invalid UTF-8 filename bytes with replacement characters; it is not a byte-exact filename inventory. If any name cannot be matched unambiguously, stop and use the NUL-delimited Git inventory with the operator before choosing a file policy. Do not rename or overwrite a file based only on its JSON display.
 
 The v7.7.5 and 8.0 CLI plan uses these keys (Web adds its own evidence; do not assume identical envelopes):
 
@@ -21,6 +37,7 @@ The v7.7.5 and 8.0 CLI plan uses these keys (Web adds its own evidence; do not a
 | `repo_root`, `remote`, `ref`, `current_branch`, `target_branch`, `checkout`, `would_checkout` | Verify the actual installation and intended target; do not silently enable checkout switching. |
 | `old_sha`, `new_sha`, `relation`, `code_changed`, `update_available` | Confirm immutable revision and fast-forward/equal/ahead/diverged state. Divergence is a refusal to resolve with the operator. |
 | `dirty`, `local_changes`, `would_stash`, `would_overwrite`, `would_abort` | Explain exactly what happens to local edits. Choose retain or abort unless overwrite loss was explicitly authorized and separately backed up. |
+| `no_stash`, `stash_untracked` | Confirm whether automatic saving of edits is disabled and whether untracked files are included. Neither setting includes ignored files. Do not change either without reviewing the independent inventory. |
 | `local_file_count`, `local_files`, `local_files_truncated` | Account for displaced edits. A truncated list is not a full inventory. |
 | `rebuild_mode`, `compose_changed`, `services_rebuild`, `services_restart`, `skipped_services` | Review only selected components, including optional Local AI. A rebuild list does not prove runtime readiness. |
 | `changed_file_count`, `changed_files`, `changed_files_truncated`, `warnings` | Explain changes and outstanding limits; missing optional keys do not prove absence of risk. |
@@ -44,3 +61,16 @@ Follow [supervisor rollback](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrad
 A rollback rebuild is not proof of exact former image digest or database restoration. Preserve post-upgrade business records and obtain a deliberate data-restore decision before rewinding them. Configuration ZIP import is not a full-machine restore: installed Agents and Knowledge have specific preservation/adoption behavior. [Agent migration](MIGRATION.md#agent-greeting-and-prompt), [Knowledge restoration](knowledge-restore.md), [integration backups](INTEGRATION_BACKUPS.md).
 
 Report the evidence and remaining limits separately. Source tests and one synthetic rehearsal do not qualify every topology. Never claim a successful call from health alone, a historical updater guarded, or the release published without verifying those facts. Do not expose private receipts in public documentation or make third-party/provider requests merely to complete an upgrade checklist.
+
+## Stop and hand back
+
+Stop before the next modifying action if any command fails, any preflight refuses, any conflict appears, any unexpected file or local commit is found, or the actual source, Docker server, runtime or backup cannot be established. A file the operator did not mention needs a keep/overwrite decision; do not infer consent from a general request to upgrade. Obtain explicit consent for each proposed overwrite after showing what would be lost and where its verified private backup is held. Keep private contents out of that summary. If a job already exists, report and follow that job rather than starting another.
+
+Never delete `data/`, run `docker compose down -v` or `docker system prune`, use `--rebuild none` or `--skip-check` to proceed, force-reset the checkout, or edit FreePBX-managed files or anything under `/etc/asterisk` as part of this upgrade. Do not remove locks, journals, recovery images or saved edits to make a refusal disappear. Ask the operator or installation administrator to resolve the cause through the documented route.
+
+Hand back a short report with:
+
+1. Installation path, source and running-image identities, intended target, and whether work stopped, completed or remains uncertain.
+2. Local changes and commits found; what was kept and where it runs; what was overwritten only with consent; unresolved files and decisions.
+3. Private recovery snapshot and diff-record locations, verification results, and exact saved stash reference if one exists. Do not print their contents or assume a stash exists.
+4. The durable job ID/status, checks actually run and their results, remaining readiness limits, and the next action requiring the operator. Health alone does not prove a successful call.

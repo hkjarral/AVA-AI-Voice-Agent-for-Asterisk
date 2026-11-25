@@ -156,7 +156,7 @@ agent update --plan
 agent update --plan --plan-json --ref main
 ```
 
-Apply an update:
+Apply an update only after reviewing the plan and the selected local-file policy. The examples below list alternatives, not a sequence to run:
 
 ```bash
 agent update
@@ -172,6 +172,8 @@ agent update --stash-untracked
 agent update --backup-id before-upgrade
 agent update --self-update=false
 ```
+
+**Do not use `--rebuild none` or `--skip-check` for a normal upgrade or to bypass a refusal.** The former can leave running containers on old code; the latter omits the normal check. They are only for a separately reviewed manual recovery with independent runtime and call-safety verification. `--no-stash` disables automatic saving of tracked edits; `--stash-untracked` adds untracked files but still excludes ignored files. Preserve and review local files before choosing either. See [the assistant inventory and stop rules](UPGRADE_8_FOR_AI_ASSISTANTS.md#stop-and-hand-back).
 
 Before changing Git state, the updater backs up operator configuration and uses SQLite's online backup API to snapshot `data/operator/agents.db` and `data/call_history.db`. This includes committed WAL data without requiring containers to stop. Release updates are fast-forward only. The explicit `--local-changes=overwrite` policy discards tracked source edits after backup; use `retain` or `abort` unless that loss is intentional.
 
