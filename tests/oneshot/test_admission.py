@@ -134,7 +134,7 @@ async def test_marked_answered_primary_uses_normal_caller_lifecycle(fixture):
     e, jobs, _, admission = fixture
     await e._handle_stasis_start(event())
     e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(
-        ATTEMPT, event()["channel"]
+        ATTEMPT, event()["channel"], oneshot=True
     )
     assert await admission.text_overrides(e, ATTEMPT) == {
         "greeting": BOUND["greeting"],
@@ -179,7 +179,7 @@ async def test_duplicate_concurrent_events_start_once(fixture):
     entered = asyncio.Event()
     release = asyncio.Event()
 
-    async def startup(*args):
+    async def startup(*args, **kwargs):
         entered.set()
         await release.wait()
 

@@ -201,3 +201,17 @@ async def test_real_poll_hints_idle_and_new_durable_demand(fixture):
         assert e.ari_client.send_command.await_count == 1
     finally:
         await admission.close(e)
+
+
+@pytest.mark.asyncio
+async def test_released_oneshot_cannot_fall_back_to_ordinary_persona(fixture):
+    from src.core.models import CallSession
+    from src.engine import Engine
+
+    engine, _, _, _ = fixture
+    session = CallSession(
+        call_id=ATTEMPT, caller_channel_id=ATTEMPT, oneshot_attempt_id=ATTEMPT
+    )
+    engine.transport_orchestrator = None
+    with pytest.raises(ValueError, match="Approved outbound call was released"):
+        await Engine._resolve_audio_profile(engine, session, ATTEMPT)

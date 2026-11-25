@@ -107,7 +107,7 @@ async def run():
     e._outbound_extension_identity='6789'
     e._tool_generation=ToolRuntimeGeneration.build(generation_id=1,config={})
     e.ari_client=ARI()
-    async def startup(channel_id,channel):
+    async def startup(channel_id,channel, *, oneshot=False):
         frozen=await admission.text_overrides(e,channel_id)
         assert frozen['greeting']=='Hello Alex.' and 'The synthetic package arrived.' in frozen['prompt']
         record=CallRecord(id=str(uuid4()),call_id=channel_id,caller_number='15555550123',context_name='outbound',

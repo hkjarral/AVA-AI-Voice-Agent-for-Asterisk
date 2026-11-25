@@ -266,6 +266,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Ordinary calls keep their existing setup path. Only an approved outbound call reads the private, reviewed instructions for its attempt.
+
 - Outbound calls release their private instructions when setup fails or the call ends. While idle, the engine checks for new chat calls every ten seconds. Active work keeps its shorter polling interval.
 
 - Chat reports when a safety check stops a restart before it is sent. Call settings and default-agent messages explain which permission, agent or setting to check.

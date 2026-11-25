@@ -318,7 +318,7 @@ async def start_oneshot(engine, channel, args):
             raise ValueError("Primary already released")
         engine._seen_caller_stasis_channels.add(channel_id)
         admitted = True
-        await engine._handle_caller_stasis_start_hybrid(channel_id, channel)
+        await engine._handle_caller_stasis_start_hybrid(channel_id, channel, oneshot=True)
     except asyncio.CancelledError:
         if admitted:
             await engine.session_store.update_oneshot(channel_id, outcome="cancelled")
