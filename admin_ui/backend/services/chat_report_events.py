@@ -162,7 +162,7 @@ def _alert_rows(actor, after, until, now):
             or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='alerts'").fetchone()
         ):
             return []
-        allowed = [k for k in alerts._RULES if k != "agent_failing" or actor.has("calls.read")]
+        allowed = [k for k in alerts._RULES if k != "chat_change" and (k != "agent_failing" or actor.has("calls.read"))]
         slots = ",".join("?" for _ in allowed)
         return db.execute(
             f"""SELECT kind, count(*), CAST(max(first_seen) AS INTEGER)

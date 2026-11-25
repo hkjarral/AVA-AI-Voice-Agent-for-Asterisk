@@ -20,6 +20,7 @@ _RULES = {
     "agent_failing": ("danger", "Agent calls failing", "At least two of this agent’s last five calls failed.", "/history"),
     "service_restarted": ("info", "Service restarted", "The container reported a newer start time.", "/?view=topology"),
     "export_stalled": ("warning", "Call export needs attention", "The queue is overdue or contains quarantined records.", "/changes"),
+    "chat_change": ("warning", "Configuration changed from chat", "Review this revision in Change History.", "/changes"),
     "chat_report_held": ("warning", "WhatsApp delivery is on hold", "AVA is waiting for a customer reply or an approved template. Open AVA Bot and select Reports to check your subscriptions.", "/ava-bot"),
     "history_gap": ("warning", "Change history is incomplete", "Change History reported a gap.", "/changes"),
     "import_recovery": ("danger", "Backup import needs recovery", "An interrupted restore needs administrator attention.", "/changes"),
@@ -254,6 +255,13 @@ def _public(row, include_actor):
         if result[key] is not None:
             result[key]=datetime.fromtimestamp(result[key], timezone.utc).isoformat()
     result["href"]=_RULES[result["kind"]][3]
+    if result["kind"] == "chat_change":
+        revision = int(result["subject"])
+        result["subject"] = f"Revision {revision}"
+        result["href"] = f"/changes?rev={revision}"
+        if not include_actor:
+            # The first token is a single validated display identifier.
+            result["detail"] = "An administrator " + result["detail"].partition(" ")[2]
     return result
 
 
@@ -289,7 +297,8 @@ async def list_alerts(*, state=None, limit=50, include_actor=False, include_call
 
 async def evaluate():
     from services.call_ava_gate import sync_alerts
-    await asyncio.to_thread(sync_alerts)
+    from services.chat_approval_settings import flush_home
+    await asyncio.gather(asyncio.to_thread(sync_alerts), asyncio.to_thread(flush_home))
     now=_now()
     claim=await asyncio.to_thread(_claim,now)
     if claim:

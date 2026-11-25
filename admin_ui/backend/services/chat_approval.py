@@ -33,6 +33,34 @@ def create_tables(db):
     )
 
 
+def upgrade_tables(db):
+    # Old card rows lack evidence that the underlying diff belonged in this conversation.
+    columns={r[1] for r in db.execute("PRAGMA table_info(chat_decision_turns)")}
+    if "link_id" not in columns:
+        db.execute("ALTER TABLE chat_decision_turns ADD COLUMN link_id TEXT")
+        db.execute("DELETE FROM chat_decision_cards")
+    if "threaded" not in columns:
+        db.execute("ALTER TABLE chat_decision_turns ADD COLUMN threaded INTEGER NOT NULL DEFAULT 0")
+    receipts = {r[1] for r in db.execute("PRAGMA table_info(bot_exchange_receipts)")}
+    if "privacy_notice" not in receipts:
+        db.execute("ALTER TABLE bot_exchange_receipts ADD COLUMN privacy_notice INTEGER NOT NULL DEFAULT 0")
+    db.execute("""CREATE TABLE IF NOT EXISTS chat_privacy_notices(
+       link_id TEXT NOT NULL REFERENCES chat_links(id) ON DELETE CASCADE,
+       account_version INTEGER NOT NULL,generation INTEGER NOT NULL,PRIMARY KEY(link_id))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS chat_apply_usage(day INTEGER PRIMARY KEY, count INTEGER NOT NULL)""")
+    db.execute("""INSERT OR IGNORE INTO chat_apply_usage SELECT CAST(strftime('%s',at) AS INTEGER)/86400,COUNT(DISTINCT revision)
+        FROM assistant_actions WHERE kind='approval' AND result='approved' AND revision IS NOT NULL
+        GROUP BY CAST(strftime('%s',at) AS INTEGER)/86400""")
+    db.execute("""CREATE TABLE IF NOT EXISTS chat_review_grants(
+       item TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,link_id TEXT NOT NULL,
+       account_version INTEGER NOT NULL,generation INTEGER NOT NULL,scope TEXT NOT NULL,
+       expires INTEGER NOT NULL,PRIMARY KEY(item,version,digest,link_id,scope))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS chat_approval_results(
+       item TEXT NOT NULL,action TEXT NOT NULL,version INTEGER NOT NULL,digest TEXT NOT NULL,
+       revision INTEGER NOT NULL,account TEXT NOT NULL,channel TEXT NOT NULL,
+       day INTEGER NOT NULL,PRIMARY KEY(item,action,version,digest))""")
+
+
 def eligible(person):
     return (
         isinstance(person, ChatPrincipal)

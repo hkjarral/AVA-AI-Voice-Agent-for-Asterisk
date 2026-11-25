@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added installation-wide chat approval settings and durable Home notifications for revisions applied or undone from chat.
+
 - AVA Bot now shows dated, numbered instructions beside Slack, WhatsApp, group, account linking and license controls, using the same steps as the operator guide.
 
 - Added archive privacy checks for all three chat channels across configuration backups and support downloads.
