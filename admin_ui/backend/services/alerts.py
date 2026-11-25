@@ -20,6 +20,7 @@ _RULES = {
     "agent_failing": ("danger", "Agent calls failing", "At least two of this agent’s last five calls failed.", "/history"),
     "service_restarted": ("info", "Service restarted", "The container reported a newer start time.", "/?view=topology"),
     "export_stalled": ("warning", "Call export needs attention", "The queue is overdue or contains quarantined records.", "/changes"),
+    "chat_report_held": ("warning", "WhatsApp delivery is on hold", "AVA is waiting for a customer reply or an approved template. Open AVA Bot and select Reports to check your subscriptions.", "/ava-bot"),
     "history_gap": ("warning", "Change history is incomplete", "Change History reported a gap.", "/changes"),
     "import_recovery": ("danger", "Backup import needs recovery", "An interrupted restore needs administrator attention.", "/changes"),
 }
@@ -38,6 +39,7 @@ class Facts:
     gap: bool | None = None
     recovery: bool | None = None
     provider_scope: ProviderScope | None = None
+    held_chat_report: bool | None = None
 
 
 def _starts():
@@ -73,6 +75,18 @@ def _pending_recovery():
     return False
 
 
+def _held_chat_report():
+    path = account_db_path()
+    if path.is_symlink() or not path.is_file():
+        return None
+    with closing(sqlite3.connect(path.absolute().as_uri()+"?mode=ro", uri=True, timeout=1)) as db:
+        if not db.execute("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='chat_subscriptions'").fetchone():
+            return None
+        return db.execute("""SELECT 1 FROM chat_subscriptions WHERE channel='whatsapp'
+            AND state='held' AND paused=0 AND reason IN
+            ('awaiting_customer','template_unavailable','customer_window_unverified') LIMIT 1""").fetchone() is not None
+
+
 async def observe():
     from api import call_export, live_status
     from services.config_writers import history_incomplete
@@ -82,12 +96,12 @@ async def observe():
             return await asyncio.wait_for(job, timeout=8)
         except Exception:
             return None
-    snapshot, agents, starts, export, gap, recovery, scope = await asyncio.gather(*map(safe, (
+    snapshot, agents, starts, export, gap, recovery, scope, held = await asyncio.gather(*map(safe, (
         live_status.get_live_status(), asyncio.to_thread(agent_health, require_observed_sources=True), asyncio.to_thread(_starts),
         call_export.get_export_status(), asyncio.to_thread(history_incomplete), asyncio.to_thread(_pending_recovery),
-        asyncio.to_thread(configured_scope))))
+        asyncio.to_thread(configured_scope), asyncio.to_thread(_held_chat_report))))
     sample, providers = provider_facts(snapshot or {}, scope)
-    return Facts(providers, sample, agents, starts, export.model_dump() if export else None, gap, recovery, scope)
+    return Facts(providers, sample, agents, starts, export.model_dump() if export else None, gap, recovery, scope, held)
 
 
 def _path():
@@ -222,6 +236,7 @@ def _apply(claim, facts, now):
             stalled = quarantined or (state.get("backlog",0)>0 and oldest is not None and now-oldest>900)
             unknown = state.get("backlog",0)>0 and oldest is None and not quarantined
             _episode(db,"export_stalled","export",None if state.get("enabled") and unknown else bool(state.get("enabled") and stalled),now)
+        _episode(db,"chat_report_held","WhatsApp",facts.held_chat_report,now)
         _episode(db,"history_gap","history",facts.gap,now)
         _episode(db,"import_recovery","import",facts.recovery,now)
         db.execute("UPDATE evaluator SET until=0 WHERE id=1 AND claim=?",(claim,))

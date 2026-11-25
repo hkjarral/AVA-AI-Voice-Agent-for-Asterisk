@@ -69,6 +69,7 @@ async def test_provider_requires_distinct_consecutive_fresh_checks_and_records_r
     ("export_stalled","export",{"enabled":True,"backlog":0,"quarantine_errors":{"DataError":1}},
      {"enabled":False}),
     ("history_gap","gap",True,False),
+    ("chat_report_held","held_chat_report",True,False),
     ("import_recovery","recovery",True,False),
 ])
 async def test_each_rule_preserves_open_episode_while_source_unknown_and_resolves_on_recovery(observe,kind,key,bad,ok):
@@ -460,3 +461,24 @@ async def test_existing_alert_schema_and_acknowledged_condition_survive_worker_u
     assert len(await alerts.list_alerts(state="open")) == 2
     old, = await alerts.list_alerts(state="acknowledged",include_actor=True)
     assert old["id"] == "previous" and old["acknowledged_by"] == "fixture-actor"
+
+def test_held_whatsapp_alert_is_generic_and_read_only(tmp_path, monkeypatch):
+    from services import alerts
+    import sqlite3
+    path = tmp_path / "accounts.db"
+    monkeypatch.setattr(alerts, "account_db_path", lambda: path)
+    assert alerts._held_chat_report() is None and not path.exists()
+    with sqlite3.connect(path) as db:
+        db.execute("CREATE TABLE chat_subscriptions(channel, state, reason, paused, owner)")
+        db.executemany("INSERT INTO chat_subscriptions VALUES(?,?,?,?,?)", [
+            ("whatsapp","held","quiet_hours",0,PRIVATE),
+            ("slack","held","template_unavailable",0,PRIVATE),
+            ("whatsapp","held","awaiting_customer",1,PRIVATE)])
+        db.commit()
+        assert alerts._held_chat_report() is False
+        db.execute("UPDATE chat_subscriptions SET paused=0 WHERE reason='awaiting_customer'")
+        db.commit()
+        assert alerts._held_chat_report() is True
+        db.execute("UPDATE chat_subscriptions SET state='sent'")
+        db.commit()
+        assert alerts._held_chat_report() is False
