@@ -44,7 +44,7 @@ def linked(draft,monkeypatch):
     return store,person,native
 
 
-def model(monkeypatch,*,target="600",on_lookup=None):
+def model(monkeypatch,*,target="600",on_lookup=None,tool_calls=None):
     from assistant import runtime
     from src.core.assistant_model import _validate
     monkeypatch.setattr(runtime,"settings",lambda:{"enabled":True,"provider":"fixture"})
@@ -59,7 +59,7 @@ def model(monkeypatch,*,target="600",on_lookup=None):
             return {"provider":"fixture","model":"local-test","model_binding":"a"*64,
                     "message":{"role":"assistant","content":"This private read is unavailable."}}
         return {"provider":"fixture","model":"local-test","model_binding":"a"*64,
-                "message":{"role":"assistant","tool_calls":[{"id":"members","name":"fm_get_ringgroup","arguments":{"id":target}}]}}
+                "message":{"role":"assistant","tool_calls":tool_calls or [{"id":"members","name":"fm_get_ringgroup","arguments":{"id":target}}]}}
     monkeypatch.setattr(runtime,"_complete",complete)
     return wires
 
@@ -194,3 +194,24 @@ def test_bounded_numeric_member_projection_is_not_claimed_to_be_extension_or_liv
     assert "AVA made no change" in answer["text"]
     assert len(native.requests)==2
     no_writes(store,native)
+
+@pytest.mark.parametrize("members_first", [False, True])
+def test_mixed_member_request_refuses_before_any_dispatch(linked, signed, monkeypatch, members_first):
+    from assistant import runtime
+
+    _, person, native = linked
+    calls = [{"id": "members", "name": "fm_get_ringgroup", "arguments": {"id": "600"}},
+             {"id": "health", "name": "system_health", "arguments": {}}]
+    if not members_first:
+        calls.reverse()
+    model(monkeypatch, tool_calls=calls)
+    dispatched = []
+
+    async def track(_principal, name, _arguments):
+        dispatched.append(name)
+        return {}
+
+    monkeypatch.setattr(runtime, "call_tool", track)
+    reply = ask(signed, person, "Show ring group 600 members and check system health.")
+    assert "one ring group" in reply["text"]
+    assert not dispatched and not native.requests

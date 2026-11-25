@@ -508,6 +508,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 if dispatched + len(requested) > 12:
                     break
                 dispatched += len(requested)
+                if len(requested) > 1 and any(call.name == "fm_get_ringgroup" for call in requested):
+                    return Answer(text="Ask for one ring group number at a time to see its members and manual steps.", model=model)
                 if ordinary and conversation and any(call.name == "request_action" and call.arguments.get("name") == "call.place" for call in requested):
                     conversation.action_name = "call.place"
                     conversation.private = True
@@ -673,8 +675,6 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             if call.name == "fm_get_ringgroup":
                                 if member_binding is None or await asyncio.to_thread(frogman_reads.member_binding, principal) != member_binding:
                                     return Answer(text="Ring group access changed. Check the selected phone system and ask again.", model=model)
-                                if len(requested) != 1:
-                                    return Answer(text="Ask for one ring group number at a time to see its members and manual steps.", model=model)
                                 if conversation:
                                     conversation.private = True
                                     conversation.call_content_observed = True

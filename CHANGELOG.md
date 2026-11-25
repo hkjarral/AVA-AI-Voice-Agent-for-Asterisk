@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Named administrators can look up current ring-group members with a read-level Frogman token. AVA shows the manual FreePBX steps for changing them. Administrators can also save the certificate for their private PBX and see recovery steps when the token, certificate or installed version prevents a lookup.
+- Named administrators can look up current ring-group members with a read-level Frogman token. AVA shows the manual FreePBX steps for changing them and handles a membership lookup separately from other requested checks. Administrators can also save the certificate for their private PBX and see recovery steps when the token, certificate or installed version prevents a lookup.
 
 - After reading Frogman data, the assistant can summarize the result. Any additional check or change requires a new operator message.
 
