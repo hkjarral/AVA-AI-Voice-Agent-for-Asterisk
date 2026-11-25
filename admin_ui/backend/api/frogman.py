@@ -66,7 +66,7 @@ async def connection_settings(response: Response, principal: Principal = Depends
     try:
         return await asyncio.to_thread(frogman_settings.public)
     except (frogman_settings.Unavailable, sqlite3.Error, OSError):
-        raise HTTPException(503, "Configure Core's private Admin storage before saving a Frogman credential. Shared Environment credentials are not supported.") from None
+        raise HTTPException(503, "AVA’s private connection settings are unavailable. Ask your installation administrator to check AVA’s private settings storage and its permissions, then reload. Do not put the token in shared Environment settings.") from None
 
 
 # This writes only Admin connection settings, never any PBX state. The exact
@@ -93,10 +93,15 @@ async def save_connection_settings(
         raise HTTPException(403, "Current administrator configuration-read and approval permission is required.") from None
     except frogman_settings.Stale:
         raise HTTPException(409, "The connection settings changed. Reload them before saving.") from None
+    except frogman_settings.InvalidCertificate:
+        raise HTTPException(400, detail={
+            "code": "invalid_certificate",
+            "message": "This is not a certificate AVA can read. Copy only the lines from BEGIN CERTIFICATE to END CERTIFICATE.",
+        }) from None
     except frogman_settings.Invalid:
         raise HTTPException(400, "Use one HTTPS origin, a valid dedicated token and, optionally, up to eight PEM certificates (64 KiB maximum), without private keys. Changing the origin requires a fresh token; an enabled connection requires both origin and token.") from None
     except (frogman_settings.Unavailable, sqlite3.Error, OSError):
-        raise HTTPException(503, "Configure Core's private Admin storage before saving a Frogman credential. Shared Environment credentials are not supported.") from None
+        raise HTTPException(503, "AVA’s private connection settings are unavailable. Ask your installation administrator to check AVA’s private settings storage and its permissions, then reload. Do not put the token in shared Environment settings.") from None
 
 
 @router.get("/groups")

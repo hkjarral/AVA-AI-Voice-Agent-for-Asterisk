@@ -88,7 +88,7 @@ def test_signed_current_members_are_fixed_manual_steps(linked,signed,monkeypatch
     assert "Ring group 600. Current members: 201, 202. AVA made no change." in answer["text"]
     assert all(f"{number}. " in answer["text"] for number in (1,2,3))
     assert "Applications" in answer["text"] and "Apply Config" in answer["text"]
-    assert native.description not in answer["text"] and "confirm" not in answer["text"]
+    assert native.description not in answer["text"] and "confirm=true" not in answer["text"]
     assert len(wires)==1 and len(native.requests)==2
     assert native.description not in json.dumps(wires)
     no_writes(store,native)
@@ -213,5 +213,6 @@ def test_mixed_member_request_refuses_before_any_dispatch(linked, signed, monkey
 
     monkeypatch.setattr(runtime, "call_tool", track)
     reply = ask(signed, person, "Show ring group 600 members and check system health.")
-    assert "one ring group" in reply["text"]
+    assert "Member lookups run on their own" in reply["text"]
+    assert "ask your other question separately" in reply["text"]
     assert not dispatched and not native.requests

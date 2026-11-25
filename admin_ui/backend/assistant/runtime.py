@@ -509,7 +509,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     break
                 dispatched += len(requested)
                 if len(requested) > 1 and any(call.name == "fm_get_ringgroup" for call in requested):
-                    return Answer(text="Ask for one ring group number at a time to see its members and manual steps.", model=model)
+                    return Answer(text="Member lookups run on their own. Ask for the members of one ring group, then ask your other question separately.", model=model)
                 if ordinary and conversation and any(call.name == "request_action" and call.arguments.get("name") == "call.place" for call in requested):
                     conversation.action_name = "call.place"
                     conversation.private = True

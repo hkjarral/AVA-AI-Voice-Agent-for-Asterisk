@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The FreePBX connector identifies unreadable certificates and explains where to check settings, how to look up ring-group members and why changes require manual confirmation in FreePBX.
+
 - Assistant lookups retain Knowledge and read-only FreePBX tools together, including the restrictions on mixed requests and follow-up actions. Both API regression suites run together in the Admin test job.
 
 - CLI update plans preserve local filenames on older Git versions. Home now dates its upgrade checklist from a detected 7.x Agent database migration and hides completed tasks. Fresh or partly migrated 8.0 schemas do not start a new upgrade window.

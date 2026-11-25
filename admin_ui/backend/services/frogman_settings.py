@@ -29,6 +29,10 @@ class Invalid(ValueError):
     pass
 
 
+class InvalidCertificate(Invalid):
+    """The submitted public certificate bundle could not be parsed."""
+
+
 class Forbidden(ValueError):
     pass
 
@@ -47,12 +51,12 @@ def validate_trusted_ca(value):
     if value is None:
         return None
     if not isinstance(value, str) or not value.isascii() or not 1 <= len(value) <= 65536:
-        raise Invalid()
+        raise InvalidCertificate()
     blocks = re.findall(r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----", value)
     if not 1 <= len(blocks) <= 8 or re.sub(
         r"-----BEGIN CERTIFICATE-----[A-Za-z0-9+/=\r\n]+-----END CERTIFICATE-----", "", value
     ).strip():
-        raise Invalid()
+        raise InvalidCertificate()
     # ssl parses every certificate and never receives arbitrary surrounding PEM
     # objects. A private key, pathname, OpenSSL directive or NUL is refused.
     try:
@@ -60,7 +64,7 @@ def validate_trusted_ca(value):
         for block in blocks:
             context.load_verify_locations(cadata=block)
     except (ValueError, ssl.SSLError):
-        raise Invalid() from None
+        raise InvalidCertificate() from None
     return value
 
 

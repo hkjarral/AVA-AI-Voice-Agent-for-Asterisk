@@ -51,13 +51,13 @@ def failure_notice(error):
         return (
             "FreePBX control is paused because "
             + version
-            + "; AVA was tested with 2.9.2. Ask an administrator to open AVA Bot → Frogman and use the tested version or wait for a reviewed AVA update. No PBX change was requested."
+            + "; AVA was tested with 2.9.2. Ask an administrator to open AVA Bot → Operations → Unlock full FreePBX control (optional) and use the tested version or wait for a reviewed AVA update. No PBX change was requested."
         )
     if reason == "authentication_failed":
-        return "Frogman rejected AVA's access token. An administrator needs to create a new token, then save it in AVA Bot → Frogman and run Test connection. Use a dedicated read-level credential. Never paste it into chat. No PBX change was requested."
+        return "Frogman rejected AVA's access token. An administrator needs to create a new token, then save it in AVA Bot → Operations → Unlock full FreePBX control (optional) and run Test connection. Use a dedicated read-level credential. Never paste it into chat. No PBX change was requested."
     if reason == "certificate_untrusted":
-        return "The phone system's HTTPS certificate is not trusted. Ask an administrator to open AVA Bot → Frogman, check the address and certificate, and save the administrator-reviewed CA certificate if needed. Then run Test connection. Certificate verification stays on. No PBX change was requested."
-    return "AVA could not read the phone system. Ask an administrator to open AVA Bot → Frogman and run Test connection, then ask again. No PBX change was requested."
+        return "The phone system's HTTPS certificate is not trusted. Frogman access is paused. Ask an administrator to open AVA Bot → Operations → Unlock full FreePBX control (optional), check the address and certificate, and save the administrator-reviewed CA certificate if needed. Then run Test connection. Certificate verification stays on. No PBX change was requested."
+    return "AVA could not read the phone system. Ask an administrator to open AVA Bot → Operations → Unlock full FreePBX control (optional) and run Test connection, then ask again. No PBX change was requested."
 
 
 class Empty(BaseModel):
@@ -457,6 +457,7 @@ def membership_instructions(result):
     members = ", ".join(data["members"]) or "none"
     return "\n".join((
         f"Ring group {data['grpnum']}. Current members: {members}. AVA made no change.",
+        "AVA can’t make this change safely in this version, because Frogman can’t confirm the list wasn’t changed by someone else in the meantime.",
         *(f"{index}. {step}" for index, step in enumerate(MANUAL_MEMBER_STEPS, 1)),
     ))
 

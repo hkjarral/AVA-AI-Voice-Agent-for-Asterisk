@@ -360,7 +360,7 @@ async def test_members_are_direct_response_without_model_synthesis(site, monkeyp
 async def test_members_mixed_batch_refuses_all_before_any_read(
     site, monkeypatch, order
 ):
-    """Proposed strict acceptance: hoist membership isolation before dispatch."""
+    """A mixed lookup must stop before the first tool in either ordering runs."""
     from assistant import runtime
 
     principal, calls, native = site

@@ -26,6 +26,7 @@ def test_member_card_uses_only_projected_members_and_explicit_manual_instruction
     })
     assert "600" in text and "201, 202" in text
     assert "Untrusted operator text" not in text
+    assert "Frogman can’t confirm the list wasn’t changed by someone else in the meantime" in text
     assert "1." in text and "Applications" in text and "Ring Groups" in text
     assert "Apply Config" in text
     assert "no change" in text.lower()
@@ -81,3 +82,13 @@ def test_bound_member_lookup_from_admin_page(monkeypatch, setup):
         enable(actor, ring_groups=False)
         assert client.get(route, params=params, headers=headers).status_code == 409
         assert calls == ["GET", "POST"]
+
+
+def test_failure_notices_use_current_operations_path_and_plain_guidance():
+    from services import frogman, frogman_reads
+    for reason in ("untested_version", "authentication_failed", "certificate_untrusted", "unavailable"):
+        text = frogman_reads.failure_notice(frogman_reads.ConnectionRefused(reason))
+        assert "AVA Bot → Operations → Unlock full FreePBX control (optional)" in text
+        assert "AVA Bot → Frogman" not in text
+    assert "Core's private Admin storage" not in frogman.guidance("not_configured")
+    assert "hostname and chain" not in frogman.guidance("certificate_untrusted")

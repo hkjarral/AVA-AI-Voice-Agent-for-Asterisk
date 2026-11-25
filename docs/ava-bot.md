@@ -478,13 +478,13 @@ Frogman is a separate project licensed under **AGPL-3.0**. AVA includes none of 
 4. Enable connection checks, save and select **Test connection**. No check starts automatically. A successful check shows the reported Frogman version and the available read count.
 5. Select only the read groups you need, then save. Confirm the saved choices after reloading. Changing the address, token or certificate turns groups off until you review and save them again.
 
-The token and optional public certificate are stored only in private Admin storage. Protect that volume's backups. Configuration readers see whether they are saved; they never receive the saved values. Neither value is taken from shared Environment settings. The token is not sent to the bot, engine or local model containers.
+AVA saves the token and optional public certificate in its private connection settings. Protect the private settings volume and its backups. Configuration readers see whether they are saved; they never receive the saved values. Neither value is taken from shared Environment settings. The token is not sent to the bot, engine or local model containers.
 
 ### Trust a private or self-signed certificate
 
 1. In FreePBX, open **Admin → Certificate Management**. Ask the PBX administrator to download the public CA certificate used by the HTTPS server, or the server's own self-signed certificate. Do not export a private key.
 2. Verify its **SHA-256 fingerprint** with that administrator through a trusted separate channel, and confirm the HTTPS hostname matches the certificate. Do not trust a certificate solely because it was downloaded from an unverified connection.
-3. Paste the public certificate into **Trusted CA certificate (PEM)** on the connector card. It must contain `BEGIN CERTIFICATE` and `END CERTIFICATE` lines. Up to eight certificates and 64 KiB total are accepted; private keys are refused.
+3. Paste the public certificate into **Trusted CA certificate (PEM)** on the connector card. Copy only the lines from `BEGIN CERTIFICATE` to `END CERTIFICATE`, including those lines. Do not include `subject=` or `Bag Attributes` text. For a certificate issued by a private CA, obtain the public CA certificate from the PBX administrator; the server certificate alone may not be sufficient. Up to eight certificates and 64 KiB total are accepted; private keys are refused.
 4. Save and select **Test connection**. Confirm the reported version. Certificate verification and hostname checks always remain on; the extra CA applies only to this connector.
 5. To remove the private trust choice, select **Use system trusted certificates** and save. Test again. If an older Core does not offer a certificate field, update Core or ask the PBX administrator to install a publicly trusted certificate.
 
@@ -492,6 +492,7 @@ For API clients, `GET /api/frogman/settings` returns public settings, `token_set
 
 ### If the check fails
 
+- **Certificate cannot be read when saving:** copy only the lines from `BEGIN CERTIFICATE` to `END CERTIFICATE`, including those lines, and paste again. Do not include extra certificate-export text or a private key. If saving failed for another reason or was uncertain, reload the connection settings before trying again.
 - **Certificate not trusted:** ask the PBX administrator to verify the hostname and certificate chain, then follow the numbered certificate steps above. Do not turn verification off.
 - **Token rejected:** 1. Have the PBX administrator create a new read-level remote token in Frogman. 2. Choose **Replace** on this card, paste it and save. 3. Select **Test connection**. FreePBX reads stay paused until access works again.
 - **Version not tested:** 1. Check the reported installed version. AVA was tested with 2.9.2. 2. Ask the administrator to use that release or wait for an AVA update supporting the installed version. 3. Test again after that change.
@@ -500,7 +501,7 @@ For API clients, `GET /api/frogman/settings` returns public settings, `token_set
 - **Reply too large:** 1. Have the PBX administrator inspect the module and proxy response. 2. Keep AVA's size limits in place. 3. Test again after the reply is corrected.
 - **Address redirected:** 1. Obtain the final direct HTTPS address. 2. Save it with a fresh token and verified certificate. 3. Test again; AVA does not follow redirects.
 - **Settings changed or saving was uncertain:** 1. Select **Reload connection settings**. 2. Review the saved address and token/certificate indicators. 3. Enter replacements only if still needed, save and test. Do not repeat an uncertain save blindly.
-- **Private storage unavailable:** 1. Ask the installation administrator to check the private Admin volume and permissions. 2. Reload after repair. 3. Enter a token only if it is not saved, then test.
+- **Private storage unavailable:** 1. Ask the installation administrator to check AVA’s private settings storage and its permissions. 2. Reload after repair. 3. Enter a token only if it is not saved, then test.
 
 ### Choose the information available to AVA
 
@@ -513,6 +514,8 @@ If the token is rejected or the installed version differs from 2.9.2, chat state
 ### Read ring-group members, then make changes in FreePBX
 
 Use a named administrator account with the required configuration and private-content permissions. Enable the **Ring groups** read group and enter the exact ring-group number in the read-only member display. Confirm the complete current member list before following the manual steps. In private administrator chat, ask for the current members of that exact group. Group chats, counts-only audiences and revoked links cannot receive private member details.
+
+AVA can’t make this change safely in this version, because Frogman can’t confirm the list wasn’t changed by someone else in the meantime. Member lookups run on their own; ask any other question separately.
 
 A dedicated read-level token is sufficient for this read. AVA does not send a membership dry run, approval or change to Frogman. No member-change control is offered. A failed or incomplete read leaves the members unknown; verify them directly in FreePBX before editing.
 

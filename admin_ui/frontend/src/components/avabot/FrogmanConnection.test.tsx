@@ -349,3 +349,25 @@ it('accepts the actual offered count when only some selected read types are pres
     expect(await screen.findByText(/1 available read tools/)).toBeVisible();
     expect(screen.getByText(/Configuration counts · 2 tools · Selected/)).toBeVisible();
 });
+
+it.each([
+    [true, pem], [true, 'subject=SYNTHETIC_PREFIX\n' + pem],
+    [true, 'Bag Attributes\n' + pem], [false, pem],
+])('shows only locally fixed certificate guidance for the typed certificate error (%s)', async (certificate, input) => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: false}});
+    vi.mocked(axios.isAxiosError).mockImplementation(value => value?.isAxiosError === true);
+    vi.mocked(axios.put).mockRejectedValue({isAxiosError: true, response: {status: 400, data: {detail: {
+        code: certificate ? 'invalid_certificate' : 'invalid_origin', message: 'UNTRUSTED_CERT_RESPONSE'}}}});
+    show();
+    fireEvent.change(await screen.findByRole('textbox', {name: 'Trusted CA certificate (PEM)'}), {target: {value: input}});
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    if (certificate) {
+        expect(await screen.findByText('This is not a certificate AVA can read. Copy only the lines from BEGIN CERTIFICATE to END CERTIFICATE.')).toBeVisible();
+        expect(screen.queryByText(/could not confirm the saved connection/)).toBeNull();
+    } else {
+        expect(await screen.findByText(/AVA could not confirm the saved connection/)).toBeVisible();
+    }
+    expect(screen.getByRole('textbox', {name: 'Trusted CA certificate (PEM)'})).toHaveValue('');
+    expect(document.body.innerHTML).not.toContain('UNTRUSTED_CERT_RESPONSE');
+    expect(document.body.innerHTML).not.toContain(pem);
+});

@@ -53,6 +53,7 @@ export default function FrogmanMembers({ connectionVersion, groupVersion }: Prop
         </form> : <p>To look up members here, save the connection and enable Ring groups.</p>}
         {members !== null && <p role="status">Current members of {number}: <strong>{members.join(', ') || 'None'}</strong></p>}
         {error && <p role="alert">{error}</p>}
+        <p className="text-sm">AVA can’t make this change safely in this version, because Frogman can’t confirm the list wasn’t changed by someone else in the meantime.</p>
         <ol className="list-decimal space-y-1 pl-6 text-sm">
             <li>In FreePBX, open Applications → Ring Groups and choose the ring group number.</li>
             <li>Compare the Extension List with the members you want. Edit the list there and select Submit.</li>

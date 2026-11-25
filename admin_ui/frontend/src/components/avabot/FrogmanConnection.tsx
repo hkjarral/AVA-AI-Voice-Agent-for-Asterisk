@@ -271,7 +271,11 @@ export default function FrogmanConnection({
                 accepted.current = settings((await axios.put(api + '/settings', body)).data);
                 setRemove(false);
                 setRemoveCA(false);
-            } catch {
+            } catch (failure) {
+                if (axios.isAxiosError(failure) && failure.response?.status === 400 &&
+                    failure.response.data?.detail?.code === 'invalid_certificate') {
+                    throw new Error('This is not a certificate AVA can read. Copy only the lines from BEGIN CERTIFICATE to END CERTIFICATE.');
+                }
                 setNeedsReload(true);
                 throw new Error(
                     'AVA could not confirm the saved connection. 1. Reload connection settings and review the saved address and token/certificate indicators. 2. Re-enter a replacement only if still needed, then save and test again.'
@@ -375,7 +379,7 @@ export default function FrogmanConnection({
             {!!form.error && !value && (
                 <p role="alert">
                     Could not read the connection settings. Ask your installation administrator to check
-                    your access and private Admin storage, then reload.
+                    your account access and AVA’s private settings storage, then reload.
                 </p>
             )}
             {value && (
@@ -411,7 +415,7 @@ export default function FrogmanConnection({
                                     setRemove(false);
                                     setCheck(null);
                                 }}
-                                tooltip="Write-only in Core’s private Admin storage. Leave the saved token unchanged at the same origin, or choose Replace. A changed origin requires a fresh, different token."
+                                tooltip="AVA saves the token privately and never shows it again. Leave it unchanged for the same PBX address, or choose Replace. A changed address requires a fresh, different token."
                             />
                             {value.ca_supported ? <div className="min-w-0 space-y-2">
                                 <p className="text-sm">{value.trusted_ca_set && !removeCA ? 'Private CA certificate saved' : 'Using system trusted certificates'}</p>
@@ -560,7 +564,7 @@ export default function FrogmanConnection({
             </Button>
             {groupPanel}
             <p className="text-sm">
-                The token and certificate stay in private Admin storage. Protect its backups.
+                AVA saves the token and certificate privately. Protect the private settings volume and its backups.
                 AVA never sends the token to the bot or returns the saved certificate here.
                 Frogman is a separate project licensed under AGPL-3.0. AVA includes none of its code.
             </p>

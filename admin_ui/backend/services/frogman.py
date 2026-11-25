@@ -171,15 +171,15 @@ def guidance(state):
     if state == "untested_version":
         return "This Frogman version has not been tested. Use the tested version or wait for a reviewed connector update. No tools are offered."
     if state == "configuration_changed":
-        return "The Core connection settings changed during the check. Review them and check again."
+        return "The AVA connection settings changed during the check. Review them and check again."
     if state == "certificate_untrusted":
-        return "The PBX HTTPS certificate could not be verified. Check its hostname and chain, or save the administrator-reviewed CA certificate in the private Frogman settings. TLS verification is required; no token was delivered over an unverified connection."
+        return "AVA could not verify the phone system’s HTTPS certificate. Ask the PBX administrator to check that the server name matches the certificate and provide the public CA certificate if needed. Save only a certificate verified with that administrator, then run Test connection. Certificate verification stays on; no token was sent over an unverified connection."
     if state == "authentication_failed":
         return "Frogman refused the token. Check that the saved read-level token is active; never paste it into chat."
     return (
         "1. Ask the PBX administrator to install Frogman separately on FreePBX 17; AVA never installs it. "
-        "2. Use the administrator-only Frogman connection settings to save the PBX HTTPS origin and a dedicated read-level token in Core's private Admin storage. Never use shared Environment settings for this credential. Use a certificate trusted by Core. "
-        "3. Explicitly enable this connection and run the check. Redirects, HTTP and API paths in the origin are refused. Other AVA features are unaffected."
+        "2. Use the administrator-only Frogman connection settings to save the direct PBX HTTPS address and a dedicated read-level token in AVA’s private connection settings. Never use shared Environment settings for this credential. Use a certificate AVA can verify. "
+        "3. Explicitly enable this connection and run the check. Use the direct HTTPS server address, without a login or page path. Redirected addresses are not accepted. Other AVA features are unaffected."
     )
 
 

@@ -361,3 +361,59 @@ def test_connection_save_refuses_a_session_revoked_after_refresh(private, monkey
         result = client.put("/api/frogman/settings", json=body, headers={"Authorization": "Bearer " + token})
     assert result.status_code == 403
     assert settings.public()["version"] == 1
+
+
+@pytest.mark.parametrize("prefix", ["", "subject=SYNTHETIC_UNTRUSTED_TEXT\n", "Bag Attributes\n"])
+def test_invalid_pem_has_typed_fixed_api_error_without_mutation(private, authorities, monkeypatch, caplog, prefix):
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from api import frogman as api
+    from services.principal import get_principal
+    from services.route_policy import enforce
+    _, store, actor = private
+    account = store.get(actor.id)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/frogman", dependencies=[Depends(enforce)])
+    app.dependency_overrides[get_principal] = lambda: actor
+    monkeypatch.setattr(api, "_refresh", AsyncMock(return_value=SimpleNamespace(
+        token_version=account.token_version, session_generation=account.session_generation)))
+    bad = prefix + (pem(authorities[0][1]) if prefix else "-----BEGIN CERTIFICATE-----\nBADBASE64\n-----END CERTIFICATE-----")
+    before = settings.public()
+    with TestClient(app) as client:
+        response = client.put("/api/frogman/settings", json={
+            "expected": before["version"], "enabled": True, "origin": "https://localhost",
+            "token": TOKEN, "trusted_ca_pem": bad})
+    assert response.status_code == 400
+    assert response.json() == {"detail": {
+        "code": "invalid_certificate",
+        "message": "This is not a certificate AVA can read. Copy only the lines from BEGIN CERTIFICATE to END CERTIFICATE."}}
+    assert settings.public() == before
+    assert TOKEN not in response.text + caplog.text and bad not in response.text + caplog.text
+    assert "SYNTHETIC_UNTRUSTED_TEXT" not in response.text + caplog.text
+    with pytest.raises(settings.InvalidCertificate):
+        settings.validate_trusted_ca(bad)
+
+
+def test_invalid_non_certificate_settings_keep_their_distinct_response(private, monkeypatch):
+    from fastapi import Depends, FastAPI
+    from fastapi.testclient import TestClient
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+    from api import frogman as api
+    from services.principal import get_principal
+    from services.route_policy import enforce
+    _, store, actor = private
+    account = store.get(actor.id)
+    app = FastAPI()
+    app.include_router(api.router, prefix="/api/frogman", dependencies=[Depends(enforce)])
+    app.dependency_overrides[get_principal] = lambda: actor
+    monkeypatch.setattr(api, "_refresh", AsyncMock(return_value=SimpleNamespace(
+        token_version=account.token_version, session_generation=account.session_generation)))
+    with TestClient(app) as client:
+        response = client.put("/api/frogman/settings", json={
+            "expected": 1, "enabled": True, "origin": "http://invalid.example", "token": TOKEN})
+    assert response.status_code == 400
+    assert isinstance(response.json()["detail"], str)
+    assert "invalid_certificate" not in response.text and TOKEN not in response.text
