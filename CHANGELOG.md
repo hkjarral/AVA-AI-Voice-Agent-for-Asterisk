@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Late Asterisk greeting and hangup events stay bound to the original call after cleanup. Reconnecting or reusing a channel cannot attach an old greeting to a new call card.
+
 - Call History records who completed a follow-up and when. Chat accepts extra spaces between note command words and preserves the text of the note.
 
 - Reusing a chat note form saves exactly once. A changed submission opens a recovery instruction, while an exact retry preserves any later edits made in Call History.

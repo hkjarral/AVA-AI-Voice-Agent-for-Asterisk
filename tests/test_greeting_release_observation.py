@@ -38,7 +38,7 @@ END = channel("ChannelDestroyed")
     ([[START, REQUEST, playback("PlaybackFinished", "failed", pid="other"), END]], "greeting_audio_first_sent", False),
     ([[START, REQUEST, FAILED, END]], "reply_audio_first_sent", False),
     ([[playback("PlaybackStarted", "playing", target="bridge:call"), REQUEST, FAILED, END]], "greeting_audio_first_sent", False),
-    ([[{**END, "_ava_greeting_interrupted": True}]], "greeting_audio_first_sent", False),
+    ([[{**END, "_ava_greeting_record_id": "forged"}]], "greeting_audio_first_sent", False),
 ])
 async def test_ordered_listener_to_saved_call_card(tmp_path, monkeypatch, connections, purpose, expected):
     from services.call_cards import _verdict
@@ -95,6 +95,129 @@ async def test_late_greeting_only_updates_the_exact_saved_call(tmp_path, monkeyp
         with sqlite3.connect(tmp_path / "saved.db") as conn:
             conn.execute("UPDATE call_records SET id='different' WHERE id=?", (record.id,))
     await engine.session_store.remove_call("call")
-    await engine._record_channel_hangup({**END, "_ava_greeting_interrupted": True}, destroyed=True)
+    await engine._record_channel_hangup({**END, "_ava_greeting_record_id": session.history_record_id}, destroyed=True)
     actual = (await history.get_by_call_id("call")).diagnostics_snapshot["stage_events"]["hangup"]
     assert actual.get("during_greeting", False) is (not reuse)
+
+
+@pytest.mark.asyncio
+async def test_store_bounds_and_expires_ordered_and_post_cleanup_evidence(monkeypatch):
+    from src.core import session_store
+    from src.core.models import CallSession
+
+    store = session_store.SessionStore()
+    clock = [100.]
+    monkeypatch.setattr(session_store, "_release_clock", lambda: clock[0])
+    monkeypatch.setattr(session_store, "MAX_RELEASE_OBSERVATIONS", 2)
+    stream = object()
+    for cid in ("first", "second", "third"):
+        session = CallSession(cid, cid)
+        await store.upsert_call(session)
+        await store.add_playback(PlaybackRef(cid, cid, cid, None, "", "", stage_event="greeting_audio_first_sent"))
+        await store.observe_greeting_release(playback("PlaybackStarted", "playing", pid=cid, target=f"channel:{cid}"), stream)
+        await store.remember_persisted_hangup(session)
+        await store.remove_call(cid)
+    for cid in ("first", "second", "third"):
+        await store.observe_greeting_release(channel("ChannelHangupRequest", cid), stream)
+        await store.observe_greeting_release(playback("PlaybackFinished", "failed", pid=cid, target=f"channel:{cid}"), stream)
+    assert not await store.observe_greeting_release(channel("ChannelDestroyed", "first"), stream)
+    assert await store.observe_greeting_release(channel("ChannelDestroyed", "second"), stream)
+    assert not (await store.hangup_owner("first"))[1]
+    assert (await store.hangup_owner("second"))[1]
+    clock[0] += session_store.GREETING_RELEASE_TTL
+    assert not await store.observe_greeting_release(channel("ChannelDestroyed", "third"), stream)
+    clock[0] += session_store.PERSISTED_HANGUP_TTL
+    assert not (await store.hangup_owner("second"))[1]
+
+
+@pytest.mark.asyncio
+async def test_reused_channel_and_delayed_save_cannot_revive_previous_owner():
+    from src.core.models import CallSession
+    engine, old = await call()
+    store = engine.session_store
+    stream = object()
+    await store.add_playback(PlaybackRef("file", "call", "call", None, "", "", stage_event="greeting_audio_first_sent"))
+    await store.observe_greeting_release(START, stream)
+    await store.observe_greeting_release(REQUEST, stream)
+    await store.remember_persisted_hangup(old)
+    await store.remove_call("call")
+    fresh = CallSession("call", "call")
+    await store.upsert_call(fresh)
+    await store.remember_persisted_hangup(old)
+    assert await store.hangup_owner("call") == (fresh, None)
+    await store.observe_greeting_release(FAILED, stream)
+    assert not await store.observe_greeting_release(END, stream)
+    await engine._record_channel_hangup({**END, "_ava_greeting_record_id": old.history_record_id}, destroyed=True)
+    assert fresh.stage_events.hangup_observation is None
+
+
+@pytest.mark.asyncio
+async def test_observer_fault_is_debugged_and_failed_sequence_is_discarded(monkeypatch):
+    from unittest.mock import Mock
+    from src import ari_client
+    engine, _ = await call()
+    store = engine.session_store
+    await store.add_playback(PlaybackRef("file", "call", "call", None, "", "", stage_event="greeting_audio_first_sent"))
+    observe = store.observe_greeting_release
+    async def fail_one(event, stream):
+        if event.get("type") == "StasisStart":
+            raise ValueError("fixture error")
+        return await observe(event, stream)
+    monkeypatch.setattr(store, "observe_greeting_release", fail_one)
+    debug = Mock()
+    monkeypatch.setattr(ari_client.logger, "debug", debug)
+    client = ARIClient("user", "fixture", "http://127.0.0.1/ari", "fixture")
+    client.engine = engine
+    client.running = True
+    client._mark_disconnected_and_backoff = AsyncMock(return_value=False)
+    received = asyncio.Event()
+    result = []
+    async def record(event):
+        result.append(event.get("_ava_greeting_record_id"))
+        received.set()
+    client.on_event("ChannelDestroyed", record)
+    async def frames():
+        for event in (START, REQUEST, channel("StasisStart"), FAILED, END):
+            yield json.dumps(event)
+    client.websocket = frames()
+    await client._listen_with_reconnect()
+    await asyncio.wait_for(received.wait(), timeout=1)
+    assert result == [None]
+    assert any("greeting" in c.args[0].lower() and c.kwargs.get("exc_info") for c in debug.call_args_list)
+
+
+@pytest.mark.asyncio
+async def test_new_stasis_before_registration_invalidates_an_old_history_target():
+    engine, session = await call()
+    store = engine.session_store
+    await store.remember_persisted_hangup(session)
+    await store.remove_call("call")
+    await store.observe_greeting_release(channel("StasisStart"), object())
+    assert await store.hangup_owner("call") == (None, None)
+
+
+@pytest.mark.asyncio
+async def test_retried_save_keeps_late_evidence_bound_to_the_first_row(tmp_path, monkeypatch):
+    engine, session = await call()
+    history = CallHistoryStore(str(tmp_path / "saved.db"))
+    monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=history))
+    await engine._persist_call_history(session, "call")
+    saved = await history.get_by_call_id("call")
+    await engine._persist_call_history(session, "call")
+    await engine.session_store.remove_call("call")
+    await engine._record_channel_hangup({**END, "_ava_greeting_record_id": saved.id}, destroyed=True)
+    row = await history.get_by_call_id("call")
+    assert row.id == saved.id
+    assert row.diagnostics_snapshot["stage_events"]["hangup"]["during_greeting"] is True
+
+
+@pytest.mark.asyncio
+async def test_late_playback_start_for_a_previous_use_of_the_channel():
+    from src.core.models import CallSession
+    engine, _ = await call()
+    store, stream = engine.session_store, object()
+    await store.add_playback(PlaybackRef("file", "call", "call", None, "", "", stage_event="greeting_audio_first_sent"))
+    await store.remove_call("call")
+    await store.upsert_call(CallSession("call", "call"))
+    for event in (START, REQUEST, FAILED, END):
+        assert await store.observe_greeting_release(event, stream) is None

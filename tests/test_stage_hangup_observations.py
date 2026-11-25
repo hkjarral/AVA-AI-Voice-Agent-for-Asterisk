@@ -156,10 +156,12 @@ async def test_local_delete_ack_after_destroy_and_history_save(
 async def test_recent_record_for_other_session_cannot_receive_an_owners_event(
     monkeypatch,
 ):
-    from time import monotonic
+    from src.core.models import CallSession
 
-    engine, _ = await call()
-    engine._recent_stage_hangups = {"call": (monotonic(), 100, "older-session")}
+    engine, previous = await call()
+    await engine.session_store.remember_persisted_hangup(previous)
+    await engine.session_store.remove_call("call")
+    await engine.session_store.upsert_call(CallSession("call", "call"))
     writer = AsyncMock()
     monkeypatch.setattr("src.core.call_history.get_call_history_store_async", writer)
     channel = {"id": "call", "name": "PJSIP/test-fixture"}

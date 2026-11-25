@@ -9,6 +9,7 @@ from dataclasses import dataclass, field
 from typing import Optional, Set, Dict, Any, List, TYPE_CHECKING
 import time
 from datetime import datetime
+from uuid import uuid4
 
 from .stage_events import StageRecorder
 
@@ -51,6 +52,7 @@ class PlaybackRef:
     cancel_cleanup_pending: bool = False
     cancel_notify_no_input: bool = True
     stage_event: Optional[str] = None
+    owner_record_id: Optional[str] = field(default=None, init=False, compare=False, repr=False)
 
 
 @dataclass
@@ -291,6 +293,8 @@ class CallSession:
     external_finalizing: bool = False
     external_finalized: bool = False
 
+    # Stable across teardown retries, including a delayed ARI event after cleanup.
+    history_record_id: str = field(default_factory=lambda: str(uuid4()), init=False, compare=False, repr=False)
     stage_events: StageRecorder = field(default_factory=StageRecorder, repr=False, compare=False)
 
     def __post_init__(self):

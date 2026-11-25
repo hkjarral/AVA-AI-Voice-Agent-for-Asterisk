@@ -8,6 +8,7 @@ with a single, thread-safe store that enforces invariants.
 import asyncio
 from collections import OrderedDict
 import time
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any, Optional, Dict, Set, List
 import structlog
@@ -20,6 +21,43 @@ logger = structlog.get_logger(__name__)
 PRE_REGISTRATION_TTL = 300
 MAX_PRE_REGISTRATION_ANSWERS = 4096
 _answer_clock = time.monotonic
+
+
+# ARI can finish the file or report the terminal cause after the call was persisted.
+GREETING_RELEASE_TTL = 60
+PERSISTED_HANGUP_TTL = 120
+MAX_RELEASE_OBSERVATIONS = 1024
+_release_clock = time.monotonic
+
+
+@dataclass
+class _GreetingPlayback:
+    playback: PlaybackRef
+    record_id: str
+    stream: object
+    expires: float
+    phase: str = "playing"
+
+
+@dataclass(frozen=True)
+class PersistedHangup:
+    call_id: str
+    record_id: str
+    saved_at: float
+    elapsed_ms: int
+
+    @property
+    def expires(self):
+        return self.saved_at + PERSISTED_HANGUP_TTL
+
+    def observed_at_ms(self):
+        return self.elapsed_ms + round((_release_clock() - self.saved_at) * 1000)
+
+
+def _expire_release_evidence(entries, now):
+    # Entries are ordered by insertion, all with the same lifetime in each map.
+    while entries and next(iter(entries.values())).expires <= now:
+        entries.popitem(last=False)
 
 
 class SessionStore:
@@ -46,6 +84,9 @@ class SessionStore:
         self._phone_call = None
         self._pre_registration_answers: OrderedDict[str, float] = OrderedDict()
 
+        self._greeting_playbacks: OrderedDict[str, _GreetingPlayback] = OrderedDict()
+        self._persisted_hangups: OrderedDict[str, PersistedHangup] = OrderedDict()
+
         # Thread safety
         self._lock = asyncio.Lock()
         
@@ -68,6 +109,81 @@ class SessionStore:
         async with self._lock:
             if self._phone_call is state:
                 self._phone_call = None
+
+    async def observe_greeting_release(self, event: dict, stream: object) -> Optional[str]:
+        """Return the exact history row only for a complete sequence on one ARI stream."""
+        async with self._lock:
+            now = _release_clock()
+            active = self._greeting_playbacks
+            _expire_release_evidence(active, now)
+            kind = event.get("type")
+            playback = event.get("playback") or {}
+            if kind in ("PlaybackStarted", "PlaybackFinished"):
+                target, pid = playback.get("target_uri"), playback.get("id")
+                if not isinstance(target, str) or not target.startswith("channel:") or not isinstance(pid, str) or not pid:
+                    return None
+                channel = target.removeprefix("channel:")
+            else:
+                channel = (event.get("channel") or {}).get("id")
+
+            if kind == "StasisStart":
+                active.pop(channel, None)
+                if channel not in self._sessions_by_channel_id:
+                    self._persisted_hangups.pop(channel, None)
+                return None
+
+            if kind == "PlaybackStarted":
+                active.pop(channel, None)
+                ref = self._playbacks.get(pid)
+                owner = self._sessions_by_channel_id.get(channel)
+                if (playback.get("state") == "playing" and ref and owner
+                        and ref.stage_event == "greeting_audio_first_sent"
+                        and ref.owner_record_id == owner.history_record_id
+                        and ref.channel_id == channel == owner.caller_channel_id
+                        and ref.call_id == owner.call_id):
+                    if len(active) >= MAX_RELEASE_OBSERVATIONS:
+                        active.popitem(last=False)
+                    active[channel] = _GreetingPlayback(ref, owner.history_record_id, stream, now + GREETING_RELEASE_TTL)
+                return None
+
+            current = active.get(channel)
+            if current is None:
+                return None
+            if current.stream is not stream or current.playback.cancel_cleanup_pending:
+                active.pop(channel)
+            elif kind == "PlaybackFinished" and current.playback.playback_id == pid:
+                if current.phase == "releasing" and playback.get("state") == "failed":
+                    current.phase = "interrupted"
+                else:
+                    active.pop(channel)
+            elif kind == "ChannelHangupRequest" and current.phase == "playing":
+                current.phase = "releasing"
+            elif kind == "ChannelDestroyed":
+                active.pop(channel)
+                if current.phase == "interrupted":
+                    return current.record_id
+            return None
+
+    async def remember_persisted_hangup(self, session: CallSession) -> None:
+        """Keep a bounded clock and row ID for terminal ARI events after teardown."""
+        async with self._lock:
+            channel = session.caller_channel_id
+            if self._sessions_by_channel_id.get(channel) is not session:
+                return
+            recent = self._persisted_hangups
+            now = _release_clock()
+            _expire_release_evidence(recent, now)
+            recent.pop(channel, None)
+            if len(recent) >= MAX_RELEASE_OBSERVATIONS:
+                recent.popitem(last=False)
+            recent[channel] = PersistedHangup(session.call_id, session.history_record_id, now,
+                                              session.stage_events.elapsed_ms())
+
+    async def hangup_owner(self, channel: str) -> tuple[Optional[CallSession], Optional[PersistedHangup]]:
+        """Read current ownership and its post-cleanup clock in the same critical section."""
+        async with self._lock:
+            _expire_release_evidence(self._persisted_hangups, _release_clock())
+            return self._sessions_by_channel_id.get(channel), self._persisted_hangups.get(channel)
 
     async def note_pre_registration_answer(self, call_id: str) -> None:
         """Keep only confirmed answers until registration or early teardown."""
@@ -99,6 +215,9 @@ class SessionStore:
                 return False
             if self._pre_registration_answers and self._pre_registration_answers.pop(session.call_id, 0) > _answer_clock():
                 session.stage_events.mark("caller_answered", source="asterisk")
+            if self._sessions_by_channel_id.get(session.caller_channel_id) is not session:
+                self._greeting_playbacks.pop(session.caller_channel_id, None)
+                self._persisted_hangups.pop(session.caller_channel_id, None)
             # Store by call_id (canonical)
             self._sessions_by_call_id[session.call_id] = session
             
@@ -398,6 +517,9 @@ class SessionStore:
     async def add_playback(self, playback_ref: PlaybackRef) -> None:
         """Add a playback reference."""
         async with self._lock:
+            if playback_ref.stage_event == "greeting_audio_first_sent":
+                owner = self._sessions_by_call_id.get(playback_ref.call_id)
+                playback_ref.owner_record_id = owner.history_record_id if owner else None
             self._playbacks[playback_ref.playback_id] = playback_ref
             logger.debug("Playback reference added",
                         playback_id=playback_ref.playback_id,

@@ -18,7 +18,7 @@ import json
 import ipaddress
 import sqlite3
 from weakref import WeakValueDictionary
-from collections import OrderedDict, deque
+from collections import deque
 from datetime import datetime, timezone
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from typing import TYPE_CHECKING, Dict, Any, Optional, List, Set, Tuple, Callable
@@ -10433,18 +10433,19 @@ class Engine:
 
     def _flush_late_stage_hangup(self, session):
         """Reconcile an action acknowledged after call history was already saved."""
-        recent = getattr(self, "_recent_stage_hangups", {}).get(session.caller_channel_id)
-        if not recent or recent[2] != session.call_id or time.monotonic() - recent[0] > 120:
-            return
         observation = session.stage_events.hangup_observation
         if not observation or observation["side"] != "ava":
             return
         terminal_cause = session.stage_events.received_terminal_cause
 
         async def persist():
+            _, recent = await self.session_store.hangup_owner(session.caller_channel_id)
+            if recent is None or recent.record_id != session.history_record_id:
+                return
             from src.core.call_history import get_call_history_store_async
             history = await get_call_history_store_async()
-            await history.update_stage_hangup(session.call_id, observation, terminal_cause=terminal_cause)
+            await history.update_stage_hangup(session.call_id, observation, terminal_cause=terminal_cause,
+                                              record_id=recent.record_id)
 
         # A successful ARI operation must not be retried or delayed by disk I/O.
         task = self._fire_and_forget(persist(), name="persist-terminal-action")
@@ -10464,14 +10465,15 @@ class Engine:
                 return
             if not channel_id or not getattr(self, "session_store", None):
                 return
-            owner = await self.session_store.get_by_channel_id(channel_id)
-            recent = getattr(self, "_recent_stage_hangups", {}).get(channel_id)
+            owner, recent = await self.session_store.hangup_owner(channel_id)
             if owner is not None and owner.caller_channel_id != channel_id:
                 return
-            if recent and (time.monotonic() - recent[0] > 120 or (owner and owner.call_id != recent[2])):
-                recent = None
             if owner is None and not recent:
                 return
+            record_id = owner.history_record_id if owner is not None else recent.record_id
+            greeting_id = event.get("_ava_greeting_record_id") if destroyed else None
+            if greeting_id is not None and greeting_id != record_id:
+                return  # This queued event belongs to an earlier use of the channel.
             if owner is not None:
                 # Even a cause-less request precedes a later media/farewell cleanup DELETE.
                 owner.stage_events.note_hangup_signal("ari_release")
@@ -10480,7 +10482,7 @@ class Engine:
             # Requests and their cause/soft/source fields cannot identify the
             # initiator. Only destruction confirms that this owning leg ended.
             side = "remote" if destroyed else "unknown"
-            during_greeting = destroyed and event.get("_ava_greeting_interrupted") is True
+            during_greeting = greeting_id is not None
             if not cause and side == "unknown":
                 return
             if owner is not None:
@@ -10488,15 +10490,14 @@ class Engine:
                                           terminal_cause=destroyed, during_greeting=during_greeting)
                 observation = owner.stage_events.hangup_observation
             else:
-                observed = recent[1] + round((time.monotonic() - recent[0]) * 1000)
+                observed = recent.observed_at_ms()
                 observation = dict(side=side, cause=cause, source="asterisk", at_ms=observed)
                 if during_greeting:
                     observation["during_greeting"] = True
             if recent:
                 from src.core.call_history import get_call_history_store_async
                 await (await get_call_history_store_async()).update_stage_hangup(
-                    recent[2], observation, terminal_cause=destroyed,
-                    record_id=recent[3] if during_greeting and len(recent) > 3 else None,
+                    recent.call_id, observation, terminal_cause=destroyed, record_id=recent.record_id,
                 )
         except Exception:
             logger.debug("Channel hangup evidence unavailable", exc_info=True)
@@ -11851,6 +11852,7 @@ class Engine:
                 logger.warning("Call stage evidence unavailable", call_id=call_id)
 
             record = CallRecord(
+                id=session.history_record_id,
                 call_id=call_id,
                 caller_number=session.caller_number,
                 caller_name=session.caller_name,
@@ -11910,15 +11912,9 @@ class Engine:
             if saved:
                 initial_hangup = (snapshot.get("stage_events") or {}).get("hangup")
                 if initial_hangup:
-                    # Keep only clocks for recently persisted owner IDs. ARI may
-                    # deliver the release cause after StasisEnd removed the session.
-                    recent = getattr(self, "_recent_stage_hangups", None)
-                    if recent is None:
-                        self._recent_stage_hangups = recent = OrderedDict()
-                    recent[session.caller_channel_id] = (time.monotonic(), session.stage_events.elapsed_ms(), call_id, record.id)
-                    recent.move_to_end(session.caller_channel_id)
-                    while recent and (len(recent) > 1024 or time.monotonic() - next(iter(recent.values()))[0] > 120):
-                        recent.popitem(last=False)
+                    sessions = getattr(self, "session_store", None)
+                    if sessions is not None:
+                        await sessions.remember_persisted_hangup(session)
                     latest_hangup = session.stage_events.hangup_observation
                     if latest_hangup != initial_hangup:
                         await store.update_stage_hangup(call_id, latest_hangup,

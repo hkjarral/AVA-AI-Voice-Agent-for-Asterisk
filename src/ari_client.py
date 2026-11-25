@@ -27,7 +27,6 @@ import ssl
 from websockets.exceptions import ConnectionClosed
 from websockets.asyncio.client import ClientConnection
 
-from .core.greeting_release import GreetingReleaseObserver
 from .config import AsteriskConfig
 from .logging_config import get_logger
 
@@ -598,7 +597,7 @@ class ARIClient:
             logger.info("Starting ARI event listener.")
             try:
                 # Note: PlaybackFinished is registered by Engine.start(). Avoid duplicate registration here.
-                greetings = GreetingReleaseObserver()
+                greeting_stream = object()
                 async for message in self.websocket:
                     try:
                         event_data = json.loads(message)
@@ -606,14 +605,16 @@ class ARIClient:
                         
                         if event_type in ("PlaybackStarted", "PlaybackFinished", "ChannelHangupRequest",
                                           "ChannelDestroyed", "StasisStart"):
-                            interrupted = False
+                            greeting_record_id = None
                             try:
                                 store = getattr(getattr(self, "engine", None), "session_store", None)
-                                interrupted = await greetings.observe(event_data, store)
+                                if store is not None:
+                                    greeting_record_id = await store.observe_greeting_release(event_data, greeting_stream)
                             except Exception:
-                                greetings = GreetingReleaseObserver()
+                                logger.debug("Greeting release observation failed", event_type=event_type, exc_info=True)
+                                greeting_stream = object()
                             if event_type == "ChannelDestroyed":
-                                event_data["_ava_greeting_interrupted"] = interrupted
+                                event_data["_ava_greeting_record_id"] = greeting_record_id
 
                         # Handle audio frames from ExternalMedia connections
                         if event_type == "ChannelAudioFrame":
@@ -635,7 +636,7 @@ class ARIClient:
                                 # Call the handler with just the event data
                                 asyncio.create_task(handler(event_data))
                     except json.JSONDecodeError as exc:
-                        greetings = GreetingReleaseObserver()
+                        greeting_stream = object()
                         logger.warning("Failed to decode ARI event JSON", error_type=type(exc).__name__)
 
                 # A clean iterator end is still a disconnect. Without this branch the outer
