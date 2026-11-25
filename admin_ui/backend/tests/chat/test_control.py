@@ -174,10 +174,12 @@ def test_retry_uses_only_the_fixed_optional_installer_and_withholds_its_output(s
     from api import system
     from unittest.mock import Mock
     monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/synthetic/installation')
+    monkeypatch.setenv('COMPOSE_PROJECT_NAME','fixture-operator')
     run=Mock(return_value=(0,'private fixture output'))
     monkeypatch.setattr(system,'_run_updater_ephemeral',run)
     assert bot_control.retry_install() == {'status':'started'}
     assert run.call_args.args == ('/synthetic/installation',)
+    assert run.call_args.kwargs['env']['COMPOSE_PROJECT_NAME'] == 'fixture-operator'
     assert run.call_args.kwargs['command'] == 'exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"'
     run.return_value=(1,'private fixture output')
     with pytest.raises(bot_control.PackageUnavailable):

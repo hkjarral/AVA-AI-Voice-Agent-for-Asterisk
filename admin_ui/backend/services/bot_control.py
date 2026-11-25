@@ -277,8 +277,11 @@ def retry_install():
             raise Stale
         try:
             host = system._project_host_root_from_admin_ui_container()
+            runner_env = {"PROJECT_ROOT": host}
+            if project := os.getenv("COMPOSE_PROJECT_NAME"):
+                runner_env["COMPOSE_PROJECT_NAME"] = project
             code, output = system._run_updater_ephemeral(
-                host, env={"PROJECT_ROOT":host}, command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"',
+                host, env=runner_env, command='exec bash "$PROJECT_ROOT/scripts/optional-bot.sh"',
                 timeout_sec=300)
         except Exception:
             raise PackageUnavailable from None

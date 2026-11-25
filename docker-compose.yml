@@ -208,6 +208,7 @@ services:
       - .env
     environment:
       - PROJECT_ROOT=/app/project
+      - COMPOSE_PROJECT_NAME=${COMPOSE_PROJECT_NAME}
       - AAVA_ADMIN_STATE_DIR=/var/lib/ava-admin
       - AVA_CHAT_BOT_PEER_IP=${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}
       # HOST_PROJECT_ROOT is the actual host filesystem path for docker compose operations.

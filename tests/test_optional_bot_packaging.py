@@ -70,11 +70,11 @@ def test_optional_service_lifecycle(tmp_path, enabled, tag, fail, expected, rc):
     shutil.copyfile(ROOT / "scripts/optional-bot.sh", script)
     probe = tmp_path / "compose"
     probe.write_text("""#!/bin/sh
-if [ "$3" = config ]; then
+if [ "$1" = -p ]; then shift 2; fi
+if [ "$1" = config ]; then
   echo "{\\"services\\":{\\"ava_bot\\":{\\"environment\\":{\\"AVA_BOT_ENABLED\\":\\"$ENABLED\\"}}}}"
   exit
 fi
-shift 2
 echo "$*" >> "$OPS"
 [ "$1" != "$FAIL" ]
 """)
@@ -157,6 +157,34 @@ def test_resolved_compose_sets_only_private_sidecar_values_offline(tmp_path):
         return json.loads(r.stdout)
 
     assert "ava_bot" not in config()["services"]
+    project = "fixture-operator"
+    selected = config("-p", project)
+    assert selected["name"] == project
+    assert selected["services"]["admin_ui"]["environment"]["COMPOSE_PROJECT_NAME"] == project
+    # Run the actual config resolver but intercept stop. No daemon, running
+    # containers or operator files are involved.
+    script = tmp_path / "scripts/optional-bot.sh"
+    script.parent.mkdir()
+    shutil.copyfile(ROOT / "scripts/optional-bot.sh", script)
+    shim = tmp_path / "record-project"
+    shim.write_text(
+        "#!/usr/bin/env python3\nimport json, os, subprocess, sys\n"
+        "args = sys.argv[1:]\n"
+        f"compose = {compose!r}\n"
+        "if 'config' in args:\n    os.execvp(compose[0], [*compose, *args])\n"
+        "assert args[-2:] == ['stop', 'ava_bot']\n"
+        "out = subprocess.check_output([*compose,*args[:-2],'config','--format','json','ava_bot'])\n"
+        "print(json.loads(out)['name'])\n"
+    )
+    shim.chmod(0o700)
+    with (tmp_path / ".env").open("a") as settings:
+        settings.write(f"COMPOSE_PROJECT_NAME={project}\nAVA_BOT_ENABLED=false\n")
+    stopped = subprocess.run(["bash", str(script)], env={**env, "AAVA_COMPOSE_BIN": str(shim)},
+                             capture_output=True, text=True, check=True)
+    assert project in stopped.stdout.splitlines()
+    # Restore the enabled setting for the explicit profile assertions below.
+    with (tmp_path / ".env").open("a") as settings:
+        settings.write("AVA_BOT_ENABLED=true\n")
     targeted = subprocess.run(
         [*compose, "config", "--format", "json", "ava_bot"],
         cwd=tmp_path,

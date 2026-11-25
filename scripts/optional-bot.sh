@@ -7,7 +7,7 @@ if [[ -n "${AAVA_COMPOSE_BIN:-}" ]]; then
 else
     compose=(docker compose)
 fi
-compose+=(-p "${COMPOSE_PROJECT_NAME:-asterisk-ai-voice-agent}")
+# Let Compose resolve the project from the environment, .env or manifest name.
 # Read the one setting from the bot's own effective service definition, including
 # Compose's standard shell/.env precedence. Do not source the operator's .env.
 if ! enabled=$("${compose[@]}" config --format json ava_bot | python3 -c 'import json,sys; print(json.load(sys.stdin)["services"]["ava_bot"]["environment"]["AVA_BOT_ENABLED"].lower())'); then
