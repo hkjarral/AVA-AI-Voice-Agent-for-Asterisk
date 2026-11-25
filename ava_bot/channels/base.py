@@ -11,6 +11,7 @@ class Capabilities:
     proactive: bool
     groups: bool
     edit_message: bool
+    proactive_claim_required: bool = False
 
 
 @dataclass(frozen=True)
@@ -107,6 +108,8 @@ async def send_reply(
         raise ValueError("group_unsupported")
     if proactive and not channel.capabilities.proactive:
         raise ValueError("proactive_unsupported")
+    if proactive and channel.capabilities.proactive_claim_required:
+        raise ValueError("delivery_claim_required")
     if replace is not None and replace.conversation != conversation:
         raise ValueError("wrong_conversation")
     if isinstance(reply, Card) and not channel.capabilities.buttons:

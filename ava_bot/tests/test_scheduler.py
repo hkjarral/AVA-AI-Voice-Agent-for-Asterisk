@@ -1,0 +1,312 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""The offline delivery worker uses only current signed authority and the attempted projection."""
+
+import asyncio
+
+import pytest
+
+from ava_bot.channels.base import Capabilities, SentRef
+from ava_bot.scheduler import DeliveryScheduler, DeliveryHeld
+
+HANDLE = "a" * 32
+RECEIPT = "A" * 43
+AUTH = {"channel": "telegram", "generation": 4, "installation_binding": "e" * 32}
+WINDOW = 60
+
+
+class Core:
+    def __init__(self):
+        self.ops = []
+        self.state = "due"
+        self.now = 0
+        self.records = {}
+        self.claim = {
+            "receipt": RECEIPT,
+            "destination_kind": "direct",
+            "destination": "9876",
+            "mode": "text",
+            "text": "obsolete",
+        }
+        self.attempt = dict(self.claim, destination="8765", text="fresh counts")
+        self.fail = None
+
+    def recover(self):
+        if self.state in {"leased", "attempted"} and self.now - self.lease >= WINDOW:
+            self.state = "due" if self.state == "leased" else "uncertain"
+
+    async def post(self, path, body):
+        assert path == "/internal/chat/deliveries"
+        assert {"channel", "generation", "installation_binding"} <= body.keys()
+        op = body["op"]
+        self.ops.append(dict(body))
+        self.recover()
+        if op == "list":
+            return (
+                {"items": [{"handle": HANDLE, "state": self.state}]}
+                if self.state in {"due", "held"}
+                else {"items": []}
+            )
+        if op == "claim":
+            assert self.state == "due" and body["handle"] == HANDLE
+            self.state = "leased"
+            self.lease = self.now
+            return dict(self.claim)
+        assert body["receipt"] == RECEIPT
+        if op == "attempt":
+            assert self.state == "leased"
+            self.state = "attempted"
+            if self.fail == "attempt":
+                raise ConnectionError()
+            return dict(self.attempt)
+        assert op == "finish"
+        if self.fail == "finish":
+            raise ConnectionError()
+        self.state = body["outcome"]
+        return {"state": self.state}
+
+
+class Channel:
+    def __init__(self, name="telegram"):
+        self.name = name
+        self.capabilities = Capabilities(True, True, name != "whatsapp", True)
+        self.mode = "WHATSAPP-BUSINESS"
+        self.calls = []
+        self.native_error = None
+        self.hook = lambda: None
+
+    async def open_direct(self, user):
+        self.calls.append(("open", user))
+        self.hook()
+        return "D1234"
+
+    async def send_text(self, room, text):
+        self.calls.append(("text", room, text))
+        if self.native_error:
+            raise self.native_error
+        return SentRef(room, "42")
+
+    async def send_template(self, room, *, name, language):
+        self.calls.append(("template", room, name, language))
+        if self.native_error:
+            raise self.native_error
+        return SentRef(room, "42")
+
+
+async def poll(core, channel, **kw):
+    await DeliveryScheduler(core).poll(
+        channel,
+        {**AUTH, "channel": channel.name},
+        current=kw.get("current", lambda: True),
+        licensed=kw.get("licensed", lambda: True),
+    )
+
+
+async def test_only_the_second_authorized_projection_is_sent_and_outcome_is_value_free():
+    core, channel = Core(), Channel()
+    await poll(core, channel)
+    assert channel.calls == [("text", "8765", "fresh counts")]
+    assert [b["op"] for b in core.ops] == ["list", "claim", "attempt", "finish"]
+    assert core.ops[-1] == {**AUTH, "op": "finish", "receipt": RECEIPT, "outcome": "sent"}
+    assert all("destination" not in b and "text" not in b for b in core.ops)
+    await poll(core, channel)
+    assert len(channel.calls) == 1
+
+
+@pytest.mark.parametrize("channel_name", ["telegram", "slack", "whatsapp"])
+async def test_lapsed_or_definite_missing_capability_is_held_before_attempt(channel_name):
+    for licensed in (True, False):
+        core, channel = Core(), Channel(channel_name)
+        if licensed:
+            channel.capabilities = Capabilities(False, False, False, False)
+        await poll(core, channel, licensed=lambda: licensed)
+        assert [b["op"] for b in core.ops] == ["list", "claim", "finish"]
+        assert core.state == "held" and not channel.calls
+
+
+@pytest.mark.parametrize(
+    "defect",
+    [
+        "extra_template_text",
+        "untrusted_mode",
+        "bad_lang",
+        "injected_components",
+        "group",
+        "linked_device",
+    ],
+)
+async def test_refuse_unknown_or_mixed_template_payloads_without_sending_content(defect):
+    core, channel = Core(), Channel("whatsapp")
+    core.attempt.update(
+        mode="template", text=None, template={"name": "ava_ready", "language": "en_US"}
+    )
+    if defect == "extra_template_text":
+        core.attempt["text"] = "customer content"
+    if defect == "untrusted_mode":
+        core.attempt["mode"] = "custom"
+    if defect == "bad_lang":
+        core.attempt["template"]["language"] = "bad/value"
+    if defect == "injected_components":
+        core.attempt["template"]["components"] = [{"text": "customer content"}]
+    if defect == "group":
+        core.attempt["destination_kind"] = "group"
+    if defect == "linked_device":
+        channel.mode = "WHATSAPP-BAILEYS"
+    await poll(core, channel)
+    assert not channel.calls and core.state == "held"
+
+
+async def test_only_approved_template_identifiers_go_to_the_native_transport():
+    core, channel = Core(), Channel("whatsapp")
+    core.attempt.update(
+        mode="template",
+        text=None,
+        template={"name": "ava_ready", "language": "en_US"},
+        destination="8765@s.whatsapp.net",
+    )
+    await poll(core, channel)
+    assert core.state == "sent"
+    assert channel.calls == [("template", "8765@s.whatsapp.net", "ava_ready", "en_US")]
+
+
+@pytest.mark.parametrize(
+    "reason", ["cloud_explicit_rejection", "network_timeout", "ambiguous_acceptance"]
+)
+async def test_definite_refusal_vs_uncertain_transport_outcomes(reason):
+    core, channel = Core(), Channel("whatsapp")
+    core.attempt.update(
+        mode="template",
+        text=None,
+        template={"name": "ava_ready", "language": "en_US"},
+        destination="8765@s.whatsapp.net",
+    )
+    channel.native_error = (
+        DeliveryHeld() if reason == "cloud_explicit_rejection" else TimeoutError()
+    )
+    await poll(core, channel)
+    assert len(channel.calls) == 1
+    assert core.state == ("held" if reason == "cloud_explicit_rejection" else "uncertain")
+    if core.state == "uncertain":
+        core.now += 86400
+        await poll(core, channel)
+        assert len(channel.calls) == 1
+
+
+async def test_restart_after_attempt_or_lost_finish_never_resends():
+    for failure, expected_calls in [("attempt", 0), ("finish", 1)]:
+        core, channel = Core(), Channel()
+        core.fail = failure
+        await poll(core, channel)
+        core.now += 86400
+        core.fail = None
+        await poll(core, channel)
+        assert core.state == "uncertain" and len(channel.calls) == expected_calls
+
+
+async def test_slack_uses_current_user_and_room_and_aborts_if_binding_replaced_during_dm_open():
+    for revoked in (False, True):
+        core, channel = Core(), Channel("slack")
+        current = [True]
+        channel.hook = lambda: current.__setitem__(0, not revoked)
+        core.attempt.update(destination="U98765")
+        await poll(core, channel, current=lambda: current[0])
+        assert channel.calls == (
+            [("open", "U98765")]
+            if revoked
+            else [("open", "U98765"), ("text", "D1234", "fresh counts")]
+        )
+    core, channel = Core(), Channel("slack")
+    core.attempt.update(destination_kind="group", destination="C8765")
+    await poll(core, channel)
+    assert channel.calls == [("text", "C8765", "fresh counts")]
+
+
+async def test_attempt_held_and_receipt_mismatch_fail_closed():
+    for attempt in ({"state": "held"}, {"receipt": "z" * 43}):
+        core, channel = Core(), Channel()
+        if "state" in attempt:
+            core.attempt = attempt
+        else:
+            core.attempt.update(attempt)
+        await poll(core, channel)
+        assert not channel.calls
+
+
+async def test_parallel_ticks_do_not_send_the_same_authorized_occurrence_twice():
+    core, channel = Core(), Channel()
+    raw = core.post
+    pending = asyncio.Event()
+    resume = asyncio.Event()
+
+    async def barrier(path, body):
+        if body["op"] == "list":
+            pending.set()
+            await resume.wait()
+        return await raw(path, body)
+
+    core.post = barrier
+    scheduler = DeliveryScheduler(core)
+    opts = {"current": lambda: True, "licensed": lambda: True}
+    task = asyncio.create_task(scheduler.poll(channel, AUTH, **opts))
+    await pending.wait()
+    await asyncio.wait_for(scheduler.poll(channel, AUTH, **opts), 1)
+    resume.set()
+    await task
+    assert len(channel.calls) == 1
+
+
+def test_pairing_signs_the_fourth_exact_path_and_refuses_subpaths(tmp_path):
+    from ava_bot.pairing import BotPairing, PATHS, PairingError
+
+    assert PATHS == {
+        "/internal/chat/control",
+        "/internal/chat/redeem",
+        "/internal/chat/message",
+        "/internal/chat/deliveries",
+    }
+    (tmp_path / "state").mkdir(mode=0o700)
+    (tmp_path / "public").mkdir(mode=0o755)
+    p = BotPairing(state=tmp_path / "state", public=tmp_path / "public")
+    p.ensure()
+    raw, headers = p.signed_json("POST", "/internal/chat/deliveries", {**AUTH, "op": "list"})
+    assert raw and headers["X-AVA-Signature"]
+    with pytest.raises((PairingError, ValueError)):
+        p.signed_json("POST", "/internal/chat/deliveries/other", {**AUTH, "op": "list"})
+
+
+async def test_a_slow_attempt_reply_cannot_authorize_sending_after_its_lease():
+    core, channel = Core(), Channel()
+    now = [100.0]
+    original = core.post
+
+    async def delayed(path, body):
+        result = await original(path, body)
+        if body["op"] == "attempt":
+            now[0] += 61
+        return result
+
+    core.post = delayed
+    await DeliveryScheduler(core, clock=lambda: now[0]).poll(
+        channel, AUTH, current=lambda: True, licensed=lambda: True
+    )
+    assert not channel.calls
+
+
+async def test_crash_before_attempt_expires_to_due_and_restart_sends_latest_once():
+    core, channel = Core(), Channel()
+    original = core.post
+
+    async def crash(path, body):
+        result = await original(path, body)
+        if body["op"] == "claim":
+            raise asyncio.CancelledError()
+        return result
+
+    core.post = crash
+    with pytest.raises(asyncio.CancelledError):
+        await poll(core, channel)
+    core.now += 86400
+    core.post = original
+    core.attempt["text"] = "latest occurrence"
+    await poll(core, channel)
+    await poll(core, channel)
+    assert channel.calls == [("text", "8765", "latest occurrence")]

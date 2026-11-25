@@ -8,7 +8,7 @@ import logging
 import re
 import time
 from collections import OrderedDict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -17,6 +17,7 @@ import socketio
 
 from .base import ButtonPress, Capabilities, ChannelHealth, Message, SentRef, register_channel
 from .managed import EventDelivery, ManagedChannel
+from .delivery import DeliveryHeld, valid_template
 
 BAILEYS = "WHATSAPP-BAILEYS"
 CLOUD = "WHATSAPP-BUSINESS"
@@ -50,7 +51,7 @@ async def _noop(*args):
 
 
 class EvolutionPeer:
-    def __init__(self, *, url, instance, api_key, mode, sending_number, on_verified, on_qr, clock):
+    def __init__(self, *, url, instance, api_key, mode, sending_number, on_verified, on_qr, on_ready, clock):
         endpoint = urlsplit(url)
         local = endpoint.hostname in {"localhost", "evolution-api"}
         try:
@@ -86,6 +87,7 @@ class EvolutionPeer:
         self.instance, self.namespace = instance, "/" + instance
         self._key, self.mode, self.sending_number = api_key, mode, sending_number
         self._on_verified, self._on_qr, self.clock = on_verified, on_qr, clock
+        self._on_ready = on_ready
         self.http = self.socket = self.queue = None
         self.identity = self.verified = self.instance_id = None
         self.choices = OrderedDict()
@@ -159,6 +161,7 @@ class EvolutionPeer:
                 raise Unavailable()
         except Exception:
             self.verified = None
+            self._on_ready(False)
             self.choices.clear()
             raise Unavailable() from None
 
@@ -167,6 +170,7 @@ class EvolutionPeer:
             await self.check_identity()
             await self._on_verified(self.identity)
             self.verified = self.identity
+            self._on_ready(True)
 
     def _enqueue(self, kind, value):
         if self.queue is None:
@@ -318,15 +322,57 @@ class EvolutionPeer:
                 room + "/" + mid, at, False, Message(room, room, None, text, quoted), _noop
             )
 
+    async def _before_delivery(self):
+        if self.verified is None:
+            raise DeliveryHeld()
+        try:
+            await self.check_identity()
+        except Unavailable:
+            # No message endpoint has been called.
+            raise DeliveryHeld() from None
+
+    async def send_template(self, room, *, name, language):
+        if self.mode != CLOUD or not self._is_direct(room) or not valid_template(name, language):
+            raise DeliveryHeld()
+        await self._before_delivery()
+        result = await self._request(
+            "POST",
+            "/message/sendTemplate/" + self.instance,
+            json={
+                "number": room.split("@", 1)[0],
+                "name": name,
+                "language": language,
+                "components": [],
+            },
+        )
+        if (
+            isinstance(result, dict)
+            and "key" not in result
+            and (
+                result.get("type") == "OAuthException"
+                and type(result.get("code")) is int
+                and isinstance(result.get("fbtrace_id"), str)
+                and result["fbtrace_id"]
+            )
+        ):
+            # 2.3.8 can return a precise Graph rejection in a successful HTTP
+            # response. A generic 400 may instead follow an accepted native send.
+            raise DeliveryHeld()
+        if not isinstance(result, dict) or result.get("instanceId") != self.instance_id:
+            raise Unavailable()
+        return self._sent_ref(room, result)
+
     async def send(self, room, text):
         if not self._is_direct(room) or not isinstance(text, str) or not 0 < len(text) <= 4096:
             raise ValueError("invalid_evolution_direct_message")
-        if self.verified is None:
-            raise Unavailable()
-        await self.check_identity()
+        await self._before_delivery()
         result = await self._request(
             "POST", "/message/sendText/" + self.instance, json={"number": room, "text": text}
         )
+        return self._sent_ref(room, result)
+
+    @staticmethod
+    def _sent_ref(room, result):
         key = result.get("key") if isinstance(result, dict) else None
         if (
             not isinstance(key, dict)
@@ -340,6 +386,7 @@ class EvolutionPeer:
 
     async def close(self):
         self.verified = None
+        self._on_ready(False)
         self.choices.clear()
         try:
             if self.socket:
@@ -355,15 +402,22 @@ class EvolutionPeer:
 @register_channel
 class EvolutionChannel(ManagedChannel):
     name = "whatsapp"
-    capabilities = Capabilities(buttons=False, proactive=False, groups=False, edit_message=False)
+
     cloud_live_tested = False
 
     def __init__(
         self, *, clock=time.time, sleep=asyncio.sleep, on_verified=_noop, on_qr=_noop, **config
     ):
-        peer = EvolutionPeer(clock=clock, on_verified=on_verified, on_qr=on_qr, **config)
+        self.capabilities = Capabilities(False, False, False, False, proactive_claim_required=config.get("mode") == CLOUD)
+        peer = EvolutionPeer(clock=clock, on_verified=on_verified, on_qr=on_qr, on_ready=self._set_ready, **config)
         super().__init__(peer, clock=clock, sleep=sleep)
         self._card_locks = tuple(asyncio.Lock() for _ in range(32))
+
+    def _set_ready(self, ready):
+        self.capabilities = replace(self.capabilities, proactive=ready)
+
+    async def send_template(self, room, *, name, language):
+        return await self._peer.send_template(room, name=name, language=language)
 
     @property
     def mode(self):
