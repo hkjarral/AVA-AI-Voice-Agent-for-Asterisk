@@ -16,7 +16,7 @@ import WhatsNewCard from './WhatsNewCard';
 import { MetricTiles } from './MetricTiles';
 import { RecentCallsCard } from './RecentCallsCard';
 import { SystemSummaryCard } from './SystemSummaryCard';
-import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats } from './types';
+import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats, EngineRecovery } from './types';
 
 function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean, options?: AxiosRequestConfig) {
     return useQuery<T>('home/' + key, async () => {
@@ -48,6 +48,13 @@ export default function Home() {
     );
     const checklist = useHomeQuery<Checklist>('checklist', '/api/home/checklist', config,
         value => Array.isArray(value.items) && typeof value.dismissed === 'boolean');
+    const engineRecovery = useHomeQuery<{ item: EngineRecovery | null }>(
+        'engine-recovery', '/api/home/engine-recovery', isAdmin,
+        value => value.item === null || (
+            ['recovery_configuration', 'unverified'].includes(value.item?.state) &&
+            typeof value.item?.message === 'string' && typeof value.item?.guidance === 'string' &&
+            (value.item.host_command === null || typeof value.item.host_command === 'string')
+        ));
     const agents = useHomeQuery<{ agents: Agent[]; next_after: string | null }>(
         'agents/' + cursor,
         '/api/home/agents?limit=12' + (cursor ? '&after=' + encodeURIComponent(cursor) : ''),
@@ -93,6 +100,7 @@ export default function Home() {
         }
     }
     const reads = [
+        ...(isAdmin ? [engineRecovery] : []),
         ...(calls ? [stats, latency, recent, activity] : []),
         ...(config ? [alerts, checklist, health] : []),
         ...(calls && config ? [agents] : []),
@@ -137,6 +145,16 @@ export default function Home() {
                         </Button>
                     </form>
                     {isAdmin && capabilities.includes('config.approve') && <Link className="mt-3 inline-flex min-h-11 items-center text-sm text-primary underline" to="/agents/new/describe">Describe an agent</Link>}
+                </Card>
+            )}
+            {isAdmin && !engineRecovery.loading && !engineRecovery.error && engineRecovery.data?.item && (
+                <Card title="Engine recovery needs attention">
+                    <p>{engineRecovery.data.item.message}</p>
+                    <p className="mt-2">{engineRecovery.data.item.guidance}</p>
+                    {engineRecovery.data.item.state === 'recovery_configuration' && engineRecovery.data.item.host_command && (
+                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded bg-surface-2 p-3 text-sm">{engineRecovery.data.item.host_command}</pre>
+                    )}
+                    <Link className="mt-2 inline-block text-brand-text underline" to="/docker">Review Docker Services</Link>
                 </Card>
             )}
             {loading && <Skeleton lines={3} />}

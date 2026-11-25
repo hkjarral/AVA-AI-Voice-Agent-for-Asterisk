@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Home alerts administrators while the engine is running on a temporary recovery configuration. It shows how to return to the saved configuration and clears the notice once the engine is back on it.
+
 - If Admin recovered the engine using a temporary environment override, whole-install restore explains how to return the idle engine to its verified saved configuration and retry the preview.
 
 - A backup interrupted before service resumption can be retried after equivalent containers have been recreated, with explicit selection of the verified recovery record. Backup and restore previews explain which services will stay stopped, what an absent optional image means, and how to maintain the terminal session.

@@ -42,6 +42,13 @@ async def dismiss_checklist(item: Literal["checklist", "chat", "whats-new-8.0", 
     await asyncio.to_thread(checklist.dismiss, item)
     return {"dismissed": True}
 
+@router.get("/home/engine-recovery")
+@policy(ADMIN)
+async def home_engine_recovery(principal: Principal = Depends(get_principal)):
+    from services import home_engine_recovery as recovery
+    return {"item": await asyncio.to_thread(recovery.read, principal.is_admin)}
+
+
 @router.get("/home/agents")
 @policy(cap("config.read"))
 async def home_agents(principal: Principal = Depends(get_principal), after: str = Query("",max_length=64),

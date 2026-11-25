@@ -46,3 +46,10 @@ export type Activity = {
     buckets: { calls: number; successful: number }[] | null;
 };
 export type Health = { state: string; components: { name: string; state: string }[]; checks?: { id: string; title: string; status: string; detail: string; fix: string; source: string }[] };
+
+export type EngineRecovery = {
+    state: 'recovery_configuration' | 'unverified';
+    message: string;
+    guidance: string;
+    host_command: string | null;
+};

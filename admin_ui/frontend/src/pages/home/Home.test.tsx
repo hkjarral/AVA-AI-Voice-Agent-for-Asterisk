@@ -385,3 +385,44 @@ it.each([[true,false,true],[true,true,false],[false,false,false]])('limits the P
         expect(axios.get).not.toHaveBeenCalledWith('/api/chat/phone-lines', expect.anything());
     } finally { access.user = null; }
 });
+
+it('shows fresh admin recovery guidance without a mutation or dismissal, then clears after refresh', async () => {
+    access.isAdmin = true;
+    data['/api/home/engine-recovery'] = { item: {
+        state: 'recovery_configuration', message: 'Engine is using a recovered configuration.',
+        guidance: 'Fix the recent setting first. Pause new calls and let current calls finish.',
+        host_command: 'cd /invented && docker compose up -d --no-deps --no-build --pull never --force-recreate ai_engine',
+    }};
+    const store = new QueryStore();
+    render(<QueryContext.Provider value={store}><MemoryRouter><Home /></MemoryRouter></QueryContext.Provider>);
+    expect(await screen.findByText('Engine is using a recovered configuration.')).toBeInTheDocument();
+    expect(screen.getByText(/Fix the recent setting first/)).toBeInTheDocument();
+    expect(screen.getByText(/cd \/invented/)).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /restart engine|dismiss recovery|recreate engine/i })).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+    data['/api/home/engine-recovery'] = { item: null };
+    act(() => store.invalidate(['home']));
+    await waitFor(() => expect(screen.queryByText('Engine is using a recovered configuration.')).not.toBeInTheDocument());
+});
+
+it('does not request or reveal the administrator recovery command for a viewer', async () => {
+    data['/api/home/engine-recovery'] = { item: { message: 'PRIVATE engine recovery', host_command: 'PRIVATE COMMAND' } };
+    page();
+    await screen.findByText('••••0149');
+    expect(vi.mocked(axios.get).mock.calls.map(([url]) => url)).not.toContain('/api/home/engine-recovery');
+    expect(screen.queryByText(/PRIVATE/)).not.toBeInTheDocument();
+});
+
+it('shows ambiguous recovery status without any mutation command even if supplied', async () => {
+    access.isAdmin = true;
+    data['/api/home/engine-recovery'] = { item: {
+        state: 'unverified', message: 'Current recovery configuration cannot be verified.',
+        guidance: 'Keep calls paused and review the recorded installation with support.',
+        host_command: 'NEVER SHOW AMBIGUOUS COMMAND',
+    }};
+    page();
+    expect(await screen.findByText('Current recovery configuration cannot be verified.')).toBeInTheDocument();
+    expect(screen.queryByText('NEVER SHOW AMBIGUOUS COMMAND')).not.toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Review Docker Services' })).toHaveAttribute('href', '/docker');
+    expect(axios.post).not.toHaveBeenCalled();
+});
