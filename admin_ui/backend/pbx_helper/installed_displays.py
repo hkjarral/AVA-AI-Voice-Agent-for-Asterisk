@@ -234,26 +234,34 @@ def _mask_sets(line):
     return "".join(result)
 
 
-def _sanitize(text):
+def _sanitize(text, *, named_endpoint):
     text = strip_terminal(text)
     text = re.sub(r"-----BEGIN [A-Z ]*PRIVATE KEY-----.*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)", "[hidden private key]", text, flags=re.S)
     lines = text.splitlines()
     safe = []
     variables = False
     auth_block = False
+    section = r"(?:InAuth|OutAuth)" if named_endpoint else r"(?:authentication|auth|InAuth|OutAuth)"
     for line in lines:
         # Channel variable values and endpoint authentication sections are never data.
         if re.match(r"\s*(?:--\s*)?(?:(?:channel|CDR)\s+)?variables\s*(?::|--|$)", line, re.I):
             variables = True
         if variables:
             continue
-        if re.match(r"\s*(?:authentication|auth|InAuth|OutAuth)\s*:", line, re.I):
+        # In the named endpoint's parameter table, auth and outbound_auth are
+        # scalar references. InAuth/OutAuth are sections with continuation rows.
+        if re.match(r"\s*" + section + r"\s*:", line, re.I):
             auth_block = True
         if auth_block:
             # A new labelled section terminates an authentication section.
             if re.match(r"\s*(?:Endpoint|Aor|Contact|Transport|Identify|Match)\s*:", line, re.I):
                 auth_block = False
             else:
+                continue
+        if named_endpoint:
+            match = re.match(r"(\s*(?:auth|authentication|inbound_auth|outbound_auth)\s*[:=]\s*).*", line, re.I)
+            if match:
+                safe.append(match.group(1) + "[hidden]")
                 continue
         if re.search(r"(?:^|\s)(?:InAuth|OutAuth|inbound_auth|outbound_auth|auth_type|username)\s*[:=]", line, re.I):
             continue
@@ -296,7 +304,7 @@ def project(form, text):
     try:
         if len(text.encode("utf-8")) > 65536 or len(text.splitlines()) > 1024:
             raise ctl.UnrecognisedOutput()
-        clean = _sanitize(text)
+        clean = _sanitize(text, named_endpoint=form.startswith("pjsip show endpoint "))
         lines, truncated = _bounded_lines(clean)
     except (UnicodeError, ValueError):
         raise ctl.UnrecognisedOutput()

@@ -80,6 +80,40 @@ def test_auth_and_channel_variables_withheld():
     )
 
 
+def test_endpoint_parameter_table_keeps_routing_and_masks_auth_references():
+    form = "pjsip show endpoint fixture"
+    text = """Endpoint: fixture
+  InAuth: synthetic-in/user
+    synthetic-private-continuation
+  OutAuth: synthetic-out/user
+    synthetic-private-second
+  Aor: fixture
+ParameterName : ParameterValue
+ auth          : synthetic-private-auth
+ callerid      : +15555550123
+ context       : from-internal
+ direct_media  : no
+ dtmf_mode     : rfc4733
+ outbound_auth : synthetic-private-outbound
+ transport     : transport-udp
+"""
+    result = display.project(form, text)
+    rows = [line.split(":", 1) for line in result["output"].splitlines() if ":" in line]
+    table = {key.strip(): value.strip() for key, value in rows}
+    expected = {
+        "auth": "[hidden]",
+        "outbound_auth": "[hidden]",
+        "callerid": "[hidden]",
+        "context": "from-internal",
+        "direct_media": "no",
+        "dtmf_mode": "rfc4733",
+        "transport": "transport-udp",
+    }
+    assert {key: table.get(key) for key in expected} == expected
+    assert "synthetic-" not in result["output"]
+    assert display.validate(form, result, raw=True)["detail"] == result["output"]
+
+
 def test_bounds_complete_multibyte_rows_and_revalidation():
     text = "Fixture état waiting\n" * 500
     data = display.project("fax list capabilities", text)

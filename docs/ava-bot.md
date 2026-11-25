@@ -462,7 +462,7 @@ Both display groups start off. They require configuration read permission, and r
 2. In Ask AVA or your linked direct chat, include the exact command. For example, ask “How many active channels does `core show channels` report?” Live-channel and named endpoint details require call-read permission. To inspect one dialplan context, use `dialplan show` followed by its exact name.
 3. Ask for the underlying output when you need it, or select **Include the sanitized technical output** on the Asterisk page. Chat sends the bounded operational text to the configured assistant. AVA masks private-looking values and removes authentication sections and channel variables. Operators should treat remaining extension names and routing details as internal.
 
-AVA checks the command against the current help on this installation. Credential displays and commands that change the phone system are withheld. A partial listing reports the rows that fit. It cannot establish a total, an absent extension, or a successful call. If a display is unavailable, check the exact spelling, access and installed Asterisk modules.
+AVA checks the command against the current help on this installation. Credential displays and commands that change the phone system are withheld. Phone-number patterns are masked for every reader. Named endpoint tables keep routing parameters visible while masking authentication references. A partial listing reports the rows that fit. It cannot establish a total, an absent extension, or a successful call. If a display is unavailable, check the exact spelling, access and installed Asterisk modules.
 
 ## Connect an optional FreePBX installation with Frogman
 
