@@ -241,8 +241,8 @@ async def test_normal_tool_signed_state_open_gap_positive_end_and_grants(
 @pytest.mark.parametrize(
     "reason,words",
     [
-        ("destination_busy", "native Asterisk device-state"),
-        ("destination_offline", "endpoint reachability"),
+        ("destination_busy", "phone reports busy or in use"),
+        ("destination_offline", "selected extension's phone is offline"),
         ("no_destination_configured", "no default live-agent destination"),
         ("awaiting_acceptance", "awaiting acceptance"),
     ],
@@ -283,6 +283,7 @@ async def test_condition_details_duplicate_and_unknown_never_mean_people_unavail
         assert (
             "all people are unavailable" not in row["detail"]
             or "not proof that all people are unavailable" in row["detail"]
+            or "does not show that all people are unavailable" in row["detail"]
         )
         assert (
             db.execute("SELECT count(*) FROM chat_alert_transitions").fetchone()[0] == 1

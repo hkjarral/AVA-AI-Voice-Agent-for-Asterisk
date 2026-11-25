@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from api.chat import approval_admin
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
-from services.route_policy import SESSION_APPROVAL, cap, policy
+from services.route_policy import ADMIN, SESSION_APPROVAL, policy
 from services import chat_phone_lines as lines
 
 router = APIRouter(route_class=PrivateInputRoute)
@@ -19,7 +19,7 @@ class Name(BaseModel):
 
 
 @router.get("/phone-lines")
-@policy(cap("config.read"))
+@policy(ADMIN)
 async def view(response: Response, principal: Principal = Depends(get_principal)):
     response.headers["Cache-Control"] = "no-store"
     try:

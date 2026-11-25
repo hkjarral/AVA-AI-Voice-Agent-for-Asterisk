@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The phone-line directory now declares its administrator access requirement at the route entrance as well as checking the current named account.
+
 ### Fixed
 
 - The daily subscription sends one scheduled, neutral “Line not verified” notice per local day when fresh outgoing-line checks have never been observed working. Later exact-line verification uses the ordinary recovery hold and sends one check-passing notice, without claiming a historical outage or successful incoming calls. Disabled subscriptions do not replay an obsolete notice.

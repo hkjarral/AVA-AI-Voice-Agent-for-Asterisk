@@ -676,7 +676,16 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     store = AccountStore()
     password = secrets.token_urlsafe(24)
     viewer = store.create("scan-viewer", password, "viewer")
-    administrator = store.create("scan-administrator", secrets.token_urlsafe(24), "admin")
+    admin_password = secrets.token_urlsafe(24)
+    administrator = store.create("scan-administrator", admin_password, "admin")
+    admin_form = urlencode({"username": administrator.username, "password": admin_password}).encode()
+    status, response = await _request(app, "/api/auth/login", form=admin_form)
+    assert status == 200
+    named_admin_token = json.loads(response)["access_token"]
+    status, response = await _request(app, "/api/chat/phone-lines", named_admin_token)
+    assert status == 200
+    _assert_clean(response)
+    assert json.loads(response)["coverage"] == "unknown"
     form = urlencode({"username": viewer.username, "password": password}).encode()
     status, body = await _request(app, "/api/auth/login", form=form)
     assert status == 200, "Synthetic viewer login failed"
@@ -951,7 +960,10 @@ async def _scan(root, report):
                 _assert_clean(json.dumps(projection).encode())
             else:
                 _assert_clean(body)
-            assert status == OFFLINE_STATUS.get(path, 200)
+            # This scan uses the recovery account. The phone directory requires
+            # a named administrator, whose successful response is checked above.
+            expected = 403 if path == "/api/chat/phone-lines" else OFFLINE_STATUS.get(path, 200)
+            assert status == expected
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
             if path == "/api/assistant/gate":

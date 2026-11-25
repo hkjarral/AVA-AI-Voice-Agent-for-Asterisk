@@ -63,7 +63,7 @@ async def test_registration_alert_uses_distinct_samples_and_reports_outage_sourc
         assert len(evaluator.transitions()) == count
     with alerts._db() as db:
         row = db.execute("SELECT state,detail FROM alerts WHERE kind='phone_line_down'").fetchone()
-        assert row["state"] == "resolved" and "registration" in row["detail"].lower()
+        assert row["state"] == "resolved" and "outgoing phone-line check is passing again" in row["detail"].lower()
 
 
 async def test_monitor_reuses_only_previously_verified_socket_identity(site, monkeypatch):

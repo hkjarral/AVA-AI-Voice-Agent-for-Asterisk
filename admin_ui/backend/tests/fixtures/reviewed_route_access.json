@@ -76,8 +76,7 @@
     "GET /api/v1/changes",
     "GET /api/v1/changes/{rev}",
     "GET /api/v1/health",
-    "POST /api/pbx/catalog/read",
-    "GET /api/chat/phone-lines"
+    "POST /api/pbx/catalog/read"
   ],
   "credential(engine-phone)": [
     "POST /internal/call-ava/revoke",
