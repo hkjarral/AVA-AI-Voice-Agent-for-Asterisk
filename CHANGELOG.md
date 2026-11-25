@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- After reading Frogman data, the assistant can summarize the result. Any additional check or change requires a new operator message.
+
 - The administrator response audit now checks Frogman group settings with both named and recovery accounts and verifies that the saved token stays private.
 
 - Administrators can enable selected Frogman inventory reads and ask about a configured extension from a private chat.
