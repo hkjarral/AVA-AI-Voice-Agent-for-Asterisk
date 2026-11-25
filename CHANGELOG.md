@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Changing the Evolution server or instance now requires its corresponding API key before WhatsApp can reconnect.
+
 - Operators can host a dedicated linked-device WhatsApp instance with the optional Compose profile and select it in AVA Bot Channels.
 
 - License extension requests open a draft to the published support address with the installation ID and Core version.

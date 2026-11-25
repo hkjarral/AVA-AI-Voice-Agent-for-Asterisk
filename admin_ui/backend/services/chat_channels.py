@@ -105,6 +105,8 @@ def configure(channel, payload, *, actor):
         updates = body.model_dump(exclude={"expected", "enabled"}, exclude_unset=True)
         config = {k:v for k,v in {**old, **updates}.items() if v is not None}
         if channel == "whatsapp":
+            if any(config.get(key) != old.get(key) for key in ("url", "instance")) and "api_key" not in updates:
+                config.pop("api_key", None)
             template_fields = {"template_name","template_language","template_layout"}
             if config.keys() & template_fields and not template_fields <= config.keys():
                 raise ValueError("Set the approved template name, language and fixed layout together.")

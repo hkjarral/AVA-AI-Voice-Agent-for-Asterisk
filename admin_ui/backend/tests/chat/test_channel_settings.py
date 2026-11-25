@@ -184,3 +184,25 @@ async def test_slack_delivery_and_human_contact_choices_stay_in_the_originating_
         assert choices.pick("1") is None
     with contact_candidates.conversation(principal,"C321","1",thread_ts=one) as choices:
         assert choices.pick("1")["card"]["kind"]=="contact_selected"
+
+
+@pytest.mark.parametrize("target", [{"url": "https://other.invalid"}, {"instance": "another"}])
+def test_evolution_credential_stays_at_the_original_instance_until_a_replacement_is_entered(site, target):
+    from services import chat_channels
+    _, owner = site
+    original = whatsapp()
+    def save(**changes):
+        return chat_channels.configure("whatsapp", changes, actor=owner)
+    save(**original)
+    equivalent = save(expected=1, url="https://gateway.invalid:443/")
+    assert equivalent["generation"] == 1 and equivalent["api_key_set"]
+    with pytest.raises(ValueError):
+        save(expected=1, risk_acknowledged=True, **target)
+    assert bot_control.control({"op":"handshake","api_version":2,"supported_channels":["whatsapp"]})["channels"]["whatsapp"]["url"] == original["url"]
+    draft = save(expected=1, enabled=False, **target)
+    assert not draft["api_key_set"]
+    with pytest.raises(ValueError):
+        save(expected=2, enabled=True, risk_acknowledged=True)
+    save(expected=2, enabled=True, api_key="replacement-fixture", risk_acknowledged=True)
+    wire = bot_control.control({"op":"handshake","api_version":2,"supported_channels":["whatsapp"]})["channels"]["whatsapp"]
+    assert target.items() <= wire.items() and wire["api_key"] == "replacement-fixture"

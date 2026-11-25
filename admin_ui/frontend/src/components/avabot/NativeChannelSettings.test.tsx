@@ -72,3 +72,13 @@ it('shows explicit operator commands for the local profile and saves only its in
     fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({url:'http://evolution-api:8080'})));
 });
+it('requires a replacement instance key when an enabled WhatsApp connection changes hosting',async()=>{
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,enabled:true,mode:'WHATSAPP-BAILEYS',
+        risk_acknowledged:true,url:'https://evolution.invalid',api_key_set:true,instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
+    fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
+    fireEvent.click(screen.getByRole('checkbox',{name:/Acknowledge/}));
+    expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeDisabled();
+    expect(screen.getByText(/enter the key for the new/i)).toBeVisible();
+    fireEvent.change(screen.getByLabelText('Evolution API key'),{target:{value:'replacement-fixture'}});
+    expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeEnabled();
+});

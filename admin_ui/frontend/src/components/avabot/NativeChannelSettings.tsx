@@ -69,9 +69,15 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
     const invalidTemplate=mode===cloud && hasTemplate && (!templateName.trim() || !language.trim() || !fixedNotice);
     const [busy,setBusy]=useState(false);
     const [error,setError]=useState('');
-    const update=(key:string,value:string)=>setDraft(d=>({...d,[key]:value}));
+    const scopeChanged=!isSlack && (['url','instance'] as const).some(key=>
+        draft[key]!==undefined && draft[key]!==status[key]);
+    const update=(key:string,value:string)=>setDraft(previous=>{
+        const next={...previous,[key]:value};
+        if(!isSlack && (key==='url' || key==='instance')) delete next.api_key;
+        return next;
+    });
     const available = fields[channel].every(([key])=>(draft[key] ?? status[key] ?? '').trim())
-        && secrets[channel].every(([key])=>draft[key] || status[`${key}_set`]);
+        && secrets[channel].every(([key])=>draft[key] || (!scopeChanged && status[`${key}_set`]));
     async function save() {
         setBusy(true);setError('');
         try {
@@ -126,8 +132,9 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
         <p className="text-sm">Connection status · {status.channel_state.replace(/_/g,' ')}</p>
         {fields[channel].filter(([key])=>!(local && key==='url')).map(([key,label])=><Field key={key} label={label}><TextInput value={draft[key] ?? status[key] ?? ''}
             onChange={e=>{update(key,e.target.value);if(!isSlack)setAck(false);}}/></Field>)}
+        {scopeChanged && status.api_key_set && <p>Enter the key for the new Evolution server and instance before enabling this connection.</p>}
         {secrets[channel].map(([key,label])=><SecretInput key={key} name={key} label={label}
-            value={draft[key] || (status[`${key}_set`] ? {set:true} : '')} onChange={v=>update(key,v)}/>)}
+            value={draft[key] || (!scopeChanged && status[`${key}_set`] ? {set:true} : '')} onChange={v=>update(key,v)}/>)}
         {!isSlack && mode===linked && <Field label="Acknowledge linked-device pairing risk"><Toggle role="checkbox"
             aria-label="Acknowledge linked-device pairing risk" checked={ack} onChange={e=>setAck(e.target.checked)}/></Field>}
         <Field label={'Enable '+name}><Toggle role="checkbox" aria-label={'Enable '+name} checked={enabled}
