@@ -4,7 +4,8 @@ import { Button, Field, Select, TextInput } from '../ui';
 
 type Group = {group_id:string; channel:string; audience:'counts'|'call_content'};
 
-export default function TelegramGroups({epoch}: {epoch:number}) {
+export default function TelegramGroups({epoch,channel="telegram"}: {epoch:number;channel?:"telegram"|"slack"}) {
+    const name=channel==="slack"?"Slack":"Telegram";
     const [groups,setGroups]=useState<Group[] | null>(null);
     const [id,setId]=useState('');
     const [audience,setAudience]=useState<Group['audience']>('counts');
@@ -16,24 +17,24 @@ export default function TelegramGroups({epoch}: {epoch:number}) {
         const version=++request.current;
         try {
             const {data}=await axios.get<Group[]>('/api/chat/groups');
-            if (version===request.current) {setGroups(data.filter(row=>row.channel==='telegram'));setError('');}
-        } catch {if(version===request.current) setError('Could not load Telegram groups.');}
-    },[]);
+            if (version===request.current) {setGroups(data.filter(row=>row.channel===channel));setError('');}
+        } catch {if(version===request.current) setError('Could not load '+name+' groups.');}
+    },[channel,name]);
     useEffect(()=>{void reload();return ()=>{request.current++;};},[reload]);
     async function change(remove?:string) {
         setBusy(true);setError('');
         try {
-            if (remove) {await axios.delete('/api/chat/groups/telegram/'+encodeURIComponent(remove),{params:{expected_epoch:epoch}}); setRemoval(null);}
-            else {await axios.put('/api/chat/groups',{channel:'telegram',group_id:id,audience,expected_epoch:epoch});setId('');setAudience('counts');}
+            if (remove) {await axios.delete('/api/chat/groups/'+channel+'/'+encodeURIComponent(remove),{params:{expected_epoch:epoch}}); setRemoval(null);}
+            else {await axios.put('/api/chat/groups',{channel,group_id:id,audience,expected_epoch:epoch});setId('');setAudience('counts');}
             await reload();
-        } catch {setError('Could not update this Telegram group.');}
+        } catch {setError('Could not update this '+name+' group.');}
         finally {setBusy(false);}
     }
-    return <section aria-label="Allowed Telegram groups" className="space-y-3 rounded-lg border bg-card p-4">
-        <h2 className="text-lg font-semibold">Allowed groups</h2>
+    return <section aria-label={'Allowed '+name+' groups'} className="space-y-3 rounded-lg border bg-card p-4">
+        <h2 className="text-lg font-semibold">Allowed {name} groups</h2>
         <p className="text-sm text-muted-foreground">Group members can see replies sent there. Counts-only groups receive aggregate call and health information.</p>
         {error && <p role="alert">{error}</p>}
-        {groups?.length === 0 && <p>No Telegram groups allowed.</p>}
+        {groups?.length === 0 && <p>No {name} groups allowed.</p>}
         <ul>{groups?.map(g=><li key={g.group_id} className="flex flex-wrap items-center gap-3">
             <span>{g.group_id} · {g.audience==='counts'?'Counts only':'Call content'}</span>
             <Button variant="ghost" onClick={()=>{setId(g.group_id);setAudience(g.audience);}}>Edit {g.group_id}</Button>
@@ -41,12 +42,12 @@ export default function TelegramGroups({epoch}: {epoch:number}) {
                 <Button variant="ghost" disabled={busy} onClick={()=>setRemoval(null)}>Cancel</Button></> :
                 <Button variant="secondary" onClick={()=>setRemoval(g.group_id)}>Remove {g.group_id}</Button>}
         </li>)}</ul>
-        <Field label="Telegram group ID" help="Enter the numeric chat ID, including its initial minus sign.">
+        <Field label={name+' group ID'} help={channel==='telegram'?'Enter the numeric chat ID, including its initial minus sign.':'Enter the Slack channel ID.'}>
             <TextInput value={id} onChange={e=>setId(e.target.value.trim())}/></Field>
         <Field label="Group audience" help="Call content can be shared with everyone in this group, subject to the linked account's permissions.">
             <Select value={audience} onChange={e=>setAudience(e.target.value as Group['audience'])}>
                 <option value="counts">Counts only</option><option value="call_content">Call content</option>
             </Select></Field>
-        <Button disabled={busy || !/^-[1-9][0-9]{0,18}$/.test(id)} onClick={()=>void change()}>Save group</Button>
+        <Button disabled={busy || !(channel==='telegram'?/^-[1-9][0-9]{0,18}$/:/^[CG][A-Z0-9]{2,40}$/).test(id)} onClick={()=>void change()}>Save group</Button>
     </section>;
 }

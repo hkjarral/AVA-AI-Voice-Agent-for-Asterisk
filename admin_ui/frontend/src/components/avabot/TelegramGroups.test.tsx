@@ -24,3 +24,12 @@ it('defaults new Telegram groups to counts and requires a separate explicit remo
     await screen.findByText('No Telegram groups allowed.');
     expect(axios.delete).toHaveBeenCalledWith('/api/chat/groups/telegram/-100123',{params:{expected_epoch:2}});
 });
+it('reviews Slack group changes against the selected installation',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    vi.mocked(axios.put).mockResolvedValue({data:null});
+    render(<TelegramGroups channel="slack" epoch={7}/>);
+    await screen.findByText('No Slack groups allowed.');
+    fireEvent.change(screen.getByLabelText('Slack group ID'),{target:{value:'C123'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save group'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'slack',group_id:'C123',audience:'counts',expected_epoch:7}));
+});

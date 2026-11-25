@@ -1,0 +1,47 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import {cleanup, fireEvent, render, screen, waitFor} from '@testing-library/react';
+import {afterEach, expect, it, vi} from 'vitest';
+import axios from 'axios';
+import NativeChannelSettings from './NativeChannelSettings';
+
+vi.mock('axios');
+afterEach(()=>{cleanup();vi.resetAllMocks();});
+const base={enabled:false,generation:1,installation_epoch:null,proactive:false,channel_state:'awaiting_connection',template_verified:false};
+it('separates Slack reply scopes from proactive permission and preserves saved credentials',async()=>{
+    const refresh=vi.fn();
+    render(<NativeChannelSettings channel="slack" status={{...base,app_token_set:true,bot_token_set:true,
+        team_id:'T123',app_id:'A234',bot_user_id:'U345'}} refresh={refresh}/>);
+    expect(screen.getByText(/app_mentions:read/)).toBeVisible();
+    expect(screen.getByText(/im:write/)).toBeVisible();
+    fireEvent.click(screen.getByRole('checkbox',{name:'Enable Slack'}));
+    vi.mocked(axios.put).mockResolvedValue({});
+    fireEvent.click(screen.getByRole('button',{name:'Save Slack settings'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/slack',
+        expect.objectContaining({expected:1,enabled:true})));
+    expect(vi.mocked(axios.put).mock.calls[0][1]).not.toHaveProperty('bot_token');
+    expect(refresh).toHaveBeenCalled();
+});
+it('keeps the unofficial pairing warning visible, requires consent, and labels Cloud verification',async()=>{
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,mode:'WHATSAPP-BAILEYS',api_key_set:true,
+        url:'https://evolution.invalid',instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
+    expect(screen.getByText(/number can be banned/i)).toBeVisible();
+    fireEvent.click(screen.getByRole('checkbox',{name:'Enable WhatsApp'}));
+    expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox',{name:/acknowledge/i}));
+    expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeEnabled();
+    fireEvent.change(screen.getByLabelText('Connection mode'),{target:{value:'WHATSAPP-BUSINESS'}});
+    expect(screen.getByText(/has not been exercised against a live Meta account/i)).toBeVisible();
+    expect(screen.getByText(/webhook/i)).toBeVisible();
+    expect(screen.queryByRole('button',{name:/pairing image/i})).toBeNull();
+});
+it('requests a pairing image only after an administrator opens pairing for a saved linked-device configuration',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{png:'iVBORfixture',expires_at:Date.now()/1000+40}});
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,mode:'WHATSAPP-BAILEYS',enabled:true,risk_acknowledged:true}} refresh={vi.fn()}/>);
+    expect(axios.get).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Show pairing image'}));
+    expect(await screen.findByAltText('WhatsApp linked-device pairing code')).toBeVisible();
+    expect(axios.get).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp/qr',expect.anything());
+    fireEvent.click(screen.getByRole('button',{name:'Hide pairing image'}));
+    expect(screen.queryByRole('img')).toBeNull();
+});

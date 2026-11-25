@@ -5,7 +5,10 @@ import MyChatPanel from '../account/MyChatPanel';
 import { Button, Field, Toggle } from '../ui';
 import { SecretInput } from '../ui/SecretInput';
 
+import type {NativeChannel, NativeStatus} from './NativeChannelSettings';
+
 export type BotStatus = {
+    channels?:Record<NativeChannel, NativeStatus>;
     installation_epoch: number | null; generation: number; enabled: boolean; telegram_token_set: boolean; license_key_set: boolean;
     install_id: string; core_version: string; telegram_username: string | null;
     channel_state: string; last_error: string | null; first_connected_at: number | null;

@@ -25,3 +25,15 @@ it('offers status, Telegram setup, people, activity and empty report and calling
         expect(screen.getByText(label)).toBeVisible();
     }
 });
+
+it('opens both configured channel cards from the normal Channels tab',async()=>{
+    const native={enabled:false,generation:1,installation_epoch:null,proactive:false,channel_state:'disabled',template_verified:false};
+    vi.mocked(axios.get).mockResolvedValue({data:{enabled:false,generation:1,channels:{slack:native,whatsapp:native},
+        license_state:'idle',install_id:'fixture',core_version:'fixture',channel_state:'offline'}});
+    render(<AvaBotPage named/>);
+    await screen.findByText('Telegram · offline');
+    fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
+    expect(screen.getByRole('region',{name:'Slack connection'})).toBeVisible();
+    expect(screen.getByRole('region',{name:'WhatsApp connection'})).toBeVisible();
+    expect(screen.getByText(/dedicated WhatsApp number/i)).toBeVisible();
+});

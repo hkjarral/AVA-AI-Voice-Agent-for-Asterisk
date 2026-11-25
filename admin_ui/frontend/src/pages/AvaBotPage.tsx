@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useState } from 'react';
 import AssistantActivity from '../components/chat/AssistantActivity';
+import NativeChannelSettings from '../components/avabot/NativeChannelSettings';
 import TelegramGroups from '../components/avabot/TelegramGroups';
 import BotPeople from '../components/avabot/BotPeople';
 import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../components/avabot/BotSetup';
@@ -67,8 +68,13 @@ export default function AvaBotPage({named}: {named:boolean}) {
                         <p>Chat requests today · {status.activity_today}</p><p>Delivered replies · {status.exchange_count}</p><TestChat status={status}/>
                     </section><License key={status.generation} status={status} saved={saved}/></>}
                     <Button variant="secondary" onClick={()=>void refresh()}>Refresh bot status</Button></>}
-                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/>{status.installation_epoch != null ? <TelegramGroups key={status.installation_epoch} epoch={status.installation_epoch}/> : <p>Connect Telegram to approve groups for this bot.</p>}</>}
-                {tab === 'People' && <BotPeople key={status?.installation_epoch ?? "unverified"} named={named}/>}
+                {tab === 'Channels' && status && <><TelegramSettings key={status.generation} status={status} saved={saved}/>{status.installation_epoch != null ? <TelegramGroups key={status.installation_epoch} epoch={status.installation_epoch}/> : <p>Connect Telegram to approve groups for this bot.</p>}
+                    {status.channels && (['slack','whatsapp'] as const).map(channel=><div key={channel} className="space-y-3">
+                        <NativeChannelSettings key={status.channels![channel].generation} channel={channel} status={status.channels![channel]} refresh={refresh}/>
+                        {channel==='slack' && status.channels!.slack.installation_epoch!=null &&
+                            <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
+                    </div>)}</>}
+                {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
                 {tab === 'Reports' && <p>No scheduled chat reports.</p>}
                 {tab === 'Calling' && <p>No calls requested from chat.</p>}

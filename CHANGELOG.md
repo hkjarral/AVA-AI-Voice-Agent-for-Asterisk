@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The Channels tab shows Slack permissions, WhatsApp setup and QR pairing, Cloud verification status, and installation-specific Slack group approvals.
+
 - Slack reply approvals and contact choices stay in the message thread where the operator requested them.
 
 - The bot scheduler sends the latest report authorized by Core after rechecking its recipient and permissions. An ambiguous channel acknowledgement marks the occurrence uncertain. Verified WhatsApp Cloud deliveries can use the configured notification template with no customer content.
