@@ -22,7 +22,7 @@ def enabled(key):
     from services import pbx_catalog_settings
 
     try:
-        return pbx_catalog_settings.read()["enabled"][key]
+        return pbx_catalog_settings.read()["enabled"][catalog.GROUP_FOR[key]]
     except (OSError, ValueError, pbx_catalog_settings.Unavailable):
         return False
 
@@ -44,6 +44,21 @@ def validate(key, data):
             "inventory_complete",
         },
         "contacts": {"observed_contacts", "available_contacts", "inventory_complete"},
+        "version": {"version"},
+        "uptime_seconds": {"uptime_seconds", "reload_seconds"},
+        "calls": {"active_calls", "calls_processed", "max_active_calls"},
+        "calls_uptime": {
+            "active_calls",
+            "calls_processed",
+            "max_active_calls",
+            "uptime_seconds",
+        },
+        "calls_uptime_seconds": {
+            "active_calls",
+            "calls_processed",
+            "max_active_calls",
+            "uptime_seconds",
+        },
         "uptime": {"uptime_seconds", "reload_seconds"},
         "channels": {"active_channels", "active_calls", "calls_processed"},
         "pjsip_module": {"state", "use_count"},
@@ -51,7 +66,19 @@ def validate(key, data):
     if set(data) != expected:
         raise ValueError()
     for name, value in data.items():
-        if name == "inventory_complete":
+        if key == "version":
+            import re
+
+            if type(value) is not str or not re.fullmatch(
+                r"[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-cert[0-9]{1,4})?", value
+            ):
+                raise ValueError()
+        elif name == "max_active_calls":
+            if value is not None and (
+                type(value) is not int or not 1 <= value <= 2**31 - 1
+            ):
+                raise ValueError()
+        elif name == "inventory_complete":
             if type(value) is not bool or value is not (key == "contacts"):
                 raise ValueError()
         elif key in {"queues", "endpoints", "contacts"}:
@@ -61,9 +88,14 @@ def validate(key, data):
             if value not in ("running", "not_loaded"):
                 raise ValueError()
         elif type(value) is not int or not 0 <= value <= (
-            2**53 - 1 if key == "uptime" else 2**31 - 1
+            2**53 - 1 if name in {"uptime_seconds", "reload_seconds"} else 2**31 - 1
         ):
             raise ValueError()
+    if (
+        key in {"uptime", "uptime_seconds"}
+        and data["reload_seconds"] > data["uptime_seconds"]
+    ):
+        raise ValueError()
     if key == "channels" and data["active_calls"] > data["active_channels"]:
         raise ValueError()
     if (
@@ -125,7 +157,10 @@ async def read(principal, key):
     if (
         principal.kind != "user"
         or not principal.has("config.read")
-        or (key in {"channels", "queues"} and not principal.has("calls.read"))
+        or (
+            catalog.GROUP_FOR.get(key) in {"channels", "queues"}
+            and not principal.has("calls.read")
+        )
     ):
         raise HTTPException(
             403,

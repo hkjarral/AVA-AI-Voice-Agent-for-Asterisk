@@ -4,12 +4,27 @@ import re
 from . import ctl
 
 COMMANDS = {
+    "version": ctl.Command.VERSION,
+    "uptime_seconds": ctl.Command.UPTIME_SECONDS,
+    "calls": ctl.Command.CALLS,
+    "calls_uptime": ctl.Command.CALLS_UPTIME,
+    "calls_uptime_seconds": ctl.Command.CALLS_UPTIME_SECONDS,
     "queues": ctl.Command.QUEUES,
     "endpoints": ctl.Command.ENDPOINTS,
     "contacts": ctl.Command.CONTACTS,
     "uptime": ctl.Command.UPTIME,
     "channels": ctl.Command.CHANNELS,
     "pjsip_module": ctl.Command.PJSIP_MODULE,
+}
+
+
+GROUP_FOR = {
+    key: (
+        "uptime"
+        if key == "uptime_seconds"
+        else "channels" if key.startswith("calls") else key
+    )
+    for key in COMMANDS
 }
 
 
@@ -72,12 +87,19 @@ def _number(value):
 
 
 def _duration(text):
-    units = {"week": 604800, "day": 86400, "hour": 3600, "minute": 60, "second": 1}
+    units = {
+        "year": 31536000,
+        "week": 604800,
+        "day": 86400,
+        "hour": 3600,
+        "minute": 60,
+        "second": 1,
+    }
     parts = text.split(", ")
     result = 0
-    previous = 604801
+    previous = 31536001
     for part in parts:
-        match = re.fullmatch(r"(\d{1,10}) (week|day|hour|minute|second)s?", part)
+        match = re.fullmatch(r"(\d{1,10}) (year|week|day|hour|minute|second)s?", part)
         if not match or units[match[2]] >= previous:
             raise ctl.UnrecognisedOutput()
         previous = units[match[2]]
@@ -90,6 +112,16 @@ def _duration(text):
 def parse(key, text):
     if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
         raise ctl.UnrecognisedOutput()
+    if key in {
+        "version",
+        "uptime_seconds",
+        "calls",
+        "calls_uptime",
+        "calls_uptime_seconds",
+    }:
+        from . import catalog_core
+
+        return catalog_core.parse(key, text)
     if key in {"queues", "endpoints", "contacts"}:
         from . import catalog_inventory
 

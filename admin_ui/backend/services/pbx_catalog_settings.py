@@ -8,14 +8,21 @@ from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 from services import account_audit, chat_links
 
 LEGACY_GROUPS = ("uptime", "channels", "pjsip_module")
-GROUPS = (*LEGACY_GROUPS, "queues", "endpoints", "contacts")
+PREVIOUS_GROUPS = (*LEGACY_GROUPS, "queues", "endpoints", "contacts")
+GROUPS = (*PREVIOUS_GROUPS, "version")
 
 
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
     enabled: dict[
         Literal[
-            "uptime", "channels", "pjsip_module", "queues", "endpoints", "contacts"
+            "uptime",
+            "channels",
+            "pjsip_module",
+            "queues",
+            "endpoints",
+            "contacts",
+            "version",
         ],
         StrictBool,
     ]
@@ -65,7 +72,7 @@ def read_in(db):
             type(document) is dict
             and set(document) == {"enabled"}
             and type(document["enabled"]) is dict
-            and set(document["enabled"]) == set(LEGACY_GROUPS)
+            and set(document["enabled"]) in (set(LEGACY_GROUPS), set(PREVIOUS_GROUPS))
         ):
             document = {"enabled": {**defaults()["enabled"], **document["enabled"]}}
         return {

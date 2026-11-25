@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Asterisk status checks can report the installed version, uptime in seconds, and current and processed call counts with optional uptime. Administrators can enable the version check separately.
 - Caller-wait notices can privately show caller ID, the observed duration and reason to currently authorized linked administrators after the chat disclosure. Pending details are withheld if the live call, ownership or visibility changes before the send check.
 
 - Core and the bot negotiate supported operator-alert buttons. Older peers receive text rather than unsupported controls, preserving existing API version compatibility.

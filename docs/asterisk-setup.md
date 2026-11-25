@@ -61,6 +61,8 @@ Open **System → Asterisk** or **AVA Bot → Operations** and find **Asterisk s
 
 Select **Read** beside an enabled group to get a current measurement. For a linked direct chat, the chat provider receives the requested measurement. AVA passes only the approved numeric or status fields. To check the socket connection or repair its permissions, use the local connection check above.
 
+Enable **Asterisk version** to read the installed version number. The uptime group also supports `core show uptime seconds`. Channel counts supports `core show calls`, `core show calls uptime` and `core show calls uptime seconds`. The reply includes the configured call limit when Asterisk reports one.
+
 **Queue display counts**, **Endpoint display counts** and **Contact display counts** summarize the rows Asterisk returned. Queue checks currently recognize idle ring-all queues. Endpoint checks recognize unavailable endpoints with no active channels. Contact checks recognize available contacts with a matching reported total. Other formats produce an unknown result. Check the listing on the PBX if AVA cannot verify it.
 
 ## Optional reviewed channel and queue actions

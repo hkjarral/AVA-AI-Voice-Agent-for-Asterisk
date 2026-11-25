@@ -14,6 +14,7 @@ def test_default_off_and_strict():
             "queues": False,
             "endpoints": False,
             "contacts": False,
+            "version":False,
         },
     }
     for bad in (
@@ -25,6 +26,7 @@ def test_default_off_and_strict():
             "queues": False,
             "endpoints": False,
             "contacts": False,
+            "version":False,
         },
     ):
         with pytest.raises(ValueError):

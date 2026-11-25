@@ -6,6 +6,7 @@ import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
+    version: false,
     uptime: false,
     channels: false,
     pjsip_module: false,
@@ -98,4 +99,13 @@ it('explains unknown inventory formats without concluding offline or empty', asy
     await screen.findByText(
         'AVA could not verify the format of this Asterisk listing. Check it on the PBX. Its current status is unknown.'
     );
+});
+
+it('shows version separately default off and renders only the sanitized version',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,version:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{version:'20.20.1'}}});
+    render(<CuratedReads canManage={false}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Read Asterisk version'}));
+    expect(await screen.findByText('Asterisk version 20.20.1. Build user and host are not included.')).toBeVisible();
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'core show version'});
 });

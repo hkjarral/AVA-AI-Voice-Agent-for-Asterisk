@@ -56,14 +56,39 @@ class Contacts(BaseModel):
     inventory_complete: Literal[True]
 
 
+class Version(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str = Field(
+        strict=True, pattern=r"^[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}(?:-cert[0-9]{1,4})?$"
+    )
+
+
+class Calls(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    active_calls: int = Field(strict=True, ge=0, le=2**31 - 1)
+    calls_processed: int = Field(strict=True, ge=0, le=2**31 - 1)
+    max_active_calls: int | None = Field(strict=True, ge=1, le=2**31 - 1)
+    uptime_seconds: int | None = Field(default=None, strict=True, ge=0, le=2**53 - 1)
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
     observed_at: float | None = None
-    data: Uptime | Channels | Module | Queues | Endpoints | Contacts | None = None
+    data: (
+        Version
+        | Calls
+        | Uptime
+        | Channels
+        | Module
+        | Queues
+        | Endpoints
+        | Contacts
+        | None
+    ) = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Counts do not establish call success; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only zero-caller ringall queues, unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
+        "Only the requested reviewed display is observed. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only zero-caller ringall queues, unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -92,7 +117,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show uptime; core show channels count; module show like res_pjsip.so; queue show; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
@@ -100,7 +125,10 @@ async def curated_read(principal, args):
         key = resolve(args.command)
     except Refused as error:
         return {"coverage": "unknown", "reason": str(error), "data": None}
-    if key in {"channels", "queues"} and not person.has("calls.read"):
+    if pbx_catalog.catalog.GROUP_FOR.get(key) in {
+        "channels",
+        "queues",
+    } and not person.has("calls.read"):
         raise ToolError("forbidden")
     result = await pbx_catalog.read(person, key)
     # Resolve the exact linked authority again after socket I/O.

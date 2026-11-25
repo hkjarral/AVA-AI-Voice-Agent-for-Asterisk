@@ -40,7 +40,6 @@ def test_reviewed(key, text, result):
         ("pjsip show endpoint 101", "unreviewed_form"),
         ("pjsip show contact hidden", "unreviewed_form"),
         ("module show like other.so", "unreviewed_form"),
-        ("core show uptime seconds", "unreviewed_form"),
         ("pjsip show auths", "sensitive_output"),
         ("ari show users", "sensitive_output"),
         ("database show", "sensitive_output"),

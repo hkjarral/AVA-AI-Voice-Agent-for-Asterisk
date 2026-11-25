@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, Toggle} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -11,6 +11,7 @@ type Observation = {
     data: Record<string, number | string | boolean> | null;
 };
 const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'version', label: 'Asterisk version', command: 'core show version' },
     { key: 'queues', label: 'Queue display counts', command: 'queue show' },
     { key: 'endpoints', label: 'Endpoint display counts', command: 'pjsip show endpoints' },
     { key: 'contacts', label: 'Contact display counts', command: 'pjsip show contacts' },
@@ -36,6 +37,8 @@ function detail(key: Key, value: Observation) {
         return `Asterisk listed ${data.observed_endpoints} unavailable endpoints with ${data.active_channels} active channels. These counts cover the displayed endpoints.`;
     if (key === 'contacts')
         return `Asterisk listed ${data.observed_contacts} contacts and marked ${data.available_contacts} available.`;
+    if (key === 'version')
+        return `Asterisk version ${data.version}. Build user and host are not included.`;
     if (key === 'uptime')
         return `Asterisk has run for ${data.uptime_seconds} seconds. The last reload was ${data.reload_seconds} seconds ago.`;
     if (key === 'channels')
@@ -86,7 +89,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
         <section className="space-y-3 rounded border p-4" aria-label="Asterisk status checks">
             <h2 className="text-lg font-semibold">Asterisk status checks</h2>
             <p>
-                Choose which measurements people can request in AVA and in a linked direct chat. Enable a group and save it before using its Read button. Channel and queue counts require call read permission.
+                Choose which measurements people can request in AVA and in a linked direct chat. Enable a group and save it before using its Read button. Channel and queue counts require call read permission. The uptime group also permits the seconds format; channel counts also permit the fixed core call-counter forms in Ask AVA. These observations do not verify a requested reload or successful calls.
             </p>
             <p>
                 When someone requests a check in chat, their chat provider receives the result. To test whether calls can reach you, place a test call.
@@ -103,7 +106,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                 <Toggle
                                     role="checkbox"
                                     aria-label={`Enable ${group.label}`}
-                                    checked={choices[group.key]}
+                                    checked={choices[group.key] === true}
                                     disabled={busy}
                                     onChange={event =>
                                         form.setValue({...form.value!, enabled: {...choices, [group.key]: event.target.checked}})
