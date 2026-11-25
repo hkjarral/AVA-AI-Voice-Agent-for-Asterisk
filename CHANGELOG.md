@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AI call summaries describe the caller’s request and the agent’s response. The display filter removes claims about disconnection or transfer, including English and Spanish hangup wording, and instructions addressed to the reader.
+
 - Call cards and transcript replies distinguish the recorded outcome from the AI-written summary. New recipients see how to read both fields.
 
 - Call cards keep useful sentences about failed payments, missed deliveries and the advice given during a call. If AVA removes every sentence, the card explains what happened and links the operator to the transcript. Appointment times and titles such as “Dr. Smith” stay together.
