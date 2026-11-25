@@ -960,7 +960,12 @@ def interrupt(state):
 runtime.stop=interrupt
 original_start=runtime.start
 def interrupt_backout(state, services):
-    os.kill(os.getpid(),signal.SIGHUP)
+    # A terminal signal reaches the whole foreground group, including Docker.
+    import subprocess
+    proc = subprocess.run([sys.executable, "-B", "-c",
+        "import os,signal;os.killpg(os.getpgrp(),signal." + sys.argv[3] + ");print('cleanup child finished')"],
+        stdout=subprocess.PIPE)
+    assert proc.returncode == 0 and b"cleanup child finished" in proc.stdout
     return original_start(state, services)
 runtime.start=interrupt_backout
 real_restore=module.restore
@@ -984,6 +989,7 @@ print('SIGTERM_BACKOUT_VERIFIED')
             interrupt_name,
         ],
         cwd=MODULE.parents[2],
+        start_new_session=True,
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,

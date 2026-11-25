@@ -1262,7 +1262,7 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
         finally:
             if stopped:
                 try:
-                    with common.handling_interrupts(common.finish_cleanup):
+                    with common.protected_cleanup():
                         runtime.resume(plan)
                         runtime.verify_resumed(plan)
                         os.ftruncate(lock_fd, 0)

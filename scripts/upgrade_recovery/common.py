@@ -31,12 +31,14 @@ def handling_interrupts(handler):
         return
     previous = {}
     try:
-        for sig in RECOVERY_SIGNALS:
-            previous[sig] = signal.signal(sig, handler)
+        with deferred_interrupts():
+            for sig in RECOVERY_SIGNALS:
+                previous[sig] = signal.signal(sig, handler)
         yield
     finally:
-        for sig, old in previous.items():
-            signal.signal(sig, old)
+        with deferred_interrupts():
+            for sig, old in previous.items():
+                signal.signal(sig, old)
 
 
 @contextlib.contextmanager
@@ -48,9 +50,13 @@ def deferred_interrupts():
         signal.pthread_sigmask(signal.SIG_SETMASK, old)
 
 
-def finish_cleanup(signum, frame):
-    # Another terminal interrupt must not abandon a partially completed back-out.
-    pass
+@contextlib.contextmanager
+def protected_cleanup():
+    # A terminal signal also reaches foreground Docker children. A Python
+    # handler alone resets on exec. Children inherit the blocked mask, and
+    # repeated signals are discarded before restoring the caller's handlers.
+    with handling_interrupts(signal.SIG_IGN), deferred_interrupts():
+        yield
 
 
 def inside(path, root):

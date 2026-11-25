@@ -41,7 +41,7 @@ class RestoreFailed(Refused):
         state = (
             "AVA put the pre-attempt installation back. Check its services before reopening calls."
             if recovered
-            else "AVA could not verify the back-out. Keep calls paused and contact AVA support."
+            else "AVA could not verify the back-out. Keep calls paused. In tmux, re-run the same restore with --dry-run, then --apply to retry the back-out. If verification still fails, contact AVA support."
         )
         # Only our operator-safe reasons belong here. Child commands can include credentials.
         reason = (
@@ -1953,7 +1953,7 @@ def _recover_pending(install, backup, manifest, pending, runtime, apply, confirm
                 )
             )
         runtime.verify_interrupted_host(original, journal["post_upgrade_binding"])
-        with common.handling_interrupts(common.finish_cleanup):
+        with common.protected_cleanup():
             try:
                 _back_out(runtime, manifest, install, work, journal, resume=True)
             except Exception as exc:
@@ -2151,7 +2151,7 @@ def restore(
         except BaseException as cause:
             if committed:
                 return result
-            with common.handling_interrupts(common.finish_cleanup):
+            with common.protected_cleanup():
                 try:
                     _back_out(runtime, m, install, work, transaction)
                     recovered = True

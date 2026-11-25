@@ -1331,7 +1331,12 @@ def interrupted(plan):
 runtime.stop = interrupted
 resume = runtime.resume
 def protected_resume(plan):
-    os.kill(os.getpid(), signal.SIGHUP)
+    # A terminal signal reaches the whole foreground group, including Docker.
+    import subprocess
+    proc = subprocess.run([sys.executable, "-B", "-c",
+        "import os,signal;os.killpg(os.getpgrp(),signal." + sys.argv[3] + ");print('cleanup child finished')"],
+        stdout=subprocess.PIPE)
+    assert proc.returncode == 0 and b"cleanup child finished" in proc.stdout
     resume(plan)
 runtime.resume = protected_resume
 original = backup.run
@@ -1346,6 +1351,7 @@ assert not (root.parent/'copy/recovery.json').exists()
     result = subprocess.run(
         [os.sys.executable, "-B", "-c", script, __file__, str(tmp_path), signal_name],
         cwd=Path(__file__).resolve().parents[2],
+        start_new_session=True,
         capture_output=True,
     )
     assert result.returncode == 0, result.stderr.decode()
