@@ -391,6 +391,7 @@ def _remember_sent_feed(db, store, row, room):
 
 
 def _prepare(cmd):
+    from services import chat_action_dispatch
     now = int(_now())
     store = chat_links._store()
     zone = _zone()
@@ -400,7 +401,7 @@ def _prepare(cmd):
         _expire(db,now)
         scope = (cmd.channel,cmd.installation_binding)
         if cmd.op == "list":
-            items = []
+            items = chat_action_dispatch.notice_items(db, cmd)
             second_turns = []
             seen_links = set()
             # The native scheduler consumes this order. Oldest served recipients
@@ -423,6 +424,9 @@ def _prepare(cmd):
                 if len(items) == 32:
                     break
             return {"items": (items + second_turns)[:32]}
+        action_result = chat_action_dispatch.notice_exchange(db, store, cmd)
+        if action_result is not None:
+            return action_result
         if cmd.op == "claim":
             row = db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? AND handle=?",
                              (*scope,cmd.handle)).fetchone()

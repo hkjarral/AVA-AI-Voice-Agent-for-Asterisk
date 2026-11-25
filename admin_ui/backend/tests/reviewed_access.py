@@ -8,6 +8,8 @@ NON_READ_CAPABILITIES = {
     ("DELETE", "/api/chat/me/notes/{number}"): "A named operator may delete only their own saved note.",
     ("POST", "/api/calls/{record_id}/notes"): "A named content-granted operator may create a note on a live ordinary call.",
     ("PATCH", "/api/calls/{record_id}/notes/{note_id}"): "Authors and named administrators may edit a live ordinary call note with a matching version.",
+    ("PUT", "/api/chat/actions/master"): "Administrator changes the installation chat action master switch.",
+    ("PUT", "/api/chat/actions/settings/{name}"): "Administrator changes a registered chat action switch.",
     ("PUT", "/api/chat/approval-settings"): "Administrator changes the installation chat approval policy.",
     ("POST", "/api/chat/proposal-review"): "Administrator permits one exact proposal in their own linked direct chat.",
     ("POST", "/api/chat/me/reports"): "Create an owned report for a linked recipient.",

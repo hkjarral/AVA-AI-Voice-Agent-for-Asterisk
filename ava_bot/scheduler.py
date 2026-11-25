@@ -6,6 +6,7 @@ import re
 import time
 
 from .channels.base import SentRef
+from .channels.action_result import decode as decode_action_result
 from .channels.feed import decode as decode_feed_card
 from .channels.delivery import DeliveryHeld, valid_template
 
@@ -155,10 +156,14 @@ class DeliveryScheduler:
                 if text is not None or item["destination_kind"] != "direct":
                     raise DeliveryHeld()
                 try:
-                    card = decode_feed_card(item["card"])
+                    body = item["card"]
+                    if isinstance(body, dict) and body.get("kind") == "action_result":
+                        card = decode_action_result(body)
+                    else:
+                        card = decode_feed_card(body)
                 except ValueError:
                     raise DeliveryHeld() from None
-                if card.kind not in {"call_feed", "feed_overflow"}:
+                if card.kind not in {"call_feed", "feed_overflow", "action_result"}:
                     raise DeliveryHeld()
             elif not isinstance(text, str) or not 0 < len(text) <= 4096:
                 raise DeliveryHeld()
@@ -173,12 +178,20 @@ class DeliveryScheduler:
                     raise DeliveryHeld()
                 if not current() or not licensed() or not _eligible(channel, item):
                     raise DeliveryHeld()
+            thread = {}
+            if card is not None and card.kind == "action_result" and channel.name == "slack":
+                if item.get("approved_room") != target:
+                    raise DeliveryHeld()
+                if "thread_ts" in item:
+                    if not _valid(re.compile(r"[0-9]{1,12}\.[0-9]{6}"), item["thread_ts"]):
+                        raise DeliveryHeld()
+                    thread["thread_ts"] = item["thread_ts"]
             if card is not None and (channel.capabilities.buttons or card.buttons):
-                result = await channel.send_card(target, card)
+                result = await channel.send_card(target, card, **thread)
             else:
                 if card is not None:
                     text = "\n".join(f"{label}: {content}" for label, content in card.fields)
-                result = await channel.send_text(target, text)
+                result = await channel.send_text(target, text, **thread)
         else:
             raise DeliveryHeld()
         if (

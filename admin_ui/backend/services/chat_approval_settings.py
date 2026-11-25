@@ -48,22 +48,26 @@ def enabled(db=None):
         return False
 
 
+def configure_in(db, value, *, expected, actor):
+    previous = _view(db)
+    if previous["version"] != expected:
+        raise Stale()
+    if previous["enabled"] != value:
+        db.execute("UPDATE chat_approval_settings SET enabled=?,version=version+1 WHERE id=1", (value,))
+        account_audit.enqueue(
+            db,
+            actor=Actor(actor.name, "user", actor.id),
+            target="ava_bot",
+            summary="Changed chat approval setting",
+            changes=[{"path": "chat_approval", "before": previous["enabled"], "after": value}],
+        )
+    return _view(db)
+
+
 def configure(value, *, expected, actor):
     store = chat_links._store()
     with store.transaction() as db:
-        previous = _view(db)
-        if previous["version"] != expected:
-            raise Stale()
-        if previous["enabled"] != value:
-            db.execute("UPDATE chat_approval_settings SET enabled=?,version=version+1 WHERE id=1", (value,))
-            account_audit.enqueue(
-                db,
-                actor=Actor(actor.name, "user", actor.id),
-                target="ava_bot",
-                summary="Changed chat approval setting",
-                changes=[{"path": "chat_approval", "before": previous["enabled"], "after": value}],
-            )
-        result = _view(db)
+        result = configure_in(db, value, expected=expected, actor=actor)
     account_audit.deliver_after_write(store)
     return result
 

@@ -373,3 +373,27 @@ async def test_slack_card_memory_uses_verified_native_dm_only_when_core_requests
     assert core.ops[-1]["outcome"] == "sent"
     assert core.ops[-1]["delivery_room"] == "D1234"
     assert "text" not in core.ops[-1]
+
+
+@pytest.mark.parametrize("defect", [None, "room", "thread", "button"])
+async def test_deferred_action_result_delivers_only_to_original_slack_room_and_thread(defect):
+    core, channel = Core(), Channel("slack")
+    async def send_card(room, card, *, thread_ts):
+        channel.calls.append(("result", room, thread_ts, card.kind))
+        return SentRef(room, "42")
+    channel.send_card = send_card
+    core.claim.update(destination="U1234")
+    core.attempt = {"receipt":RECEIPT, "destination_kind":"direct", "destination":"U1234", "mode":"text",
+                    "approved_room":"D1234", "thread_ts":"123.000456",
+                    "card":{"kind":"action_result", "fields":[["Action","Inspect sample"],["Status","Done."]], "buttons":[]}}
+    if defect == "room":
+        core.attempt["approved_room"] = "D5678"
+    if defect == "thread":
+        core.attempt["thread_ts"] = "unvalidated"
+    if defect == "button":
+        core.attempt["card"]["buttons"] = [{}]
+    await poll(core, channel)
+    if defect is None:
+        assert core.state == "sent" and channel.calls[-1] == ("result", "D1234", "123.000456", "action_result")
+    else:
+        assert core.state == "held" and all(call[0] != "result" for call in channel.calls)

@@ -10,7 +10,6 @@ import sqlite3
 import time
 
 from services import chat_authority, chat_links
-from services.chat_authority import ChatPrincipal
 
 DAILY_APPLIES = 5
 TTL = 600
@@ -92,20 +91,19 @@ def install_grant_revocation(db):
 
 
 def eligible(person, db=None, *, undo=False):
-    from services import chat_approval_settings
+    from services import chat_actions
+    from services.admin_state import AdminStateError
 
-    return (
-        isinstance(person, ChatPrincipal)
-        and person.kind == "service"
-        and person.id == "gateway"
-        and person.group_id is None
-        and person.audience == "direct"
-        and person.on_behalf_of is not None
-        and person.on_behalf_of.is_admin
-        and person.has("config.approve")
-        and person.on_behalf_of.has("config.approve")
-        and (undo or chat_approval_settings.enabled(db))
-    )
+    if not chat_actions.direct(person):
+        return False
+    action = chat_actions.ACTIONS["proposal.undo" if undo else "proposal.apply"]
+    if db is not None:
+        return chat_actions.permitted_in(db, person, action, approve=True)
+    try:
+        with closing(chat_links._store()._connect()) as reader:
+            return chat_actions.permitted_in(reader, person, action, approve=True)
+    except (AdminStateError, OSError, sqlite3.Error):
+        return False
 
 
 def _scope(person, room):
@@ -143,7 +141,8 @@ def advance_outbound(db, link_id):
 
 
 def begin_turn(person, room):
-    if not eligible(person, undo=True):
+    from services import chat_actions
+    if not chat_actions.direct(person):
         return None
     store = chat_links._store()
     with store.transaction() as db:
@@ -156,7 +155,8 @@ def _valid(ref):
     return (
         isinstance(ref, dict)
         and set(ref) == {"action", "id", "version", "hash"}
-        and ref["action"] in {"apply", "undo"}
+        and isinstance(ref["action"], str)
+        and ref["action"] in {"apply", "undo", "confirm"}
         and isinstance(ref["id"], str)
         and PROPOSAL.fullmatch(ref["id"])
         and type(ref["version"]) is int
@@ -171,7 +171,14 @@ def _receipt(token):
 
 
 def stage(db, person, room, receipt, turn, ref):
-    if not turn or not _valid(ref) or not eligible(person, db, undo=ref["action"] == "undo"):
+    if not turn or not _valid(ref):
+        raise ValueError("invalid_approval_card")
+    if ref["action"] == "confirm":
+        from services import chat_action_dispatch
+        admitted = chat_action_dispatch.load_in(db, person, room, ref, approve=False)
+    else:
+        admitted = eligible(person, db, undo=ref["action"] == "undo")
+    if not admitted:
         raise ValueError("invalid_approval_card")
     now = int(_now())
     db.execute("DELETE FROM chat_decision_cards WHERE expires<=?", (now,))
@@ -194,7 +201,8 @@ def stage(db, person, room, receipt, turn, ref):
 
 
 def displayed(db, person, room, receipt, native):
-    if not eligible(person, db, undo=True):
+    from services import chat_actions
+    if not chat_actions.direct(person):
         return
     scope = _scope(person, room)
     receipt_hash = _receipt(receipt)
@@ -215,9 +223,13 @@ def displayed(db, person, room, receipt, native):
 
 
 def take(db, store, person, room, *, action, native, proof, implicit=False, for_write=False):
-    if not eligible(person, db, undo=action == "undo") or not chat_authority.current_in(
-        db, store, person
-    ):
+    if action == "confirm":
+        from services import chat_actions
+        if not chat_actions.direct(person):
+            return None
+    elif action not in ("apply", "undo") or not eligible(person, db, undo=action == "undo"):
+        return None
+    if not chat_authority.current_in(db, store, person):
         return None
     scope = _scope(person, room)
     now = int(_now())
@@ -225,7 +237,7 @@ def take(db, store, person, room, *, action, native, proof, implicit=False, for_
         "SELECT turn FROM chat_decision_turns WHERE scope=? AND expires>?", (scope, now)
     ).fetchone()
     _advance(db, scope, person.link_id, room)
-    if action not in {"apply", "undo"} or (proof is not None and (not native or not _valid(proof))):
+    if proof is not None and (not native or not _valid(proof)):
         return None
     sql = """SELECT * FROM chat_decision_cards WHERE scope=? AND expires>? AND action=?
            AND native IS NOT NULL"""
@@ -261,6 +273,10 @@ def take(db, store, person, room, *, action, native, proof, implicit=False, for_
     }
     if proof is not None and proof != bound:
         return None
+    if action == "confirm":
+        from services import chat_action_dispatch
+        if not chat_action_dispatch.load_in(db, person, room, bound, approve=True):
+            return None
     if for_write:
         return bound, row["receipt"]
     db.execute("UPDATE chat_decision_cards SET used=1 WHERE receipt=?", (row["receipt"],))
@@ -431,7 +447,17 @@ def recover():
 
 
 def decide(person, room, *, action, native, proof, implicit=False):
-    from api.proposals import Proof, _fresh, approve_proof
+    from services import chat_actions
+    if action not in ("apply", "undo"):
+        return None
+    return chat_actions.ACTIONS["proposal." + action].execute(
+        person, proof, room=room, native=native, implicit=implicit
+    )
+
+
+def _decide_bound(person, room, *, action, native, proof, implicit=False):
+    from api.proposals import Proof, approve_proof
+    from services import chat_actions
     from assistant import proposals
     from fastapi import HTTPException
     from services.config_undo import undo_revision
@@ -483,20 +509,11 @@ def decide(person, room, *, action, native, proof, implicit=False):
                 return None
             actor = person.on_behalf_of
             name = f"{actor.name} via {person.channel}"
+            registered = chat_actions.ACTIONS["proposal." + action]
+            if not registered.precheck(item, bound, actor, journal):
+                return None
             if action == "apply":
                 view = Proof(version=bound["version"], content_hash=bound["hash"])
-                try:
-                    if _fresh(item["id"], view, journal)["state"] != "pending":
-                        return None
-                except HTTPException:
-                    return None
-            elif (
-                item["decided_by"] != actor.id
-                or item["state"] != "approved"
-                or not item["applied_revs"]
-                or bound["version"] != item["applied_revs"][-1]
-            ):
-                return None
             _outbox(journal)
             with journal._connect() as work:
                 if (
@@ -766,7 +783,7 @@ def _render(item):
 
 def make_card(kind, fields, bound):
     button = {
-        "label": "Apply" if bound["action"] == "apply" else "Undo",
+        "label": {"apply": "Apply", "undo": "Undo", "confirm": "Confirm"}[bound["action"]],
         "action": bound["action"],
         "item_id": bound["id"],
         "version": bound["version"],

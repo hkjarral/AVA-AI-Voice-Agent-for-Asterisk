@@ -1,0 +1,188 @@
+"""Registered chat operations. A request can produce a preview, never an execution."""
+import asyncio
+from contextlib import asynccontextmanager, closing
+from dataclasses import dataclass
+import logging
+from typing import Callable
+
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from services import chat_authority, chat_links
+from services.accounts import AccountStore
+from services.chat_authority import ChatPrincipal
+
+
+@dataclass(frozen=True)
+class Action:
+    name: str
+    title: str
+    risk: str
+    request_capability: str
+    approve_capability: str
+    inputs: type[BaseModel]
+    default_enabled: bool
+    daily_ceiling: int | None
+    preview: Callable
+    precheck: Callable
+    execute: Callable
+    version: int = 1  # Bump when the preview, inputs or execution semantics change.
+
+
+class ProposalInput(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", frozen=True)
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+
+
+def _review(person, room, inputs):
+    from services import chat_approval
+    return chat_approval.review_exact(person, room, inputs.id)
+
+
+def _undo_card(db, person, room=None, item=None):
+    from services import chat_approval
+    # Only the original delivered Undo carries authority. Asking for it again
+    # must not mint another ten-minute window or cross a native room/thread.
+    where = ["c.action='undo'", "c.native IS NOT NULL", "c.used=0", "c.expires>?"]
+    args = [int(chat_approval._now())]
+    tables = "chat_decision_cards c"
+    if room is not None:
+        where.append("c.scope=?")
+        args.append(chat_approval._scope(person, room))
+    else:
+        tables += " JOIN chat_decision_turns t ON t.scope=c.scope"
+        where.append("t.link_id=?")
+        args.append(person.link_id)
+    if item is not None:
+        where.append("c.item=?")
+        args.append(item)
+    return db.execute("SELECT 1 FROM " + tables + " WHERE " + " AND ".join(where) + " LIMIT 1", args).fetchone() is not None
+
+
+def _undo_preview(person, room, inputs):
+    with closing(chat_links._store()._connect()) as db:
+        if permitted_in(db, person, ACTIONS["proposal.undo"]) and _undo_card(db, person, room, inputs.id):
+            return {"kind":"text", "text":"Press Undo on your original change card. It is available for ten minutes after the change."}, None
+    return None
+
+
+def _pending(item, proof, actor, journal):
+    from api.proposals import Proof, _fresh
+    from fastapi import HTTPException
+    try:
+        checked = Proof(version=proof["version"], content_hash=proof["hash"])
+        return _fresh(item["id"], checked, journal)["state"] == "pending"
+    except HTTPException:
+        return False
+
+
+def _own_revision(item, proof, actor, journal):
+    return (item["decided_by"] == actor.id and item["state"] == "approved"
+            and bool(item["applied_revs"]) and item["applied_revs"][-1] == proof["version"])
+
+
+def _apply(person, bound, **binding):
+    from services import chat_approval
+    return chat_approval._decide_bound(person, action="apply", proof=bound, **binding)
+
+
+def _undo(person, bound, **binding):
+    from services import chat_approval
+    return chat_approval._decide_bound(person, action="undo", proof=bound, **binding)
+
+
+ACTIONS = {
+    "proposal.apply": Action("proposal.apply", "Apply a proposed change",
+        "Applying the reviewed change updates the live agent configuration.",
+        "config.approve", "config.approve", ProposalInput, True, 5, _review, _pending, _apply),
+    "proposal.undo": Action("proposal.undo", "Undo your own applied change",
+        "Undo restores the previous value for that change.",
+        "config.approve", "config.approve", ProposalInput, True, None, _undo_preview, _own_revision, _undo),
+}
+
+
+def create_tables(db):
+    from services import chat_action_settings, chat_action_dispatch
+    chat_action_settings.create_tables(db)
+    chat_action_dispatch.create_tables(db)
+
+
+def direct(person):
+    return (isinstance(person, ChatPrincipal) and person.kind == "service"
+            and person.id == "gateway" and person.group_id is None and person.audience == "direct"
+            and person.on_behalf_of is not None and person.on_behalf_of.kind == "user")
+
+
+def permitted_in(db, person, action, *, approve=False):
+    from services import chat_action_settings
+    if not direct(person):
+        return False
+    capability = action.approve_capability if approve else action.request_capability
+    actor = person.on_behalf_of
+    if not person.has(capability) or not actor.has(capability):
+        return False
+    if (approve or action.name in {"proposal.apply", "proposal.undo"}) and not actor.is_admin:
+        return False
+    if not chat_authority.current_in(db, AccountStore, person):
+        return False
+    return chat_action_settings.master_enabled(db) and chat_action_settings.policy_in(db, action.name)[0]
+
+
+def _available(db, person, action, room):
+    from services import chat_action_dispatch, chat_action_settings
+    if not permitted_in(db, person, action):
+        return False
+    if action.name == "proposal.undo":
+        return _undo_card(db, person, room)
+    _, ceiling = chat_action_settings.policy_in(db, action.name)
+    return ceiling is None or chat_action_dispatch.usage_in(db, action.name) < ceiling
+
+
+def offered(person, room=None):
+    if not direct(person):
+        return ()
+    with closing(chat_links._store()._connect()) as db:
+        return tuple(action for action in ACTIONS.values() if _available(db, person, action, room))
+
+
+def request(person, room, name, inputs):
+    from services import chat_action_dispatch
+    if not direct(person) or not isinstance(name, str) or (action := ACTIONS.get(name)) is None:
+        return None
+    try:
+        checked = action.inputs.model_validate(inputs, strict=True, extra="forbid")
+    except ValidationError:
+        return None
+    with closing(chat_links._store()._connect()) as db:
+        if not _available(db, person, action, room):
+            return None
+    if name in {"proposal.apply", "proposal.undo"}:
+        return action.preview(person, room, checked)
+    fields = [["Action", action.title], *action.preview(checked), ["Risk", action.risk]]
+    proof = chat_action_dispatch.issue(person, room, name, checked)
+    if not proof:
+        return None
+    from services import chat_approval
+    return chat_approval.make_card("action_review", fields, proof), proof
+
+@asynccontextmanager
+async def maintenance():
+    """Resume authorized waiting actions on Core even when the bot is disconnected."""
+    from services import chat_action_dispatch
+    stop = asyncio.Event()
+
+    async def run():
+        while not stop.is_set():
+            try:
+                await asyncio.to_thread(chat_action_dispatch.recover)
+            except Exception:
+                logging.getLogger(__name__).warning("Chat action recovery will retry.")
+            try:
+                await asyncio.wait_for(stop.wait(), timeout=10)
+            except asyncio.TimeoutError:
+                pass
+
+    task = asyncio.create_task(run(), name="chat-action-recovery")
+    try:
+        yield
+    finally:
+        stop.set()
+        await task

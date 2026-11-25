@@ -106,6 +106,9 @@
     "POST /internal/chat/message"
   ],
   "session(config.approve)": [
+    "GET /api/chat/actions",
+    "PUT /api/chat/actions/master",
+    "PUT /api/chat/actions/settings/{name}",
     "GET /api/chat/approval-settings",
     "PUT /api/chat/approval-settings",
     "POST /api/chat/proposal-review",

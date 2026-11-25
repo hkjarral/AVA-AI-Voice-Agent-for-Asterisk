@@ -20,6 +20,9 @@ _RULES = {
     "agent_failing": ("danger", "Agent calls failing", "At least two of this agent’s last five calls failed.", "/history"),
     "service_restarted": ("info", "Service restarted", "The container reported a newer start time.", "/?view=topology"),
     "export_stalled": ("warning", "Call export needs attention", "The queue is overdue or contains quarantined records.", "/changes"),
+    "chat_action_completed": ("info", "Chat action completed", "Review the approved action in AVA Bot.", "/ava-bot#operations"),
+    "chat_action_unknown": ("warning", "Chat action needs checking", "Check the affected resource before making another request.", "/ava-bot#operations"),
+    "chat_action_master": ("warning", "Chat actions changed", "Review the master switch in Operations.", "/ava-bot#operations"),
     "chat_change": ("warning", "Configuration changed from chat", "Review this revision in Change History.", "/changes"),
     "chat_report_held": ("warning", "WhatsApp delivery is on hold", "AVA is waiting for a customer reply or an approved template. Open AVA Bot and select Reports to check your subscriptions.", "/ava-bot"),
     "history_gap": ("warning", "Change history is incomplete", "Change History reported a gap.", "/changes"),
@@ -255,6 +258,10 @@ def _public(row, include_actor):
         if result[key] is not None:
             result[key]=datetime.fromtimestamp(result[key], timezone.utc).isoformat()
     result["href"]=_RULES[result["kind"]][3]
+    if result["kind"] in {"chat_action_master", "chat_action_completed", "chat_action_unknown"}:
+        result["subject"] = "AVA Bot"
+    if result["kind"] == "chat_action_master" and not include_actor:
+        result["href"] = "/changes"
     if result["kind"] == "chat_change":
         revision = int(result["subject"])
         result["subject"] = f"Revision {revision}"
@@ -298,7 +305,8 @@ async def list_alerts(*, state=None, limit=50, include_actor=False, include_call
 async def evaluate():
     from services.call_ava_gate import sync_alerts
     from services.chat_approval_settings import flush_home
-    await asyncio.gather(asyncio.to_thread(sync_alerts), asyncio.to_thread(flush_home))
+    from services.chat_action_settings import flush_home as flush_action_settings
+    await asyncio.gather(asyncio.to_thread(sync_alerts), asyncio.to_thread(flush_home), asyncio.to_thread(flush_action_settings))
     now=_now()
     claim=await asyncio.to_thread(_claim,now)
     if claim:
