@@ -1,0 +1,448 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""Direct messages and numbered contact selections on one Evolution API 2.3.8 instance."""
+
+import asyncio
+import ipaddress
+import json
+import logging
+import re
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from urllib.parse import urlsplit
+from uuid import UUID
+
+import aiohttp
+import socketio
+
+from .base import ButtonPress, Capabilities, ChannelHealth, Message, SentRef, register_channel
+from .managed import EventDelivery, ManagedChannel
+
+BAILEYS = "WHATSAPP-BAILEYS"
+CLOUD = "WHATSAPP-BUSINESS"
+DIRECT = re.compile(r"[1-9][0-9]{1,19}@(s\.whatsapp\.net|lid)")
+MAX_REPLY = 256 * 1024
+QR_DISPLAY_SECONDS = 45
+_SDK_LOG = logging.Logger("ava-bot.evolution.socket", level=logging.CRITICAL + 1)
+_SDK_LOG.addHandler(logging.NullHandler())
+
+
+class Unavailable(ConnectionError):
+    def __init__(self):
+        super().__init__("evolution_connection_unavailable")
+
+
+@dataclass(frozen=True, repr=False)
+class Installation:
+    origin: str
+    instance: str
+    instance_id: str
+    mode: str
+    sending_number: str
+
+
+async def _discard_redirect(*args):
+    raise Unavailable()
+
+
+async def _noop(*args):
+    pass
+
+
+class EvolutionPeer:
+    def __init__(self, *, url, instance, api_key, mode, sending_number, on_verified, on_qr, clock):
+        endpoint = urlsplit(url)
+        local = endpoint.hostname in {"localhost", "evolution-api"}
+        try:
+            local = local or ipaddress.ip_address(endpoint.hostname).is_loopback
+        except ValueError:
+            pass
+        if (
+            not endpoint.hostname
+            or endpoint.username is not None
+            or endpoint.password is not None
+            or endpoint.path not in {"", "/"}
+            or endpoint.query
+            or endpoint.fragment
+            or (endpoint.scheme != "https" and not (endpoint.scheme == "http" and local))
+        ):
+            raise ValueError("invalid_evolution_endpoint")
+        if (
+            not isinstance(instance, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", instance)
+            or mode not in {BAILEYS, CLOUD}
+            or not isinstance(sending_number, str)
+            or not re.fullmatch(r"[1-9][0-9]{1,19}", sending_number)
+            or not api_key
+        ):
+            raise ValueError("invalid_evolution_installation")
+        host = endpoint.hostname
+        if ":" in host:
+            host = "[" + host + "]"
+        port = endpoint.port
+        if port is not None and port != {"https": 443, "http": 80}[endpoint.scheme]:
+            host += f":{port}"
+        self.url = f"{endpoint.scheme}://{host}"
+        self.instance, self.namespace = instance, "/" + instance
+        self._key, self.mode, self.sending_number = api_key, mode, sending_number
+        self._on_verified, self._on_qr, self.clock = on_verified, on_qr, clock
+        self.http = self.socket = self.queue = None
+        self.identity = self.verified = self.instance_id = None
+        self.choices = OrderedDict()
+        self.qr_timer = None
+
+    def _is_direct(self, room):
+        return (
+            isinstance(room, str)
+            and DIRECT.fullmatch(room) is not None
+            and (self.mode == BAILEYS or room.endswith("@s.whatsapp.net"))
+        )
+
+    async def _request(self, method, path, **kwargs):
+        if self.http is None:
+            raise Unavailable()
+        try:
+            async with self.http.request(
+                method,
+                self.url + path,
+                headers={"apikey": self._key},
+                allow_redirects=False,
+                **kwargs,
+            ) as response:
+                if response.status not in (200, 201):
+                    raise Unavailable()
+                data = bytearray()
+                async for chunk in response.content.iter_chunked(8192):
+                    if len(data) + len(chunk) > MAX_REPLY:
+                        raise Unavailable()
+                    data.extend(chunk)
+                return json.loads(data)
+        except (aiohttp.ClientError, TimeoutError, ValueError, RecursionError):
+            raise Unavailable() from None
+
+    async def _metadata(self, *, allow_unpaired=False):
+        rows = await self._request(
+            "GET", "/instance/fetchInstances", params={"instanceName": self.instance}
+        )
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict):
+            raise Unavailable()
+        row = rows[0]
+        try:
+            uid = str(UUID(row["id"]))
+        except (ValueError, TypeError, KeyError, AttributeError):
+            raise Unavailable() from None
+        if self.instance_id is not None and uid != self.instance_id:
+            raise Unavailable()
+        if row.get("name") != self.instance or row.get("integration") != self.mode:
+            raise Unavailable()
+        if self.mode == BAILEYS:
+            owner = row.get("ownerJid")
+            if allow_unpaired and not owner:
+                self.instance_id = uid
+                return None
+            number = (
+                owner.removesuffix("@s.whatsapp.net")
+                if isinstance(owner, str) and owner.endswith("@s.whatsapp.net")
+                else None
+            )
+        else:
+            # Evolution's configured 'number' for Cloud is the Meta phone-number ID.
+            number = row.get("number")
+        if number != self.sending_number:
+            raise Unavailable()
+        self.instance_id = uid
+        return Installation(self.url, self.instance, uid, self.mode, number)
+
+    async def check_identity(self):
+        try:
+            if self.identity is None or await self._metadata() != self.identity:
+                raise Unavailable()
+        except Exception:
+            self.verified = None
+            self.choices.clear()
+            raise Unavailable() from None
+
+    async def _verify(self):
+        if self.verified is None:
+            await self.check_identity()
+            await self._on_verified(self.identity)
+            self.verified = self.identity
+
+    def _enqueue(self, kind, value):
+        if self.queue is None:
+            return
+        if self.queue.full():
+            while not self.queue.empty():
+                self.queue.get_nowait()
+            kind, value = "disconnect", None
+        self.queue.put_nowait((kind, value))
+
+    async def connect(self):
+        self.queue = asyncio.Queue(maxsize=32)
+        trace = aiohttp.TraceConfig()
+        trace.on_request_redirect.append(_discard_redirect)
+        self.http = aiohttp.ClientSession(
+            trust_env=False,
+            auto_decompress=False,
+            trace_configs=[trace],
+            timeout=aiohttp.ClientTimeout(total=8, connect=3),
+        )
+        # Verify native instance and mode before asking it to initiate pairing.
+        await self._metadata(allow_unpaired=True)
+        if self.mode == BAILEYS:
+            reply = await self._request("GET", "/instance/connect/" + self.instance)
+            if isinstance(reply, dict) and isinstance(reply.get("base64"), str):
+                await self._qr(reply["base64"])
+        self.socket = socketio.AsyncClient(
+            reconnection=False,
+            http_session=self.http,
+            logger=_SDK_LOG,
+            engineio_logger=_SDK_LOG,
+            websocket_extra_options={"max_msg_size": MAX_REPLY},
+        )
+        for kind in ("connection.update", "qrcode.updated", "messages.upsert"):
+
+            def handler(value, event=kind):
+                self._enqueue(event, value)
+
+            self.socket.on(kind, handler, namespace=self.namespace)
+        self.socket.on(
+            "disconnect", lambda *args: self._enqueue("disconnect", None), namespace=self.namespace
+        )
+        await self.socket.connect(
+            self.url,
+            headers={"apikey": self._key},
+            namespaces=[self.namespace],
+            transports=["websocket"],
+            wait_timeout=5,
+        )
+        if self.mode == BAILEYS:
+            state = await self._request("GET", "/instance/connectionState/" + self.instance)
+            if (state.get("instance") or {}).get("state") != "open":
+                return
+        await self._connected()
+
+    async def _connected(self):
+        observed = await self._metadata()
+        if self.identity is not None and observed != self.identity:
+            raise Unavailable()
+        self.identity = observed
+        if self.mode == BAILEYS:
+            await self._clear_qr()
+            await self._verify()
+
+    async def _clear_qr(self):
+        if self.qr_timer is not None:
+            self.qr_timer.cancel()
+            await asyncio.gather(self.qr_timer, return_exceptions=True)
+            self.qr_timer = None
+        await self._on_qr(None)
+
+    async def _expire_qr(self):
+        await asyncio.sleep(QR_DISPLAY_SECONDS)
+        await self._on_qr(None)
+
+    async def _qr(self, source):
+        import base64
+
+        if (
+            self.mode != BAILEYS
+            or self.verified is not None
+            or not isinstance(source, str)
+            or len(source) > 192 * 1024
+        ):
+            return
+        prefix = "data:image/png;base64,"
+        if not source.startswith(prefix):
+            return
+        try:
+            png = base64.b64decode(source[len(prefix) :], validate=True)
+        except ValueError:
+            return
+        if png.startswith(b"\x89PNG\r\n\x1a\n"):
+            await self._clear_qr()
+            await self._on_qr(png)
+            self.qr_timer = asyncio.create_task(self._expire_qr())
+
+    async def receive(self):
+        while True:
+            kind, payload = await self.queue.get()
+            if kind == "disconnect":
+                raise Unavailable()
+            if (
+                not isinstance(payload, dict)
+                or payload.get("instance") != self.instance
+                or payload.get("event") != kind
+            ):
+                continue
+            data = payload.get("data")
+            if not isinstance(data, dict):
+                continue
+            if kind == "qrcode.updated":
+                await self._metadata(allow_unpaired=True)
+                await self._qr((data.get("qrcode") or {}).get("base64"))
+                continue
+            if kind == "connection.update":
+                if data.get("state") == "open":
+                    await self._connected()
+                elif data.get("state") == "close":
+                    raise Unavailable()
+                continue
+            if self.identity is None or data.get("instanceId") != self.identity.instance_id:
+                continue
+            key, msg, at = data.get("key"), data.get("message"), data.get("messageTimestamp")
+            if (
+                not isinstance(key, dict)
+                or not isinstance(msg, dict)
+                or type(at) is not int
+                or key.get("fromMe") is not False
+            ):
+                continue
+            room, mid = key.get("remoteJid"), key.get("id")
+            if (
+                not self._is_direct(room)
+                or not isinstance(mid, str)
+                or not 0 < len(mid) <= 128
+                or not mid.isprintable()
+            ):
+                continue
+            extended = msg.get("extendedTextMessage") or {}
+            if not isinstance(extended, dict):
+                continue
+            text = msg.get("conversation") or extended.get("text")
+            if not isinstance(text, str) or not 0 < len(text) <= 4096:
+                continue
+            context = extended.get("contextInfo") or data.get("contextInfo") or {}
+            quoted = context.get("stanzaId") if isinstance(context, dict) else None
+            return EventDelivery(
+                room + "/" + mid, at, False, Message(room, room, None, text, quoted), _noop
+            )
+
+    async def send(self, room, text):
+        if not self._is_direct(room) or not isinstance(text, str) or not 0 < len(text) <= 4096:
+            raise ValueError("invalid_evolution_direct_message")
+        if self.verified is None:
+            raise Unavailable()
+        await self.check_identity()
+        result = await self._request(
+            "POST", "/message/sendText/" + self.instance, json={"number": room, "text": text}
+        )
+        key = result.get("key") if isinstance(result, dict) else None
+        if (
+            not isinstance(key, dict)
+            or key.get("remoteJid") != room
+            or key.get("fromMe") is not True
+            or not isinstance(key.get("id"), str)
+            or not 0 < len(key["id"]) <= 128
+        ):
+            raise Unavailable()
+        return SentRef(room, key["id"])
+
+    async def close(self):
+        self.verified = None
+        self.choices.clear()
+        try:
+            if self.socket:
+                await self.socket.disconnect()
+        finally:
+            if self.http:
+                await self.http.close()
+            self.socket = self.http = self.queue = None
+            if self.mode == BAILEYS:
+                await self._clear_qr()
+
+
+@register_channel
+class EvolutionChannel(ManagedChannel):
+    name = "whatsapp"
+    capabilities = Capabilities(buttons=False, proactive=False, groups=False, edit_message=False)
+    cloud_live_tested = False
+
+    def __init__(
+        self, *, clock=time.time, sleep=asyncio.sleep, on_verified=_noop, on_qr=_noop, **config
+    ):
+        peer = EvolutionPeer(clock=clock, on_verified=on_verified, on_qr=on_qr, **config)
+        super().__init__(peer, clock=clock, sleep=sleep)
+        self._card_locks = tuple(asyncio.Lock() for _ in range(32))
+
+    @property
+    def mode(self):
+        """Configured Evolution integration. Readiness is reported separately."""
+        return self._peer.mode
+
+    def health(self):
+        current = super().health()
+        if current.state == "ready" and self._peer.verified is None:
+            return ChannelHealth("connecting", current.last_error)
+        return current
+
+    async def start(self, on_event):
+        async def process(event):
+            peer = self._peer
+            await peer.check_identity()
+            if peer.mode == CLOUD:
+                # Only an actual current, human DM admitted by ManagedChannel establishes Cloud readiness.
+                await peer._verify()
+            if peer.verified is None:
+                return
+            match = re.fullmatch(r"[0-9]{1,4}", event.text.strip())
+            if match:
+                option = peer.choices.get(event.conversation)
+                if option is None:
+                    return
+                expiry, ref, buttons, must_quote = option
+                index = int(match.group()) - 1
+                if (
+                    expiry <= self._clock()
+                    or ref is None
+                    or (must_quote and not event.reply_to)
+                    or (event.reply_to and event.reply_to != ref.id)
+                    or not 0 <= index < len(buttons)
+                ):
+                    return
+                button = buttons[index]
+                if button.action != "pick_contact":
+                    return
+                peer.choices.pop(event.conversation)
+                event = ButtonPress(
+                    event.user,
+                    event.conversation,
+                    button.item_id,
+                    button.version,
+                    button.hash,
+                    action=button.action,
+                )
+            await on_event(event)
+
+        await super().start(process)
+
+    async def send_numbered_card(self, room, card):
+        async with self._card_locks[hash(room) % len(self._card_locks)]:
+            return await self._publish_card(room, card)
+
+    async def _publish_card(self, room, card):
+        if len(card.buttons) > 24 or any(b.action != "pick_contact" for b in card.buttons):
+            raise ValueError("unsupported_numbered_action")
+        old = self._peer.choices.get(room)
+        must_quote = old is not None and old[0] > self._clock()
+        # Invalidate the previous actions before a possibly ambiguous network send.
+        self._peer.choices[room] = (self._clock() + 600, None, (), True)
+        self._peer.choices.move_to_end(room)
+        while len(self._peer.choices) > 2048:
+            self._peer.choices.popitem(last=False)
+        lines = [f"{label}: {value}" for label, value in card.fields]
+        lines.extend(f"{n}. {button.label}" for n, button in enumerate(card.buttons, 1))
+        if must_quote and card.buttons:
+            lines.append("Reply to this message with the number of your choice.")
+        result = await self.send_text(room, "\n".join(lines) or card.kind)
+        if card.buttons:
+            self._peer.choices[room] = (
+                self._clock() + 600,
+                result,
+                tuple(card.buttons),
+                must_quote,
+            )
+        return result
+
+    async def send_card(self, room, card):
+        return await self.send_numbered_card(room, card)

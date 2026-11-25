@@ -2,6 +2,6 @@
 """An import per adapter registers its class without starting a connection."""
 
 from .base import CHANNELS
-from . import fake, slack, telegram  # noqa: F401
+from . import evolution, fake, slack, telegram  # noqa: F401
 
 __all__ = ["CHANNELS"]

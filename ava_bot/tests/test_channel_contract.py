@@ -8,6 +8,7 @@ from ava_bot.channels.fake import FakePeer
 from ava_bot.channels.registry import CHANNELS
 from ava_bot.tests.telegram_contract import telegram_harness
 from ava_bot.tests.slack_contract import slack_harness
+from ava_bot.tests.evolution_contract import evolution_harness
 
 
 def fake_harness(clock):
@@ -17,16 +18,21 @@ def fake_harness(clock):
 
 
 # A real-channel case returns its actual adapter and a local native-protocol driver.
-HARNESSES = {"fake": fake_harness, "telegram": telegram_harness, "slack": slack_harness}
+HARNESSES = {"fake": fake_harness, "telegram": telegram_harness, "slack": slack_harness, "whatsapp": evolution_harness}
 
 
 def native_room(channel, number):
+    if channel.name == "whatsapp":
+        return number.lstrip("-") + ("@g.us" if number.startswith("-") else "@s.whatsapp.net")
     if channel.name != "slack":
         return number
     return "C" + number[1:] if number.startswith("-") else "D" + number
 
 
 def native_message(channel, user, room, group, text, reply=None):
+    if channel.name == "whatsapp":
+        jid = native_room(channel, room)
+        return Message(jid, jid, jid if group else None, text, reply)
     if channel.name == "slack":
         return Message("U" + user, native_room(channel, room),
                        native_room(channel, group) if group else None, text)
@@ -50,7 +56,7 @@ async def until(condition):
 async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness):
     channel, peer, clock = harness
     message = native_message(channel, "1001", "2001", None, "hello", "42")
-    action = "pick_contact" if channel.name == "slack" else "apply"
+    action = "pick_contact" if channel.name in {"slack", "whatsapp"} else "apply"
     received = []
 
     async def work(event):
@@ -119,7 +125,7 @@ async def test_send_refs_cards_edits_and_capability_fallbacks(harness):
     try:
         await until(lambda: channel.health().state == "ready")
         room = native_room(channel, "2004")
-        action = "pick_contact" if channel.name == "slack" else "apply"
+        action = "pick_contact" if channel.name in {"slack", "whatsapp"} else "apply"
         card = Card("review", (("Status", "ready"),), (Button("Apply", action, "p", 2, "b" * 64),))
         sent = await send_reply(channel, room, card)
         assert sent.conversation == room and sent.id

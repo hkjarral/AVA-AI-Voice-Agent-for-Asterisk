@@ -110,6 +110,9 @@ async def send_reply(
     if replace is not None and replace.conversation != conversation:
         raise ValueError("wrong_conversation")
     if isinstance(reply, Card) and not channel.capabilities.buttons:
+        numbered = getattr(channel, "send_numbered_card", None)
+        if numbered is not None and not channel.capabilities.edit_message:
+            return await numbered(conversation, reply)
         lines = [f"{label}: {value}" for label, value in reply.fields]
         lines.extend(f"{number}. {button.label}" for number, button in enumerate(reply.buttons, 1))
         reply = "\n".join(lines) or reply.kind

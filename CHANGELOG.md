@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a WhatsApp direct-message adapter for Evolution API 2.3.8. Linked-device mode supports QR pairing and numbered contact choices. Official Cloud mode waits for a verified inbound message and has only been exercised with synthetic services.
+
 - Administrators can configure Slack and WhatsApp independently. The paired service receives only the enabled channels it requests. Changes preserve Telegram links, and WhatsApp linked-device pairing requires explicit acknowledgement from the administrator.
 
 - AVA Bot supports Slack direct messages and mentions over Socket Mode. Replies retain their thread, and proactive direct messages require the additional Slack permission.

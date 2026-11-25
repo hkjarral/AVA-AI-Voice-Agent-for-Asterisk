@@ -2,3 +2,5 @@
 cryptography==50.0.2
 aiohttp==3.14.5
 slack-sdk==3.46.0
+python-socketio==5.18.1
+python-engineio==4.15.1
