@@ -68,6 +68,19 @@ def _apply_one(db,observation,now,thresholds):
     else:return
     # The episode and unique transition commit in the same SQLite transaction.
     db.execute('INSERT OR IGNORE INTO chat_alert_transitions VALUES(?,?,?)',(new['id'],phase,now))
+    if observation.driver == "history_saved_volume":
+        from statistics import median
+        db.execute("UPDATE alerts SET detail=? WHERE id=?", (
+            f"AVA saved {evidence.saved_count} ordinary call records in the last closed hour. "
+            f"The median at this local hour across {len(evidence.baseline)} comparable days was "
+            f"{median(evidence.baseline):g}.", new["id"],
+        ))
+    if observation.driver == "history_repeat" and phase == "opened":
+        count = len({call.id for call in evidence.calls})
+        db.execute("UPDATE alerts SET detail=? WHERE id=?", (
+            f"One caller number appears in at least {count} distinct saved calls in the selected window. "
+            "Open Call History to review.", new["id"],
+        ))
     if observation.driver == "pjsip_registration":
         detail = (
             "A previously registered outbound line lost its PJSIP registration. "

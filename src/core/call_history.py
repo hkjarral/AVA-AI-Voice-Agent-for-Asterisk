@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
-from src.core import call_feed_events, export_outbox, callback_requests
+from src.core import activity_history, call_feed_events, callback_requests, export_outbox
 from src.core.export_outbox import enqueue_export
 
 logger = logging.getLogger(__name__)
@@ -215,6 +215,7 @@ MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
     (7, _migrate_v7), (8, _migrate_v8),
     (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11), (12, _migrate_v12), (13, callback_requests.migrate),
+    (14, activity_history.migrate),
 ]
 
 
@@ -683,7 +684,15 @@ class CallHistoryStore:
                             if "no such column:" not in str(exc):
                                 raise
                     conn.commit()
-                    self._export_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                    with conn:
+                        conn.execute("BEGIN IMMEDIATE")
+                        self._activity_enabled = current_schema_version(conn) >= 14 and conn.execute(
+                            "SELECT 1 FROM schema_migrations WHERE version=14"
+                        ).fetchone() is not None
+                        if self._activity_enabled:
+                            activity_history.repair(conn, self._db_path)
+                    self._activity_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+                    self._export_schema_cookie = self._activity_schema_cookie
                     self._initialized = True
                     logger.info(f"Call history database initialized: {self._db_path}")
                 finally:
@@ -1060,12 +1069,13 @@ class CallHistoryStore:
 
     def _begin_history_write(self, conn):
         conn.execute("BEGIN IMMEDIATE")
-        if "export_source_seq" not in self._columns:
-            return
         cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
-        if cookie != self._export_schema_cookie:
+        if "export_source_seq" in self._columns and cookie != self._export_schema_cookie:
             self._check_export_schema(conn)
             self._export_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
+        if self._activity_enabled and conn.execute("PRAGMA schema_version").fetchone()[0] != self._activity_schema_cookie:
+            activity_history.repair(conn, self._db_path)
+            self._activity_schema_cookie = conn.execute("PRAGMA schema_version").fetchone()[0]
 
     def _best_effort_export(self, conn, operation, *args):
         """Keep optional queue work atomic without rolling back the call write."""

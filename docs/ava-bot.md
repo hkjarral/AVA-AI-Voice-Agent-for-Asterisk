@@ -374,3 +374,6 @@ On a host that also runs Asterisk, open **AVA Bot → Alerts** and turn on **Rea
 To receive an alert when a working registration drops, enable **Phone line down** and save. AVA samples once a minute. By default, two observations a minute apart confirm the change. A stopped registration or a missing observation leaves the result unknown. A registration recovery tells you that Asterisk registered again. Check Call History separately when investigating missed calls.
 
 Choose **Extensions to monitor** to watch configured transfer destinations. Set the offline and recovery delays under **Thresholds**. A newly selected extension must first be observed online before AVA can report that it went offline.
+
+
+With **Unusual activity** enabled, AVA can report repeated calls from one caller number and unusually high hourly volume. Repeat alerts count distinct retained calls in the chosen window. Volume counts the hour when a call record was saved, so a long call counts when its record reaches History. By default AVA compares a closed hour with the same local hour on seven previous days. It starts collecting this evidence after upgrade. Deleted reference data, a gap in capture or an ambiguous daylight-saving hour can postpone the comparison.

@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Unusual activity can compare ordinary calls saved in a closed hour with the same local hour on prior days. New installs begin collecting their own baseline.
+
 - Agents can capture caller-requested callbacks in shared Call History notes. Completing the agent-originated request resolves its alert.
 
 - Asterisk setup reports which local socket identity answered and gives recovery steps when it cannot verify access.

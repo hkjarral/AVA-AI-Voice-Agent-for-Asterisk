@@ -170,7 +170,11 @@ def _activity(now, key, policy=None):
     path = Path(os.getenv("CALL_HISTORY_DB_PATH") or "/app/data/call_history.db")
     snapshot = chat_activity_source.read_history(path, now=now, key=key)
     repeats = chat_activity_source.repeat_evidence(snapshot, now=now, thresholds=thresholds)
-    return tuple(Observation(event, "history_repeat") for event in repeats)
+    observations = [Observation(event, "history_repeat") for event in repeats]
+    volume = chat_activity_source.saved_volume_evidence(path, now=now, key=key, thresholds=thresholds)
+    if volume is not None:
+        observations.append(Observation(volume, "history_saved_volume"))
+    return tuple(observations)
 
 
 def _local(now,key,policy=None):

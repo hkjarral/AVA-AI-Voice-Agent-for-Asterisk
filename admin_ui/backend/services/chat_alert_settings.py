@@ -14,7 +14,7 @@ KINDS={
  'extension_offline':('Extension offline',True,'Selected configured transfer destinations only. Defaults: offline for 60 seconds; recover after 60 healthy seconds.'),
  'caller_waiting':('Caller waiting',True,'Default: 60 seconds in a continuously observed queue. A reconnect snapshot without elapsed time cannot start an alert.'),
  'callback_requested':('Callback requested',True,'An in-call tool records the caller’s callback request in a shared note. Marking that request done resolves it.'),
- 'unusual_activity':('Unusual activity',True,'Counts repeated calls from the same caller number in saved history. Anonymous calls are excluded. Incomplete history cannot confirm a return to normal. Hourly volume comparisons are unavailable.'),
+ 'unusual_activity':('Unusual activity',True,'Counts repeated calls from the same caller number in saved history. Anonymous calls are excluded. Incomplete history cannot confirm a return to normal. Hourly volume counts when ordinary calls were saved. By default it compares the last closed hour against seven prior days of verified history at the same local hour. Missing coverage postpones the comparison.'),
  'daily_all_is_well':('Daily all is well',False,'Complete health coverage and the selected-time schedule are not connected yet.'),
 }
 

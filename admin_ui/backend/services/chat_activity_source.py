@@ -322,3 +322,45 @@ def volume_evidence(snapshot, *, now, zone=None, thresholds=None, coverage=None)
         counts_complete=True,
         period_start=current[0],
     )
+
+
+def saved_volume_evidence(path, *, now, key, zone=None, thresholds=None):
+    """Prospective SAVE-receipt aggregate, never event-time completeness proof."""
+    from src.core import activity_history
+
+    if zone is None:
+        from api.calls import _get_server_timezone
+
+        zone = _get_server_timezone()
+    thresholds = thresholds or rules.Thresholds()
+    windows = comparable_hours(now, zone, thresholds.baseline_samples)
+    if windows is None:
+        return None
+    snapshot = activity_history.read(path, now=now)
+    if not snapshot.known:
+        return None
+    current, baseline = windows
+    counts = [
+        activity_history.count(snapshot, *window) for window in (current, *baseline)
+    ]
+    if any(count is None for count in counts):
+        return None
+    subject = (
+        "volume:"
+        + _ref(key, "saved-dataset", snapshot.dataset)[:32]
+        + ":"
+        + _ref(key, "zone", str(zone))[:32]
+    )
+    return rules.Activity(
+        subject=subject,
+        observed_at=now,
+        known=True,
+        mode="volume",
+        basis="save_receipt",
+        saved_count=counts[0],
+        calls=(),
+        baseline=tuple(counts[1:]),
+        comparable=True,
+        counts_complete=True,
+        period_start=current[0],
+    )

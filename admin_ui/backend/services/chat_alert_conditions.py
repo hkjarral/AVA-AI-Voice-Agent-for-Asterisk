@@ -87,6 +87,8 @@ class Activity(Evidence):
     baseline:Annotated[tuple[Count,...],Field(max_length=30)]=()
     comparable:bool=False
     counts_complete:bool=True
+    basis:Literal['call_start','save_receipt']='call_start'
+    saved_count:Count|None=None
     period_start:Seconds
 
 class Daily(Evidence):
@@ -226,13 +228,16 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
     elif isinstance(evidence,Activity):
         if evidence.period_start>stamp:return finish()
         start=max(evidence.period_start,stamp-settings.repeat_window) if evidence.mode=='repeat' else evidence.period_start
-        if evidence.mode=='repeat' and (not evidence.subject.startswith('party:') or any(call.party!=evidence.subject for call in evidence.calls)):return finish()
+        if evidence.mode=='repeat' and (evidence.basis!='call_start' or not evidence.subject.startswith('party:') or any(call.party!=evidence.subject for call in evidence.calls)):return finish()
         rows={call.id for call in evidence.calls if start<=call.at<=stamp}
         if evidence.mode=='repeat':
             desired=len(rows)>=settings.repeat_count
             if not desired and not evidence.counts_complete:return finish()
         elif not evidence.counts_complete or not evidence.comparable or len(evidence.baseline)<settings.baseline_samples:return finish()
-        else:desired=len(rows)>=settings.volume_min and len(rows)>=settings.volume_ratio*median(evidence.baseline)
+        else:
+            count=evidence.saved_count if evidence.basis=='save_receipt' else len(rows)
+            if count is None:return finish()
+            desired=count>=settings.volume_min and count>=settings.volume_ratio*median(evidence.baseline)
     else:
         # A scheduling decision or an observation gap is not an all-clear and
         # cannot resolve unrelated alerts. Sender implements once-per-local-day.
