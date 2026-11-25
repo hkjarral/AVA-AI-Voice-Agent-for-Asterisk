@@ -31,7 +31,7 @@ func refuseCancelledUpdateJob(repoRoot, jobID string) error {
 		return fmt.Errorf("cannot verify update job state")
 	}
 	if state.Status == "cancelled" {
-		return fmt.Errorf("this update job was cancelled; use verified rollback or a fresh update")
+		return fmt.Errorf("this update job was cancelled. 1. Open System → Updates → Recent Runs and review it. 2. Select the earlier update that saved your backup to review rollback, or preview a new update")
 	}
 	return nil
 }

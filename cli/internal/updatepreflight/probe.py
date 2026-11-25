@@ -59,7 +59,11 @@ def assess(required, measured):
         available = measured["mem_available"] + measured["swap_free"]
         if measured["mem_total"] < 3.5 * G or available < 8 * G:
             raise Refusal(
-                f'Update preflight: Local AI build memory available {available/G:.2f} GiB RAM plus free swap; required 8.00 GiB combined and at least 3.50 GiB physical RAM (measured {measured["mem_total"]/G:.2f} GiB). Add swap or memory on the Docker host using its operating-system guidance, then retry. This is a planning threshold, not a universal minimum.'
+                f"Local AI needs more memory for this build. The server has {int(available // G)} GiB available "
+                f"across RAM and unused swap. It needs 8 GiB combined and at least 3584 MiB of physical RAM "
+                f"(this server has {int(measured['mem_total'] // (1024**2))} MiB). "
+                "1. Ask your server administrator to add RAM or swap. Additional swap cannot replace the physical RAM requirement. "
+                "2. Check the update again before starting it."
             )
 
 

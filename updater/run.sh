@@ -248,7 +248,7 @@ guard_cancelled_job() {
       return 2
     fi
     if [ "${state}" = "cancelled" ]; then
-      echo "ERR: this update job was cancelled; use verified rollback or a fresh update" >&2
+      echo "ERR: this update job was cancelled. 1. Open System → Updates → Recent Runs. 2. Review the earlier update that saved your backup, or preview a new update." >&2
       return 2
     fi
   fi
