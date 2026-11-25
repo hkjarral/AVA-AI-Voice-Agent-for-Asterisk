@@ -247,6 +247,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 ### Fixed
 
+- Built-in tool discovery uses the resolved checkout root after installed libraries, preserving the MCP SDK import across packaged and native layouts.
+
 - Rollback refusals explain the next step in plain language and identify a newer dated update when verifiable. Read responses share a bounded branch check within one request; restore guards always check afresh.
 
 - Update capacity checks recognize the default Docker builder using the driver header reported by Buildx.
