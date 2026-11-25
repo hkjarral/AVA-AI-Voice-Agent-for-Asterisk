@@ -56,6 +56,7 @@ DOC_CATEGORIES = {
             {"file": "OpenAI-Compatible-Transcription.md", "title": "Local Transcription API", "description": "Authenticated uploads, backend limits and live-call priority"},
             {"file": "OUTBOUND_CALLING.md", "title": "Outbound Calling", "description": "Scheduled campaigns and voicemail"},
             {"file": "MIGRATION.md", "title": "Migration Guide", "description": "Release upgrade and rollback boundaries"},
+            {"file": "UPDATER_RECOVERY.md", "title": "Interrupted Updates", "description": "Check stopped runners, cancel an interrupted job and review rollback"},
             {"file": "INTEGRATION_BACKUPS.md", "title": "Integration Backups", "description": "Private credentials and SQLite journal recovery"},
             {"file": "AGENTS_EXPERIENCE_ROLLOUT.md", "title": "Agents Experience Rollout", "description": "Workspace rollout, compatibility and rollback"},
         ]

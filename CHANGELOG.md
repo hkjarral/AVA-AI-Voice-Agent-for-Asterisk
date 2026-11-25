@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Updates check Docker-host disk, selected Local AI build memory and both job-directory writers before preparing builds or reserving a Web job. Refusals show capacity or setup guidance without automatic cleanup or permission changes.
+- System → Updates can acknowledge an interrupted job as cancelled only after proving its exact runner is absent, Docker matches this installation and the shared updater lock is free. The administrator review preserves recovery metadata and records the decision. Quiet or stale logs no longer release a Web reservation; retained runners, incomplete startup and uncertain observations fail closed. Cancellation does not start rollback or stop a process.
 
 - Linked administrators can enable reviewed chat actions for service restarts, backup-engine switches, agent availability and outbound calls. Each confirmation rechecks current permissions and the exact draft. Long call instructions can be reviewed page by page in chat or in full on the Calling page. Web and chat approvals share one dispatch and one quota charge.
 - AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.

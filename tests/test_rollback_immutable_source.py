@@ -62,6 +62,7 @@ def scenario(tmp_path):
         body = body.replace("set -euo pipefail", "set -eo pipefail")
         prologue = r"""
 set -eo pipefail
+acquire_job_control() { :; }
 preflight_fixture() { [ "$1" = update-preflight ] && [ "$2" = --services ]; }
 BUILTIN_AGENT=preflight_fixture
 now_iso() { echo '2026-11-25T00:00:00Z'; }

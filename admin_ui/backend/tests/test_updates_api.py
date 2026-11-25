@@ -684,7 +684,7 @@ def test_read_update_job_marks_running_job_stale(monkeypatch, tmp_path) -> None:
     assert "heartbeat" in job["failure_reason"]
 
 
-def test_find_active_update_job_ignores_stale_jobs(monkeypatch, tmp_path) -> None:
+def test_find_active_update_job_keeps_stale_reservations_until_verified_cancellation(monkeypatch, tmp_path) -> None:
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
     jobs = _jobs_dir(tmp_path)
     stale_id = uuid.uuid4().hex
@@ -707,7 +707,9 @@ def test_find_active_update_job_ignores_stale_jobs(monkeypatch, tmp_path) -> Non
     active = system._find_active_update_job()
 
     assert active is not None
-    assert active["job_id"] == active_id
+    assert active["job_id"] == stale_id
+    assert active["recorded_status"] == "running"
+    assert active["status"] == "stale"
 
 
 @pytest.mark.asyncio

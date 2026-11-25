@@ -1,5 +1,6 @@
 from services.principal import Principal, get_principal
-from services.route_policy import cap, policy
+from services.route_policy import ADMIN, cap, policy
+from services import update_job_control
 from fastapi import APIRouter, Depends, HTTPException
 from services.private_inputs import PrivateInputRoute
 from api import call_export
@@ -3914,6 +3915,7 @@ _UPDATES_STATUS_CACHE: dict = {"checked_at": 0.0, "data": None, "checked_remote"
 _UPDATES_STATUS_CACHE_TTL_SEC = 600  # 10 minutes
 _UPDATES_STATUS_CACHE_LOCK = None
 _UPDATE_RUNNING_STATUSES = {"starting", "running"}
+_UPDATE_TERMINAL_STATUSES = {"success", "failed", "validation_failed", "cancelled"}
 _UPDATE_STALE_AFTER_SEC = 60 * 60
 
 
@@ -4124,6 +4126,8 @@ def _read_update_job(job_id: str) -> tuple[dict, str, str]:
     else:
         job = {"job_id": job_id, "status": "running"}
     job.setdefault("job_id", job_id)
+    job["control_version"] = update_job_control.state_hash(job)
+    job["recorded_status"] = job.get("status")
 
     if _is_update_job_stale(job, state_path=state_path, log_path=log_path):
         job = {
@@ -4145,7 +4149,7 @@ def _find_active_update_job() -> Optional[dict]:
     for state_path in sorted(glob.glob(os.path.join(jobs_dir, "*.json")), key=os.path.getmtime, reverse=True):
         job_id = os.path.splitext(os.path.basename(state_path))[0]
         job, _state, log_path = _read_update_job(job_id)
-        if str(job.get("status") or "").lower() in _UPDATE_RUNNING_STATUSES and not job.get("stale"):
+        if str(job.get("recorded_status") or job.get("status") or "unknown").lower() not in _UPDATE_TERMINAL_STATUSES:
             return job
     return None
 
@@ -5766,7 +5770,26 @@ def _write_update_job_marker(job_id: str, payload: dict) -> None:
     tmp = f"{state_path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, state_path)
+    directory_fd = os.open(jobs_dir, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+def _record_runner_daemon(job_id: str, client) -> None:
+    """Bind new reservations before launch, while the submission lease is held."""
+    from pathlib import Path
+    path = Path(_updates_jobs_dir()) / (job_id + ".json")
+    payload = update_job_control.read_job(path, job_id)
+    daemon_id = client.info().get("ID")
+    if not isinstance(daemon_id, str) or not daemon_id:
+        raise RuntimeError("Cannot verify runner daemon identity")
+    payload["runner_daemon_id"] = daemon_id
+    _write_update_job_marker(job_id, payload)
 
 
 def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed", exit_code: int = 1) -> None:
@@ -5796,6 +5819,7 @@ def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed",
 
 
 @router.post("/updates/run", response_model=UpdateRunResponse)
+@update_job_control.serialized_submission(before_lease=_update_submission_preflight)
 async def updates_run(body: UpdateRunRequest):
     host_root = _project_host_root_from_admin_ui_container()
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -5818,7 +5842,7 @@ async def updates_run(body: UpdateRunRequest):
         if active_job:
             raise HTTPException(
                 status_code=409,
-                detail=f"Another update job is already running: {active_job.get('job_id') or 'unknown'}",
+                detail=f"Update job {active_job.get('job_id') or 'unknown'} has no confirmed terminal result. Wait for preparation or its actual runner to finish. A saved running job whose runner is gone can use Cancel this update and allow rollback. Starting or incomplete records require verified host recovery if they cannot finish; age alone never releases them.",
             )
         try:
             from datetime import datetime, timezone
@@ -5890,6 +5914,12 @@ async def updates_run(body: UpdateRunRequest):
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_path
 
     try:
+        _record_runner_daemon(job_id, client)
+    except Exception:
+        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
+
+    try:
         client.containers.run(
             tag,
             environment=env,
@@ -5898,10 +5928,14 @@ async def updates_run(body: UpdateRunRequest):
             detach=True,
             auto_remove=True,
         )
-    except Exception as e:
-        logger.exception("Failed to start update runner: %s", e)
-        _mark_update_job_failed(job_id, "Failed to start update runner")
-        raise HTTPException(status_code=500, detail="Failed to start update runner")
+    except Exception:
+        # Docker may have created the runner before its reply was lost. Never
+        # release the reservation or overwrite a result the runner already wrote.
+        logger.warning("Update runner receipt is uncertain for job %s", job_id)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Runner startup is unconfirmed for job {job_id}. Follow this job in System → Updates → Recent Runs before any retry. The existing reservation is retained until actual completion or verified cancellation.",
+        ) from None
 
     return UpdateRunResponse(job_id=job_id)
 
@@ -5974,6 +6008,7 @@ class UpdateRollbackResponse(BaseModel):
 
 
 @router.post("/updates/rollback", response_model=UpdateRollbackResponse)
+@update_job_control.serialized_submission(before_lease=_update_submission_preflight)
 async def updates_rollback(body: UpdateRollbackRequest):
     """
     Roll back to the pre-update branch + restore config from the backup captured by a prior update job.
@@ -6044,7 +6079,7 @@ async def updates_rollback(body: UpdateRollbackRequest):
         if active_job:
             raise HTTPException(
                 status_code=409,
-                detail=f"Another update job is already running: {active_job.get('job_id') or 'unknown'}",
+                detail=f"Update job {active_job.get('job_id') or 'unknown'} has no confirmed terminal result. Wait for preparation or its actual runner to finish. A saved running job whose runner is gone can use Cancel this update and allow rollback. Starting or incomplete records require verified host recovery if they cannot finish; age alone never releases them.",
             )
         source_status = await asyncio.to_thread(_rollback_source_status, src_job)
         if not source_status["available"]:
@@ -6110,6 +6145,12 @@ async def updates_rollback(body: UpdateRollbackRequest):
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_install_path
 
     try:
+        _record_runner_daemon(job_id, client)
+    except Exception:
+        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
+
+    try:
         client.containers.run(
             tag,
             environment=env,
@@ -6118,10 +6159,14 @@ async def updates_rollback(body: UpdateRollbackRequest):
             detach=True,
             auto_remove=True,
         )
-    except Exception as e:
-        logger.exception("Failed to start rollback runner: %s", e)
-        _mark_update_job_failed(job_id, "Failed to start rollback runner")
-        raise HTTPException(status_code=500, detail="Failed to start rollback runner")
+    except Exception:
+        # Docker may have created the runner before its reply was lost. Never
+        # release the reservation or overwrite a result the runner already wrote.
+        logger.warning("Rollback runner receipt is uncertain for job %s", job_id)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Runner startup is unconfirmed for job {job_id}. Follow this job in System → Updates → Recent Runs before any retry. The existing reservation is retained until actual completion or verified cancellation.",
+        ) from None
 
     return UpdateRollbackResponse(job_id=job_id)
 
@@ -6129,6 +6174,54 @@ async def updates_rollback(body: UpdateRollbackRequest):
 class UpdateJobResponse(BaseModel):
     job: dict
     log_tail: Optional[str] = None
+
+
+class UpdateCancelRequest(BaseModel):
+    expected_state: str
+
+
+@router.post("/updates/jobs/{job_id}/cancel", response_model=UpdateJobResponse)
+@policy(ADMIN)
+async def updates_cancel(job_id: str, body: UpdateCancelRequest,
+                         person: Principal = Depends(get_principal)):
+    """Acknowledge an absent interrupted runner without stopping any process."""
+    if person is None or person.kind != "user" or not person.is_admin or person.on_behalf_of is not None:
+        raise HTTPException(403, "An authenticated administrator session is required")
+    try:
+        canonical_id = uuid.UUID(job_id).hex
+    except ValueError:
+        raise HTTPException(400, "Invalid job_id format") from None
+    from pathlib import Path
+    client = None
+    try:
+        root = Path(os.getenv("PROJECT_ROOT", "/app/project"))
+        # The record supplies a claimed host root, not authority. The bounded
+        # Docker proof checks the actual Admin bind mount before any write.
+        original = update_job_control.read_job(root / ".agent/updates/jobs" / (canonical_id + ".json"), canonical_id)
+        host_root = original.get("repo_root")
+        if not isinstance(host_root, str) or not os.path.isabs(host_root):
+            raise update_job_control.Blocked("This job has no verified installation identity. Use the documented host recovery procedure; no job was cancelled.")
+        client = docker.from_env(timeout=2)
+        result = await asyncio.to_thread(
+            update_job_control.cancel_stopped_job,
+            root, host_root,
+            canonical_id, body.expected_state, actor=person.id, client=client,
+        )
+        return UpdateJobResponse(job=result)
+    except update_job_control.Blocked as error:
+        raise HTTPException(409, str(error)) from None
+    except update_job_control.OutcomeUnknown as error:
+        raise HTTPException(503, str(error)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(409, "Runner verification is unavailable. Restore Docker and installation access, then refresh; no job was cancelled.") from None
+    finally:
+        if client is not None and hasattr(client, "close"):
+            try:
+                client.close()
+            except Exception:
+                logger.debug("Could not close runner verification client")
 
 
 class UpdateJobLogResponse(BaseModel):

@@ -373,3 +373,21 @@ def test_source_built_cli_is_written_as_the_project_owner() -> None:
     assert '--user "$(id -u):$(id -g)"' in runner
     assert "-e GOCACHE=/tmp/go-build" in runner
     assert "-e GOMODCACHE=/tmp/go-mod" in runner
+
+
+def test_cancelled_runner_guard_refuses_before_any_update_or_restore(tmp_path):
+    runner = (ROOT / 'updater/run.sh').read_text()
+    start = runner.index('guard_cancelled_job() {\n')
+    end = runner.index('\n}\n', start) + 3
+    guard = runner[start:end]
+    jobs = tmp_path / 'jobs'; jobs.mkdir()
+    job_id = 'a' * 32
+    marker = jobs / (job_id + '.json')
+    marker.write_text('{"status":"cancelled","pre_update_sha":"preserved"}')
+    script = guard + '\nJOBS_DIR="$1";JOB_ID="$2";guard_cancelled_job\n'
+    result = subprocess.run(['bash', '-e', '-c', script, 'fixture', str(jobs), job_id], capture_output=True, text=True)
+    assert result.returncode != 0
+    assert 'cancelled' in result.stderr
+    assert 'preserved' in marker.read_text()
+    for body in [_run_update_body(runner), _run_rollback_body(runner)]:
+        assert body.index('acquire_job_control') < body.index('JOB_STARTED_AT=')

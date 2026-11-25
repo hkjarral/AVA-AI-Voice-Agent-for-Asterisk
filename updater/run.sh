@@ -237,6 +237,33 @@ prune_job_logs() {
   done
 }
 
+# Coordinate startup with the Web reservation/cancellation lease. Keep it until
+# this runner exits; a delayed restart must inspect cancellation before writes.
+guard_cancelled_job() {
+  local state_file="${JOBS_DIR}/${JOB_ID}.json"
+  if [ -f "${state_file}" ]; then
+    local state
+    if ! state="$(jq -er '.status | strings' "${state_file}")"; then
+      echo "ERR: cannot verify this job record; refusing runner restart" >&2
+      return 2
+    fi
+    if [ "${state}" = "cancelled" ]; then
+      echo "ERR: this update job was cancelled; use verified rollback or a fresh update" >&2
+      return 2
+    fi
+  fi
+}
+
+acquire_job_control() {
+  local lease="${UPDATES_DIR}/control.lock"
+  if [ ! -e "${lease}" ]; then
+    (umask 0007; set -o noclobber; : > "${lease}") 2>/dev/null || true
+  fi
+  exec 201<"${lease}"
+  flock -x 201
+  guard_cancelled_job
+}
+
 acquire_update_lock() {
   exec 200>"${UPDATES_DIR}/update.lock"
   if ! flock -n 200; then
@@ -574,6 +601,8 @@ run_update() {
     exit 2
   fi
 
+  acquire_job_control || exit 2
+
   JOB_STARTED_AT="$(now_iso)"
   export JOB_STARTED_AT
 
@@ -726,6 +755,8 @@ run_rollback() {
     exit 2
   fi
 
+  acquire_job_control || exit 2
+
   JOB_STARTED_AT="$(now_iso)"
   export JOB_STARTED_AT
 
@@ -805,7 +836,12 @@ run_rollback() {
     }' "${src_state}" 2>/dev/null || jq -cn --argjson fallback_rebuild "${rollback_default_rebuild_json}" '{services_rebuild:$fallback_rebuild,services_restart:[],changed_file_count:null,compose_changed:false}')"
 
   # Exact rollback set, before source/config restoration or job-state changes.
-  "${BUILTIN_AGENT}" update-preflight --services "$(jq -r '.services_rebuild | join(",")' <<<"${plan_patch}")"
+  local rollback_preflight
+  if ! rollback_preflight="$("${BUILTIN_AGENT}" update-preflight --services "$(jq -r '.services_rebuild | join(",")' <<<"${plan_patch}")" 2>&1)"; then
+    printf '%s\n' "${rollback_preflight}" >&2
+    record_preflight_refusal "${rollback_preflight}"
+    exit 2
+  fi
 
   meta_patch="$(jq -n \
     --arg type "rollback" \
@@ -1085,34 +1121,42 @@ run_rollback() {
   exit "${code}"
 }
 
+record_preflight_refusal() {
+  local preflight_output="$1" preflight_state preflight_tmp
+  # Capacity can change after Web admission. Keep an already reserved job
+  # terminal without creating a job, checkout, build, or spool directory.
+  if [[ "${JOB_ID}" =~ ^[0-9a-f]{32}$ ]]; then
+    preflight_state="${JOBS_DIR}/${JOB_ID}.json"
+    if [ -f "${preflight_state}" ] && [ ! -L "${preflight_state}" ]; then
+      preflight_tmp="$(mktemp "${JOBS_DIR}/.preflight-${JOB_ID}.XXXXXX")" || preflight_tmp=""
+      if [ -n "${preflight_tmp}" ]; then
+        if jq --arg reason "${preflight_output:0:4000}" --arg ended "$(now_iso)" \
+          '. + {status:"failed",exit_code:2,failed_stage:"resource_preflight",failure_reason:$reason,finished_at:$ended}' \
+          "${preflight_state}" > "${preflight_tmp}"; then
+          # Match normal runner marker readability across the two writers;
+          # only this newly created temporary file changes mode.
+          chmod 0644 "${preflight_tmp}"
+          mv "${preflight_tmp}" "${preflight_state}"
+        else
+          rm -f -- "${preflight_tmp}"
+        fi
+      fi
+    fi
+  fi
+}
+
 main() {
   cd "${PROJECT_ROOT}"
   if [ "${MODE}" != "plan" ]; then
-    local preflight_output preflight_code preflight_state preflight_tmp
+    local preflight_output preflight_code
     if preflight_output="$("${BUILTIN_AGENT}" update-preflight 2>&1)"; then
       :
     else
       preflight_code=$?
       printf '%s\n' "${preflight_output}" >&2
-      # Capacity can change after Web admission. Keep an already reserved job
-      # terminal without creating a job, checkout, build, or spool directory.
-      if [[ "${JOB_ID}" =~ ^[0-9a-f]{32}$ ]]; then
-        preflight_state="${JOBS_DIR}/${JOB_ID}.json"
-        if [ -f "${preflight_state}" ] && [ ! -L "${preflight_state}" ]; then
-          preflight_tmp="$(mktemp "${JOBS_DIR}/.preflight-${JOB_ID}.XXXXXX")" || preflight_tmp=""
-          if [ -n "${preflight_tmp}" ]; then
-            if jq --arg reason "${preflight_output:0:4000}" --arg ended "$(now_iso)" \
-              '. + {status:"failed",exit_code:2,failed_stage:"resource_preflight",failure_reason:$reason,finished_at:$ended}' \
-              "${preflight_state}" > "${preflight_tmp}"; then
-              # Match normal runner marker readability across the two writers;
-              # only this newly created temporary file changes mode.
-              chmod 0644 "${preflight_tmp}"
-              mv "${preflight_tmp}" "${preflight_state}"
-            else
-              rm -f -- "${preflight_tmp}"
-            fi
-          fi
-        fi
+      if [ -f "${JOBS_DIR}/${JOB_ID}.json" ]; then
+        acquire_job_control || exit 2
+        record_preflight_refusal "${preflight_output}"
       fi
       exit "${preflight_code}"
     fi

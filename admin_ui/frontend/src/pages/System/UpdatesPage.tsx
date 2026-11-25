@@ -87,21 +87,22 @@ interface UpdaterImageStatus {
   finished_at?: string;
 }
 
-const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale']);
+const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'cancelled']);
 const isTerminalUpdateStatus = (st?: string) => TERMINAL_UPDATE_STATUSES.has((st || '').toLowerCase());
 // Matches the backend's reservation/runner states; unknown history is not proof of a running job.
 const activeJobId = (value: unknown): string | null => {
   if (!value || typeof value !== 'object') return null;
   const job = value as Record<string, unknown>;
-  const status = typeof job.status === 'string' ? job.status.toLowerCase() : '';
-  return typeof job.job_id === 'string' && job.job_id.trim() && !job.stale &&
+  const recorded = typeof job.recorded_status === 'string' ? job.recorded_status.toLowerCase() : null;
+  const status = recorded ?? (typeof job.status === 'string' ? job.status.toLowerCase() : '');
+  return typeof job.job_id === 'string' && job.job_id.trim() && (recorded !== null || !job.stale) &&
     (status === 'starting' || status === 'running') ? job.job_id : null;
 };
 const isUncertainSubmission = (error: unknown) => {
   const { status } = describeApiError(error);
   return status === undefined || status === 409 || status >= 500;
 };
-const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale']);
+const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'cancelled']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
   Boolean(job?.pre_update_branch) &&
@@ -139,6 +140,7 @@ const UpdatesPage = () => {
   const [running, setRunning] = useState(Boolean(jobId));
   const [actionPending, setActionPending] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
+  const [cancelError, setCancelError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [localChangesPolicy, setLocalChangesPolicy] = useState<'retain' | 'overwrite' | 'abort' | ''>('');
@@ -198,6 +200,8 @@ const UpdatesPage = () => {
   const planLoading = Boolean(planQuery && !plan && !planError);
   const jobView = useMemo(() => ({ id: jobId }), [jobId]);
   const activeJobView = useRef<typeof jobView | null>(null);
+  const currentJob = useRef<any>(null);
+  currentJob.current = job;
   const historyRef = useRef(history);
   const targetModeRef = useRef(targetMode);
   const actionView = useMemo(() => ({ preview: planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls }),
@@ -439,6 +443,45 @@ const UpdatesPage = () => {
     } catch {
       return false;
     } finally { request.finish(); }
+  };
+
+  const cancelInterruptedJob = async () => {
+    const reviewed = currentJob.current;
+    if (actionLock.current || !reviewed?.control_version || !jobId) return;
+    const owner = jobView;
+    const id = jobId;
+    const version = reviewed.control_version;
+    const stillOwned = () => mounted.current && activeJobView.current === owner &&
+      currentJob.current?.job_id === id && currentJob.current?.control_version === version;
+    actionLock.current = true;
+    setActionPending(true);
+    try {
+      const accepted = await confirm({
+        title: 'Cancel this interrupted update?',
+        description: `Job: ${id}\n\nThe server must prove that this exact runner is gone and the shared updater lock is free. This does not stop or kill a runner. A starting request, retained container, unavailable Docker or changed job will be refused. Rollback metadata is retained; rollback is a separate reviewed action.`,
+        confirmText: 'Cancel this update and allow rollback', variant: 'destructive',
+      });
+      if (!accepted || !stillOwned()) return;
+      setCancelError(null);
+      cancelRead('job');
+      const response = await axios.post(`/api/system/updates/jobs/${id}/cancel`, { expected_state: version });
+      if (!mounted.current || activeJobView.current !== owner) return;
+      if (response.data?.job?.job_id !== id || response.data?.job?.status !== 'cancelled') {
+        throw new Error('Cancellation was not confirmed. Refresh this exact job before any further operation.');
+      }
+      setJob(response.data.job);
+      setRunning(false);
+      setRecoveryNotice('The interrupted job is cancelled. Review its verified backup and source before selecting Rollback. No rollback was started.');
+      await fetchHistory();
+    } catch (error) {
+      if (mounted.current && activeJobView.current === owner) {
+        setCancelError(apiErrorMessage(error, 'Unable to verify a stopped runner. Refresh this job; no cancellation was confirmed.'));
+        void fetchHistory();
+      }
+    } finally {
+      actionLock.current = false;
+      if (mounted.current) setActionPending(false);
+    }
   };
 
   const rollbackFromJob = async (sourceJob: any) => {
@@ -1084,13 +1127,27 @@ const UpdatesPage = () => {
             <div className="flex items-center gap-2 text-sm">
               {String(job.status || '').toLowerCase() === 'success' ? (
                 <CheckCircle2 className="w-4 h-4 text-primary" />
-              ) : ['failed', 'validation_failed', 'stale'].includes(String(job.status || '').toLowerCase()) ? (
+              ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(String(job.status || '').toLowerCase()) ? (
                 <XCircle className="w-4 h-4 text-destructive" />
               ) : (
                 <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
               )}
               <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
               {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
+            </div>
+          )}
+
+          {job && ['starting', 'running', 'stale'].includes(String(job.status || '').toLowerCase()) && (
+            <div className="space-y-2 rounded-md border border-border p-3 text-sm">
+              <p className="text-muted-foreground">A quiet or stale log does not prove an update stopped. Cancellation checks the actual local runner and updater lock; it never stops a process.</p>
+              {cancelError && <div role="alert" className="text-destructive">{cancelError}</div>}
+              <a href="/help" className="inline-block text-primary underline">Help → Operations &amp; Production → Interrupted Updates</a>
+              {job.control_version ? (
+                <button type="button" onClick={cancelInterruptedJob} disabled={actionPending}
+                  className="rounded-md border border-border px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50">
+                  Cancel this update and allow rollback
+                </button>
+              ) : <p className="text-muted-foreground">This server cannot verify cancellation here. Use the documented host recovery procedure; do not restart another update while state is uncertain.</p>}
             </div>
           )}
 
@@ -1177,7 +1234,7 @@ const UpdatesPage = () => {
                           <span className="inline-flex items-center gap-1 text-primary">
                             <CheckCircle2 className="w-4 h-4" /> success
                           </span>
-                        ) : ['failed', 'validation_failed', 'stale'].includes(st) ? (
+                        ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(st) ? (
                           <span className="inline-flex items-center gap-1 text-destructive">
                             <XCircle className="w-4 h-4" /> {st.replace(/_/g, ' ')}
                           </span>
@@ -1192,7 +1249,7 @@ const UpdatesPage = () => {
                       <td className="px-3 py-2 font-mono text-xs">{restart || '-'}</td>
                       <td className="px-3 py-2 font-mono text-xs">{files !== '' ? String(files) : '-'}</td>
                       <td className="px-3 py-2">
-                        {activeJobId(h) && h.job_id !== jobId ? (
+                        {(activeJobId(h) || st === 'stale') && h.job_id !== jobId ? (
                           <button
                             onClick={() => {
                               if (actionLock.current || running) return;

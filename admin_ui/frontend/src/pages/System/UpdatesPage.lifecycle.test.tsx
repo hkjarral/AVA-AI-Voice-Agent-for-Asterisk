@@ -707,3 +707,80 @@ describe('manual recovery capacity guard', () => {
     expect(commands).toMatch(/probe\.py[^\n]+\|\| \{[^\n]+exit 2/);
   });
 });
+describe('interrupted update cancellation', () => {
+  const interrupted = { ...failedJob, status: 'stale', recorded_status: 'running', control_version: 'c'.repeat(64) };
+
+  it('cancels only the reviewed job and then exposes normal rollback without starting it', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    let current = interrupted;
+    loadJob = async () => ({ data: { job: current, log_tail: 'interrupted synthetic runner' } });
+    loadHistory = async () => ({ data: { jobs: [current] } });
+    vi.mocked(axios.post).mockImplementation(async url => {
+      expect(url).toBe('/api/system/updates/jobs/old-job/cancel');
+      current = { ...interrupted, status: 'cancelled' };
+      return { data: { job: current } };
+    });
+    render(<UpdatesPage />);
+    await check();
+    const cancel = await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
+    fireEvent.click(cancel);fireEvent.click(cancel);
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(axios.post).toHaveBeenCalledWith('/api/system/updates/jobs/old-job/cancel', { expected_state: 'c'.repeat(64) });
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Rollback' })).toBeEnabled());
+    expect(axios.post).not.toHaveBeenCalledWith('/api/system/updates/rollback', expect.anything());
+  });
+
+  it('shows the actual refusal and does not repeat cancellation or clear the job', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({ data: { job: interrupted, log_tail: 'interrupted synthetic runner' } });
+    const refusal = Object.assign(new Error('Synthetic runner is still retained'), { isAxiosError: true,
+      response: { status: 409, data: { detail: 'This job runner is still retained. Wait for actual removal.' } } });
+    vi.mocked(axios.post).mockRejectedValue(refusal);
+    render(<UpdatesPage />);
+    const cancel = await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
+    fireEvent.click(cancel);
+    await screen.findByText(/This job runner is still retained. Wait for actual removal/);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+  });
+});
+
+describe('cancellation review ownership', () => {
+  it('does not send a cancellation confirmed after that job changed', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    const accepted = deferred<boolean>();
+    mocks.confirm.mockReturnValue(accepted.promise);
+    let version = 'c'.repeat(64);
+    loadJob = async () => ({ data: { job: { ...failedJob, status: 'running', control_version: version }, log_tail: 'original runner' } });
+    render(<UpdatesPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this update and allow rollback' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    version = 'd'.repeat(64);
+    await tick();
+    await flush(() => accepted.resolve(true));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('does not unlock on a response that fails to confirm the exact cancelled job', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({ data: { job: { ...failedJob, status: 'running', control_version: 'c'.repeat(64) }, log_tail: 'original runner' } });
+    vi.mocked(axios.post).mockResolvedValue({ data: { job: { job_id: 'other-job', status: 'cancelled' } } });
+    render(<UpdatesPage />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Cancel this update and allow rollback' }));
+    await screen.findByText(/Cancellation was not confirmed/);
+    expect(screen.getByRole('button', { name: 'Update running…' })).toBeDisabled();
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+  });
+});
+
+it('can select an interrupted stale job from history after browser state was lost', async () => {
+  const interrupted = { ...failedJob, status: 'stale', stale: true, recorded_status: 'running', control_version: 'c'.repeat(64) };
+  loadHistory = async () => ({ data: { jobs: [interrupted] } });
+  loadJob = async () => ({ data: { job: interrupted, log_tail: 'interrupted after restart' } });
+  render(<UpdatesPage />);
+  await check();
+  fireEvent.click(await screen.findByRole('button', { name: 'Follow job' }));
+  await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
+  expect(screen.getByRole('button', { name: 'Update running…' })).toBeDisabled();
+  expect(axios.post).not.toHaveBeenCalled();
+});

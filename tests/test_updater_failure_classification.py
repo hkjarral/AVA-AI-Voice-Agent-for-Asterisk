@@ -141,6 +141,7 @@ exit "$SYNTHETIC_EXIT"
     # destructive collaborators are inert: Git metadata is invented; the CLI
     # only emits this fixture log; no Docker or real Git executable is invoked.
     script = """set -euo pipefail
+acquire_job_control() { :; }
 now_iso() { printf '2026-01-01T00:00:00Z'; }
 git() {
   case "$*" in

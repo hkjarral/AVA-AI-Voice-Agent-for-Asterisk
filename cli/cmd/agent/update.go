@@ -226,6 +226,13 @@ func runUpdate() (retErr error) {
 		return err
 	}
 	defer releaseLock()
+	controlJobID := strings.TrimSpace(os.Getenv("AAVA_UPDATE_JOB_ID"))
+	if controlJobID == "" {
+		controlJobID = strings.TrimSpace(updateBackupID)
+	}
+	if err := refuseCancelledUpdateJob(ctx.repoRoot, controlJobID); err != nil {
+		return err
+	}
 	// Read the baseline under the same lock as the pending action journal.
 	ctx.oldSHA, err = gitRevParse("HEAD")
 	if err != nil {
