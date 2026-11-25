@@ -20,7 +20,7 @@ def configure(monkeypatch, transport="websocket"):
 async def test_missing_recreate_secret_does_not_stop_engine_even_when_forced(monkeypatch):
     configure(monkeypatch)
     monkeypatch.setenv("CUSTOM_MEDIA_SECRET", "admin-process-is-not-proof")
-    monkeypatch.setattr(system, "_dotenv_value", lambda key: None)
+    monkeypatch.setattr(system, "_selected_compose_env_value", lambda key: None)
     recreate = AsyncMock()
     monkeypatch.setattr(system, "_recreate_via_compose", recreate)
     with pytest.raises(HTTPException) as exc:
@@ -34,7 +34,7 @@ async def test_missing_recreate_secret_does_not_stop_engine_even_when_forced(mon
 def test_recreate_uses_saved_secret_reference(monkeypatch):
     configure(monkeypatch)
     source = Mock(return_value="test-only-secret")
-    monkeypatch.setattr(system, "_dotenv_value", source)
+    monkeypatch.setattr(system, "_selected_compose_env_value", source)
     system._validate_websocket_restart_environment(recreate=True)
     source.assert_called_once_with("CUSTOM_MEDIA_SECRET")
 
@@ -42,7 +42,7 @@ def test_recreate_uses_saved_secret_reference(monkeypatch):
 @pytest.mark.parametrize("present", [True, False])
 def test_plain_restart_checks_container_not_saved_file(monkeypatch, present):
     configure(monkeypatch)
-    monkeypatch.setattr(system, "_dotenv_value", Mock(return_value="saved-only"))
+    monkeypatch.setattr(system, "_selected_compose_env_value", Mock(return_value="saved-only"))
     client = Mock()
     client.containers.get.return_value.attrs = {
         "Config": {"Env": ["CUSTOM_MEDIA_SECRET=test-only"] if present else []},
@@ -60,7 +60,7 @@ def test_plain_restart_checks_container_not_saved_file(monkeypatch, present):
 def test_legacy_transport_does_not_require_websocket_secret(monkeypatch):
     configure(monkeypatch, "audiosocket")
     source = Mock(side_effect=AssertionError("must not read credential"))
-    monkeypatch.setattr(system, "_dotenv_value", source)
+    monkeypatch.setattr(system, "_selected_compose_env_value", source)
     system._validate_websocket_restart_environment(recreate=True)
     source.assert_not_called()
 
@@ -69,7 +69,7 @@ def test_legacy_transport_does_not_require_websocket_secret(monkeypatch):
 @pytest.mark.parametrize("secret", ["test-only-secret", None])
 async def test_missing_container_validates_compose_env_before_recovery(monkeypatch, secret):
     configure(monkeypatch)
-    monkeypatch.setattr(system, "_dotenv_value", lambda key: secret)
+    monkeypatch.setattr(system, "_selected_compose_env_value", lambda key: secret)
     client = Mock()
     client.containers.get.side_effect = system.docker.errors.NotFound("missing")
     monkeypatch.setattr(system.docker, "from_env", lambda **kwargs: client)
@@ -83,7 +83,7 @@ async def test_missing_container_validates_compose_env_before_recovery(monkeypat
         with pytest.raises(HTTPException) as exc:
             await system.restart_container("ai_engine")
         assert exc.value.status_code == 409
-        assert "project .env file" in exc.value.detail
+        assert "selected stack environment file" in exc.value.detail
         start.assert_not_awaited()
     assert client.close.call_count == (2 if secret else 1)
 
@@ -91,7 +91,7 @@ async def test_missing_container_validates_compose_env_before_recovery(monkeypat
 def test_docker_access_failure_does_not_use_compose_secret(monkeypatch):
     configure(monkeypatch)
     source = Mock(return_value="saved-only-secret")
-    monkeypatch.setattr(system, "_dotenv_value", source)
+    monkeypatch.setattr(system, "_selected_compose_env_value", source)
     client = Mock()
     client.containers.get.side_effect = system.docker.errors.APIError("unavailable")
     monkeypatch.setattr(system.docker, "from_env", lambda: client)
@@ -127,7 +127,7 @@ def test_saved_control_capability_matches_engine(requested, version, effective):
 @pytest.mark.asyncio
 async def test_restart_all_cannot_bypass_missing_media_secret(monkeypatch):
     configure(monkeypatch)
-    monkeypatch.setattr(system, "_dotenv_value", lambda key: None)
+    monkeypatch.setattr(system, "_selected_compose_env_value", lambda key: None)
     run = Mock()
     monkeypatch.setattr(system.subprocess, "run", run)
     with pytest.raises(HTTPException) as exc:

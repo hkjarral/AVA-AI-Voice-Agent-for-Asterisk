@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import { useState, useEffect, useMemo } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -71,6 +72,7 @@ const StreamingPage = () => {
 
             const response = await axios.post('/api/system/containers/ai_engine/restart?force=false');
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 toast.warning(response.data.message, { description: 'Wait until active calls finish before applying streaming changes.' });
                 return;

@@ -27,10 +27,26 @@ def _labels(service="ai_engine", files=None):
 def local_project(tmp_path, monkeypatch):
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
     (tmp_path / "docker-compose.yml").write_text("services: {}\n")
+    (tmp_path / ".env").write_text("FIXTURE_ONLY=yes\n")
+
+    def synthetic_stack(client, host_root, project_root):
+        files = ["/srv/aava/docker-compose.yml"]
+        if (tmp_path / "docker-compose.override.yml").exists():
+            files.append("/srv/aava/docker-compose.override.yml")
+        return _labels("admin_ui", files)
+
+    monkeypatch.setattr(system, "_compose_stack_labels", synthetic_stack)
 
 
 @pytest.mark.asyncio
 async def test_updater_preparation_failure_does_not_touch_service():
+    previous = MagicMock(status="running", id="old-container")
+    previous.attrs = {
+        "Config": {"Labels": _labels(), "Image": "fixture/engine:latest", "Env": []},
+        "Image": "sha256:" + "1" * 64,
+    }
+    client = MagicMock()
+    client.containers.list.return_value = []
     with patch.object(
         system, "_project_host_root_from_admin_ui_container", return_value="/srv/aava"
     ), patch.object(
@@ -38,15 +54,20 @@ async def test_updater_preparation_failure_does_not_touch_service():
     ), patch.object(
         system,
         "_ensure_updater_image_for_ref",
-        side_effect=HTTPException(status_code=500, detail="build context unreadable"),
+        side_effect=HTTPException(500, "build context unreadable"),
     ), patch.object(
-        system.docker, "from_env"
-    ) as docker_from_env:
+        system.docker, "from_env", return_value=client
+    ), patch.object(
+        system, "_find_compose_service_container", return_value=previous
+    ), patch.object(
+        system, "_run_updater_ephemeral"
+    ) as dispatch:
         with pytest.raises(HTTPException) as exc:
             await system._recreate_via_compose("ai_engine", health_check=False)
-
     assert exc.value.detail == "build context unreadable"
-    docker_from_env.assert_not_called()
+    dispatch.assert_not_called()
+    previous.image.tag.assert_not_called()
+    previous.stop.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -59,8 +80,11 @@ async def test_compose_failure_keeps_still_running_service_available():
             "Labels": _labels(),
         }
     }
+    previous.image.id = "sha256:" + "1" * 64
+    previous.attrs["Image"] = previous.image.id
     previous.image.tag.return_value = True
     client = MagicMock()
+    client.containers.list.return_value = []
     client.images.remove.return_value = None
 
     with patch.object(
@@ -76,11 +100,10 @@ async def test_compose_failure_keeps_still_running_service_available():
     ), patch.object(
         system, "_run_updater_ephemeral", return_value=(1, "compose rejected config")
     ):
-        with pytest.raises(HTTPException) as exc:
-            await system._recreate_via_compose("ai_engine", health_check=False)
+        result = await system._recreate_via_compose("ai_engine", health_check=False)
 
-    assert exc.value.detail["service_available"] is True
-    assert exc.value.detail["recovery_status"] == "not_needed"
+    assert result["service_available"] is True
+    assert result["recovery_status"] == "not_needed"
     previous.stop.assert_not_called()
     previous.remove.assert_not_called()
 
@@ -92,6 +115,7 @@ async def test_digest_only_previous_image_aborts_before_compose():
     previous.attrs = {"Config": {"Labels": _labels()}}
     previous.image.id = "sha256:abcdef123456"
     client = MagicMock()
+    client.containers.list.return_value = []
 
     with patch.object(
         system, "_project_host_root_from_admin_ui_container", return_value="/srv/aava"
@@ -120,11 +144,14 @@ async def test_rollback_tag_cleanup_failure_does_not_hide_success():
     previous.status = "running"
     previous.id = "old-container"
     previous.attrs = {"Config": {"Image": "aava-ai-engine:latest", "Labels": _labels()}}
+    previous.image.id = "sha256:" + "1" * 64
+    previous.attrs["Image"] = previous.image.id
     previous.image.tag.return_value = True
     replacement = MagicMock()
     replacement.status = "running"
     replacement.id = "new-container"
     client = MagicMock()
+    client.containers.list.return_value = []
     client.images.remove.side_effect = RuntimeError("cleanup failed")
 
     with patch.object(
@@ -167,12 +194,22 @@ async def test_compose_failure_restores_previous_image_when_service_disappears(
         "TOKEN=ab$cd",
         "TZ=UTC",
     ]
+    previous.image.id = "sha256:" + "1" * 64
+    previous.attrs["Image"] = previous.image.id
     previous.image.tag.return_value = True
     recovered = MagicMock()
+    recovered.attrs = {
+        "Image": previous.attrs["Image"],
+        "Config": {
+            "Labels": dict(previous.attrs["Config"].get("Labels", {})),
+            "Env": list(previous.attrs["Config"].get("Env", [])),
+        },
+    }
     recovered.status = "running"
     rollback_image = MagicMock()
     rollback_image.tag.return_value = True
     client = MagicMock()
+    client.containers.list.return_value = []
     client.images.get.return_value = rollback_image
 
     captured_recovery_environment = []
@@ -208,11 +245,10 @@ async def test_compose_failure_restores_previous_image_when_service_disappears(
         "_run_updater_ephemeral",
         side_effect=run_updater,
     ) as run_updater:
-        with pytest.raises(HTTPException) as exc:
-            await system._recreate_via_compose("ai_engine", health_check=False)
+        result = await system._recreate_via_compose("ai_engine", health_check=False)
 
-    assert exc.value.detail["service_available"] is True
-    assert exc.value.detail["recovery_status"] == "recovered"
+    assert result["service_available"] is True
+    assert result["recovery_status"] == "recovered"
     assert run_updater.call_count == 2
     rollback_image.tag.assert_called_once_with(
         "asterisk-ai-voice-agent-ai-engine", tag="latest", force=True
@@ -314,7 +350,7 @@ def test_unrecoverable_file_binding_refuses_before_replacement(tmp_path, fault):
     if fault == "missing_labels":
         labels = {}
     elif fault == "wrong_project":
-        labels["com.docker.compose.project"] = "other"
+        labels["com.docker.compose.project"] = "invalid project"
     elif fault == "wrong_service":
         labels["com.docker.compose.service"] = "other"
     elif fault == "wrong_workdir":
@@ -355,7 +391,7 @@ def test_unrecoverable_file_binding_refuses_before_replacement(tmp_path, fault):
         ],
     ],
 )
-async def test_readiness_failure_recovers_exact_inspected_order_and_prior_environment(
+async def test_actual_start_failure_recovers_exact_inspected_order_and_prior_environment(
     tmp_path, files
 ):
     import shlex
@@ -373,10 +409,20 @@ async def test_readiness_failure_recovers_exact_inspected_order_and_prior_enviro
             "Env": ["TOKEN=original$literal", "GPU_AVAILABLE=false"],
         }
     }
+    previous.image.id = "sha256:" + "1" * 64
+    previous.attrs["Image"] = previous.image.id
     previous.image.tag.return_value = True
-    replacement = MagicMock(status="running", id="new-container")
+    replacement = MagicMock(status="exited", id="new-container")
     recovered = MagicMock(status="running", id="recovered-container")
+    recovered.attrs = {
+        "Image": previous.attrs["Image"],
+        "Config": {
+            "Labels": dict(previous.attrs["Config"].get("Labels", {})),
+            "Env": list(previous.attrs["Config"].get("Env", [])),
+        },
+    }
     client = MagicMock()
+    client.containers.list.return_value = []
     client.images.get.return_value.tag.return_value = True
     calls = []
 
@@ -395,7 +441,11 @@ async def test_readiness_failure_recovers_exact_inspected_order_and_prior_enviro
                 "TOKEN=original$$literal",
                 "GPU_AVAILABLE=false",
             ]
-        return 0, "synthetic command accepted"
+        return (
+            (1, "synthetic start failure")
+            if len(calls) == 1
+            else (0, "synthetic command accepted")
+        )
 
     with patch.object(
         system, "_project_host_root_from_admin_ui_container", return_value="/srv/aava"
@@ -408,15 +458,14 @@ async def test_readiness_failure_recovers_exact_inspected_order_and_prior_enviro
     ), patch.object(
         system,
         "_find_compose_service_container",
-        side_effect=[previous, replacement, replacement, recovered],
+        side_effect=[previous, replacement, recovered],
     ), patch.object(
         system, "_run_updater_ephemeral", side_effect=execute
     ), patch.object(
         system, "_poll_health", new=AsyncMock(return_value="timeout")
     ):
-        with pytest.raises(HTTPException) as caught:
-            await system._recreate_via_compose("ai_engine")
-    assert caught.value.detail["recovery_status"] == "recovered" and len(calls) == 2
+        result = await system._recreate_via_compose("ai_engine")
+    assert result["recovery_status"] == "recovered" and len(calls) == 2
     assert previous.stop.call_count == previous.remove.call_count == 0
 
 
@@ -445,6 +494,7 @@ async def test_actual_recreate_refuses_unrecoverable_binding_before_replacement(
 
     previous.image.tag.side_effect = tag
     client = MagicMock()
+    client.containers.list.return_value = []
     with patch.object(
         system, "_project_host_root_from_admin_ui_container", return_value="/srv/aava"
     ), patch.object(
@@ -485,8 +535,11 @@ async def test_deleted_override_after_failed_replacement_never_falls_back_to_bas
             "Env": ["FIXTURE=yes"],
         }
     }
+    previous.image.id = "sha256:" + "1" * 64
+    previous.attrs["Image"] = previous.image.id
     previous.image.tag.return_value = True
     client = MagicMock()
+    client.containers.list.return_value = []
 
     def execute(*args, **kwargs):
         override.unlink()
@@ -505,12 +558,11 @@ async def test_deleted_override_after_failed_replacement_never_falls_back_to_bas
     ), patch.object(
         system, "_run_updater_ephemeral", side_effect=execute
     ) as run:
-        with pytest.raises(HTTPException) as caught:
-            await system._recreate_via_compose("ai_engine", health_check=False)
+        result = await system._recreate_via_compose("ai_engine", health_check=False)
     assert run.call_count == 1
-    assert caught.value.detail["recovery_status"] == "failed"
-    assert caught.value.detail["service_available"] is False
-    assert "missing or unreadable" in caught.value.detail["recovery_output"]
+    assert result["recovery_status"] == "failed"
+    assert result["service_available"] is False
+    assert "missing or unreadable" in result["recovery_reason"]
     client.images.get.assert_not_called()
 
 
@@ -521,6 +573,7 @@ async def test_authoritative_absence_preserves_normal_start_but_not_ambiguous_lo
 ):
     (tmp_path / "docker-compose.override.yml").write_text("services: {}\n")
     client = MagicMock()
+    client.containers.list.return_value = []
     client.containers.get.side_effect = system.docker.errors.NotFound(
         "synthetic absent"
     )
@@ -572,6 +625,7 @@ async def test_authoritative_absence_preserves_normal_start_but_not_ambiguous_lo
 
 def test_targeted_lookup_ignores_other_project_with_different_container_name():
     client = MagicMock()
+    client.containers.list.return_value = []
     client.containers.get.side_effect = system.docker.errors.NotFound(
         "synthetic absent"
     )
@@ -597,6 +651,7 @@ def test_targeted_lookup_ignores_other_project_with_different_container_name():
 
 def test_absent_selection_ignores_distinct_retained_project(tmp_path):
     client = MagicMock()
+    client.containers.list.return_value = []
     client.containers.get.side_effect = system.docker.errors.NotFound(
         "synthetic absent"
     )
@@ -632,8 +687,8 @@ def test_standard_forward_gpu_toggle_keeps_override_and_original_recovery_set(
     if old_gpu:
         files.append("/srv/aava/docker-compose.gpu.yml")
     labels = _labels("local_ai_server", files)
-    monkeypatch.setattr(
-        system, "_dotenv_value", lambda key: "true" if new_gpu else "false"
+    (tmp_path / ".env").write_text(
+        "GPU_AVAILABLE=" + ("true" if new_gpu else "false") + "\n"
     )
     flags, _ = system._compose_recreate_files(
         "local_ai_server", labels, str(tmp_path), "/srv/aava"
@@ -721,11 +776,21 @@ async def test_failure_recovery_then_new_environment_change_uses_no_old_secret_f
             "Env": ["TOKEN=previous$literal"],
         }
     }
+    previous.image.id = "sha256:" + "1" * 64
+    previous.attrs["Image"] = previous.image.id
     previous.image.tag.return_value = True
-    failed = MagicMock(status="running", id="unhealthy-container")
+    failed = MagicMock(status="exited", id="unhealthy-container")
     recovered = MagicMock(status="running", id="recovered-container")
+    recovered.attrs = {
+        "Image": previous.attrs["Image"],
+        "Config": {
+            "Labels": dict(previous.attrs["Config"].get("Labels", {})),
+            "Env": list(previous.attrs["Config"].get("Env", [])),
+        },
+    }
     recovered.image.tag.return_value = True
     client = MagicMock()
+    client.containers.list.return_value = []
     client.images.get.return_value.tag.return_value = True
     calls = []
     secret_paths = []
@@ -745,6 +810,7 @@ async def test_failure_recovery_then_new_environment_change_uses_no_old_secret_f
             assert set(proof) == {"version", "service", "base_files", "transient"}
             assert "TOKEN" not in json.dumps(proof) and proof["base_files"] == base
             recovered.attrs = {
+                "Image": previous.attrs["Image"],
                 "Config": {
                     "Image": "fixture/engine:latest",
                     "Env": ["TOKEN=previous$literal"],
@@ -752,9 +818,13 @@ async def test_failure_recovery_then_new_environment_change_uses_no_old_secret_f
                         _labels(files=base + ["/srv/aava/" + proof["transient"]]),
                         **payload["labels"]
                     ),
-                }
+                },
             }
-        return 0, "synthetic command accepted"
+        return (
+            (1, "synthetic start failure")
+            if len(calls) == 1
+            else (0, "synthetic command accepted")
+        )
 
     common = [
         patch.object(
@@ -777,7 +847,7 @@ async def test_failure_recovery_then_new_environment_change_uses_no_old_secret_f
             patch.object(
                 system,
                 "_find_compose_service_container",
-                side_effect=[previous, failed, failed, recovered],
+                side_effect=[previous, failed, recovered],
             )
         )
         stack.enter_context(
@@ -786,9 +856,8 @@ async def test_failure_recovery_then_new_environment_change_uses_no_old_secret_f
         stack.enter_context(
             patch.object(system, "_poll_health", new=AsyncMock(return_value="timeout"))
         )
-        with pytest.raises(HTTPException) as caught:
-            await system._recreate_via_compose("ai_engine")
-    assert caught.value.detail["recovery_status"] == "recovered"
+        result = await system._recreate_via_compose("ai_engine")
+    assert result["recovery_status"] == "recovered"
     assert secret_paths and all(not path.exists() for path in secret_paths)
     (tmp_path / ".env").write_text("TOKEN=operator-next-value\n")
     next_container = MagicMock(status="running", id="next-container")
@@ -816,6 +885,8 @@ async def test_failure_recovery_then_new_environment_change_uses_no_old_secret_f
         "docker-compose.yml",
         "-f",
         "docker-compose.override.yml",
+        "--env-file",
+        ".env",
     ]
     assert "operator-next-value" in (tmp_path / ".env").read_text()
     assert all(not path.exists() for path in secret_paths)

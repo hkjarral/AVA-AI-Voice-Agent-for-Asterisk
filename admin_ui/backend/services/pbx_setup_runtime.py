@@ -138,12 +138,13 @@ class Runtime:
         if not await self.engine_idle():
             return False
         try:
-            root = await asyncio.to_thread(system._project_host_root_from_admin_ui_container)
+            binding = await asyncio.to_thread(system._compose_operation_binding, "ai_engine")
+            root = binding["host_root"]
             if not root:
                 return False
             code, _ = await asyncio.to_thread(
                 system._run_updater_ephemeral, root, env={"PROJECT_ROOT":root},
-                command=system._compose_service_command("ai_engine", build=False, recreate=True),
+                command=system._compose_service_command("ai_engine", build=False, recreate=True, binding=binding),
                 timeout_sec=60)
             return code == 0
         except Exception:

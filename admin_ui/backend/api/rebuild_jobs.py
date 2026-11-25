@@ -297,11 +297,12 @@ def _run_docker_build(job_id: str, service: str = "local_ai_server") -> bool:
     try:
         from api.system import (
             _compose_service_command,
-            _project_host_root_from_admin_ui_container,
+            _compose_operation_binding,
             _run_updater_ephemeral,
         )
 
-        host_root = _project_host_root_from_admin_ui_container()
+        binding = _compose_operation_binding(service)
+        host_root = binding["host_root"]
 
         job = get_rebuild_job(job_id)
         backend = (job.backend if job else "").strip().lower()
@@ -309,7 +310,7 @@ def _run_docker_build(job_id: str, service: str = "local_ai_server") -> bool:
         env = _read_env_file(env_path)
         build_args = _build_args_for_backend(backend, env)
         cmd = _compose_service_command(
-            service, build=True, build_only=True, no_cache=True, build_args=build_args,
+            service, build=True, build_only=True, no_cache=True, build_args=build_args, binding=binding,
         )
         _job_output(job_id, f"$ {cmd}")
 

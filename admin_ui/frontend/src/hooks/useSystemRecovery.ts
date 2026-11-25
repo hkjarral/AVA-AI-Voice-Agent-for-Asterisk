@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../utils/serviceRecovery';
 import { useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -15,6 +16,7 @@ export function useSystemRecovery({ onReconnect, onDirectoriesFixed }: Options =
         setReconnectingAri(true);
         try {
             const res = await axios.post('/api/system/containers/ai_engine/restart?force=false&recreate=true');
+            if (showServiceRecovery(res.data)) return;
             if (res.data?.status === 'warning') {
                 toast.warning('Active calls detected', { description: 'Restart AI Engine manually when calls finish.' });
             } else {

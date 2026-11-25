@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import { InheritedField, SetPerAgentNotice, omitUnusedText, useTextOwnership } from '@/components/config/SetPerAgentNotice';
 import { envString, envStrings, isSecretMarker, type EnvValue } from '../../utils/envValue';
 import { useRef, useState } from 'react';
@@ -146,6 +147,7 @@ const LLMPage = () => {
             // Use restart to ensure all changes are picked up
             const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 if (!force) {
                     const confirmForce = window.confirm(

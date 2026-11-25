@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../utils/serviceRecovery';
 import {ConnectionSettings} from '../components/config/ConnectionSettings';
 import {SetPerAgentNotice, omitUnusedText, useTextOwnership} from '../components/config/SetPerAgentNotice';
 import {useResourceConfig} from '../hooks/useResourceConfig';
@@ -480,6 +481,7 @@ const ProvidersPage: React.FC = () => {
             // Provider changes may require new env vars - use restart to ensure they're picked up
             const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 const confirmForce = await confirm({
                     title: 'Force Restart?',

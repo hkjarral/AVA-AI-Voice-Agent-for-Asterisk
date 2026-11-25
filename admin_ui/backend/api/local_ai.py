@@ -1415,7 +1415,12 @@ async def _switch_model(request: SwitchModelRequest):
                 except Exception:
                     pass
                 try:
-                    await _recreate_via_compose("local_ai_server")
+                    restart = await _recreate_via_compose("local_ai_server")
+                    if restart.get("status") == "warning" and restart.get("recovery_status") in {"recovered", "failed", "not_needed", "unavailable"}:
+                        return SwitchModelResponse(
+                            success=False, requires_restart=True,
+                            message=restart["message"] + ("\n" + restart["host_command"] if restart.get("host_command") else ""),
+                        )
                 except Exception:
                     pass
                 return SwitchModelResponse(
@@ -1457,8 +1462,11 @@ async def _switch_model(request: SwitchModelRequest):
     
     # 4. Recreate container if needed (restart doesn't reload .env)
     if requires_restart:
+        restart = None
         try:
-            await _recreate_via_compose("local_ai_server")
+            restart = await _recreate_via_compose("local_ai_server")
+            if restart.get("status") == "warning" and restart.get("recovery_status") in {"recovered", "failed", "not_needed", "unavailable"}:
+                raise RuntimeError("The new service did not become ready.")
         except Exception as e:
             # Attempt rollback on any error (env + YAML)
             try:
@@ -1478,7 +1486,11 @@ async def _switch_model(request: SwitchModelRequest):
                         pass
             return SwitchModelResponse(
                 success=False,
-                message=f"Failed to recreate container: {str(e)}. Attempted rollback.",
+                message=(
+                    restart["message"] + ("\n" + restart["host_command"] if restart.get("host_command") else "")
+                    if isinstance(restart, dict) and restart.get("recovery_status")
+                    else f"Failed to recreate container: {str(e)}. Attempted rollback."
+                ),
                 requires_restart=True
             )
 
@@ -1508,7 +1520,12 @@ async def _switch_model(request: SwitchModelRequest):
             except Exception:
                 pass
     try:
-        await _recreate_via_compose("local_ai_server")
+        restart = await _recreate_via_compose("local_ai_server")
+        if restart.get("status") == "warning" and restart.get("recovery_status") in {"recovered", "failed", "not_needed", "unavailable"}:
+            return SwitchModelResponse(
+                success=False, requires_restart=True,
+                message=restart["message"] + ("\n" + restart["host_command"] if restart.get("host_command") else ""),
+            )
     except Exception:
         pass
 
@@ -1634,6 +1651,11 @@ class RebuildResponse(BaseModel):
     success: bool
     message: str
     phase: str  # building, restarting, complete, error
+    status: Optional[str] = None
+    recovery_status: Optional[str] = None
+    service_available: Optional[bool] = None
+    host_command: Optional[str] = None
+    health_status: Optional[str] = None
 
 
 @router.post("/rebuild", response_model=RebuildResponse)
@@ -1774,18 +1796,15 @@ async def rebuild_local_ai_server(request: RebuildRequest):
 
         # Run docker compose build in the updater-runner container so relative binds resolve on the host correctly.
         from api.system import (
-            _compose_files_flags_for_service,
-            _project_host_root_from_admin_ui_container,
+            _compose_service_command,
+            _compose_operation_binding,
             _run_updater_ephemeral,
         )
-        host_root = _project_host_root_from_admin_ui_container()
-        build_args_str = " ".join(build_args)
-        compose_files = _compose_files_flags_for_service("local_ai_server")
-        compose_prefix = f"{compose_files} " if compose_files else ""
-        cmd = (
-            "set -euo pipefail; "
-            "cd \"$PROJECT_ROOT\"; "
-            f"docker compose {compose_prefix}-p asterisk-ai-voice-agent build {build_args_str} local_ai_server"
+        binding = _compose_operation_binding("local_ai_server")
+        host_root = binding["host_root"]
+        cmd = _compose_service_command(
+            "local_ai_server", build=True, build_only=True,
+            build_args=build_args, binding=binding,
         )
         code, out = _run_updater_ephemeral(
             host_root,
@@ -1815,7 +1834,14 @@ async def rebuild_local_ai_server(request: RebuildRequest):
         
         # Now recreate the container to use the new image
         from api.system import _recreate_via_compose
-        await _recreate_via_compose("local_ai_server")
+        restart = await _recreate_via_compose("local_ai_server", binding=binding)
+        if restart.get("status") == "warning" and restart.get("recovery_status") in {"recovered", "failed", "not_needed", "unavailable"}:
+            return RebuildResponse(
+                success=False, phase="error", status="warning",
+                message=restart["message"], recovery_status=restart["recovery_status"],
+                service_available=restart.get("service_available"),
+                host_command=restart.get("host_command"), health_status=restart.get("health_status"),
+            )
         
         backends_enabled = []
         if request.include_faster_whisper:

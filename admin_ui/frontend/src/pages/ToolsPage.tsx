@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../utils/serviceRecovery';
 import { useState, useEffect, useMemo, useRef, useLayoutEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -385,6 +386,7 @@ const ToolsPage = () => {
             });
 
             if (!ownsView()) return;
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 const confirmForce = await confirm({
                     title: 'Force Restart?',

@@ -123,7 +123,8 @@ async def test_verify_running_engine_bindings_and_legacy_aliases(env, monkeypatc
 async def test_recreate_only_idle_engine_and_hide_updater_output(monkeypatch):
     stats = AsyncMock(return_value={"active_calls":1})
     monkeypatch.setattr(system,"_fetch_ai_engine_sessions_stats",stats)
-    monkeypatch.setattr(system,"_project_host_root_from_admin_ui_container", lambda: "/fixture/project")
+    binding = {"host_root":"/fixture/project"}
+    monkeypatch.setattr(system,"_compose_operation_binding",lambda _:binding)
     compose = Mock(return_value="fixture command")
     run = Mock(return_value=(0, "private output"))
     monkeypatch.setattr(system,"_compose_service_command", compose)
@@ -132,7 +133,7 @@ async def test_recreate_only_idle_engine_and_hide_updater_output(monkeypatch):
     run.assert_not_called()
     stats.return_value = {"active_calls":0}
     assert await Runtime().recreate()
-    compose.assert_called_once_with("ai_engine", build=False, recreate=True)
+    compose.assert_called_once_with("ai_engine", build=False, recreate=True, binding=binding)
     run.assert_called_once_with("/fixture/project",env={"PROJECT_ROOT":"/fixture/project"},
                                 command="fixture command",timeout_sec=60)
     run.return_value = (1, "private failure")
@@ -168,3 +169,19 @@ async def test_only_proven_prepublication_rejections_release_intent(monkeypatch,
     with pytest.raises(HelperFailed) as failure:
         await Runtime().helper(detection, {"op":"write_ari_user"}, write=True)
     assert failure.value.before_write is refused_before_write
+
+
+async def test_recreate_uses_one_verified_compose_binding_and_its_host_root(monkeypatch):
+    monkeypatch.setattr(system, '_fetch_ai_engine_sessions_stats', AsyncMock(return_value={'active_calls':0}))
+    binding={'host_root':'/fixture/operator project','project':'fixture-project'}
+    resolve=Mock(return_value=binding)
+    monkeypatch.setattr(system,'_compose_operation_binding',resolve,raising=False)
+    command=Mock(return_value='verified bound recreate')
+    monkeypatch.setattr(system,'_compose_service_command',command)
+    run=Mock(return_value=(0,''))
+    monkeypatch.setattr(system,'_run_updater_ephemeral',run)
+    monkeypatch.setattr(system,'_project_host_root_from_admin_ui_container',lambda:'/wrong/unbound/root')
+    assert await Runtime().recreate()
+    resolve.assert_called_once_with('ai_engine')
+    command.assert_called_once_with('ai_engine',build=False,recreate=True,binding=binding)
+    run.assert_called_once_with(binding['host_root'],env={'PROJECT_ROOT':binding['host_root']},command='verified bound recreate',timeout_sec=60)

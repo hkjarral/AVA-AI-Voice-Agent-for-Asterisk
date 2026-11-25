@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../utils/serviceRecovery';
 import {SetPerAgentNotice, InheritedField, useTextOwnership, omitUnusedText} from '../components/config/SetPerAgentNotice';
 import {Field, TextArea} from '../components/ui';
 import {useResourceConfig} from '../hooks/useResourceConfig';
@@ -166,6 +167,7 @@ const PipelinesPage = () => {
             // Pipeline changes may require new providers - use restart to ensure they're loaded
             const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 const confirmForce = await confirm({
                     title: 'Force Restart?',

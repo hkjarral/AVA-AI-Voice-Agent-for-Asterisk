@@ -354,3 +354,15 @@ it('omits a reverted public field, saves the remaining edit and keeps pending se
     expect(write?.[1]).not.toHaveProperty('CALL_HISTORY_TOOL_REDACTION_MODE');
     expect(screen.getByRole('button', {name:'Apply Changes'})).toBeEnabled();
 });
+
+it.each(['recovered','failed','unavailable'])('keeps Apply unacknowledged after a normal HTTP200 %s result', async recovery_status => {
+    const data={status:'warning',recovery_status,service_available:recovery_status==='recovered',message:'The new engine did not become ready.',host_command:'docker compose -p fixture -f docker-compose.yml up -d ai_engine'};
+    vi.mocked(axios.post).mockResolvedValue({status:200,data});
+    render(page());
+    await flush();
+    fireEvent.click(screen.getByRole('button',{name:/Apply Changes/i}));
+    await flush();
+    expect(toast.success).not.toHaveBeenCalledWith('Changes applied');
+    expect(recovery_status==='recovered'?toast.warning:toast.error).toHaveBeenCalledWith(data.message,{description:data.host_command});
+    expect(vi.mocked(axios.post).mock.calls.some(([url])=>String(url).includes('applied'))).toBe(false);
+});

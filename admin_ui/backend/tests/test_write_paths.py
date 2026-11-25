@@ -152,7 +152,7 @@ _DESTINATIONS = {
         '_rebuild_worker': {'backup_path'},
     },
     'api/system.py': {
-        '_recreate_via_compose._raise_recreate_failure': {'fd', 'recovery_override_path'},
+        '_recreate_via_compose._recreate_failure_result': {'fd', 'recovery_override_path'},
         '_collect_directory_health': {'test_file'},
         '_fix_directory_issues': {'asterisk_sounds_link'},
         '_write_updater_image_status': {'path', 'tmp'},

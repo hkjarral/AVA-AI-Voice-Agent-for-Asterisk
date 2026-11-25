@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../utils/serviceRecovery';
 import SetupPanel from '../components/pbx/SetupPanel';
 import { Button, Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import { useState, useEffect, useCallback, useRef, useLayoutEffect } from 'react';
@@ -3269,6 +3270,7 @@ const Wizard = () => {
                                                             if (shouldRestart) {
                                                                 showToast('Restarting AI Engine...', 'success');
                                                                 const restartRes = await axios.post('/api/system/containers/ai_engine/restart?force=false&recreate=true');
+                                                                if (showServiceRecovery(restartRes.data)) return;
                                                                 if (restartRes.data?.status === 'warning') {
                                                                     const confirmForce = await confirm({
                                                                         title: 'Force Restart?',
@@ -3277,7 +3279,8 @@ const Wizard = () => {
                                                                         variant: 'destructive'
                                                                     });
                                                                     if (confirmForce) {
-                                                                        await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                                        const forcedRes = await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                                        if (showServiceRecovery(forcedRes.data)) return;
                                                                         showToast('AI Engine restarted!', 'success');
                                                                     } else {
                                                                         showToast('Restart skipped due to active calls.', 'warning');
@@ -3432,7 +3435,8 @@ const Wizard = () => {
                                             try {
                                                 showToast('Restarting AI Engine with new settings...', 'success');
                                                 const restartRes = await axios.post('/api/system/containers/ai_engine/restart?force=false&recreate=true');
-                                                if (restartRes.data?.status === 'warning') {
+                                                if (showServiceRecovery(restartRes.data)) return;
+                                                                if (restartRes.data?.status === 'warning') {
                                                     const confirmForce = await confirm({
                                                         title: 'Force Restart?',
                                                         description: `${restartRes.data.message}\n\nForce restart anyway? This may disconnect active calls.`,
@@ -3440,7 +3444,8 @@ const Wizard = () => {
                                                         variant: 'destructive'
                                                     });
                                                     if (confirmForce) {
-                                                        await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                        const forcedRes = await axios.post('/api/system/containers/ai_engine/restart?force=true&recreate=true');
+                                                                        if (showServiceRecovery(forcedRes.data)) return;
                                                         showToast('AI Engine restarted with new settings!', 'success');
                                                     } else {
                                                         showToast('Restart skipped due to active calls. Restart later from the Dashboard.', 'warning');

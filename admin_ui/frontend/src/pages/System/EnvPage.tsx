@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import {ariFields, ariAliases, ariStorageKey, providerKeyFields} from '../../components/config/connectionFields';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -498,6 +499,10 @@ const EnvironmentEditor = () => {
                     headers: { Authorization: `Bearer ${token}` },
                 });
                 if (!action.isCurrent()) return;
+                if (showServiceRecovery(response.data)) {
+                    setStatusKnown(false);
+                    return;
+                }
                 if (response.data.status === 'warning') {
                     setStatusKnown(false);
                     toast.warning(response.data.message || `${service} restart was skipped.`);

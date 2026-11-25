@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Admin, setup and model changes preserve the running installation’s Compose files and environment. If a replacement fails readiness, the UI reports whether the previous image came back and shows the matching host command.
+
 - CLI updates and service repairs reuse the installation’s Compose project, ordered configuration files and environment files for builds and service changes. Conflicting installation records stop the operation before dispatch.
 
 - A fresh backup after returning to 7.x recognizes a newer service that the verified restore deliberately left stopped. The preview lists that service separately from the services it will copy and resume.

@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import { useState } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -48,6 +49,7 @@ const BargeInPage = () => {
 
             const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 if (!force) {
                     const confirmForce = window.confirm(

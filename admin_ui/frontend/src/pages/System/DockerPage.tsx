@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import EnginePairingCard from './EnginePairingCard';
 import { useState, useEffect, useRef } from 'react';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -140,7 +141,11 @@ const DockerPage = () => {
     const handleRestart = async (id: string, name: string) => {
         setActionLoading(id);
         try {
-            await axios.post(`/api/system/containers/${id}/restart`, {}, { timeout: 30000 });
+            const response = await axios.post(`/api/system/containers/${id}/restart`, {}, { timeout: 30000 });
+            if (showServiceRecovery(response.data)) {
+                await fetchContainers();
+                return;
+            }
             showToast(`Container "${name}" restarted successfully`, 'success');
             await fetchContainers();
         } catch (err: any) {

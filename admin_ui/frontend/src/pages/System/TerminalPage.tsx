@@ -1,3 +1,4 @@
+import { serviceRecoveryMessage } from '../../utils/serviceRecovery';
 import { TextInput } from '@/components/ui';
 import React, { useState, useRef, useEffect } from 'react';
 import { Terminal as TerminalIcon, Send } from 'lucide-react';
@@ -43,7 +44,9 @@ const TerminalPage = () => {
                     if (args[0] === 'all') {
                         await axios.post('/api/system/containers/restart-all');
                     } else {
-                        await axios.post(`/api/system/containers/${args[0]}/restart`);
+                        const response = await axios.post(`/api/system/containers/${args[0]}/restart`);
+                        const recovery = serviceRecoveryMessage(response.data);
+                        if (recovery) return [recovery];
                     }
                     return [`Command sent: Restarting ${args[0]}...`];
 

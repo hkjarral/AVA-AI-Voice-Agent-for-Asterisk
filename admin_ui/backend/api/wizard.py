@@ -1015,10 +1015,11 @@ async def start_engine(action: str = "start"):
         # host path so Compose's relative bind mounts resolve on the Docker host.
         from api.system import (
             _compose_service_command,
-            _project_host_root_from_admin_ui_container,
+            _compose_operation_binding,
             _run_updater_ephemeral,
         )
-        host_root = _project_host_root_from_admin_ui_container()
+        binding = _compose_operation_binding("ai_engine")
+        host_root = binding["host_root"]
         needs_build = action == "rebuild" or not container_exists
         if needs_build:
             add_step("build", "running", "Building AI Engine image (this may take 1-2 minutes)...")
@@ -1027,7 +1028,7 @@ async def start_engine(action: str = "start"):
                 host_root,
                 env={"PROJECT_ROOT": host_root},
                 command=_compose_service_command(
-                    "ai_engine", build=True, build_only=True, no_cache=action == "rebuild",
+                    "ai_engine", build=True, build_only=True, no_cache=action == "rebuild", binding=binding,
                 ),
                 timeout_sec=300,
             )
@@ -1048,7 +1049,7 @@ async def start_engine(action: str = "start"):
             host_root,
             env={"PROJECT_ROOT": host_root},
             command=_compose_service_command(
-                "ai_engine", build=False, recreate=container_exists,
+                "ai_engine", build=False, recreate=container_exists, binding=binding,
             ),
             timeout_sec=60,
         )
@@ -2263,7 +2264,7 @@ async def start_local_ai_server():
     """
     from api.system import (
         _compose_service_command,
-        _project_host_root_from_admin_ui_container,
+        _compose_operation_binding,
         _run_updater_ephemeral,
     )
     
@@ -2297,7 +2298,8 @@ async def start_local_ai_server():
         return False
 
     try:
-        host_root = _project_host_root_from_admin_ui_container()
+        binding = _compose_operation_binding("local_ai_server")
+        host_root = binding["host_root"]
         print(f"DEBUG: Using host project root: {host_root}")
 
         rebuild_required = _needs_rebuild()
@@ -2309,7 +2311,7 @@ async def start_local_ai_server():
                 _run_updater_ephemeral,
                 host_root,
                 env={"PROJECT_ROOT": host_root},
-                command=_compose_service_command("local_ai_server", build=True),
+                command=_compose_service_command("local_ai_server", build=True, binding=binding),
                 timeout_sec=1800,  # 30 min for GPU builds
             )
             if code == 0:
@@ -2331,7 +2333,7 @@ async def start_local_ai_server():
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=_compose_service_command("local_ai_server", build=False),
+            command=_compose_service_command("local_ai_server", build=False, binding=binding),
             timeout_sec=120,
         )
         if code == 0:
@@ -2356,7 +2358,7 @@ async def start_local_ai_server():
                 _run_updater_ephemeral,
                 host_root,
                 env={"PROJECT_ROOT": host_root},
-                command=_compose_service_command("local_ai_server", build=True),
+                command=_compose_service_command("local_ai_server", build=True, binding=binding),
                 timeout_sec=1800,  # 30 min for GPU builds
             )
             if code2 == 0:

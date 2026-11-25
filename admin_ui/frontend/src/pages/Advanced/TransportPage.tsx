@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import { useState, useEffect } from 'react';
 import axios from 'axios';
 import { toast } from 'sonner';
@@ -278,6 +279,7 @@ const TransportPage = () => {
                 `/api/system/containers/ai_engine/restart?force=${force}&recreate=${savedTransport === 'websocket'}`
             );
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 const applyNoun = savedTransport === 'websocket' ? 'recreate' : 'restart';
                 const confirmForce = await confirm({

@@ -376,31 +376,6 @@ def test_existing_yaml_override_is_spliced_without_freezing_other_expressions(ca
     )
 
 
-def test_default_volume_override_is_not_bypassed_by_normal_admin_recreation():
-    import ast, shlex, typing
-
-    source = (MODULE.parents[2] / "admin_ui/backend/api/system.py").read_text()
-    tree = ast.parse(source)
-    selected = [
-        node
-        for node in tree.body
-        if isinstance(node, ast.FunctionDef)
-        and node.name
-        in {"_compose_files_flags_for_service", "_compose_service_command"}
-    ]
-    assert len(selected) == 2
-    scope = {"shlex": shlex, "Optional": typing.Optional, "List": typing.List}
-    exec(
-        compile(
-            ast.Module(body=selected, type_ignores=[]), "actual_admin_compose", "exec"
-        ),
-        scope,
-    )
-    command = scope["_compose_service_command"]("ai_engine", build=False, recreate=True)
-    assert "-p asterisk-ai-voice-agent" in command and "-f " not in command
-    assert "--no-build --pull never --force-recreate ai_engine" in command
-
-
 def test_backout_uses_running_image_before_restoring_different_local_latest(case):
     module = load()
     runtime = FakeRuntime(module, case, "verify")

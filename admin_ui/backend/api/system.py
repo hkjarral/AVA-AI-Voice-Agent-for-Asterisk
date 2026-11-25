@@ -95,61 +95,128 @@ def _is_truthy_env(value: Optional[str]) -> bool:
     return raw in {"1", "true", "yes", "on"}
 
 
-def _compose_files_flags_for_service(service_name: str) -> str:
-    """
-    Return compose file flags for service operations.
-
-    local_ai_server must include docker-compose.gpu.yml when GPU_AVAILABLE=true,
-    otherwise UI-triggered recreate/start can silently drop GPU device requests.
-    """
-    # Normalize legacy service names.
-    svc = {
-        "local-ai-server": "local_ai_server",
-        "ai-engine": "ai_engine",
-        "admin-ui": "admin_ui",
-    }.get(service_name, service_name)
-
-    if svc != "local_ai_server":
-        return ""
-
-    if not _is_truthy_env(_dotenv_value("GPU_AVAILABLE")):
-        return ""
-
-    project_root = os.getenv("PROJECT_ROOT", "/app/project")
-    gpu_compose = os.path.join(project_root, "docker-compose.gpu.yml")
-    if not os.path.exists(gpu_compose):
-        logger.warning(
-            "GPU_AVAILABLE=true but %s not found; falling back to base compose for %s",
-            _sanitize_for_log(gpu_compose),
-            _sanitize_for_log(svc),
-        )
-        return ""
-
-    return "-f docker-compose.yml -f docker-compose.gpu.yml"
-
-
 def _compose_service_command(
-    service: str, *, build: bool, build_only: bool = False,
-    no_cache: bool = False, build_args: Optional[List[str]] = None,
+    service: str,
+    *,
+    build: bool,
+    build_only: bool = False,
+    no_cache: bool = False,
+    build_args: Optional[List[str]] = None,
     recreate: bool = False,
+    binding: Optional[dict] = None,
 ) -> str:
-    """Build selected images before starting them, retaining the same topology."""
+    """Build/start within exactly one verified running-stack binding."""
     if service not in {"ai_engine", "admin_ui", "local_ai_server"}:
         raise ValueError("Unsupported Compose service")
-    compose_options = shlex.split(_compose_files_flags_for_service(service))
-    compose_options += ["-p", "asterisk-ai-voice-agent"]
-    commands = ["set -euo pipefail", 'cd "$PROJECT_ROOT"']
+    binding = binding or _compose_operation_binding(service)
+    if binding["service"] != service:
+        raise HTTPException(
+            409, "The selected service changed; request a fresh operation."
+        )
+    options = [
+        *shlex.split(binding["files"]),
+        *shlex.split(binding["environment"]),
+        "-p",
+        binding["project"],
+    ]
+    commands = _compose_bound_prelude(binding)
     if build:
-        options = (["--no-cache"] if no_cache else []) + list(build_args or [])
-        commands.append(shlex.join([
-            "bash", "./scripts/compose-build.sh", *compose_options, *options, service,
-        ]))
+        commands.append(
+            shlex.join(
+                [
+                    "bash",
+                    "./scripts/compose-build.sh",
+                    *options,
+                    *(["--no-cache"] if no_cache else []),
+                    *list(build_args or []),
+                    service,
+                ]
+            )
+        )
     if not build_only:
-        commands.append(shlex.join([
-            "docker", "compose", *compose_options, "up", "-d", "--no-build", "--pull", "never",
-            *(["--force-recreate"] if recreate else []), service,
-        ]))
+        if build:
+            # A build may take minutes; recheck again before the distinct up.
+            commands.extend(_compose_bound_prelude(binding))
+        commands.append(
+            shlex.join(
+                [
+                    "docker",
+                    "compose",
+                    *options,
+                    "up",
+                    "-d",
+                    "--no-build",
+                    "--pull",
+                    "never",
+                    *(["--force-recreate"] if recreate else []),
+                    service,
+                ]
+            )
+        )
     return "; ".join(commands)
+
+
+def _compose_labels_host_command(service: str, labels: dict, host_root: str) -> str:
+    """Produce only safely quoted operator guidance; never include env values."""
+    inspect = (
+        'docker inspect --format \'{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.config_files"}} {{index .Config.Labels "com.docker.compose.project.environment_file"}}\' '
+        + shlex.quote(service)
+    )
+    if not isinstance(labels, dict) or not re.fullmatch(
+        r"[a-z0-9][a-z0-9_-]{0,199}", labels.get("com.docker.compose.project", "")
+    ):
+        return inspect
+    files = labels.get("com.docker.compose.project.config_files", "").split(",")
+    environment = (
+        labels.get("com.docker.compose.project.environment_file")
+        or os.path.join(host_root, ".env")
+    ).split(",")
+    options = []
+    for flag, paths in (("-f", files), ("--env-file", environment)):
+        for path in paths:
+            if (
+                not path
+                or not os.path.isabs(path)
+                or os.path.normpath(path) != path
+                or any(c in path for c in "\x00\r\n")
+                or os.path.commonpath([host_root, path]) != host_root
+            ):
+                return inspect
+            relative = os.path.relpath(path, host_root)
+            if relative.split(os.sep)[0] in {
+                "data",
+                "models",
+                "asterisk_media",
+                "secrets",
+                "logs",
+                "config",
+                "src",
+                "scripts",
+                ".agent",
+            }:
+                return inspect
+            options.extend([flag, relative])
+    return (
+        "cd "
+        + shlex.quote(host_root)
+        + " && "
+        + shlex.join(
+            [
+                "docker",
+                "compose",
+                "-p",
+                labels["com.docker.compose.project"],
+                *options,
+                "up",
+                "-d",
+                "--no-build",
+                "--pull",
+                "never",
+                "--force-recreate",
+                service,
+            ]
+        )
+    )
 
 
 def _compose_recovery_files(
@@ -174,7 +241,8 @@ def _compose_recovery_files(
                 "Cannot safely recreate this service: "
                 + reason
                 + ". No further Compose command was started. Restore the recorded Compose files "
-                "and use the installation's original Compose command, then retry."
+                "before retrying. On the host run: "
+                + _compose_labels_host_command(service_name, previous_labels, host_root)
             ),
         )
 
@@ -184,7 +252,10 @@ def _compose_recovery_files(
         "admin-ui": "admin_ui",
     }.get(service_name, service_name)
     if not isinstance(previous_labels, dict) or (
-        previous_labels.get("com.docker.compose.project") != "asterisk-ai-voice-agent"
+        not re.fullmatch(
+            r"[a-z0-9][a-z0-9_-]{0,199}",
+            previous_labels.get("com.docker.compose.project", ""),
+        )
         or previous_labels.get("com.docker.compose.service") != svc
         or previous_labels.get("com.docker.compose.project.working_dir") != host_root
     ):
@@ -260,6 +331,18 @@ def _compose_recovery_files(
         ):
             refuse("a recorded Compose file is outside the trusted project")
         rel = os.path.relpath(name, host_root)
+        if rel.split(os.sep)[0] in {
+            "data",
+            "models",
+            "asterisk_media",
+            "secrets",
+            "logs",
+            "config",
+            "src",
+            "scripts",
+            ".agent",
+        }:
+            refuse("a selected file is inside a service-writable directory")
         local = os.path.join(root, rel)
         current = root
         for part in rel.split(os.sep):
@@ -304,6 +387,327 @@ def _compose_recovery_files(
     )
 
 
+def _compose_stack_labels(client, host_root: str, project_root: str) -> dict:
+    """Resolve this Admin's stack authority from its actual project bind mount."""
+    names = [
+        os.getenv("AAVA_ADMIN_UI_CONTAINER_NAME"),
+        "admin_ui",
+        os.getenv("HOSTNAME"),
+    ]
+    matches = {}
+    for name in dict.fromkeys(value for value in names if value):
+        try:
+            container = client.containers.get(name)
+            container.reload()
+        except docker.errors.NotFound:
+            continue
+        except Exception:
+            raise HTTPException(
+                409,
+                "Cannot inspect this Admin's running stack. Check Docker access; no service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project\"}}' admin_ui",
+            )
+        attrs = getattr(container, "attrs", None) or {}
+        if any(
+            mount.get("Type") == "bind"
+            and mount.get("Source") == host_root
+            and mount.get("Destination") == project_root
+            for mount in attrs.get("Mounts") or []
+        ):
+            labels = (attrs.get("Config") or {}).get("Labels")
+            _compose_recovery_files("admin_ui", labels, project_root, host_root)
+            matches[container.id] = dict(labels)
+    if len(matches) != 1:
+        raise HTTPException(
+            409,
+            "Cannot identify exactly one Admin stack for this checkout. No service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project\"}}' admin_ui",
+        )
+    return next(iter(matches.values()))
+
+
+def _compose_environment_files(
+    service_name: str, labels: dict, project_root: str, host_root: str
+) -> tuple[str, tuple]:
+    """Select the recorded CLI environment files, never process-env guesses."""
+    selected = dict(labels)
+    selected.pop(_RECREATE_PROVENANCE_LABEL, None)
+    raw = labels.get("com.docker.compose.project.environment_file")
+    if raw is None or raw == "":
+        raw = os.path.join(host_root, ".env")
+    selected["com.docker.compose.project.config_files"] = raw
+    try:
+        flags, binding = _compose_recovery_files(
+            service_name, selected, project_root, host_root
+        )
+    except HTTPException:
+        raise HTTPException(
+            409,
+            "The recorded Compose environment file is missing, outside this checkout or cannot be verified. Restore the selected environment file before retrying. No service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.environment_file\"}}' "
+            + shlex.quote(service_name),
+        ) from None
+    paths = shlex.split(flags)[1::2]
+    return (
+        shlex.join([value for path in paths for value in ("--env-file", path)]),
+        binding,
+    )
+
+
+_COMPOSE_RECHECK_CODE = r"""
+import hashlib,json,os,pathlib,stat,sys
+try:
+    root=pathlib.Path(sys.argv[1]); records=json.loads(sys.argv[2])
+    for relative,expected in records:
+        path=root/relative
+        assert root.is_absolute() and pathlib.Path.cwd()==root and path.resolve()==path
+        assert not any(parent.is_symlink() for parent in [path]+list(path.parents) if parent!=root.parent)
+        fd=os.open(str(path),os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        with os.fdopen(fd,'rb') as stream:
+            info=os.fstat(stream.fileno()); assert stat.S_ISREG(info.st_mode) and info.st_size<=2097152
+            body=stream.read(2097153); assert len(body)<=2097152
+        assert hashlib.sha256(body).hexdigest()==expected
+except Exception:
+    raise SystemExit('Selected Compose or environment files changed; no Compose command was dispatched. Review the files and retry.')
+"""
+
+
+def _compose_host_command(binding: dict, service: Optional[str] = None) -> str:
+    options = (
+        shlex.split(binding["files"])
+        + shlex.split(binding["environment"])
+        + ["-p", binding["project"]]
+    )
+    command = [
+        "docker",
+        "compose",
+        *options,
+        "up",
+        "-d",
+        "--no-build",
+        "--pull",
+        "never",
+        "--force-recreate",
+    ]
+    if service or binding.get("service"):
+        command.append(service or binding["service"])
+    return "cd " + shlex.quote(binding["host_root"]) + " && " + shlex.join(command)
+
+
+def _compose_operation_binding(
+    service_name: Optional[str] = None, *, client=None, host_root: Optional[str] = None
+) -> dict:
+    """One local authority for all Admin Compose mutations, including callers."""
+    client = client or docker.from_env()
+    host_root = host_root or _project_host_root_from_admin_ui_container()
+    project_root = os.getenv("PROJECT_ROOT", "/app/project")
+    stack = _compose_stack_labels(client, host_root, project_root)
+    project = stack["com.docker.compose.project"]
+    container = (
+        _find_compose_service_container(client, service_name, project=project)
+        if service_name
+        else None
+    )
+    if container is not None:
+        try:
+            container.reload()
+            labels = dict(container.attrs["Config"]["Labels"])
+        except Exception:
+            raise HTTPException(
+                409,
+                "AVA could not inspect the selected service; no command was sent. On the host run: docker compose "
+                + shlex.join(["-p", project, "ps", service_name]),
+            ) from None
+        if labels.get("com.docker.compose.project") != project:
+            raise HTTPException(
+                409,
+                "The selected container belongs to another project; no command was sent. On the host run: docker compose "
+                + shlex.join(["-p", project, "ps", service_name]),
+            )
+    elif service_name:
+        labels = _compose_labels_for_absent_service(
+            client, service_name, project_root, host_root, stack_labels=stack
+        )
+    else:
+        labels = stack
+    role = service_name or "admin_ui"
+    if service_name is None:
+        siblings = client.containers.list(
+            all=True, filters={"label": "com.docker.compose.project=" + project}
+        )
+        if not isinstance(siblings, list) or len(siblings) > 1000:
+            raise HTTPException(
+                409,
+                "AVA cannot verify this project's service set. No command was sent. On the host run: docker compose "
+                + shlex.join(["-p", project, "ps"]),
+            )
+        stack_files, _ = _compose_recovery_files(
+            "admin_ui", labels, project_root, host_root
+        )
+        stack_env, _ = _compose_environment_files(
+            "admin_ui", labels, project_root, host_root
+        )
+        for sibling in siblings:
+            attrs = getattr(sibling, "attrs", None) or {}
+            if (attrs.get("State") or {}).get("Running") is not True:
+                continue
+            sibling_labels = (attrs.get("Config") or {}).get("Labels") or {}
+            sibling_role = sibling_labels.get("com.docker.compose.service")
+            observed_files, _ = _compose_recovery_files(
+                sibling_role, sibling_labels, project_root, host_root
+            )
+            observed_env, _ = _compose_environment_files(
+                sibling_role, sibling_labels, project_root, host_root
+            )
+            if observed_files != stack_files or observed_env != stack_env:
+                raise HTTPException(
+                    409,
+                    "This project's running services use different Compose or environment files. AVA did not choose one for all services. Restart them individually after reviewing their recorded commands. On the host run: docker compose "
+                    + shlex.join(["-p", project, "ps"]),
+                )
+    files, signatures = _compose_recreate_files(role, labels, project_root, host_root)
+    environment, env_signatures = _compose_environment_files(
+        role, labels, project_root, host_root
+    )
+    # Runtime-writable custom bind mounts must not supply execution policy.
+    for writer in ("ai_engine", "local_ai_server"):
+        rows = client.containers.list(
+            all=True,
+            filters={
+                "label": [
+                    "com.docker.compose.project=" + project,
+                    "com.docker.compose.service=" + writer,
+                ]
+            },
+        )
+        if not isinstance(rows, list) or len(rows) > 1:
+            raise HTTPException(
+                409,
+                "AVA cannot verify service-writable paths. No command was sent. On the host run: docker compose "
+                + shlex.join(["-p", project, "ps"]),
+            )
+        for row in rows:
+            for mount in (getattr(row, "attrs", None) or {}).get("Mounts") or []:
+                if mount.get("Type") != "bind" or mount.get("RW") is not True:
+                    continue
+                source = mount.get("Source")
+                if not isinstance(source, str) or not os.path.isabs(source):
+                    raise HTTPException(
+                        409,
+                        "A service writable mount is unverified; no command was sent. Check the stack's bind mounts on the host.",
+                    )
+                for record in signatures + env_signatures:
+                    selected = os.path.join(host_root, record[0])
+                    if os.path.commonpath([source, selected]) == source:
+                        raise HTTPException(
+                            409,
+                            "A selected Compose or environment file is writable by a voice service. Move it into an operator-owned configuration directory before retrying; no command was sent. On the host run: docker compose "
+                            + shlex.join(["-p", project, "ps"]),
+                        )
+    return {
+        "host_root": host_root,
+        "project_root": project_root,
+        "project": project,
+        "service": service_name,
+        "labels": labels,
+        "files": files,
+        "environment": environment,
+        "signatures": signatures,
+        "environment_signatures": env_signatures,
+        "container": container,
+        "_client": client,
+    }
+
+
+def _verify_compose_operation_binding(binding: dict) -> None:
+    role = binding["service"] or "admin_ui"
+    select = (
+        _compose_recovery_files
+        if binding.get("selection") == "recovery"
+        else _compose_recreate_files
+    )
+    files, signatures = select(
+        role, binding["labels"], binding["project_root"], binding["host_root"]
+    )
+    environment, env_signatures = _compose_environment_files(
+        role, binding["labels"], binding["project_root"], binding["host_root"]
+    )
+    if (
+        files != binding["files"]
+        or environment != binding["environment"]
+        or signatures != binding["signatures"]
+        or env_signatures != binding["environment_signatures"]
+    ):
+        raise HTTPException(
+            409,
+            "The selected Compose or environment files changed. AVA sent no further command. Review the files, then run on the host: "
+            + _compose_host_command(binding),
+        )
+
+
+def _compose_bound_prelude(binding: dict) -> list:
+    import json
+
+    _verify_compose_operation_binding(binding)
+    records = [
+        (record[0], record[-1])
+        for record in binding["signatures"] + binding["environment_signatures"]
+    ]
+    if binding.get("transient"):
+        transient = binding["transient"]
+        if not re.fullmatch(
+            r"\.agent/recreate-recovery/recreate-[A-Za-z0-9_-]{8,64}\.yml", transient[0]
+        ):
+            raise HTTPException(
+                409,
+                "Private recovery file identity changed; no command was dispatched.",
+            )
+        records.append(transient)
+    return [
+        "set -euo pipefail",
+        'cd "$PROJECT_ROOT"',
+        shlex.join(
+            [
+                "python3",
+                "-I",
+                "-S",
+                "-B",
+                "-c",
+                _COMPOSE_RECHECK_CODE,
+                binding["host_root"],
+                json.dumps(records, separators=(",", ":")),
+            ]
+        ),
+    ]
+
+
+def _compose_bound_command(binding: dict, *arguments: str) -> str:
+    commands = _compose_bound_prelude(binding)
+    transient = ["-f", binding["transient"][0]] if binding.get("transient") else []
+    commands.append(
+        shlex.join(
+            [
+                "docker",
+                "compose",
+                *shlex.split(binding["files"]),
+                *transient,
+                *shlex.split(binding["environment"]),
+                "-p",
+                binding["project"],
+                *arguments,
+            ]
+        )
+    )
+    return "; ".join(commands)
+
+
+def _selected_compose_env_value(key: str) -> Optional[str]:
+    from dotenv import dotenv_values
+
+    binding = _compose_operation_binding("ai_engine")
+    values = {}
+    for path in shlex.split(binding["environment"])[1::2]:
+        values.update(dotenv_values(os.path.join(binding["project_root"], path)))
+    return values.get(key)
+
+
 def _compose_recreate_files(
     service_name: str,
     previous_labels: dict,
@@ -329,7 +733,15 @@ def _compose_recreate_files(
     ):
         return flags, binding
     selected = [path for path in paths if path != "docker-compose.gpu.yml"]
-    if _is_truthy_env(_dotenv_value("GPU_AVAILABLE")):
+    from dotenv import dotenv_values
+
+    environment_flags, _ = _compose_environment_files(
+        service_name, previous_labels, project_root, host_root
+    )
+    environment_values = {}
+    for name in shlex.split(environment_flags)[1::2]:
+        environment_values.update(dotenv_values(os.path.join(project_root, name)))
+    if _is_truthy_env(environment_values.get("GPU_AVAILABLE")):
         selected = (
             paths
             if "docker-compose.gpu.yml" in paths
@@ -344,81 +756,52 @@ def _compose_recreate_files(
 
 
 def _compose_labels_for_absent_service(
-    client, service_name: str, project_root: str, host_root: str
+    client,
+    service_name: str,
+    project_root: str,
+    host_root: str,
+    *,
+    stack_labels: Optional[dict] = None
 ) -> dict:
-    """Preserve start-via-recreate only after an authoritative absence read."""
+    """No prior generation exists: inherit only this verified running stack."""
+    labels = dict(
+        stack_labels or _compose_stack_labels(client, host_root, project_root)
+    )
+    project = labels["com.docker.compose.project"]
     try:
         try:
             client.containers.get(service_name)
         except docker.errors.NotFound:
             pass
         else:
-            raise ValueError("conflicting known container name")
-        rows = client.containers.list(
+            raise ValueError("conflicting known name")
+        matches = client.containers.list(
             all=True,
             filters={
                 "label": [
-                    "com.docker.compose.project=asterisk-ai-voice-agent",
+                    "com.docker.compose.project=" + project,
                     "com.docker.compose.service=" + service_name,
                 ]
             },
         )
-        if not isinstance(rows, list) or rows:
-            raise ValueError("existing or ambiguous project service")
+        if not isinstance(matches, list) or matches:
+            raise ValueError("existing or ambiguous service")
     except Exception:
         raise HTTPException(
             409,
-            "Cannot establish that the service is absent. Check Docker access and "
-            "the existing service's project before retrying; no replacement was started.",
+            "Cannot establish that the service is absent from this stack. No replacement was started. On the host run: docker compose "
+            + shlex.join(["-p", project, "ps", service_name]),
+        ) from None
+    labels["com.docker.compose.service"] = service_name
+    # A successful Admin recovery's transient marker belongs only to Admin.
+    if _RECREATE_PROVENANCE_LABEL in labels:
+        flags, _ = _compose_recovery_files("admin_ui", labels, project_root, host_root)
+        labels.pop(_RECREATE_PROVENANCE_LABEL, None)
+        labels["com.docker.compose.project.config_files"] = ",".join(
+            os.path.join(host_root, path) for path in shlex.split(flags)[1::2]
         )
-    from dotenv import dotenv_values
-
-    env_path = os.path.join(project_root, ".env")
-    values = {}
-    if os.path.lexists(env_path):
-        if (
-            os.path.islink(env_path)
-            or not os.path.isfile(env_path)
-            or os.path.getsize(env_path) > 1024 * 1024
-        ):
-            raise HTTPException(
-                409,
-                "Cannot verify normal Compose selection from .env. Use the installation's original Compose command; no replacement was started.",
-            )
-        values = dotenv_values(env_path, interpolate=False)
-    if values.get("COMPOSE_FILE") or values.get("COMPOSE_PROJECT_NAME") not in (
-        None,
-        "",
-        "asterisk-ai-voice-agent",
-    ):
-        raise HTTPException(
-            409,
-            "The absent service uses explicit Compose selection. Start it with the installation's original Compose command, then retry; no replacement was started.",
-        )
-    files = ["docker-compose.yml"]
-    overrides = [
-        name
-        for name in ("docker-compose.override.yml", "docker-compose.override.yaml")
-        if os.path.lexists(os.path.join(project_root, name))
-    ]
-    if len(overrides) > 1:
-        raise HTTPException(
-            409,
-            "Normal Compose override selection is ambiguous. Use the installation's original Compose command; no replacement was started.",
-        )
-    files.extend(overrides)
-    if service_name == "local_ai_server" and _is_truthy_env(
-        values.get("GPU_AVAILABLE")
-    ):
-        files.append("docker-compose.gpu.yml")
-    return {
-        "com.docker.compose.project": "asterisk-ai-voice-agent",
-        "com.docker.compose.service": service_name,
-        "com.docker.compose.project.working_dir": host_root,
-        "com.docker.compose.project.config_files": ",".join(
-            os.path.join(host_root, name) for name in files
-        ),
-    }
+    _compose_recovery_files(service_name, labels, project_root, host_root)
+    return labels
 
 
 def _escape_compose_environment(previous_environment: List[str]) -> List[str]:
@@ -658,7 +1041,8 @@ async def start_container(container_id: str):
     if service_name not in set(service_map.values()):
         raise HTTPException(status_code=400, detail="Only AAVA services can be started from Admin UI")
     
-    host_root = _project_host_root_from_admin_ui_container()
+    binding = _compose_operation_binding(service_name)
+    host_root = binding["host_root"]
     logger.info("Starting %s via updater-runner (host_root=%s)", _sanitize_for_log(service_name), _sanitize_for_log(host_root))
 
     try:
@@ -667,7 +1051,7 @@ async def start_container(container_id: str):
             code, out = _run_updater_ephemeral(
                 host_root,
                 env={"PROJECT_ROOT": host_root},
-                command=_compose_service_command(service_name, build=False),
+                command=_compose_service_command(service_name, build=False,binding=binding),
                 timeout_sec=120,
             )
             if code == 0:
@@ -685,7 +1069,7 @@ async def start_container(container_id: str):
                 code2, out2 = _run_updater_ephemeral(
                     host_root,
                     env={"PROJECT_ROOT": host_root},
-                    command=_compose_service_command(service_name, build=True),
+                    command=_compose_service_command(service_name, build=True,binding=binding),
                     timeout_sec=1800,
                 )
                 if code2 == 0:
@@ -697,7 +1081,7 @@ async def start_container(container_id: str):
         code, out = _run_updater_ephemeral(
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=_compose_service_command(service_name, build=True),
+            command=_compose_service_command(service_name, build=True,binding=binding),
             timeout_sec=600,
         )
         if code == 0:
@@ -975,9 +1359,9 @@ def _validate_websocket_restart_environment(*, recreate: bool) -> None:
     if not config.auth.required:
         return
     key = config.auth.password_env
-    source = "the project .env file" if recreate else "the existing AI Engine container"
+    source = "the selected stack environment file" if recreate else "the existing AI Engine container"
     if recreate:
-        present = bool(_dotenv_value(key))
+        present = bool(_selected_compose_env_value(key))
     else:
         client = None
         try:
@@ -992,8 +1376,8 @@ def _validate_websocket_restart_environment(*, recreate: bool) -> None:
         except docker.errors.NotFound:
             # The restart endpoint recovers absent services through Compose,
             # which loads env_file rather than an existing container's env.
-            source = "the project .env file"
-            present = bool(_dotenv_value(key))
+            source = "the selected stack environment file"
+            present = bool(_selected_compose_env_value(key))
         except Exception:
             raise HTTPException(
                 status_code=409,
@@ -1097,9 +1481,7 @@ async def restart_container(container_id: str, force: bool = False, recreate: bo
     except docker.errors.APIError as e:
         logger.error("Docker API error restarting %s: %s", safe_container_name, _sanitize_for_log(str(e)))
         # Fallback to docker-compose only for known AAVA services.
-        if is_known:
-            return await _start_via_compose(container_id, service_map)
-        raise HTTPException(status_code=500, detail="Docker API error restarting container")
+        raise HTTPException(status_code=409, detail="Docker did not confirm the restart outcome. AVA did not replace the service. Check Docker Services before retrying.")
         
     except Exception as e:
         logger.error("Error restarting container %s", safe_container_name, exc_info=True)
@@ -1231,7 +1613,7 @@ def _restart_via_sdk(container_name: str, *, expected_identity=None, before_rest
         return {"status": "success", "method": "docker-sdk",
                 "output": "Admin UI restart scheduled (page will reload shortly)",
                 "note": ("If you need admin_ui env_file changes to apply, run on the host: "
-                         "`docker compose -p asterisk-ai-voice-agent up -d --force-recreate admin_ui`.")}
+                         "the verified host command shown by Docker Services after reviewing this stack's files.")}
 
     try:
         restart_now()
@@ -1249,13 +1631,18 @@ async def _start_via_compose(container_id: str, service_map: dict):
     """Helper to start a container via docker-compose."""
     service_name = service_map.get(container_id)
     if not service_name:
-        raise HTTPException(status_code=400, detail="Unsupported service for compose start")
-    
+        raise HTTPException(
+            status_code=400, detail="Unsupported service for compose start"
+        )
+
     try:
-        host_root = _project_host_root_from_admin_ui_container()
+        binding = _compose_operation_binding(service_name)
+        host_root = binding["host_root"]
         timeout_sec = 1800 if service_name == "local_ai_server" else 300
         cmd = _compose_service_command(
-            service_name, build=service_name == "local_ai_server",
+            service_name,
+            build=service_name == "local_ai_server",
+            binding=binding,
         )
 
         code, out = _run_updater_ephemeral(
@@ -1265,24 +1652,48 @@ async def _start_via_compose(container_id: str, service_map: dict):
             timeout_sec=timeout_sec,
         )
         if code == 0:
-            return {"status": "success", "method": "docker-compose", "output": (out or '').strip() or "Container started"}
-        raise HTTPException(status_code=500, detail=f"Failed to start via compose: {(out or '').strip()[:800]}")
+            return {
+                "status": "success",
+                "method": "docker-compose",
+                "output": (out or "").strip() or "Container started",
+            }
+        raise HTTPException(
+            status_code=500,
+            detail=f"Failed to start via compose: {(out or '').strip()[:800]}",
+        )
+    except HTTPException:
+        raise
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e)) from e
 
 
-async def _recreate_via_compose(service_name: str, health_check: bool = True):
+async def _recreate_via_compose(
+    service_name: str, health_check: bool = True, *, binding: Optional[dict] = None
+):
     """
     Force-recreate a compose service so env_file changes (.env) are applied.
-    
+
     Args:
         service_name: Docker Compose service name (e.g., "ai_engine")
         health_check: If True, poll health endpoint after recreate (default: True)
-    
+
     Returns:
         Dict with status, method, and health_status fields
     """
-    host_root = _project_host_root_from_admin_ui_container()
+    service_name = {
+        "ai-engine": "ai_engine",
+        "admin-ui": "admin_ui",
+        "local-ai-server": "local_ai_server",
+    }.get(service_name, service_name)
+    if service_name not in {"ai_engine", "admin_ui", "local_ai_server"}:
+        raise HTTPException(400, "Unknown service")
+    binding = binding or _compose_operation_binding(service_name)
+    if binding["service"] != service_name:
+        raise HTTPException(
+            409, "The requested service does not match the reviewed stack."
+        )
+    _verify_compose_operation_binding(binding)
+    host_root = binding["host_root"]
 
     # Normalize legacy hyphenated service names to canonical underscored service names.
     legacy_to_canonical = {
@@ -1312,7 +1723,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
             "container": "local_ai_server",
             "health_url": None,  # WebSocket server - no HTTP health endpoint
             "health_timeout": 60,
-        }
+        },
     }
     if service_name not in service_config:
         raise HTTPException(status_code=400, detail="Unknown service")
@@ -1333,19 +1744,21 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         allow_build=True,
     )
 
-    client = docker.from_env()
+    client = binding.get("_client") or docker.from_env()
     previous_running = False
     previous_container_id: Optional[str] = None
     previous_image_ref: Optional[str] = None
+    previous_image_id: Optional[str] = None
+    last_observed = {}
     previous_environment: List[str] = []
     previous_labels: dict = {}
-    project_root = os.getenv("PROJECT_ROOT", "/app/project")
+    project_root = binding["project_root"]
     compose_files = ""
     compose_binding = None
+    stack_labels = binding["labels"]
+    project = binding["project"]
     rollback_ref: Optional[str] = None
-    previous = _find_compose_service_container(
-        client, container_name, project="asterisk-ai-voice-agent",
-    )
+    previous = binding["container"]
     if previous is not None:
         try:
             previous.reload()
@@ -1357,21 +1770,37 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         inspected_labels = (
             (getattr(previous, "attrs", None) or {}).get("Config", {}).get("Labels")
         )
-        previous_labels = dict(inspected_labels) if isinstance(inspected_labels, dict) else {}
+        previous_labels = (
+            dict(inspected_labels) if isinstance(inspected_labels, dict) else {}
+        )
+        if previous_labels.get("com.docker.compose.project") != project:
+            raise HTTPException(
+                409,
+                "This service name belongs to another Compose project. No service was changed. Check the selected stack on the host with docker compose "
+                + shlex.join(["-p", project, "ps", service_name]),
+            )
         compose_files, compose_binding = _compose_recovery_files(
-            service_name, previous_labels, project_root, host_root,
+            service_name,
+            previous_labels,
+            project_root,
+            host_root,
         )
         previous_running = getattr(previous, "status", None) == "running"
         previous_container_id = getattr(previous, "id", None)
-        previous_image_ref = (
-            (getattr(previous, "attrs", None) or {}).get("Config", {}).get("Image")
-            or getattr(getattr(previous, "image", None), "id", None)
-        )
+        previous_image_ref = (getattr(previous, "attrs", None) or {}).get(
+            "Config", {}
+        ).get("Image") or getattr(getattr(previous, "image", None), "id", None)
         previous_environment = list(
-            ((getattr(previous, "attrs", None) or {}).get("Config", {}).get("Env") or [])
+            (
+                (getattr(previous, "attrs", None) or {}).get("Config", {}).get("Env")
+                or []
+            )
         )
         forward_files, forward_binding = _compose_recreate_files(
-            service_name, previous_labels, project_root, host_root,
+            service_name,
+            previous_labels,
+            project_root,
+            host_root,
         )
         if previous_running:
             previous_image = getattr(previous, "image", None)
@@ -1388,9 +1817,19 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                         "image has no restorable tag; service was not changed"
                     ),
                 )
+            previous_image_id = (getattr(previous, "attrs", None) or {}).get(
+                "Image"
+            ) or getattr(previous_image, "id", None)
+            if not isinstance(previous_image_id, str) or not re.fullmatch(
+                r"sha256:[0-9a-f]{64}", previous_image_id
+            ):
+                raise HTTPException(
+                    409,
+                    "The previous image identity cannot be verified. No service was changed. On the host run: "
+                    + _compose_host_command(binding, service_name),
+                )
             rollback_ref = (
-                f"aava-recreate-rollback/{service_name}:"
-                f"{uuid.uuid4().hex[:12]}"
+                f"aava-recreate-rollback/{service_name}:" f"{uuid.uuid4().hex[:12]}"
             )
             if not previous_image.tag(rollback_ref):
                 raise HTTPException(
@@ -1399,28 +1838,55 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                 )
 
     if previous is None:
-        previous_labels = _compose_labels_for_absent_service(
-            client, service_name, project_root, host_root,
-        )
+        previous_labels = dict(binding["labels"])
         compose_files, compose_binding = _compose_recovery_files(
-            service_name, previous_labels, project_root, host_root,
-        )
-        forward_files, forward_binding = _compose_recreate_files(
-            service_name, previous_labels, project_root, host_root,
-        )
-
-    def _verify_compose_binding(*, forward: bool = False) -> str:
-        flags, binding = _compose_recovery_files(
             service_name,
             previous_labels,
             project_root,
             host_root,
         )
-        if flags != compose_files or binding != compose_binding:
+        forward_files, forward_binding = _compose_recreate_files(
+            service_name,
+            previous_labels,
+            project_root,
+            host_root,
+        )
+
+    environment_flags, environment_binding = _compose_environment_files(
+        service_name,
+        previous_labels,
+        project_root,
+        host_root,
+    )
+    project_flags = shlex.join(["-p", project])
+
+    def _verify_compose_binding(*, forward: bool = False) -> str:
+        _verify_compose_operation_binding(binding)
+        flags, current_files_signature = _compose_recovery_files(
+            service_name,
+            previous_labels,
+            project_root,
+            host_root,
+        )
+        if flags != compose_files or current_files_signature != compose_binding:
             raise HTTPException(
                 409,
                 "Recorded Compose files changed during recreate. Keep calls paused "
                 "and restore the reviewed files before recovery; no further replacement was started.",
+            )
+        current_env_flags, current_env_binding = _compose_environment_files(
+            service_name,
+            previous_labels,
+            project_root,
+            host_root,
+        )
+        if (
+            current_env_flags != environment_flags
+            or current_env_binding != environment_binding
+        ):
+            raise HTTPException(
+                409,
+                "The selected environment file changed during recreate. No further replacement was started. Review it and retry from Docker Services.",
             )
         if forward:
             selected, selected_binding = _compose_recreate_files(
@@ -1441,7 +1907,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         current = _find_compose_service_container(
             client,
             container_name,
-            project="asterisk-ai-voice-agent",
+            project=project,
         )
         if current is None:
             return False, None
@@ -1449,6 +1915,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
             current.reload()
         except Exception:
             pass
+        last_observed["container"] = current
         return (
             getattr(current, "status", None) == "running",
             getattr(current, "id", None),
@@ -1478,26 +1945,34 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         slash = previous_image_ref.rfind("/")
         colon = previous_image_ref.rfind(":")
         if colon > slash:
-            repository, tag = previous_image_ref[:colon], previous_image_ref[colon + 1:]
+            repository, tag = (
+                previous_image_ref[:colon],
+                previous_image_ref[colon + 1 :],
+            )
         else:
             repository, tag = previous_image_ref, "latest"
         if not image.tag(repository, tag=tag, force=True):
             raise RuntimeError("Docker refused the rollback image tag")
 
-    async def _raise_recreate_failure(
+    async def _recreate_failure_result(
         message: str,
         *,
         original_output: str,
         health_status: Optional[str] = None,
-    ) -> None:
+    ) -> dict:
         service_available, current_container_id = _service_state()
         recovery_status = "not_needed" if service_available else "unavailable"
         recovery_output = ""
+        recovery_reason = ""
 
-        if previous_running and rollback_ref and (
-            not service_available
-            or current_container_id != previous_container_id
-            or health_status in {"timeout", "unhealthy"}
+        if (
+            previous_running
+            and rollback_ref
+            and (
+                not service_available
+                or current_container_id != previous_container_id
+                or health_status in {"timeout", "unhealthy"}
+            )
         ):
             recovery_override_path: Optional[str] = None
             try:
@@ -1506,7 +1981,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                 # Compose must use the exact environment captured from the
                 # previously running container, not the newly saved .env values
                 # that may have caused the failed replacement.
-                project_root = os.getenv("PROJECT_ROOT", "/app/project")
+                project_root = binding["project_root"]
                 recovery_dir = os.path.join(project_root, ".agent", "recreate-recovery")
                 os.makedirs(recovery_dir, mode=0o700, exist_ok=True)
                 try:
@@ -1555,12 +2030,26 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                         default_flow_style=False,
                         sort_keys=False,
                     )
-                recovery_files = f"{recovery_files} -f {shlex.quote(override_rel)}"
-                recovery_cmd = (
-                    "set -euo pipefail; "
-                    'cd "$PROJECT_ROOT"; '
-                    f"docker compose {recovery_files} -p asterisk-ai-voice-agent "
-                    f"up -d --force-recreate --no-build {service_name}"
+                import hashlib
+
+                with open(recovery_override_path, "rb") as private_file:
+                    private_hash = hashlib.sha256(private_file.read()).hexdigest()
+                recovery_binding = dict(
+                    binding,
+                    selection="recovery",
+                    files=recovery_files,
+                    signatures=compose_binding,
+                    transient=(override_rel, private_hash),
+                )
+                recovery_cmd = _compose_bound_command(
+                    recovery_binding,
+                    "up",
+                    "-d",
+                    "--force-recreate",
+                    "--no-build",
+                    "--pull",
+                    "never",
+                    service_name,
                 )
                 recovery_code, recovery_output = _run_updater_ephemeral(
                     host_root,
@@ -1570,11 +2059,37 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                     prepared_image=updater_tag,
                 )
                 service_running, _ = _service_state()
-                service_available = recovery_code == 0 and service_running
+                current = last_observed.get("container")
+                attrs = getattr(current, "attrs", None) or {}
+                recovered_config = attrs.get("Config") or {}
+                recovered_environment = recovered_config.get("Env") or []
+                recovered_labels = recovered_config.get("Labels") or {}
+                restored_files, restored_signatures = _compose_recovery_files(
+                    service_name,
+                    recovered_labels,
+                    project_root,
+                    host_root,
+                )
+                service_available = (
+                    recovery_code == 0
+                    and service_running
+                    and attrs.get("Image") == previous_image_id
+                    and recovered_labels.get("com.docker.compose.project") == project
+                    and restored_files == recovery_files
+                    and restored_signatures == compose_binding
+                    and all(
+                        value in recovered_environment for value in previous_environment
+                    )
+                )
                 recovery_status = "recovered" if service_available else "failed"
             except Exception as recovery_error:
                 recovery_status = "failed"
-                recovery_output = str(recovery_error)
+                recovery_reason = (
+                    recovery_error.detail
+                    if isinstance(recovery_error, HTTPException)
+                    and isinstance(recovery_error.detail, str)
+                    else "The recovery could not be verified. Keep calls paused."
+                )
             finally:
                 if recovery_override_path:
                     try:
@@ -1594,8 +2109,12 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
             "service": service_name,
             "service_available": service_available,
             "recovery_status": recovery_status,
-            "error_output": (original_output or "").strip()[-1200:],
-            "recovery_output": (recovery_output or "").strip()[-1200:],
+            "error_output": "",
+            "recovery_output": "",
+            "recovery_reason": recovery_reason,
+            "diagnostic_code": (
+                "readiness_failed" if health_status else "compose_start_failed"
+            ),
         }
         logger.error(
             "Compose recreate failed",
@@ -1605,18 +2124,44 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                 "recovery_status": recovery_status,
             },
         )
-        raise HTTPException(status_code=500, detail=detail)
+        restored = recovery_status == "recovered"
+        detail.update(
+            {
+                "status": "warning",
+                "success": False,
+                "method": "docker-compose",
+                "health_status": health_status or "not_checked",
+                "host_command": _compose_host_command(binding, service_name),
+            }
+        )
+        if restored:
+            detail["message"] = (
+                ("The new engine" if service_name == "ai_engine" else "The new service")
+                + " did not become ready within "
+                + str(config["health_timeout"])
+                + " seconds, so AVA put the previous image back."
+                if health_status
+                else "The service could not start with the new configuration, so AVA put the previous image back."
+            )
+        elif recovery_status == "failed":
+            detail["message"] = (
+                "AVA could not put the previous service back. Keep calls paused and run the provided command on the server after checking its configuration."
+            )
+        else:
+            detail["message"] = (
+                "AVA could not apply the new configuration. The existing service is still running."
+                if service_available
+                else "AVA could not start this service. Check its configuration and run the provided command on the server."
+            )
+        return detail
 
     try:
         compose_prefix = _verify_compose_binding(forward=True) + " "
     except HTTPException:
         _remove_rollback_tag()
         raise
-    cmd = (
-        "set -euo pipefail; "
-        "cd \"$PROJECT_ROOT\"; "
-        f"docker compose {compose_prefix}-p asterisk-ai-voice-agent "
-        f"up -d --force-recreate --no-build {service_name}"
+    cmd = _compose_service_command(
+        service_name, build=False, recreate=True, binding=binding
     )
     code, out = _run_updater_ephemeral(
         host_root,
@@ -1626,13 +2171,13 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         prepared_image=updater_tag,
     )
     if code != 0:
-        await _raise_recreate_failure(
+        return await _recreate_failure_result(
             "Failed to apply environment changes with Docker Compose",
             original_output=out or "",
         )
 
     if not _service_state()[0]:
-        await _raise_recreate_failure(
+        return await _recreate_failure_result(
             "Docker Compose returned successfully but the replacement service is not running",
             original_output=out or "",
         )
@@ -1644,8 +2189,8 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
             timeout_seconds=config["health_timeout"],
         )
     if health_status in {"timeout", "unhealthy"}:
-        await _raise_recreate_failure(
-            "Replacement service did not become healthy; the previous image was restored when possible",
+        return await _recreate_failure_result(
+            "The new service did not become ready within its readiness window",
             original_output=out or "",
             health_status=health_status,
         )
@@ -3876,67 +4421,68 @@ class ContainerAction(BaseModel):
     containers: List[str] = None  # None = all
 
 
+def _selected_compose_services(action: Optional[ContainerAction]) -> List[str]:
+    selected = action.containers if action and action.containers else []
+    if len(selected) > 100 or any(
+        not isinstance(name, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}", name)
+        for name in selected
+    ):
+        raise HTTPException(
+            400,
+            "Choose service names from this stack; command options are not service names.",
+        )
+    return selected
+
+
 @router.post("/containers/start")
 async def start_containers(action: ContainerAction = None):
-    """Start containers."""
-    import subprocess
-    project_root = os.getenv("PROJECT_ROOT", "/app/project")
-    
-    cmd = ["docker", "compose", "up", "-d"]
-    if action and action.containers:
-        cmd.extend(action.containers)
-    
-    try:
-        result = subprocess.run(cmd, cwd=project_root, capture_output=True, text=True, timeout=120)
-        return {
-            "success": result.returncode == 0,
-            "output": result.stdout or result.stderr
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    binding = _compose_operation_binding()
+    command = _compose_bound_command(
+        binding,
+        "up",
+        "-d",
+        "--no-build",
+        "--pull",
+        "never",
+        *_selected_compose_services(action)
+    )
+    code, out = _run_updater_ephemeral(
+        binding["host_root"],
+        env={"PROJECT_ROOT": binding["host_root"]},
+        command=command,
+        timeout_sec=120,
+    )
+    return {"success": code == 0, "output": out}
 
 
 @router.post("/containers/stop")
 async def stop_containers(action: ContainerAction = None):
-    """Stop containers."""
-    import subprocess
-    project_root = os.getenv("PROJECT_ROOT", "/app/project")
-    
-    cmd = ["docker", "compose", "stop"]
-    if action and action.containers:
-        cmd.extend(action.containers)
-    
-    try:
-        result = subprocess.run(cmd, cwd=project_root, capture_output=True, text=True, timeout=120)
-        return {
-            "success": result.returncode == 0,
-            "output": result.stdout or result.stderr
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    binding = _compose_operation_binding()
+    command = _compose_bound_command(
+        binding, "stop", *_selected_compose_services(action)
+    )
+    code, out = _run_updater_ephemeral(
+        binding["host_root"],
+        env={"PROJECT_ROOT": binding["host_root"]},
+        command=command,
+        timeout_sec=120,
+    )
+    return {"success": code == 0, "output": out}
 
 
 @router.post("/containers/restart-all")
 async def restart_all_containers():
-    """Restart all containers."""
-    import subprocess
-    project_root = os.getenv("PROJECT_ROOT", "/app/project")
-
-    # Compose up may recreate from the changed env_file; validate that source
-    # before stopping any service, just as the individual engine action does.
     await asyncio.to_thread(_validate_websocket_restart_environment, recreate=True)
-    
-    try:
-        # Stop
-        subprocess.run(["docker", "compose", "stop"], cwd=project_root, timeout=60)
-        # Start
-        result = subprocess.run(["docker", "compose", "up", "-d"], cwd=project_root, capture_output=True, text=True, timeout=120)
-        return {
-            "success": result.returncode == 0,
-            "output": result.stdout or result.stderr
-        }
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+    binding = _compose_operation_binding()
+    command = _compose_bound_command(binding, "restart")
+    code, out = _run_updater_ephemeral(
+        binding["host_root"],
+        env={"PROJECT_ROOT": binding["host_root"]},
+        command=command,
+        timeout_sec=120,
+    )
+    return {"success": code == 0, "output": out}
 
 
 class AriTestRequest(BaseModel):

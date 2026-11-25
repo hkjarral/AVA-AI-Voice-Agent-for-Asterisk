@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import {Link} from 'react-router-dom';
 import { Field, Select } from '@/components/ui';
 import { useState, useEffect } from 'react';
@@ -72,6 +73,7 @@ const VADPage = () => {
 
             const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
 
+            if (showServiceRecovery(response.data)) return;
             if (response.data.status === 'warning') {
                 const confirmForce = await confirm({
                     title: 'Force Restart?',

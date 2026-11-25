@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../../utils/serviceRecovery';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { envStrings, isSecretMarker } from '../../utils/envValue';
 import { useState, useEffect, useCallback, useLayoutEffect, useRef } from 'react';
@@ -834,6 +835,10 @@ const ModelsPage = () => {
                     silero_model_id: sileroModelId,
                 });
 
+                if (showServiceRecovery(rebuildRes.data)) {
+                    updateApplyProgress('error', 72, 'Changes were not applied', rebuildRes.data?.message);
+                    return;
+                }
                 if (!rebuildRes.data?.success) {
                     throw new Error(rebuildRes.data?.message || 'Local AI rebuild failed.');
                 }
@@ -1031,7 +1036,10 @@ const ModelsPage = () => {
                                     // recreate=true so env_file (.env) changes are applied (MED-R2);
                                     // a plain restart does NOT re-read .env.
                                     axios.post('/api/system/containers/local_ai_server/restart?recreate=true')
-                                        .then(() => later(() => { fetchActiveModels(); setRestarting(false); }, 5000))
+                                        .then(response => {
+                                            if (showServiceRecovery(response.data)) { setRestarting(false); return; }
+                                            later(() => { fetchActiveModels(); setRestarting(false); }, 5000);
+                                        })
                                         .catch(() => setRestarting(false));
                                 }}
                                 disabled={restarting}

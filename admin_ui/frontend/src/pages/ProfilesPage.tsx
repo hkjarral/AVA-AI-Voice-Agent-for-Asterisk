@@ -1,3 +1,4 @@
+import { showServiceRecovery } from '../utils/serviceRecovery';
 import {useSettingsForm, equalSettings, type SaveResult} from '../hooks/useSettingsForm';
 import {PageHeader} from '../components/ui/PageHeader';
 import {SaveBar} from '../components/ui/SaveBar';
@@ -179,6 +180,7 @@ const ProfilesPage = () => {
 	            }
 
 	            const response = await axios.post(`/api/system/containers/ai_engine/restart?force=${force}`);
+            if (showServiceRecovery(response.data)) return;
 	            const status = response.data?.status ?? (response.status === 200 ? 'success' : undefined);
 	            if (status === 'warning') {
 	                toast.warning(response.data.message, { description: 'Use force restart if needed.' });
