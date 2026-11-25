@@ -108,17 +108,18 @@ def eligible(db, store, actor, prefs, now, zone, kind):
     )
 
 
-def read_due(actor, prefs, cursor, zone):
+def _candidates(actor, prefs, cursor, zone, *, collect):
     from services.call_cards import read_classification
     from services.chat_subscriptions import quiet_now
 
     if not chat_report_events._history_enabled():
-        return None, cursor
+        return [], cursor
     passed = cursor
+    matches = []
     try:
         with chat_report_events._reader(chat_report_events._history_path()) as db:
             if db is None:
-                return None, cursor
+                return [], cursor
             since = datetime.fromtimestamp(prefs.started_at, timezone.utc).isoformat()
             events = scan(db, after=cursor, limit=100, ended_after=since)
         for event in events:
@@ -128,17 +129,56 @@ def read_due(actor, prefs, cursor, zone):
             if quiet_now(ended.timestamp(), zone, prefs.quiet_start, prefs.quiet_end):
                 passed = event.sequence
                 continue
-            if prefs.level == "every_call":
-                return event.sequence, passed
-            outcome = read_classification(event.record_id, actor)
-            if outcome is None:
+            if prefs.level != "every_call":
+                outcome = read_classification(event.record_id, actor)
+                if outcome is None:
+                    break
+                if outcome not in {"missed", "failed"}:
+                    passed = event.sequence
+                    continue
+            matches.append(event)
+            if not collect:
                 break
-            if outcome in {"missed", "failed"}:
-                return event.sequence, passed
-            passed = event.sequence
     except (OSError, sqlite3.Error, ValueError, OverflowError):
         pass
-    return None, passed
+    return matches, passed
+
+
+def due(db, row, actor, prefs, now, zone, *, claim):
+    from services import chat_feed_pacing as pacing
+
+    cap = pacing.budget(db, row, now)
+    if not cap.available:
+        return None
+    saved = pacing.pending(db, row, actor, prefs, now, zone)
+    if saved is not None:
+        return saved["last_seq"]
+    events, passed = _candidates(actor, prefs, row["last_occurrence"], zone, collect=cap.group)
+    if not events:
+        if passed > row["last_occurrence"]:
+            db.execute("UPDATE chat_subscriptions SET last_occurrence=? WHERE handle=?", (passed, row["handle"]))
+        return None
+    if cap.group and len(events) > 1:
+        if claim:
+            pacing.create(db, row, actor, prefs, [(event.sequence, event.record_id) for event in events], now, zone)
+        return events[-1].sequence
+    if cap.individual >= pacing.RECIPIENT_CARDS:
+        return None
+    return events[0].sequence
+
+
+def history_available():
+    """An existing batch survives a temporarily missing or unreadable source."""
+    if not chat_report_events._history_enabled():
+        return False
+    try:
+        with chat_report_events._reader(chat_report_events._history_path()) as db:
+            if db is None:
+                return False
+            scan(db, after=0, limit=1)
+            return True
+    except (OSError, sqlite3.Error, ValueError):
+        return False
 
 
 def _record_for_occurrence(actor, occurrence):
@@ -150,7 +190,10 @@ def _record_for_occurrence(actor, occurrence):
                 return None
             candidates = scan(db, after=occurrence - 1, limit=1)
         if candidates and candidates[0].sequence == occurrence:
-            return read_call(candidates[0].record_id, actor)
+            record_id = candidates[0].record_id
+            call = read_call(record_id, actor)
+            if call is not None:
+                return record_id, call
     except (OSError, sqlite3.Error, ValueError):
         return None
     return None
@@ -159,13 +202,23 @@ def _record_for_occurrence(actor, occurrence):
 async def read_event(actor, occurrence, zone, level):
     from services.call_cards import build_card, classify, summarize_call
 
-    call = await asyncio.to_thread(_record_for_occurrence, actor, occurrence)
-    if call is None or (level == "missed_failed" and classify(call) not in {"missed", "failed"}):
+    found = await asyncio.to_thread(_record_for_occurrence, actor, occurrence)
+    if found is None:
+        return None
+    record_id, call = found
+    if level == "missed_failed" and classify(call) not in {"missed", "failed"}:
         return None
     if not await asyncio.to_thread(chat_authority.current, actor):
         return None
     summary = await summarize_call(call, actor)
-    return build_card(call, actor, zone=zone, summary=summary)
+    from services.call_feed_content import has_recording
+
+    recording = await asyncio.to_thread(has_recording, record_id, actor)
+    return {
+        **build_card(call, actor, zone=zone, summary=summary),
+        "_record_id": record_id,
+        "_has_recording": recording,
+    }
 
 
 def _settings_in(db, store, actor):
@@ -192,6 +245,8 @@ def handle(actor, text):
     command = " ".join(text.casefold().split()).rstrip(" ?.!")
     if command == "/feed" or command.startswith("/feed "):
         command = command.removeprefix("/feed").strip()
+    elif command == "feed uncertain" or command.startswith("feed uncertain "):
+        command = command.removeprefix("feed ")
     elif command not in LEVELS:
         return None
     if actor.audience != "direct":
@@ -201,6 +256,11 @@ def handle(actor, text):
         current = _settings_in(db, store, actor)
         if current is None:
             return "This link has no call-feed access. Ask your AVA administrator to check your access."
+        if command == "uncertain" or command.startswith("uncertain "):
+            from services import chat_feed_pacing
+            from services.chat_subscriptions import _now
+
+            return chat_feed_pacing.uncertain_page(db, actor, int(_now()), command.removeprefix("uncertain").strip())
         if command in LEVELS:
             db.execute("UPDATE chat_call_feed SET level=? WHERE link_id=?", (LEVELS[command], actor.link_id))
             return f"Your feed is set to {_LABELS[LEVELS[command]]}. Send /feed to change it again."
@@ -217,4 +277,69 @@ def handle(actor, text):
             time = digest.group(1)
             db.execute("UPDATE chat_call_feed SET digest_at=? WHERE link_id=?", (time, actor.link_id))
             return f"Your digest time is {time} in AVA's time zone. Send /feed to change it again."
-        return f"Your feed level is {_LABELS[current.level]}. {HELP}"
+        return f"Your feed level is {_LABELS[current.level]}. {HELP} Send /feed uncertain to review updates whose delivery could not be confirmed."
+
+
+def list_batch(actor, handle):
+    """Render one bounded page. Bind fresh per-call references, never send raw database keys."""
+    from services import call_feed_actions, chat_feed_pacing as pacing
+    from services.chat_subscriptions import _now
+    from zoneinfo import ZoneInfo
+    from services.chat_subscriptions import _zone
+
+    unavailable = {"kind": "text", "text": "This call list is unavailable. Open your own direct chat and send /feed."}
+    if not isinstance(handle, str) or not re.fullmatch("[0-9a-f]{32}", handle):
+        return unavailable
+    store = chat_links._store()
+    with store.transaction() as db:
+        if _settings_in(db, store, actor) is None:
+            return unavailable
+        now = int(_now())
+        page = db.execute(
+            """SELECT b.batch,p.offset FROM chat_feed_pages p JOIN chat_feed_batches b ON b.batch=p.batch
+            WHERE p.handle=? AND b.link_id=? AND b.scope=? AND b.visible=1 AND b.expires>?""",
+            (handle, actor.link_id, pacing.scope(actor), now),
+        ).fetchone()
+        if page is None:
+            return unavailable
+        members = db.execute(
+            """SELECT position,seq,record_id FROM chat_feed_batch_items WHERE batch=? AND position>=?
+            ORDER BY position LIMIT ?""",
+            (page["batch"], page["offset"], pacing.PAGE_SIZE),
+        ).fetchall()
+        hint = call_feed_actions.command_hint(actor)
+        lines = ["Calls in this feed update:"]
+        try:
+            with chat_report_events._reader(chat_report_events._history_path()) as history:
+                if history is None or not chat_report_events._history_enabled():
+                    return {
+                        "kind": "text",
+                        "text": "Call History is unavailable. Check the connection in AVA, then open this list again.",
+                    }
+                history.execute("BEGIN")
+                for item in members:
+                    observed = scan(history, after=item["seq"] - 1, limit=1)
+                    entry = observed[0] if observed else None
+                    if entry is None or (entry.sequence, entry.record_id) != (item["seq"], item["record_id"]):
+                        lines.append(f"{item['position']+1}. Removed from Call History.")
+                        continue
+                    timestamp = datetime.fromisoformat(entry.ended_at)
+                    if timestamp.tzinfo is None:
+                        timestamp = timestamp.replace(tzinfo=timezone.utc)
+                    stamp = timestamp.astimezone(ZoneInfo(_zone())).strftime("%b %d %H:%M %Z")
+                    token = call_feed_actions.bind_reference(db, actor, entry.record_id, now)
+                    if token is None:
+                        return unavailable
+                    lines.append(f"{item['position']+1}. {stamp} · {hint} open {token}")
+        except (OSError, ValueError, sqlite3.Error):
+            return {
+                "kind": "text",
+                "text": "Call History is unavailable. Check the connection in AVA, then open this list again.",
+            }
+        nxt = db.execute(
+            "SELECT handle FROM chat_feed_pages WHERE batch=? AND offset=?",
+            (page["batch"], page["offset"] + pacing.PAGE_SIZE),
+        ).fetchone()
+        if nxt:
+            lines.append(f"Next page: {hint} list {nxt[0]}")
+        return {"kind": "text", "text": "\n".join(lines)}

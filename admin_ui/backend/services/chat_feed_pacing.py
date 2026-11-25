@@ -1,4 +1,16 @@
-"""Durable per-recipient membership and send budgets for the operator call feed."""
+"""Transactional send budgets and opaque, recipient-scoped membership of overflow cards."""
+
+from dataclasses import dataclass
+import json
+from uuid import uuid4
+
+RECIPIENT_WINDOW = 300
+RECIPIENT_CARDS = 3
+RECIPIENT_TOTAL = 4
+CHANNEL_WINDOW = 60
+CHANNEL_TOTAL = 12
+PAGE_SIZE = 8
+LIST_LIFETIME = 7 * 86400
 
 
 def migrate(db):
@@ -13,7 +25,7 @@ def migrate(db):
         last_seq INTEGER NOT NULL, selection TEXT NOT NULL, scope TEXT NOT NULL, grouped INTEGER NOT NULL,
         receipt TEXT, uncertain INTEGER NOT NULL DEFAULT 0, visible INTEGER NOT NULL DEFAULT 0,
         created INTEGER NOT NULL, expires INTEGER NOT NULL)""")
-    if "feed_batch" not in {row[1] for row in db.execute("PRAGMA table_info(chat_subscriptions)")} :
+    if "feed_batch" not in {row[1] for row in db.execute("PRAGMA table_info(chat_subscriptions)")}:
         db.execute("ALTER TABLE chat_subscriptions ADD COLUMN feed_batch TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS chat_feed_batches_receipt ON chat_feed_batches(receipt)")
     db.execute("CREATE INDEX IF NOT EXISTS chat_feed_batches_slot ON chat_feed_batches(link_id,base_cursor)")
@@ -30,3 +42,142 @@ def migrate(db):
     db.execute("""CREATE TRIGGER IF NOT EXISTS chat_feed_link_delete AFTER DELETE ON chat_links BEGIN
         DELETE FROM chat_feed_batches WHERE link_id=OLD.id;
     END""")
+
+
+@dataclass(frozen=True)
+class Budget:
+    individual: int
+    recipient: int
+    channel: int
+
+    @property
+    def available(self):
+        return self.recipient < RECIPIENT_TOTAL and self.channel < CHANNEL_TOTAL
+
+    @property
+    def group(self):
+        return self.individual >= RECIPIENT_CARDS or self.channel >= CHANNEL_TOTAL - 1
+
+
+def budget(db, row, now):
+    recent = db.execute(
+        """SELECT coalesce(sum(individual),0),count(*) FROM chat_feed_attempts
+        WHERE link_id=? AND at>?""",
+        (row["link_id"], now - RECIPIENT_WINDOW),
+    ).fetchone()
+    shared = db.execute(
+        """SELECT count(*) FROM chat_feed_attempts WHERE channel=? AND binding=? AND at>?""",
+        (row["channel"], row["binding"], now - CHANNEL_WINDOW),
+    ).fetchone()[0]
+    return Budget(*recent, shared)
+
+
+def reserve(db, row, now, *, individual):
+    cap = budget(db, row, now)
+    if not cap.available or (individual and cap.individual >= RECIPIENT_CARDS):
+        return False
+    db.execute("DELETE FROM chat_feed_attempts WHERE at<=?", (now - RECIPIENT_WINDOW,))
+    db.execute("DELETE FROM chat_feed_batches WHERE expires<=?", (now,))
+    db.execute(
+        "INSERT INTO chat_feed_attempts VALUES(?,?,?,?,?)",
+        (row["link_id"], row["channel"], row["binding"], now, int(individual)),
+    )
+    return True
+
+
+def _selection(prefs, zone):
+    return json.dumps([prefs.level, prefs.quiet_start, prefs.quiet_end, zone])
+
+
+def scope(actor):
+    return f"{actor.installation_binding}:{actor.account_version}:{actor.access_version}"
+
+
+def pending(db, row, actor, prefs, now, zone):
+    return db.execute(
+        """SELECT * FROM chat_feed_batches WHERE link_id=? AND base_cursor=?
+        AND grouped=1 AND selection=? AND scope=? AND expires>? ORDER BY created DESC LIMIT 1""",
+        (
+            row["link_id"],
+            row["last_occurrence"],
+            _selection(prefs, zone),
+            scope(actor),
+            now,
+        ),
+    ).fetchone()
+
+
+def create(db, row, actor, prefs, members, now, zone, *, grouped=True):
+    handle = uuid4().hex
+    db.execute(
+        """INSERT INTO chat_feed_batches(batch,link_id,base_cursor,last_seq,selection,scope,grouped,created,expires)
+        VALUES(?,?,?,?,?,?,?,?,?)""",
+        (
+            handle,
+            row["link_id"],
+            row["last_occurrence"],
+            members[-1][0],
+            _selection(prefs, zone),
+            scope(actor),
+            int(grouped),
+            now,
+            now + LIST_LIFETIME,
+        ),
+    )
+    db.executemany(
+        "INSERT INTO chat_feed_batch_items VALUES(?,?,?,?)",
+        [(handle, index, sequence, record_id) for index, (sequence, record_id) in enumerate(members)],
+    )
+    db.executemany(
+        "INSERT INTO chat_feed_pages VALUES(?,?,?)",
+        [(handle if offset == 0 else uuid4().hex, handle, offset) for offset in range(0, len(members), PAGE_SIZE)],
+    )
+    return handle
+
+
+def card(db, batch, actor):
+    from services.call_feed_actions import button
+
+    key = batch["batch"]
+    count = db.execute("SELECT count(*) FROM chat_feed_batch_items WHERE batch=?", (key,)).fetchone()[0]
+    feed = "feed" if actor.channel == "slack" else "/feed"
+    return {
+        "kind": "feed_overflow",
+        "fields": [
+            ["Calls", f"{count} more calls in your feed."],
+            ["Feed settings", f"Send {feed} to change your notifications."],
+        ],
+        "buttons": [button("feed_list", "List calls", key)],
+    }
+
+
+def uncertain_page(db, actor, now, cursor):
+    """Offer scoped recovery after an ambiguous native attempt without resending it."""
+    filters = "link_id=? AND scope=? AND uncertain=1 AND visible=1 AND expires>?"
+    params = (actor.link_id, scope(actor), now)
+    before = ""
+    if cursor:
+        row = db.execute(
+            f"SELECT created,batch FROM chat_feed_batches WHERE {filters} AND batch=?",
+            (*params, cursor),
+        ).fetchone()
+        if row is None:
+            return "This page is unavailable. Send /feed uncertain for current updates."
+        before = " AND (created,batch)<(?,?)"
+        params += tuple(row)
+    rows = db.execute(
+        f"SELECT batch FROM chat_feed_batches WHERE {filters}{before} ORDER BY created DESC,batch DESC LIMIT ?",
+        (*params, PAGE_SIZE + 1),
+    ).fetchall()
+    if not rows:
+        return "No unconfirmed call updates in the past seven days."
+    from services.call_feed_actions import command_hint
+
+    call = command_hint(actor)
+    feed = "feed" if actor.channel == "slack" else "/feed"
+    lines = ["Delivery could not be confirmed for these updates:"]
+    for row in rows[:PAGE_SIZE]:
+        lines.append(f"{call} list {row['batch']}")
+    if len(rows) > PAGE_SIZE:
+        lines.append(f"More: {feed} uncertain {rows[PAGE_SIZE-1]['batch']}")
+    return "\n".join(lines)

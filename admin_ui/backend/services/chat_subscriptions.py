@@ -10,7 +10,7 @@ import uuid
 from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
-from services import chat_authority, chat_call_feed, chat_links
+from services import chat_authority, chat_call_feed, chat_feed_pacing, chat_links
 
 
 LEASE = 60
@@ -218,9 +218,21 @@ def subscribe(owner, spec, *, actor=None):
 
 
 def _expire(db, now):
+    db.execute("""UPDATE chat_feed_batches SET uncertain=1 WHERE receipt IN
+        (SELECT receipt FROM chat_subscriptions WHERE state='attempted' AND lease_end<=?)""",(now,))
     # No durable send attempt means retry is safe. A recorded attempt may have reached the peer.
     db.execute("""UPDATE chat_subscriptions SET state='due',receipt=NULL,lease_end=NULL
                WHERE state='claimed' AND lease_end<=?""",(now,))
+    # A template can only announce a waiting report. Losing its receipt cannot
+    # consume the report or justify sending another notification.
+    db.execute("""UPDATE chat_subscriptions SET state='held',reason='awaiting_customer',
+               notice_accepted=0,lease_end=NULL,updated=?
+               WHERE state='attempted' AND lease_end<=? AND delivery_mode='template'
+               AND json_extract(event_spec,'$.kind') IN ('operator_feed','operator_digest')""", (now, now))
+    db.execute("""UPDATE chat_subscriptions SET state='due',reason=NULL,notice_accepted=0
+               WHERE state='held' AND reason='awaiting_customer' AND notice_accepted=0 AND EXISTS (
+                  SELECT 1 FROM chat_links l WHERE l.id=chat_subscriptions.link_id
+                  AND l.last_customer_at>? AND l.last_customer_at<=?)""", (now-86400, now))
     db.execute("""UPDATE chat_subscriptions SET state='uncertain',reason='unknown_delivery',
                last_occurrence=max(last_occurrence,occurrence),manual=NULL,lease_end=NULL
                WHERE state='attempted' AND lease_end<=?""",(now,))
@@ -300,8 +312,8 @@ def send_now(owner, handle, *, actor=None):
             raise Conflict()
 
 
-def _due(db, store, row, now, zone):
-    if row["paused"] or row["notice_accepted"] or row["state"] in {"claimed","attempted"}:
+def _due(db, store, row, now, zone, *, claim=False):
+    if row["paused"] or row["notice_accepted"] or row["reason"] == "awaiting_customer" or row["state"] in {"claimed","attempted"}:
         return None
     if row["state"] == "held" and now < row["updated"] + LEASE:
         return None
@@ -315,15 +327,14 @@ def _due(db, store, row, now, zone):
         if prefs is None:
             return None
         if kind == chat_call_feed.DIGEST_KIND:
+            if not chat_feed_pacing.budget(db,row,now).available:
+                return None
             return latest(now, max(row["created"], row["last_occurrence"]), zone, list(range(7)), prefs.digest_at)
         if prefs.level == "digest_only" or quiet_now(now, zone, prefs.quiet_start, prefs.quiet_end):
             return None
         if row["state"] in {"sent", "uncertain"} and now < row["updated"] + 15:
             return None
-        occurrence, passed = chat_call_feed.read_due(actor, prefs, row["last_occurrence"], zone)
-        if passed > row["last_occurrence"]:
-            db.execute("UPDATE chat_subscriptions SET last_occurrence=? WHERE handle=?", (passed, row["handle"]))
-        return occurrence
+        return chat_call_feed.due(db,row,actor,prefs,now,zone,claim=claim)
     if kind != "scheduled":
         from services.chat_report_events import latest_event
         actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],row["channel"],row["binding"])
@@ -377,6 +388,8 @@ def _prepare(cmd):
             raise Conflict()
         state, occurrence = row["state"], row["occurrence"]
         if cmd.op == "finish":
+            if state=="held" and row["reason"]=="awaiting_customer" and not row["notice_accepted"] and cmd.outcome=="uncertain":
+                return {"state":"uncertain"}
             if state=="held" and row["notice_accepted"] and cmd.outcome=="sent":
                 return {"state":"sent"}
             if state == cmd.outcome:
@@ -386,24 +399,29 @@ def _prepare(cmd):
             if cmd.outcome=="held":
                 reason = "template_unavailable" if row["delivery_mode"]=="template" else "delivery_unavailable"
                 return _held(db,row,now,reason)
+            if cmd.outcome=="uncertain":
+                db.execute("UPDATE chat_feed_batches SET uncertain=1 WHERE receipt=?", (row["receipt"],))
             if cmd.outcome in {"sent","uncertain"} and row["group_id"] is None:
                 from services.chat_approval import advance_outbound
                 advance_outbound(db,row["link_id"])
-            if cmd.outcome=="sent" and row["delivery_mode"]=="template":
-                db.execute("UPDATE chat_channel_settings SET template_verified=1 WHERE channel='whatsapp'")
-                db.execute("UPDATE chat_subscriptions SET notice_accepted=1 WHERE handle=?", (row["handle"],))
+            if row["delivery_mode"]=="template" and (
+                cmd.outcome=="sent" or json.loads(row["event_spec"]).get("kind") in chat_call_feed.MANAGED_KINDS
+            ):
+                if cmd.outcome=="sent":
+                    db.execute("UPDATE chat_channel_settings SET template_verified=1 WHERE channel='whatsapp'")
+                    db.execute("UPDATE chat_subscriptions SET notice_accepted=1 WHERE handle=?", (row["handle"],))
                 _held(db,row,now,"awaiting_customer")
                 # An inbound customer message can land between native acceptance and finish.
                 actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],*scope)
                 if actor and _delivery_mode(db,actor,now)=={"mode":"text"}:
                     db.execute("UPDATE chat_subscriptions SET notice_accepted=0,reason=NULL,state='due' WHERE handle=?",(row["handle"],))
-                return {"state":"sent"}
+                return {"state":cmd.outcome}
             db.execute("""UPDATE chat_subscriptions SET state=?,lease_end=NULL,reason=?,updated=?,manual=NULL,
                        last_occurrence=max(last_occurrence,occurrence) WHERE handle=?""",
                        (cmd.outcome,"unknown_delivery" if cmd.outcome=="uncertain" else None,now,row["handle"]))
             return {"state":cmd.outcome}
         if cmd.op == "claim":
-            occurrence = _due(db,store,row,now,zone)
+            occurrence = _due(db,store,row,now,zone,claim=True)
             if occurrence is None:
                 raise Conflict()
         elif state != "claimed":
@@ -422,6 +440,12 @@ def _prepare(cmd):
                 if due != occurrence:
                     return _held(db, row, now, "feed_settings_changed")
             spec["feed_settings"] = prefs
+            if kind == chat_call_feed.EVENT_KIND:
+                batch = chat_feed_pacing.pending(db,row,actor,prefs,now,zone)
+                if batch is not None and batch["last_seq"] == occurrence:
+                    spec["batch"] = batch["batch"]
+                if cmd.op=="attempt" and row["feed_batch"] != spec.get("batch"):
+                    return _held(db,row,now,"feed_settings_changed")
         after = row["window_start"]
         if cmd.op == "claim" and not (row["manual"] and occurrence==row["occurrence"] and after is not None):
             after = max(row["last_occurrence"],row["created"])
@@ -434,8 +458,8 @@ def _prepare(cmd):
         if cmd.op == "claim":
             receipt = secrets.token_urlsafe(32)
             db.execute("""UPDATE chat_subscriptions SET state='claimed',reason=NULL,receipt=?,occurrence=?,
-                       lease_end=?,updated=?,receipt_generation=?,delivery_mode=?,window_start=? WHERE handle=?""",
-                       (_digest(receipt),occurrence,now+LEASE,now,cmd.generation,mode["mode"],after,row["handle"]))
+                       lease_end=?,updated=?,receipt_generation=?,delivery_mode=?,window_start=?,feed_batch=? WHERE handle=?""",
+                       (_digest(receipt),occurrence,now+LEASE,now,cmd.generation,mode["mode"],after,spec.get("batch"),row["handle"]))
         else:
             receipt = cmd.receipt
         return actor, occurrence, receipt, mode, spec, after
@@ -466,7 +490,7 @@ async def _report_text(principal, occurrence):
     return text
 
 
-def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None):
+def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, feed_settings=None, batch_handle=None, source_available=True):
     # Projection can perform I/O. Check the same lease, identity and current grants afterwards.
     store = chat_links._store()
     with store.transaction() as db:
@@ -485,16 +509,44 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
         feed = kind in chat_call_feed.MANAGED_KINDS
         if feed and not chat_call_feed.eligible(db, store, actor, feed_settings, now, _zone(), kind):
             return _held(db, row, now, "feed_settings_changed")
-        if mode["mode"]=="text" and not text and not (feed and (card is not None or cmd.op == "claim")):
-            return _held(db,row,now,"source_unavailable")
-        if _delivery_mode(db,actor,now) != mode:
-            return _held(db,row,now,"customer_window_unverified")
-        if cmd.op=="attempt":
+        if not source_available:
+            return _held(db, row, now, "source_unavailable")
+        batch = None
+        if batch_handle is not None:
+            batch = chat_feed_pacing.pending(db, row, actor, feed_settings, now, _zone())
+            if batch is None or batch["batch"] != batch_handle or batch["last_seq"] != occurrence:
+                return _held(db, row, now, "feed_settings_changed")
+            if cmd.op == "attempt" and mode["mode"] == "text":
+                card = chat_feed_pacing.card(db, batch, actor)
+        if mode["mode"] == "text" and not text and not (feed and (card is not None or cmd.op == "claim")):
+            return _held(db, row, now, "source_unavailable")
+        if _delivery_mode(db, actor, now) != mode:
+            return _held(db, row, now, "customer_window_unverified")
+        if cmd.op == "attempt":
+            if feed:
+                individual = kind == chat_call_feed.EVENT_KIND and batch is None and mode["mode"] == "text"
+                if not chat_feed_pacing.reserve(db, row, now, individual=individual):
+                    return _held(db, row, now, "feed_pacing")
+                if individual:
+                    from services import call_feed_actions
+
+                    batch_handle = chat_feed_pacing.create(
+                        db, row, actor, feed_settings, [(occurrence, card["_record_id"])], now, _zone(), grouped=False
+                    )
+                    card = call_feed_actions.for_delivery(db, actor, card, occurrence, now)
+                if batch_handle is not None and mode["mode"] == "text":
+                    db.execute(
+                        "UPDATE chat_feed_batches SET visible=1,receipt=?,expires=? WHERE batch=?",
+                        (_digest(receipt), now + chat_feed_pacing.LIST_LIFETIME, batch_handle),
+                    )
             if row["group_id"] is None:
                 from services.chat_approval import advance_outbound
-                advance_outbound(db,row["link_id"])
-            db.execute("UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=?,delivery_mode=? WHERE handle=?",
-                       (now+LEASE,now,mode["mode"],row["handle"]))
+
+                advance_outbound(db, row["link_id"])
+            db.execute(
+                "UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=?,delivery_mode=? WHERE handle=?",
+                (now + LEASE, now, mode["mode"], row["handle"]),
+            )
         return {"receipt":receipt,"destination":actor.group_id or actor.external_id,
                 "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if text is not None else {}),**({"card":card} if card is not None else {})}
 
@@ -506,11 +558,15 @@ async def exchange(payload):
         return prepared
     actor, occurrence, receipt, mode, spec, after = prepared
     text = card = None
+    source_available = True
     if mode["mode"]=="text":
         kind = spec.get("kind", "scheduled")
         if kind == chat_call_feed.EVENT_KIND:
             if cmd.op == "attempt":
-                card = await chat_call_feed.read_event(actor, occurrence, _zone(), spec["feed_settings"].level)
+                if "batch" in spec:
+                    source_available = await asyncio.to_thread(chat_call_feed.history_available)
+                else:
+                    card = await chat_call_feed.read_event(actor, occurrence, _zone(), spec["feed_settings"].level)
         elif kind == chat_call_feed.DIGEST_KIND:
             if cmd.op == "attempt":
                 from services.chat_call_digest import render
@@ -529,7 +585,7 @@ async def exchange(payload):
             from services.chat_report_events import project_event
             text = await project_event(actor,spec,after=after,occurrence=occurrence)
     return await asyncio.to_thread(
-        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings")
+        _authorize_payload, cmd, actor, occurrence, receipt, mode, text, card, spec.get("feed_settings"), spec.get("batch"), source_available
     )
 
 
