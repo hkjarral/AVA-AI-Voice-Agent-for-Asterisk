@@ -46,33 +46,104 @@ def fields():
     return result
 
 
-def _matches(message, identifier):
-    # Exact aliases are identities, never instructions or literal field values.
+def _literal_values(values):
+    if isinstance(values, dict):
+        for value in values.values():
+            yield from _literal_values(value)
+    elif isinstance(values, (tuple, list)):
+        for value in values:
+            yield from _literal_values(value)
+    elif isinstance(values, str) and values:
+        yield unicodedata.normalize("NFKC", values).casefold()
+
+
+def _identity_text(message, values=()):
+    # Assignment operands are content, not identities. Keep the target clause.
     text = unicodedata.normalize("NFKC", message).casefold()
-    value = unicodedata.normalize("NFKC", identifier).casefold()
-    return bool(value and re.search(r"(?<![\w.-])" + re.escape(value) + r"(?![\w-]|\.\w)", text))
+    assignment = re.search(
+        r"\b(?:greeting|prompt|voice|display[ _]name|role[ _]label|audio[ _]profile|engine|tools)\b"
+        r"[^;\n]*?\s(?:to|as|with)\s+|\b(?:greeting|prompt|voice)\s*[:=]\s*", text)
+    if assignment is not None:
+        text = text[:assignment.start()] + re.split(r"\s(?:to|as|with)\s+|[:=]", assignment.group(0), maxsplit=1)[0]
+    # Concrete operands also cover ordinary phrasings without field labels.
+    # Only mask an operand after an assignment separator, so a repeated name in
+    # the target clause (or a one-word clarification) retains its identity.
+    for value in sorted(_literal_values(values), key=len, reverse=True):
+        spans = list(re.finditer(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text))
+        if spans:
+            span = spans[-1]
+            if re.search(r"\b(?:to|as|with)\s+|[:=]\s*", text[:span.start()]):
+                text = text[:span.start()] + " " * len(span.group()) + text[span.end():]
+    return text
 
 
-def matches(words, directory):
-    return [agent for agent in directory if any(
-        _matches(message, alias) for message in words
-        for alias in {agent["slug"], agent["slug"].replace("_", " "), agent["display_name"]})]
+def _mentions(message, directory, values=()):
+    text = _identity_text(message, values)
+    found = []
+    for agent in directory:
+        for alias in {agent["slug"], agent["slug"].replace("_", " "), agent["display_name"]}:
+            alias = unicodedata.normalize("NFKC", alias).casefold()
+            if not alias:
+                continue
+            for match in re.finditer(r"(?<![\w.-])" + re.escape(alias) + r"(?![\w-]|\.\w)", text):
+                found.append((match.start(), match.end(), agent["slug"]))
+    # Suppress only contained shorter aliases. Separate mentions and duplicate
+    # full aliases remain ambiguous.
+    slugs = {slug for start, end, slug in found if not any(
+        other_start <= start and end <= other_end and other_end - other_start > end - start
+        for other_start, other_end, _ in found)}
+    return [agent for agent in directory if agent["slug"] in slugs]
 
 
-def target(words, slug, directory):
-    named = matches(words, directory)
+def matches(words, directory, *, values=()):
+    # A clarification answer is a current message; a pronoun falls back one
+    # message at a time rather than accumulating every target in the chat.
+    for message in reversed(words):
+        named = _mentions(message, directory, values)
+        if named:
+            return named
+    return []
+
+
+def target(words, slug, directory, *, values=()):
+    named = matches(words, directory, values=values)
     return len(named) == 1 and named[0]["slug"] == slug
 
 
-def clarification(words, directory):
-    named = matches(words, directory)
-    if len(named) < 2:
-        return None
-    # Names are inert directory data; remove controls and question punctuation
-    # so even an adversarial name cannot turn this into several questions.
+def _question(agents):
+    # Names are inert directory data; remove controls and question punctuation.
     def label(agent):
         from services.business_profile import _native_name
         name = " ".join(agent["display_name"].split())
         name = "".join(c for c in name if c.isprintable() and c not in "?<>`")[:80]
         return f'{_native_name(name)} ({agent["slug"]})' if name else agent["slug"]
-    return "Which agent do you mean: " + ", ".join(label(agent) for agent in named[:8]) + "?"
+    return "Which agent do you mean: " + ", ".join(label(agent) for agent in agents[:8]) + "?" if agents else "Which agent should I use?"
+
+
+def clarification(words, directory, *, values=()):
+    named = matches(words, directory, values=values)
+    return _question(named) if len(named) > 1 else None
+
+
+def missing_detail(words, directory, calls=()):
+    """Ask for one missing operand after a rejected clean-builder candidate."""
+    agent_calls = [call for call in calls if call.name in {"prepare_agent_text_update", "propose_agent_update"}]
+    if agent_calls:
+        named = matches(words, directory)
+        if len(named) != 1:
+            return _question(named or directory)
+        for call in agent_calls:
+            if call.name == "prepare_agent_text_update":
+                field = call.arguments.get("field")
+                if field not in {"greeting", "prompt"}:
+                    return "Which field should I change for that agent?"
+                return f"How should I change the {field}?"
+            changes = call.arguments.get("changes", {})
+            if isinstance(changes, dict) and len(changes) == 1:
+                field = next(iter(changes))
+                if field in {"greeting", "prompt"}:
+                    return f"What should the new {field} say?"
+                if field in {"voice", "engine", "display_name"}:
+                    return f"What should the new {field.replace('_', ' ')} be?"
+        return "Which field should I change for that agent?"
+    return "Which setting should I change?"

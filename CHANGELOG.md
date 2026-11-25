@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Chat can switch from one agent to another in a conversation and accept a one-word clarification. A name inside a replacement greeting stays part of the greeting. AVA asks for the missing agent or wording when a request is incomplete.
+- A bare confirmation cannot turn a setting on or off. Operators can ask to clear an optional field in ordinary language and review the proposed change before applying it.
+
 - Direct-chat action requests explain when an authorized administrator must request the card. Suspended cards give their original approver web Undo guidance, and safe operator-typed draft requests remain available for follow-ups while bot replies stay neutral.
 
 - Operators can shorten or translate a named Agent greeting or prompt without typing its replacement. AVA reads only the named current text, isolates the rewrite from other context and tools, and checks the field is still current before saving a draft for human approval. These drafts use the same reviewed proposal writer as other agent edits.

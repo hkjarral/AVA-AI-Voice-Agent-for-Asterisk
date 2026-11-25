@@ -122,3 +122,55 @@ async def test_large_directory_keeps_mentioned_identities_and_allows_setting_req
                          [call("propose_setting_change",args,"draft-again")], "Review this change."])
     result = await runtime.ask(ADMIN,words)
     assert result.proposals
+
+
+@pytest.mark.parametrize("words,expected", [
+    (("Shorten the Desk greeting", "Now shorten the Sales greeting"), "sales"),
+    (("Shorten the Desk or Sales greeting", "Sales"), "sales"),
+    (("Shorten the Front Desk greeting",), "front"),
+    (("Set the Desk greeting to Thanks for calling Sales",), "desk"),
+    (("Shorten the Desk greeting", "Translate it to Spanish"), "desk"),
+])
+def test_current_target_longest_alias_and_literal_value_span(words, expected):
+    from assistant.draft_directory import matches, target
+    directory = [{"slug":"desk","display_name":"Desk"}, {"slug":"sales","display_name":"Sales"},
+                 {"slug":"front","display_name":"Front Desk"}]
+    assert [a["slug"] for a in matches(words, directory)] == [expected]
+    assert target(words, expected, directory)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words,args,expected", [
+    ("Shorten the greeting", {"slug":"desk","field":"greeting","instruction":"Shorten the greeting"}, "Which agent"),
+    ("Change Desk", {"slug":"desk","field":"engine","instruction":"Change Desk"}, "Which field"),
+    ("Change the Desk greeting", {"slug":"desk","changes":{"greeting":"fabricated"},"reasons":{"greeting":"Change the Desk greeting"}}, "What should the new greeting say?"),
+])
+async def test_missing_detail_question_is_specific(site, monkeypatch, words, args, expected):
+    name = "propose_agent_update" if "changes" in args else "prepare_agent_text_update"
+    script(monkeypatch, [[call(name,args,"recognize")], [call(name,args,"draft")]])
+    result = await runtime.ask(ADMIN, words)
+    assert not result.proposals and expected in result.text and result.text.count("?") == 1
+    if expected == "Which agent":
+        assert "Desk" in result.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("words", ["Set the Desk greeting to Thanks for calling Sales", "Set what Desk says when it picks up to Thanks for calling Sales"])
+async def test_name_inside_literal_value_does_not_choose_target(site, monkeypatch, words):
+    with AgentsStore() as db:
+        db.create(display_name="Sales",slug="sales",provider="local",prompt="Help",greeting="Hello")
+    args = {"slug":"desk", "changes":{"greeting":"Thanks for calling Sales"}, "reasons":{"greeting":words}}
+    script(monkeypatch, [[call("propose_agent_update",args,"recognize")],
+                         [call("propose_agent_update",args,"draft")],
+                         [call("propose_agent_update",args,"draft-again")], "Review this change."])
+    result = await runtime.ask(ADMIN, words)
+    assert result.proposals and proposals.list()[0]["target"] == "agent:desk"
+    assert proposals.list()[0]["changes"][0]["after"] == "Thanks for calling Sales"
+
+
+def test_literal_exclusion_preserves_target_when_value_repeats_its_name():
+    from assistant.draft_directory import target
+    directory = [{"slug":"desk","display_name":"Desk"}, {"slug":"sales","display_name":"Sales"}]
+    words = ("Shorten Desk greeting", "Set the Sales greeting to Sales")
+    assert target(words, "sales", directory, values={"greeting":"Sales"})
+    assert not target(words, "desk", directory, values={"greeting":"Sales"})

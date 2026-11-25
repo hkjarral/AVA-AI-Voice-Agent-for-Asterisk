@@ -37,7 +37,7 @@ def test_reverse_action_uses_natural_words_and_exact_proposal_identity():
     assert not grounded("request_action", args, ("Put that back the way it was.",))
 
 
-def test_custom_action_uses_human_words_without_an_internal_action_name(monkeypatch):
+def test_unknown_boolean_action_cannot_borrow_an_unrelated_settings_meaning(monkeypatch):
     from services import chat_actions
 
     class Inputs(BaseModel):
@@ -45,7 +45,9 @@ def test_custom_action_uses_human_words_without_an_internal_action_name(monkeypa
         enabled: bool
 
     monkeypatch.setitem(chat_actions.ACTIONS, "fixture.toggle", SimpleNamespace(inputs=Inputs))
-    assert grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":False}, "operator_evidence":"Interruptions should be off."},
+    # A future action must define its operand meaning before typed interruption
+    # intent can ground its arbitrary `enabled` parameter.
+    assert not grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":False}, "operator_evidence":"Interruptions should be off."},
                     ("Interruptions should be off.",))
     assert not grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":True}},
                         ("Interruptions should be off.",))
