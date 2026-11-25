@@ -49,7 +49,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 
 export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
     const [tab,setTab]=useState(() => new URLSearchParams(window.location.search).has('draft')||window.location.hash.toLowerCase()==='#calling'
-        ? 'Calling' : window.location.hash === '#operations' ? 'Operations' : window.location.hash.toLowerCase() === '#alerts' ? 'Alerts' : 'Overview');
+        ? 'Calling' : window.location.hash === '#operations' ? 'Operations' : ['#alerts','#phone-lines'].includes(window.location.hash.toLowerCase()) ? 'Alerts' : 'Overview');
     const {confirm}=useConfirmDialog();
     async function selectTab(next:string) {
         if (next===tab) return;

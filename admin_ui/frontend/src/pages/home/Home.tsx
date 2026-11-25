@@ -31,7 +31,7 @@ function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (va
 }
 
 export default function Home() {
-    const { isAdmin, capabilities } = useAuth();
+    const { isAdmin, capabilities, user } = useAuth();
     const config = isAdmin || capabilities.includes('config.read');
     const calls = isAdmin || capabilities.includes('calls.read');
     const [question, setQuestion] = useState('');
@@ -99,9 +99,13 @@ export default function Home() {
     return (
         <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
             <PageHeader title="Home" actions={config && (
+                <div className="flex flex-wrap gap-2">
+                {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') &&
+                    <Link className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`} to="/ava-bot#phone-lines">Phone lines</Link>}
                 <Link to={topologyPage.path} className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`}>
                     {topologyPage.label}
                 </Link>
+                </div>
             )}/>
             {calls && (
                 <Card title="Ask AVA">

@@ -8,7 +8,7 @@ import Home from './Home';
 import { QueryContext, QueryStore } from '../../lib/query';
 
 vi.mock('axios');
-const access = vi.hoisted(() => ({ isAdmin: false, capabilities: ['calls.read', 'config.read'] }));
+const access = vi.hoisted(() => ({ user: {is_recovery:false}, isAdmin: false, capabilities: ['calls.read', 'config.read'] }));
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => access }));
 const ask = vi.hoisted(() => vi.fn());
 vi.mock('../../components/assistant/AskAvaDrawer', () => ({ openAskAva: ask }));
@@ -307,4 +307,17 @@ it('lets only an administrator dismiss the optional chat card independently of o
     fireEvent.click(screen.getByRole('button',{name:'Dismiss chat card'}));
     await waitFor(()=>expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull());
     expect(axios.post).toHaveBeenCalledWith('/api/home/checklist/dismiss?item=chat');
+});
+
+it.each([[true,false,true],[true,true,false],[false,false,false]])('limits the Phone lines shortcut to the named administrator',async(admin,recovery,visible)=>{
+    access.isAdmin=admin;
+    access.user.is_recovery=recovery;
+    try {
+        page();
+        await screen.findByRole('heading',{name:'Home'});
+        const link=screen.queryByRole('link',{name:'Phone lines'});
+        if (visible) expect(link).toHaveAttribute('href','/ava-bot#phone-lines');
+        else expect(link).toBeNull();
+        expect(axios.get).not.toHaveBeenCalledWith('/api/chat/phone-lines', expect.anything());
+    } finally { access.user.is_recovery=false; }
 });

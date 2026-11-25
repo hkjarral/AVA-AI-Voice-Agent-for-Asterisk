@@ -1,5 +1,5 @@
 import axios from 'axios';
-import {useRef, useState} from 'react';
+import {useEffect, useRef, useState} from 'react';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, TextInput} from '../ui';
 import HelpTooltip from '../ui/HelpTooltip';
@@ -23,6 +23,10 @@ function draft(value:Inventory):Draft {
 }
 
 export default function PhoneLines({canName}:{canName:boolean}) {
+    const heading=useRef<HTMLHeadingElement>(null);
+    useEffect(()=>{
+        if (window.location.hash.toLowerCase()==='#phone-lines') heading.current?.focus();
+    },[]);
     const [needsRefresh, setNeedsRefresh] = useState(false);
     const accepted=useRef<Draft|null>(null);
     const form=useSettingsForm<Draft>({
@@ -58,7 +62,7 @@ export default function PhoneLines({canName}:{canName:boolean}) {
     }));
     return <section className="space-y-3 rounded-lg border bg-card p-4" aria-labelledby="phone-lines-title">
         <div className="flex items-center gap-2">
-            <h2 id="phone-lines-title" className="text-lg font-semibold">Phone lines</h2>
+            <h2 ref={heading} tabIndex={-1} id="phone-lines-title" className="text-lg font-semibold">Phone lines</h2>
             <HelpTooltip ariaLabel="About phone line names" content="AVA uses these names when you ask about a line. Naming a line changes its label in AVA. Your phone system and call routing stay as configured."/>
         </div>
         {form.loading && <p role="status">Checking phone lines…</p>}
