@@ -1,0 +1,109 @@
+import axios from 'axios';
+import {useRef,useState} from 'react';
+import {useSettingsForm} from '../../hooks/useSettingsForm';
+import {Button,TextInput,Toggle} from '../ui';
+import {SaveBar} from '../ui/SaveBar';
+
+const url='/api/chat/alert-settings';
+const limits=[
+    ['line_hold','Line outage hold (seconds)',1,3600,60],
+    ['offline_hold','Extension offline hold (seconds)',1,3600,60],
+    ['recovery_hold','Healthy recovery hold (seconds)',1,3600,60],
+    ['failure_count','Distinct failed calls',1,100,3],
+    ['failure_window','Failure window (seconds)',30,3600,300],
+    ['wait_hold','Queue wait (seconds)',1,3600,60],
+    ['volume_min','Minimum calls for a volume alert',1,10000,10],
+    ['volume_ratio','Volume compared with the usual hour',1,100,3],
+    ['baseline_samples','Comparable hours in the baseline',3,30,7],
+    ['repeat_count','Calls from one verified caller',1,1000,5],
+    ['repeat_window','Repeat-caller window (seconds)',60,3600,600],
+] as const;
+type Threshold=typeof limits[number][0];
+type Snapshot={version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
+    kinds:{id:string;label:string;available:boolean;guidance:string}[];eligible_extensions:{id:string;label:string}[];extensions_available:boolean};
+function valid(value:Snapshot){return (!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id)))&&limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));}
+
+export default function AlertSettings(){
+    const accepted=useRef<Snapshot|undefined>(undefined);
+    const [mustReload,setMustReload]=useState(false);
+    const form=useSettingsForm<Snapshot>({
+        load:async()=>{
+            const {data}=await axios.get<Snapshot>(url);
+            if(!Array.isArray(data.kinds)||!Array.isArray(data.eligible_extensions))throw new Error('Refresh alerts to load current settings.');
+            setMustReload(false);return data;
+        },
+        canSave:value=>!mustReload&&valid(value),
+        save:async value=>{
+            try{
+                accepted.current=(await axios.put<Snapshot>(url,{enabled:value.enabled,registration_reads:value.registration_reads,selected_extensions:value.selected_extensions,
+                    thresholds:value.thresholds,expected:value.version})).data;
+            }catch(error){
+                setMustReload(true);
+                const status=(error as {response?:{status?:number}})?.response?.status;
+                throw new Error(status===409?'Alert settings changed. Refresh alerts and review the saved choices before editing again.':
+                    'AVA could not confirm the change. Refresh alerts and review the saved choices before trying again.');
+            }
+        },
+        acceptedValue:value=>accepted.current??value,
+        invalidate:['changes','home'],
+    });
+    const value=form.value;
+    return <section className="space-y-5 rounded-lg border bg-card p-4" aria-labelledby="operator-alert-settings">
+        <h2 id="operator-alert-settings" className="text-lg font-semibold">Operator alert rules</h2>
+        <p>Choose which conditions AVA monitors. These controls do not place calls or change Asterisk. Recipient and delivery preferences are managed separately.</p>
+        <p>Defaults: 60 seconds before alerting on an offline extension or known queue wait, 60 healthy seconds before resolving an offline extension, and 3 distinct calls failing at one recorded stage in 5 minutes. This holds brief interruptions without treating an idle period as recovery.</p>
+        <p>Saved choices are read on the next check, about every 10 seconds. No restart is needed.</p>
+        <p>Unknown or missing evidence never means all clear. Turning a kind off stops its evaluation and holds any existing episode until fresh evidence is available after it is enabled again.</p>
+        {form.loading&&<p role="status">Loading alerts…</p>}
+        {!value&&form.error!=null&&<p role="alert">AVA could not read alert settings. Sign in as an administrator with configuration approval, then select Refresh alerts.</p>}
+        {value&&<>
+            <div>
+                <label className="flex items-center gap-2">
+                    <Toggle aria-label="Read local Asterisk registrations" checked={value.registration_reads === true}
+                        disabled={form.saving} onChange={event=>{
+                            const enabled=event.target.checked;
+                            form.setValue(old=>({...old,registration_reads:enabled,enabled:enabled?old.enabled:{...old.enabled,phone_line_down:false}}));
+                        }}/>Read local Asterisk registrations
+                </label>
+                <p className="text-sm text-muted-foreground">Authorized operators can check outbound line registration in Ask AVA.
+                    A reply in a linked chat sends that status to the chat service. Turn on Phone line down below to check every minute.</p>
+            </div>
+            <fieldset className="space-y-3" disabled={form.saving}>
+                <legend className="font-semibold">Alert kinds</legend>
+                {value.kinds.map(kind=><div key={kind.id}>
+                    <label className="flex items-center gap-2"><Toggle aria-label={kind.label} disabled={!kind.available || (kind.id === "phone_line_down" && !value.registration_reads)} checked={value.enabled[kind.id]===true}
+                        onChange={event=>form.setValue(old=>({...old,enabled:{...old.enabled,[kind.id]:event.target.checked}}))}/>{kind.label}</label>
+                    <p className="text-sm text-muted-foreground">{kind.guidance}{!kind.available&&' This kind cannot be enabled until a verified source is connected.'}</p>
+                </div>)}
+            </fieldset>
+            <fieldset className="space-y-2" disabled={form.saving}>
+                <legend className="font-semibold">Extensions to monitor</legend>
+                <p>Choose existing destinations used by an active agent’s transfer tools. No extensions are selected by default.</p>
+                {!value.extensions_available&&<p role="status">AVA cannot read eligible transfer extensions. Check Agents and refresh alerts before choosing an extension.</p>}
+                {!value.selected_extensions.length&&<p>No extensions are selected. Extension-offline monitoring waits until you select and save one.</p>}
+                {value.eligible_extensions.map(extension=><label className="flex items-center gap-2" key={extension.id}>
+                    <Toggle role="checkbox" aria-label={'Monitor '+extension.label} checked={value.selected_extensions.includes(extension.id)}
+                        onChange={event=>form.setValue(old=>({...old,selected_extensions:event.target.checked?[...old.selected_extensions,extension.id]:old.selected_extensions.filter(id=>id!==extension.id)}))}/>{extension.label}
+                </label>)}
+                {value.selected_extensions.filter(id=>!value.eligible_extensions.some(row=>row.id===id)).map(id=><label className="flex items-center gap-2" key={id}>
+                    <Toggle role="checkbox" checked aria-label={'Remove unavailable extension '+id} onChange={()=>form.setValue(old=>({...old,selected_extensions:old.selected_extensions.filter(row=>row!==id)}))}/>
+                    {value.extensions_available?`${id} is not currently an eligible transfer destination. Clear this choice before saving.`:`${id} is saved, but AVA cannot verify it right now. Check Agents and refresh alerts, or clear this choice.`}
+                </label>)}
+            </fieldset>
+            <fieldset className="grid gap-4 md:grid-cols-2" disabled={form.saving}>
+                <legend className="font-semibold">Thresholds</legend>
+                <p className="md:col-span-2">Limits for unavailable kinds can be prepared here, but saving a limit does not connect a missing source or enable that kind.</p>
+                {limits.map(([key,label,min,max,defaultValue])=><label className="block" key={key}>{label}
+                    <TextInput aria-label={label} type="number" min={min} max={max} step={key==='volume_ratio'?'0.1':'1'} value={value.thresholds[key]}
+                        onChange={event=>form.setValue(old=>({...old,thresholds:{...old.thresholds,[key]:Number(event.target.value)}}))}/>
+                    <span className="text-sm text-muted-foreground">Default {defaultValue}; allowed {min}–{max}.</span>
+                </label>)}
+            </fieldset>
+            {!valid(value)&&<p role="alert">Choose whole numbers within the displayed ranges and clear unavailable extension choices. The volume comparison may use a decimal.</p>}
+            <SaveBar dirty={form.dirty} saving={form.saving} disabled={mustReload||!valid(value)} error={form.error} lastResult={form.lastResult}
+                applyHint="Applies immediately" onSave={()=>void form.save()} onReset={form.reset}/>
+            <a className="underline" href="/changes">Open Change History</a>
+        </>}
+        <Button variant="secondary" disabled={form.saving} onClick={()=>void form.reload()}>Refresh alerts</Button>
+    </section>;
+}

@@ -74,3 +74,18 @@ it('keeps a profile draft while an operator reviews a tab change',async()=>{
     expect(confirmLeave).toHaveBeenCalled();
     expect(screen.getByLabelText('Bot name')).toHaveValue('Pip');
 });
+
+it('opens Alerts from its deep link and keeps unsaved rule edits on a tab change',async()=>{
+    window.history.replaceState(null,'','/ava-bot#alerts');
+    const alert={version:1,enabled:{caller_waiting:true},selected_extensions:[],eligible_extensions:[],extensions_available:true,
+        kinds:[{id:'caller_waiting',label:'Caller waiting',available:true,guidance:'Known queue entry only.'}],
+        thresholds:{line_hold:60,offline_hold:60,recovery_hold:60,failure_count:3,failure_window:300,wait_hold:60,volume_min:10,volume_ratio:3,baseline_samples:7,repeat_count:5,repeat_window:600}};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/alert-settings'?alert:{generation:1,channel_state:'ready'}}));
+    render(<AvaBotPage named/>);
+    expect(screen.getByRole('tab',{name:'Alerts'})).toHaveAttribute('aria-selected','true');
+    fireEvent.change(await screen.findByLabelText('Queue wait (seconds)'),{target:{value:'90'}});
+    fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
+    expect(confirmLeave).toHaveBeenCalledWith(expect.objectContaining({description:'Your alert rules have unsaved edits.'}));
+    expect(screen.getByLabelText('Queue wait (seconds)')).toHaveValue(90);
+    window.history.replaceState(null,'','/');
+});

@@ -363,3 +363,11 @@ Listen requires call content access and a recording for the selected call. In a 
 Set `AVA_UI_BASE_URL` in Admin’s environment to the HTTPS origin operators use for AVA, such as `https://ava.example.org`, to send a clickable link. Without it, the chat supplies the path to append to the operator’s own AVA address. A local development install may use HTTP on a numeric loopback address.
 
 The isolated change builder receives Core’s fixed field definitions and a directory containing only agent slugs and display names. Operators may use ordinary language or an agent’s display name. If names match several agents, AVA asks which one and shows literal, safely escaped names and IDs. Directory names never supply replacement text. Core checks the chosen identity again before writing a draft; a changed or deleted identity requires a fresh request. Boolean meanings are interpreted from the sender’s verbatim typed request, while replacement text and numbers must occur in that sender’s words. Large installations send only mentioned identities once the full directory would exceed its bounded context.
+
+### Phone line registration and alerts
+
+On a host that also runs Asterisk, open **AVA Bot → Alerts** and turn on **Read local Asterisk registrations**. Save the change. An authorized operator can then ask for outbound line registration status. Sending the reply in a linked chat shares that status with the chat service.
+
+To receive an alert when a working registration drops, enable **Phone line down** and save. AVA samples once a minute. By default, two observations a minute apart confirm the change. A stopped registration or a missing observation leaves the result unknown. A registration recovery tells you that Asterisk registered again. Check Call History separately when investigating missed calls.
+
+Choose **Extensions to monitor** to watch configured transfer destinations. Set the offline and recovery delays under **Thresholds**. A newly selected extension must first be observed online before AVA can report that it went offline.

@@ -78,6 +78,9 @@ async def test_real_history_stage_evidence_callback_and_opaque_subjects(site,mon
 async def test_p1_queue_wait_and_configured_extension_transitions(site,monkeypatch):
     def snapshot(t,state,queue=True,wait=70.):
         return PBXState(observed_at=float(t),coverage={'state':'known','since':float(t)},live_channels=1,queued_callers=int(queue),endpoints=[{'technology':'PJSIP','resource':'100','state':state,'since':float(t)}],queues=[{'channel_id':'private-leg','queue':'Private Queue','state':'known','wait_seconds':wait}] if queue else [])
+    from services import chat_alert_settings
+    policy=chat_alert_settings.defaults();policy['selected_extensions']=['PJSIP/100']
+    monkeypatch.setattr(chat_alert_settings,'read',lambda:policy)
     read=AsyncMock(return_value=snapshot(0,'online',False));monkeypatch.setattr(sources.PBXStateClient,'read',read)
     await evaluator.evaluate(now=0.)
     for t in range(10,81,10):

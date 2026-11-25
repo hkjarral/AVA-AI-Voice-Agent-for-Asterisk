@@ -360,10 +360,9 @@ async def background():
         import logging
         logging.getLogger(__name__).warning("PBX alerts are unavailable; check private alert storage")
     else:
-        from services import pbx_commands, pbx_registration_monitor
+        from services import pbx_registration_monitor
         extra_timers.append(asyncio.create_task(chat_alert_evaluator.periodic(), name="pbx-alert-evaluator"))
-        if pbx_commands.registration_reads_enabled():
-            extra_timers.append(asyncio.create_task(pbx_registration_monitor.periodic(), name="pbx-registration-monitor"))
+        extra_timers.append(asyncio.create_task(pbx_registration_monitor.periodic(), name="pbx-registration-monitor"))
     timer = asyncio.create_task(periodic(), name="home-alert-evaluator")
     try:
         yield

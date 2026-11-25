@@ -12,6 +12,13 @@ from services import pbx_commands, pbx_registration_monitor as monitor
 def site(tmp_path, monkeypatch):
     monkeypatch.setenv("AAVA_ADMIN_STATE_DIR", str(tmp_path))
     monkeypatch.setenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "true")
+    from services import chat_alert_settings
+    read = chat_alert_settings.read
+    def policy():
+        result = read()
+        result["enabled"]["phone_line_down"] = result["registration_reads"]
+        return result
+    monkeypatch.setattr(chat_alert_settings, "read", policy)
     return evaluator._key()
 
 

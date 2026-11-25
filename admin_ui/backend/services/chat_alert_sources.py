@@ -111,7 +111,7 @@ def transfer_observations(transfer, call_id, key, now):
     return result
 
 
-def _history(now,roster,key):
+def _history(now,roster,key,failure_window=300):
     if os.getenv('CALL_HISTORY_ENABLED','true').lower() not in {'1','yes','true'}:return (),False
     path=Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db')
     if path.is_symlink() or not path.is_file():return (),False
@@ -123,7 +123,7 @@ def _history(now,roster,key):
         deadline=time.monotonic()+2
         db.set_progress_handler(lambda:int(time.monotonic()>deadline),10000)
         predicate=ordinary_call_predicate(db)
-        cutoff=datetime.fromtimestamp(now-300,timezone.utc).isoformat()
+        cutoff=datetime.fromtimestamp(now-failure_window,timezone.utc).isoformat()
         rows=db.execute(f'''SELECT id,call_id,context_name,routing_method,start_time,end_time,
             CASE WHEN length(diagnostics_snapshot)<=65536 THEN diagnostics_snapshot END AS diagnostics_snapshot
             FROM call_records WHERE {predicate} AND julianday(end_time)>=julianday(?)
@@ -159,22 +159,22 @@ def _history(now,roster,key):
     return tuple(observations),complete
 
 
-def _local(now,key):
+def _local(now,key,policy=None):
     roster=_roster();targets=None
     try:targets=_extension_targets(roster) if roster is not None else None
     except (ValueError,TypeError,OSError,KeyError):pass
-    try:history,_=_history(now,roster,key)
+    try:history,_=_history(now,roster,key,policy["thresholds"]["failure_window"] if policy is not None else 300)
     except (sqlite3.Error,OSError,ValueError,TypeError):
         history=tuple(Observation(rules.Failures(subject=r['slug'],observed_at=now,known=False,calls=()),'history_agent') for r in roster or ())
     return targets,history
 
-async def _bounded_local(now,key):
+async def _bounded_local(now,key,policy=None):
     if not _io.acquire(blocking=False):return None,()
     future=Future()
     def worker():
         try:
             if not future.set_running_or_notify_cancel():return
-            future.set_result(_local(now,key))
+            future.set_result(_local(now,key,policy))
         except Exception:future.set_result((None,()))
         finally:_io.release()
     try:threading.Thread(target=worker,daemon=True,name='pbx-alert-evidence').start()
@@ -182,13 +182,19 @@ async def _bounded_local(now,key):
     try:return await asyncio.wait_for(asyncio.wrap_future(future),LOCAL_TIMEOUT)
     except TimeoutError:return None,()
 
-async def collect(*,now,key):
+async def collect(*,now,key,policy=None):
+    if policy is not None and not any(policy["enabled"].values()):
+        return Batch(())
     async def pbx():
+        if policy is not None and not (
+            policy["enabled"]["caller_waiting"] or policy["enabled"]["extension_offline"] and policy["selected_extensions"]
+        ):
+            return None
         try:
             async with asyncio.timeout(4):
                 async with _client_lock:return await _client.read()
         except (TimeoutError,OSError,ValueError):return None
-    snapshot,(targets,history)=await asyncio.gather(pbx(),_bounded_local(now,key))
+    snapshot,(targets,history)=await asyncio.gather(pbx(),_bounded_local(now,key,policy))
     from services import pbx_registration_monitor
     registration = await asyncio.to_thread(pbx_registration_monitor.observations, key, now)
     observations = [*history, *registration]
@@ -196,6 +202,9 @@ async def collect(*,now,key):
     if snapshot is not None:
         stamp=snapshot.observed_at if snapshot.observed_at is not None else now
         if targets is not None:
+            if policy is not None:
+                selected = set(policy["selected_extensions"])
+                targets = {identity for identity in targets if "/".join(identity) in selected}
             lookup={(e.technology,e.resource):e for e in snapshot.endpoints}
             for identity in sorted(targets):
                 endpoint=lookup.get(identity)

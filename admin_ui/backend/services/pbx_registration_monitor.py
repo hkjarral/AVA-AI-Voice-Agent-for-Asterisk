@@ -74,7 +74,12 @@ def observations(key, now):
 
 
 async def poll(*, now=None):
-    if not pbx_commands.registration_reads_enabled():
+    from services import chat_alert_settings
+    try:
+        policy = await asyncio.to_thread(chat_alert_settings.read)
+    except (chat_alert_settings.Unavailable, OSError, ValueError):
+        return
+    if not (policy["registration_reads"] and policy["enabled"]["phone_line_down"]):
         return
     stamp = now if now is not None else time.time()
     holder = await asyncio.to_thread(claim, stamp)

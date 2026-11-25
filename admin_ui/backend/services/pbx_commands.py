@@ -6,7 +6,6 @@ monitor may refresh the same typed observation when that switch is enabled.
 """
 
 import asyncio
-import os
 import time
 from typing import Literal
 
@@ -133,7 +132,11 @@ async def read_registrations(principal):
 
 
 def registration_reads_enabled():
-    return os.getenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "").lower() == "true"
+    from services import chat_alert_settings
+    try:
+        return chat_alert_settings.read()["registration_reads"]
+    except (chat_alert_settings.Unavailable, OSError, ValueError):
+        return False
 
 
 async def monitor_registrations():
@@ -143,11 +146,12 @@ async def monitor_registrations():
 
 async def _read_enabled(*, monitoring):
     global _pending
-    if not registration_reads_enabled():
+    if not await asyncio.to_thread(registration_reads_enabled):
         return _unknown("disabled")
     # One bounded helper sequence per process, with no queued requests. Keep it
     # owned after caller cancellation because a launcher thread can still run.
     if _pending is not None and not _pending.done():
         return _unknown("busy")
     _pending = asyncio.create_task(_observe(monitoring=monitoring), name="pbx-registration-read")
-    return await asyncio.shield(_pending)
+    result = await asyncio.shield(_pending)
+    return result if await asyncio.to_thread(registration_reads_enabled) else _unknown("disabled")

@@ -81,13 +81,17 @@ def _apply_one(db,observation,now,thresholds):
         db.execute('UPDATE alerts SET detail=? WHERE id=?',(f'Distinct failed calls at one recorded stage met the configured threshold ({(thresholds or rules.Thresholds()).failure_count} in {(thresholds or rules.Thresholds()).failure_window} seconds). Check Call History. Recovery requires a new positive stage observation.',new['id']))
 
 
-def apply(batch,*,now,thresholds=None):
+def apply(batch,*,now,thresholds=None,policy=None):
     if type(now) not in (int,float) or not math.isfinite(now) or now<0:raise ValueError('Invalid alert clock')
     if len(batch.observations)>MAX_SUBJECTS:raise ValueError('Alert evidence exceeds bounded capacity')
+    if policy is not None:
+        from services import chat_alert_settings
+        batch=replace(batch,observations=tuple(o for o in batch.observations if policy["enabled"].get(rules._KINDS[type(o.evidence)],False)))
     pairs=[(rules._KINDS[type(o.evidence)],o.evidence.subject) for o in batch.observations]
     if len(pairs)!=len(set(pairs)):raise ValueError('Duplicate subject evidence')
     with alerts._db() as db:
         _tables(db)
+        if policy is not None and chat_alert_settings.read()!=policy:return
         # Historical journal entries contain only opaque subjects and fixed
         # guidance. Retain transition receipts for seven days, never caller data.
         db.execute('DELETE FROM chat_alert_transitions WHERE at<?',(now-RETENTION,))
@@ -98,7 +102,7 @@ def apply(batch,*,now,thresholds=None):
             pair=(row['kind'],row['subject'])
             if pair in seen:continue
             previous=rules.Memory(**json.loads(row['memory']))
-            if row['driver']=='p1_queue' and batch.queues_known and batch.queue_observed_at is not None and now-15<=batch.queue_observed_at<=now:
+            if (policy is None or policy['enabled'].get(row['kind'],False)) and row['driver']=='p1_queue' and batch.queues_known and batch.queue_observed_at is not None and now-15<=batch.queue_observed_at<=now:
                 ended=rules.Waiter(known=True,observed_at=float(batch.queue_observed_at),subject=row['subject'],reason='ended')
                 _apply_one(db,sources.Observation(ended,'p1_queue'),now,thresholds)
             else:
@@ -115,9 +119,12 @@ def transitions(limit=100):
 
 async def evaluate(*,now=None):
     stamp=float(time.time() if now is None else now)
+    from services import chat_alert_settings
+    policy=await asyncio.to_thread(chat_alert_settings.read)
     key=await asyncio.to_thread(_key)
-    batch=await sources.collect(now=stamp,key=key)
-    await asyncio.to_thread(apply,batch,now=float(time.time() if now is None else now))
+    batch=await sources.collect(now=stamp,key=key,policy=policy)
+    await asyncio.to_thread(apply,batch,now=float(time.time() if now is None else now),
+                            policy=policy,thresholds=rules.Thresholds(**policy["thresholds"]))
 
 async def periodic():
     while True:
