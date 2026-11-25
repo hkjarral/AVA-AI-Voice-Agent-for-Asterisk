@@ -197,11 +197,11 @@ func captureRunningDockerServices(ctx *updateContext) error {
 		ctx.runningBeforeUpdate = map[string]bool{}
 	}
 	ctx.currentlyRunning = map[string]bool{}
-	out, err := runDockerCommandForUpdate("docker", "compose", "ps", "--services", "--status", "running")
+	out, err := ctx.composeCommand("ps", "--services", "--status", "running")
 	if err != nil {
 		// Without --all, this fallback also excludes stopped containers; it is
 		// not the defined-service inventory returned by `compose config --services`.
-		out, err = runDockerCommandForUpdate("docker", "compose", "ps", "--services")
+		out, err = ctx.composeCommand("ps", "--services")
 	}
 	if err != nil {
 		return fmt.Errorf("cannot snapshot running services; Docker actions were not applied: %w", err)
@@ -225,16 +225,21 @@ func clearPendingDockerActions(repoRoot string) error {
 
 // The same script is shipped standalone for GUI rollback and called by install.
 // It is embedded so checking out an old target never replaces recovery policy.
-var runComposeBuildForUpdate = func(services []string) (string, error) {
-	args := append([]string{"-c", buildpolicy.Script, "aava-compose-build"}, services...)
-	return runCmd("bash", args...)
+var runComposeBuildForUpdate = func(bound *composeTopology, services []string) (string, error) {
+	args, err := bound.args()
+	if err != nil {
+		return "", err
+	}
+	buildArgs := append([]string{"-c", buildpolicy.Script, "aava-compose-build"}, args[1:]...)
+	buildArgs = append(buildArgs, services...)
+	return runCmd("bash", buildArgs...)
 }
 
-func buildDockerServices(services []string) error {
+func buildBoundDockerServices(ctx *updateContext, services []string) error {
 	if len(services) == 0 {
 		return nil
 	}
-	if _, err := runComposeBuildForUpdate(services); err != nil {
+	if _, err := runComposeBuildForUpdate(ctx.compose, services); err != nil {
 		return fmt.Errorf("compose build failed; pending Docker actions retained for retry: %w", err)
 	}
 	return nil

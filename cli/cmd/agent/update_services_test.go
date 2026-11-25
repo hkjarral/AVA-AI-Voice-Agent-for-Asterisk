@@ -41,9 +41,10 @@ func withAIEngineRunningForActiveRouteRead(t *testing.T, running bool) {
 
 func withDockerActionState(t *testing.T, running string, existing map[string]bool) *[]string {
 	t.Helper()
+	withInjectedComposePolicy(t)
 	commands := []string{}
 	originalBuild := runComposeBuildForUpdate
-	runComposeBuildForUpdate = func(services []string) (string, error) {
+	runComposeBuildForUpdate = func(_ *composeTopology, services []string) (string, error) {
 		return runDockerCommandForUpdate("docker", append([]string{"compose", "build"}, services...)...)
 	}
 	originalRun := runDockerCommandForUpdate
@@ -187,6 +188,7 @@ func TestLocalAIStateDetectionUsesUpdateSeams(t *testing.T) {
 }
 
 func TestExistingComposeServicesFallsBackWithoutAllFlag(t *testing.T) {
+	withInjectedComposePolicy(t)
 	original := runDockerCommandForUpdate
 	commands := []string{}
 	runDockerCommandForUpdate = func(name string, args ...string) (string, error) {
@@ -573,4 +575,18 @@ func TestComposeChangeExcludesBotFromMandatoryRecreation(t *testing.T) {
 	if commandContainingSeen(*commands, "compose up", "ava_bot") || !commandContainingSeen(*commands, "compose up", "ai_engine") {
 		t.Fatalf("unexpected mandatory targets: %v", *commands)
 	}
+}
+
+// These tests exercise the existing service-selection/active-call state machine.
+// Topology authority has its own real-file and fake-Docker flow tests.
+func withInjectedComposePolicy(t *testing.T) {
+	t.Helper()
+	oldResolve, oldArgs := resolveComposeForUpdate, composeArgsForUpdate
+	resolveComposeForUpdate = func(string) (*composeTopology, error) { return &composeTopology{}, nil }
+	composeArgsForUpdate = func(_ *composeTopology, args ...string) ([]string, error) {
+		return append([]string{"compose"}, args...), nil
+	}
+	t.Cleanup(func() {
+		resolveComposeForUpdate, composeArgsForUpdate = oldResolve, oldArgs
+	})
 }

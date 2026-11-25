@@ -24,7 +24,7 @@ while [ "$#" -gt 0 ]; do
       [ "$1" != --check-json ] || json_check=true
       shift
       ;;
-    -f|--file|-p|--project-name|--build-arg)
+    -f|--file|-p|--project-name|--env-file|--project-directory|--build-arg)
       option="$1"
       if [ "$#" -lt 2 ] || [ -z "$2" ] || [[ "$2" == -* ]]; then
         echo "ERR: $option requires a value" >&2

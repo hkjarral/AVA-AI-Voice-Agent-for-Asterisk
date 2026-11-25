@@ -22,6 +22,7 @@ func recoveryContext(root, base, target string) *updateContext {
 // run/plan entry points, rather than calling the planner in isolation.
 func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	t.Helper()
+	withInjectedComposePolicy(t)
 	oldPreflight := checkUpdateResources
 	checkUpdateResources = func(string, []string) error { return nil }
 	t.Cleanup(func() { checkUpdateResources = oldPreflight })
@@ -289,7 +290,7 @@ func TestSharedBuildFailureRetainsStateAndDoesNotRecreate(t *testing.T) {
 	commands := withDockerActionState(t, "ai_engine\n", map[string]bool{})
 	ctx := recoveryContext(t.TempDir(), "", "")
 	ctx.servicesToRebuild["ai_engine"] = true
-	runComposeBuildForUpdate = func(services []string) (string, error) {
+	runComposeBuildForUpdate = func(_ *composeTopology, services []string) (string, error) {
 		if len(services) != 1 || services[0] != "ai_engine" {
 			t.Fatalf("scope widened: %v", services)
 		}
@@ -433,6 +434,7 @@ func TestHealthProbeRejectsMissingOrInvalidCounts(t *testing.T) {
 }
 
 func TestEngineStartingDuringBuildIsRecheckedBeforeRecovery(t *testing.T) {
+	withInjectedComposePolicy(t)
 	commands := withDockerActionState(t, "", map[string]bool{})
 	ctx := recoveryContext(t.TempDir(), "", "")
 	ctx.servicesToRebuild["ai_engine"] = true

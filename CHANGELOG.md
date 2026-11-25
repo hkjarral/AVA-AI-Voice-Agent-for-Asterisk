@@ -148,6 +148,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CLI updates and service repairs reuse the installation’s Compose project, ordered configuration files and environment files for builds and service changes. Conflicting installation records stop the operation before dispatch.
+
 - A fresh backup after returning to 7.x recognizes a newer service that the verified restore deliberately left stopped. The preview lists that service separately from the services it will copy and resume.
 
 - A service recreation uses the running container’s recorded Compose files for recovery. If the replacement fails its health check, custom networks and storage remain part of the recovery command. AVA reports a changed or missing file before it can repeat the replacement with a different configuration.

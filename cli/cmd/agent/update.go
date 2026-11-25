@@ -123,6 +123,7 @@ func init() {
 
 type updateContext struct {
 	repoRoot  string
+	compose   *composeTopology
 	oldSHA    string
 	newSHA    string
 	backupDir string
@@ -376,6 +377,11 @@ func runUpdate() (retErr error) {
 	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild)); err != nil {
 		return fmt.Errorf("Update resource check refused before checkout: %w", err)
 	}
+	if updateHasDockerChanges(ctx) {
+		if err := ctx.bindCompose(); err != nil {
+			return err
+		}
+	}
 	if retry == nil {
 		printUpdateStep("Creating backups")
 		if err := createUpdateBackups(ctx); err != nil {
@@ -492,6 +498,11 @@ func runUpdate() (retErr error) {
 
 	printUpdateStep("Applying Docker changes")
 	printDockerActionsPlanned(ctx)
+	if ctx.compose != nil {
+		if err := ctx.compose.bindFiles(); err != nil {
+			return err
+		}
+	}
 	if err := applyDockerActions(ctx); err != nil {
 		return err
 	}
@@ -820,9 +831,10 @@ func detectLocalAIUpdateState() localAIUpdateState {
 }
 
 func existingComposeServices() (map[string]bool, bool) {
-	out, err := runDockerCommandForUpdate("docker", "compose", "ps", "--services", "--all")
+	ctx := &updateContext{}
+	out, err := ctx.composeCommand("ps", "--services", "--all")
 	if err != nil {
-		out, err = runDockerCommandForUpdate("docker", "compose", "ps", "--services")
+		out, err = ctx.composeCommand("ps", "--services")
 	}
 	if err != nil {
 		return map[string]bool{}, false
@@ -2206,6 +2218,9 @@ func applyDockerActions(ctx *updateContext) error {
 		return nil
 	}
 
+	if err := ctx.bindCompose(); err != nil {
+		return err
+	}
 	if _, err := runDockerCommandForUpdate("docker", "compose", "version"); err != nil {
 		return fmt.Errorf("docker compose is required but not available: %w", err)
 	}
@@ -2216,10 +2231,10 @@ func applyDockerActions(ctx *updateContext) error {
 	// plus any services we explicitly intend to rebuild/restart.
 	runningServices := map[string]bool{}
 	runningServicesKnown := false
-	out, err := runDockerCommandForUpdate("docker", "compose", "ps", "--services", "--status", "running")
+	out, err := ctx.composeCommand("ps", "--services", "--status", "running")
 	if err != nil {
 		// Fallback for older compose versions (or environments where --status isn't supported).
-		out, err = runDockerCommandForUpdate("docker", "compose", "ps", "--services")
+		out, err = ctx.composeCommand("ps", "--services")
 	}
 	if err == nil {
 		runningServicesKnown = true
@@ -2300,7 +2315,7 @@ func applyDockerActions(ctx *updateContext) error {
 	// Build every replacement before any reconciliation/recreation. A build
 	// failure must leave the existing containers running with their prior config.
 	buildTargets := append(append([]string{}, buildOnlyServices...), rebuildServices...)
-	if err := buildDockerServices(buildTargets); err != nil {
+	if err := buildBoundDockerServices(ctx, buildTargets); err != nil {
 		return err
 	}
 	if ctx.composeChanged || containsString(rebuildServices, "ai_engine") || containsString(restartServices, "ai_engine") ||
@@ -2354,7 +2369,7 @@ func applyDockerActions(ctx *updateContext) error {
 		// Only run compose-up if we have explicit targets; otherwise, don't implicitly start services.
 		if len(targets) > 0 {
 			args = append(args, sortedKeys(targets)...)
-			if _, err := runDockerCommandForUpdate("docker", args...); err != nil {
+			if _, err := ctx.composeCommand(args[1:]...); err != nil {
 				return fmt.Errorf("docker compose up (remove-orphans) failed: %w", err)
 			}
 		}
@@ -2366,15 +2381,15 @@ func applyDockerActions(ctx *updateContext) error {
 			args = append(args, "--force-recreate")
 		}
 		args = append(args, rebuildServices...)
-		if _, err := runDockerCommandForUpdate("docker", args...); err != nil {
+		if _, err := ctx.composeCommand(args[1:]...); err != nil {
 			return fmt.Errorf("docker compose up after build failed: %w", err)
 		}
 	}
 
 	for _, svc := range restartServices {
-		if _, err := runDockerCommandForUpdate("docker", "compose", "restart", svc); err != nil {
+		if _, err := ctx.composeCommand("restart", svc); err != nil {
 			// Fallback: start/recreate service if restart fails.
-			if _, err2 := runDockerCommandForUpdate("docker", "compose", "up", "-d", "--no-build", "--pull", "never", svc); err2 != nil {
+			if _, err2 := ctx.composeCommand("up", "-d", "--no-build", "--pull", "never", svc); err2 != nil {
 				return fmt.Errorf("failed to restart %s (restart error: %v; up error: %w)", svc, err, err2)
 			}
 		}
