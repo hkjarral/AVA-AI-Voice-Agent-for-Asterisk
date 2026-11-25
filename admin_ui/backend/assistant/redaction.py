@@ -56,6 +56,8 @@ def field_kind(path):
     if (key in _PHONE_KEYS or key.endswith(("_phone", "_phone_number"))
             or key == "destination" and any(part in ("transfer", "transfers") for part in path)):
         return "phone"
+    if path and path[0] == "passages":
+        return "text"  # Note headings, paths and source labels are operator-authored prose.
     if path == ("content_hash",):
         return "identifier"
     if path in {("version",), ("count",), ("answered",), ("answer_unknown",)}:
@@ -136,7 +138,7 @@ def _collect_literals(value, path, private, out):
             _collect_literals(embedded, path, hidden, out)
 
 
-def redact_for(principal: Principal, value, *, source=None):
+def redact_for(principal: Principal, value, *, source=None, field_prefix=()):
     """Sanitize field names and values, including reflected values from private fields."""
     allow = principal.has('calls.content')
     source = value if source is None else source
@@ -218,7 +220,7 @@ def redact_for(principal: Principal, value, *, source=None):
             embedded = _embedded(item)
             if embedded is not None:
                 return json.dumps(visit(embedded, path), ensure_ascii=False)
-            return scrub_text(item, identifier=field_kind(path) == 'identifier')
+            return scrub_text(item, identifier=field_kind((*field_prefix, *path)) == 'identifier')
         if isinstance(item, int) and not isinstance(item, bool) and path and isinstance(path[-1], int) and 10**9 <= item < 10**15:
             return _mask_number(item, allow)
         return support.sanitize_value(item, key)

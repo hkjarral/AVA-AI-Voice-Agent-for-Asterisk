@@ -137,6 +137,10 @@ def writer_lock(store, *, retry_import=True):
                 os.close(fd)
 
 
+class ResourceWritePending(OSError):
+    """Publication occurred but its durable outcome must be reconciled on observation."""
+
+
 def record_writes(*, store, entries, persist, actor, summary, approved_by=None, undo_of=None, group_id=None, require_history=False):
     """Journal one atomic resource operation, including its dependent targets."""
     with writer_lock(store):
@@ -177,8 +181,8 @@ def record_writes(*, store, entries, persist, actor, summary, approved_by=None, 
                 persist()
             except Exception as failure:
                 from services.backup_import import BackupImportError, AccountCommitPending
-                if isinstance(failure, AccountCommitPending):
-                    # The access-store transaction decides this group's outcome on recovery.
+                if isinstance(failure, (AccountCommitPending, ResourceWritePending)):
+                    # Reconcile from the authoritative resource after its outcome is visible.
                     raise
                 try:
                     if isinstance(failure, BackupImportError) and group_id:

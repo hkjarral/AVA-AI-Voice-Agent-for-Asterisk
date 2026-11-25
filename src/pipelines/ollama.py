@@ -277,6 +277,11 @@ class OllamaLLMAdapter(LLMComponent):
                 if role == "system":
                     continue  # System already handled above
                 elif role == "tool":
+                    if context.get("quoted_knowledge_result"):
+                        # The local chat compatibility path uses user messages for tool
+                        # outputs. Keep untrusted quoted material out of system instructions.
+                        messages.append({"role": "user", "content": f"Quoted search_knowledge result: {content}"})
+                        continue
                     if context.get("internal_notification"):
                         messages.append({
                             "role": "user",
@@ -415,9 +420,10 @@ class OllamaLLMAdapter(LLMComponent):
                     model=model,
                     response_length=len(text),
                     tool_calls=len(parsed_tool_calls),
-                    preview=text[:80] if text else "(tool call only)",
                 )
                 
+                logger.debug("Ollama response preview", call_id=call_id, preview=text[:80] if text else "(tool call only)")
+
                 # Add assistant response to history
                 messages.append({"role": "assistant", "content": text})
                 

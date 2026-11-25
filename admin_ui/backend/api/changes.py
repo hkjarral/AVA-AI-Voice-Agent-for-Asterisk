@@ -21,6 +21,8 @@ router = APIRouter(dependencies=[Depends(auth.config_actor_dependency)])
 _MAX_REV = 2**63 - 1
 _PUBLIC_REFUSALS = {
     'Only committed revisions can be undone.',
+    'The knowledge item changed on disk.',
+    'The knowledge item or its earlier version is unavailable.',
     'Migration revisions cannot be undone.',
     'This change was made outside AVA.',
     'The previous secret value was never stored.',

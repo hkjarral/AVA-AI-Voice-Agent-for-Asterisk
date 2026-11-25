@@ -24,6 +24,7 @@ const CallSchedulingPage = lazy(() => import('./pages/CallSchedulingPage'));
 const LoginPage = lazy(() => import('./pages/LoginPage'));
 const ProvidersPage = lazy(loadProvidersPage);
 const PipelinesPage = lazy(() => import('./pages/PipelinesPage'));
+const KnowledgePage = lazy(() => import('./pages/KnowledgePage'));
 const AgentsPage = lazy(() => import('./pages/AgentsPage'));
 const AgentBuildPage = lazy(() => import('./pages/AgentBuildPage'));
 const AgentEditorPage = lazy(() => import('./pages/AgentEditorPage'));
@@ -194,6 +195,7 @@ export function ApplicationRoutes() {
                                 {/* Core Configuration */}
                                 <Route path="/providers" element={isAdmin ? <ProvidersPage /> : <ViewerOverview page="Providers" />} />
                                 <Route path="/pipelines" element={<PipelinesPage />} />
+                                <Route path="/knowledge" element={<KnowledgePage isAdmin={isAdmin} />} />
                                 <Route path="/agents" element={isAdmin ? <AgentsPage canDescribe={capabilities.includes('config.approve')} /> : <ViewerOverview page="Agents" />} />
                                 <Route path="/agents/new/describe" element={<AgentBuildPage />} />
                                 <Route path="/agents/new" element={<AgentEditorPage />} />

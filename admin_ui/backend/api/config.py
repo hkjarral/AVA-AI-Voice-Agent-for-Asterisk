@@ -1,5 +1,6 @@
 from services.save_receipt import attach_receipt, collect_receipt
-from services.route_policy import cap, policy
+from fastapi import Response
+from services.route_policy import ADMIN, cap, policy
 from fastapi import APIRouter, HTTPException, UploadFile, File, Depends, Request
 from services.private_inputs import PrivateInputRoute
 import yaml
@@ -2722,11 +2723,23 @@ async def retired_export():
     raise HTTPException(405, "Use POST to export a backup.", headers={"Allow": "POST"})
 
 
+@router.get("/export/knowledge-summary")
+@policy(ADMIN)
+def knowledge_export_summary(response: Response):
+    from services import knowledge_backup
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return knowledge_backup.summary()
+    except (OSError, ValueError):
+        raise HTTPException(409, "The knowledge vault is unavailable. Review its mount and retry.") from None
+
+
 @router.post("/export")
 async def export_configuration(
     payload: BackupExportRequest,
     request: Request,
     include_secrets: bool = False,
+    include_knowledge: bool = True,
     current_user: auth.UserInDB = Depends(auth.get_current_user),
 ):
     """Reauthenticate the signed-in operator before reading any backup contents."""
@@ -2788,7 +2801,20 @@ async def export_configuration(
                 except Exception:
                     logger.warning("Agent database snapshot unavailable or contains unrelated tables; excluded from export")
 
-            from services import account_backup
+            from services import account_backup, knowledge_backup
+            try:
+                note_count = await asyncio.to_thread(knowledge_backup.add_snapshot, zip_file) if include_knowledge else None
+            except knowledge_backup.KnowledgeBackupLimit:
+                raise HTTPException(413, "The knowledge vault exceeds the backup size or note limit.") from None
+            except (OSError, ValueError):
+                raise HTTPException(409, "The knowledge vault is unavailable or changed during export. Review Knowledge and retry.",
+                                    headers={"X-AVA-Backup-Error": "knowledge_unavailable"}) from None
+            knowledge_line = (f"Confidential business data: {note_count} Markdown notes and their folder order.\n"
+                              if note_count is not None else "")
+            if not include_knowledge:
+                knowledge_line = "Knowledge vault excluded by request.\n"
+            elif note_count is not None:
+                knowledge_line += "Config import preserves your installed knowledge vault. See docs/knowledge-restore.md to restore these files.\n"
             if include_secrets:
                 snapshot = await asyncio.to_thread(account_backup.export_snapshot)
                 zip_file.writestr(account_backup.MEMBER, snapshot)
@@ -2811,7 +2837,7 @@ async def export_configuration(
             readme = (
                 "AVA configuration export\n"
                 f"Created: {datetime.utcnow().isoformat()}Z\n\n"
-                + env_line + access_line
+                + env_line + access_line + knowledge_line
                 + ("operator/agents.db contains your agent configurations including prompts.\n" if agents_db_included else "")
             )
             zip_file.writestr("EXPORT_README.txt", readme)
@@ -3016,10 +3042,10 @@ async def import_configuration(request: Request, file: UploadFile = File(...)):
             await asyncio.to_thread(import_backup, yaml_text, env_text, actor=current_actor(), accounts=accounts)
         from migrations.m4_agent_text import run_pending
         ready = await asyncio.to_thread(run_pending)
-        message = "Configuration imported successfully."
+        message = "Configuration imported successfully. The installed knowledge vault was preserved."
         if not ready:
             message += " Agent text upgrade is pending. Check configuration and Change History."
-        return {"success": True, "message": message}
+        return {"success": True, "message": message, "knowledge_recovery": "/knowledge#restore"}
         
     except HTTPException:
         raise

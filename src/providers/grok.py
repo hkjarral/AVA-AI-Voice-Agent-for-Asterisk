@@ -721,6 +721,9 @@ class GrokProvider(AIProviderInterface):
             logger.info(
                 "Sent no-input force_message to Grok",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Text preview", call_id=self._call_id,
                 text_preview=text[:80],
             )
             return True
@@ -938,8 +941,11 @@ class GrokProvider(AIProviderInterface):
                         logger.info(
                             "🎤 Farewell response.create sent (tools disabled)",
                             call_id=self._call_id,
-                            farewell_preview=farewell_text[:80],
                             modalities=farewell_response.get("modalities"),
+                        )
+                        logger.debug(
+                            "Farewell preview", call_id=self._call_id,
+                            farewell_preview=farewell_text[:80],
                         )
                     except Exception:
                         logger.debug("Failed to send farewell response.create", call_id=self._call_id, exc_info=True)
@@ -1357,6 +1363,9 @@ class GrokProvider(AIProviderInterface):
             logger.info(
                 "🎤 Sending greeting response.create",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Greeting preview", call_id=self._call_id,
                 greeting_preview=greeting[:50] + "..." if len(greeting) > 50 else greeting,
             )
             self._greeting_response_id = None
@@ -2304,7 +2313,11 @@ class GrokProvider(AIProviderInterface):
                 logger.info(
                     "📝 User transcript received",
                     call_id=self._call_id,
-                    transcript_preview=transcript[:100] if len(transcript) > 100 else transcript
+                    transcript_length=len(transcript),
+                )
+                logger.debug(
+                    "Caller transcript preview", call_id=self._call_id,
+                    transcript_preview=transcript[:100],
                 )
                 await self._emit_transcript(transcript, is_final=True, role="user")
                 # Track user conversation for email tools and call history
@@ -2915,6 +2928,9 @@ class GrokProvider(AIProviderInterface):
                             logger.info(
                                 "🔚 Armed cleanup_after_tts (assistant + user farewell, no hangup_call tool)",
                                 call_id=self._call_id,
+                            )
+                            logger.debug(
+                                "Farewell fallback evidence", call_id=self._call_id,
                                 user_hint=self._last_final_user_text[:80],
                                 assistant_hint=text[:80],
                             )
@@ -2929,6 +2945,9 @@ class GrokProvider(AIProviderInterface):
                         logger.warning(
                             "⚠️  AI used farewell phrase without invoking hangup_call tool (user end-intent not detected)",
                             call_id=self._call_id,
+                        )
+                        logger.debug(
+                            "Text preview", call_id=self._call_id,
                             text_preview=text[:100],
                             last_user=self._last_final_user_text[:80],
                         )

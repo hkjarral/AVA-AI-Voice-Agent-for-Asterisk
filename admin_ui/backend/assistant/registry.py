@@ -30,7 +30,7 @@ class ToolSpec:
 
 
 REGISTRY: dict[str, ToolSpec] = {}
-_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
+_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose', 'assistant.tools.knowledge')
 
 
 PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})

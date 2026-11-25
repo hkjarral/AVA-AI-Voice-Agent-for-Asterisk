@@ -176,7 +176,7 @@ def stable_tool_call_id(value: Any = None) -> str:
     return candidate or f"generated-{uuid4().hex}"
 
 
-def normalize_tool_terminal_status(result: Any) -> str:
+def normalize_tool_terminal_status(result: Any, name: str = "") -> str:
     """Reduce provider/tool-specific outcomes to the terminal reporting contract.
 
     Unknown or malformed outcomes fail closed.  A completed invocation must not
@@ -186,6 +186,8 @@ def normalize_tool_terminal_status(result: Any) -> str:
     """
     if isinstance(result, dict):
         raw_status = str(result.get("status") or "").strip().lower()
+        if name == "search_knowledge" and raw_status == "no_match":
+            return "success"
         if raw_status in _FAILURE_STATUSES:
             return "failure"
         if raw_status in _SUCCESS_STATUSES:
@@ -214,6 +216,8 @@ def stage_tool_status(result: Any, name: str = "") -> str:
     status = str(result.get("status") or "").strip().lower()
     if result.get("isError") is True or result.get("is_error") is True or result.get("success") is False:
         return "failed"
+    if name == "search_knowledge" and status == "no_match":
+        return "ok"
     if specific := _STAGE_TOOL_OUTCOMES.get((name, status)):
         return specific
     if status in ("confirmation_required", "pending"):
@@ -437,8 +441,8 @@ def build_in_call_tool_record(
     )
     result_dict = result if isinstance(result, dict) else {}
     raw_status = str(result_dict.get("status") or "").strip()
-    terminal_status = normalize_tool_terminal_status(result)
     name = str(canonical_name or tool_name or "unknown").strip() or "unknown"
+    terminal_status = normalize_tool_terminal_status(result, name)
     action = _scalar_identifier(execution_params.get("action"))
     if not action:
         action = _scalar_identifier(result_dict.get("action"))

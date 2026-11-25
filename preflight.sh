@@ -761,6 +761,22 @@ is_podman() {
 # ============================================================================
 # Docker Checks
 # ============================================================================
+check_knowledge_import() {
+    local running output code=0
+    running="$(docker inspect --format '{{.State.Running}}' admin_ui 2>/dev/null)" || running=false
+    if [ "$running" != true ]; then
+        log_info "Knowledge file import requires Linux 5.13 or later with Landlock enabled. Its runtime check appears in Knowledge when Admin starts. Notes can also be typed or pasted."
+        return
+    fi
+    output="$(docker exec -u appuser admin_ui python -m services.knowledge_import_check 2>&1)" || code=$?
+    case "$code:$output" in
+        0:*) log_ok "$output" ;;
+        *:*"No module named services.knowledge_import_check"*) log_info "Document import readiness is checked in the 8.0 Admin image." ;;
+        2:*) log_warn "$output" ;;
+        *) log_warn "Could not check Knowledge file import. Open Knowledge after starting Admin, or choose New note to paste text." ;;
+    esac
+}
+
 check_admin_state() {
     local running output code
     running="$(docker inspect --format '{{.State.Running}}' admin_ui 2>/dev/null)" || {
@@ -2784,6 +2800,7 @@ apply_fixes() {
             check_gpu >/dev/null 2>&1
             check_ports_local_server >/dev/null 2>&1
         else
+            check_knowledge_import >/dev/null 2>&1
             check_docker_gid >/dev/null 2>&1
             check_asterisk >/dev/null 2>&1
             check_asterisk_uid_gid >/dev/null 2>&1
@@ -2997,6 +3014,7 @@ main() {
         check_ports_local_server
     else
         check_admin_state
+        check_knowledge_import
         check_docker_gid
         check_asterisk
         check_asterisk_uid_gid

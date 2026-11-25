@@ -163,12 +163,13 @@ async def _lifespan(_app):
     except (OSError, sqlite3.Error):
         logging.getLogger(__name__).warning("Could not provision local assistant credential")
     from services.alerts import background
+    from services.knowledge_startup import background as knowledge_background
     from services.token_reads import retention
     from services.chat_actions import maintenance
     from services.connection_check import stop_cached_checks
     from services.pbx_audio import resume_observing_test, stop_observing_tests
     await resume_observing_test()
-    async with background(), retention(), maintenance():
+    async with background(), retention(), maintenance(), knowledge_background():
         try:
             yield
         finally:
@@ -342,7 +343,7 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import assistant, assistant_activity, call_ava, chat, chat_actions, chat_calling, chat_gateway, engine_pairing, pbx, pbx_audio, proposals, users, v1
+from api import assistant, assistant_activity, call_ava, chat, chat_actions, chat_calling, chat_gateway, engine_pairing, knowledge, pbx, pbx_audio, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
 include_admin_router(pbx_audio.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
@@ -356,6 +357,7 @@ include_admin_router(chat_calling.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(assistant_activity.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])
 include_admin_router(assistant.create_tool_router(get_principal), tags=["assistant"])
+include_admin_router(knowledge.router, prefix="/api/knowledge", tags=["knowledge"])
 include_admin_router(assistant.ask_router, tags=["assistant"])
 include_admin_router(proposals.router, prefix="/api", tags=["assistant"])
 include_admin_router(mcp_server.router, tags=["mcp"])

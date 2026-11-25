@@ -415,3 +415,13 @@ def test_archives_exclude_engine_pairing_keys_even_with_credentials(site, tmp_pa
         members = site.archive(include=include)
         assert all("admin-engine" not in name and "admin.pub" not in name for name in members)
         assert all(secret not in payload for payload in members.values())
+
+
+def test_copied_scoped_bearer_in_archive_member_name_refuses_download(site):
+    from services import account_backup
+    entry = site.issued["token"] + ".md"
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf,"w") as archive:
+        archive.writestr("knowledge/vault/"+entry,"ordinary note content")
+    with zipfile.ZipFile(buf) as archive:
+        assert account_backup.archive_contains_issued_secret(archive)

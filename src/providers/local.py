@@ -560,6 +560,9 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                         "Dropping transfer-like tool call from local LLM (no transfer intent detected)",
                         call_id=call_id,
                         tools=dropped_transfer_tools,
+                    )
+                    logger.debug(
+                        "User preview", call_id=call_id,
                         user_preview=(user_text or "")[:80],
                     )
                 normalized_tool_calls = kept_tool_calls or None
@@ -840,6 +843,11 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
                 effective_tool_name = effective_tool_name[len("local-"):]
         # Originating call_id wins; provider-global fallback only as last resort.
         effective_call_id = call_id or self._active_call_id
+        if effective_tool_name == "search_knowledge":
+            # local_ai_server accepts 4,000 serialized characters per tool result.
+            # Send complete quoted references within its limit.
+            from src.knowledge.projection import model_payload
+            result = model_payload(result, max_bytes=3900)
         payload = {
             "type": "tool_result",
             "protocol_version": PROTOCOL_VERSION,
@@ -2430,6 +2438,9 @@ class LocalProvider(AIProviderInterface, ProviderCapabilitiesMixin):
             logger.info(
                 "Sent direct speech request to Local AI Server",
                 call_id=self._active_call_id,
+            )
+            logger.debug(
+                "Text preview", call_id=self._active_call_id,
                 text_preview=text[:80],
             )
             return True

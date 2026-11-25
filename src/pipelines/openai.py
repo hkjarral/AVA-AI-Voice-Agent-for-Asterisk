@@ -353,7 +353,11 @@ class OpenAISTTAdapter(STTComponent):
             call_id=call_id,
             request_id=request_id,
             latency_ms=round(latency_ms, 2),
-            transcript_preview=(transcript or "")[:80],
+            transcript_length=len(transcript or ''),
+        )
+        logger.debug(
+            "Caller transcript preview", call_id=call_id,
+            transcript_preview=(transcript or '')[:80],
         )
         return transcript or ""
 
@@ -571,8 +575,9 @@ class OpenAILLMAdapter(LLMComponent):
                     log_ctx = {
                         "call_id": call_id,
                         "model": payload.get("model"),
-                        "preview": (content or "")[:80],
+                        "response_length": len(content or ""),
                     }
+                    logger.debug("OpenAI chat completion preview", call_id=call_id, preview=(content or "")[:80])
                     if tool_calls:
                         log_ctx["tool_calls"] = len(tool_calls)
                         # Parse tool calls into our standard dict format
@@ -662,7 +667,8 @@ class OpenAILLMAdapter(LLMComponent):
                     buffer.append(payload.get("delta") or "")
                 elif event_type in ("response.output_text.done", "response.completed"):
                     response_text = "".join(buffer).strip()
-                    logger.info("OpenAI realtime LLM response", call_id=call_id, preview=response_text[:80])
+                    logger.info("OpenAI realtime LLM response", call_id=call_id, response_length=len(response_text))
+                    logger.debug("OpenAI realtime LLM response preview", call_id=call_id, preview=response_text[:80])
                     return response_text
                 elif event_type == "response.error":
                     logger.error("OpenAI realtime LLM error", call_id=call_id, error=payload.get("error"))
@@ -1139,8 +1145,9 @@ class OpenAITTSAdapter(TTSComponent):
             call_id=call_id,
             model=payload["model"],
             voice=payload["voice"],
-            text_preview=text[:64],
+            text_length=len(text),
         )
+        logger.debug("OpenAI TTS text preview", call_id=call_id, text_preview=text[:64])
 
         async def _post_tts(req_payload: Dict[str, Any]) -> tuple[int, bytes, str]:
             async with self._session.post(url, json=req_payload, headers=headers, timeout=merged["timeout_sec"]) as resp:

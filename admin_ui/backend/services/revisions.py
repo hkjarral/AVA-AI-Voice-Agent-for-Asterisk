@@ -288,11 +288,31 @@ class RevisionStore:
                 (event["ts"], event["actor"] or "system", event["actor_principal_id"], "user" if event["actor"] else "system", target,
                  event["summary"], forward, secret, group))
 
+    def record_vault_adoption(self, actor, operation, count):
+        """Commit explicit operator approval before the replacement becomes scannable."""
+        group = "vault-adoption:" + operation
+        target = "knowledge:vault-adoption"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            row = db.execute("SELECT rev FROM config_revisions WHERE group_id=? AND target=?",
+                             (group, target)).fetchone()
+            if row:
+                return row[0]
+            changes = [{"path": "note_count", "before": {"missing": True}, "after": count}]
+            result = db.execute("""INSERT INTO config_revisions
+                (ts,actor_id,actor_principal_id,actor_type,target,summary,changes,inverse,
+                 base_hash,new_hash,has_secret_change,state,group_id)
+                VALUES(?,?,?,'user',?,'Knowledge vault adoption approved',?,'[]','','',0,'committed',?)""",
+                (self._now(), actor.id, actor.principal_id, target, json.dumps(changes), group))
+            return result.lastrowid
+
     def begin(self, *, target: str, actor: Actor, summary: str, changes: list[dict], inverse: list[dict],
               base_hash: str, new_hash: str, has_secret_change: bool, apply_plan: dict | None = None,
               approved_by: str | None = None, undo_of: int | None = None, secret_names=(), checkpoint=None, group_id=None, list_guards=None) -> int:
         if target not in ("yaml", "yaml:base", "env") and not (target.startswith("agent:") and target[6:]):
-            raise ValueError("unknown revision target")
+            from services.knowledge_writes import valid_target
+            if not valid_target(target):
+                raise ValueError("unknown revision target")
         if actor.type not in ("user", "assistant-approved", "system", "migration", "external") or not actor.id:
             raise ValueError("invalid revision actor")
         from services.apply_advice import public_steps
@@ -384,6 +404,23 @@ class RevisionStore:
                 previous[row[0]] = None
             scanned = db.execute("SELECT 1 FROM observation_flags WHERE name='agents'").fetchone() is not None
         return scanned, previous
+
+    def knowledge_observation_targets(self):
+        """A pending target must be reconciled even if its old baseline still matches."""
+        with self._connect() as db:
+            tracked = dict(db.execute("SELECT target,hash FROM config_state WHERE target LIKE 'knowledge:%'"))
+            for row in db.execute("SELECT DISTINCT target FROM config_revisions WHERE target LIKE 'knowledge:%' AND state='pending'"):
+                tracked[row[0]] = None
+            scanned = db.execute("SELECT 1 FROM observation_flags WHERE name='knowledge'").fetchone() is not None
+        return scanned, tracked
+
+    def seed_knowledge_observations(self, baselines, *, complete=False):
+        """Batch first observations without assigning pre-existing files to an actor."""
+        with self._connect() as db:
+            db.executemany("INSERT OR IGNORE INTO config_state(target,hash,flat) VALUES (?,?,?)",
+                           ((target, digest, json.dumps(flat, allow_nan=False)) for target, digest, flat in baselines))
+            if complete:
+                db.execute("INSERT OR REPLACE INTO observation_flags VALUES ('knowledge',?)", (time.time(),))
 
     def agent_observed_at(self):
         with self._connect() as db:
@@ -514,6 +551,15 @@ class RevisionStore:
                 AND target IN ('env','yaml','yaml:base',?) AND ts>? AND ts<=? ORDER BY rev""",
                 (f"agent:{agent}", utc(earlier), utc(later)))
             return [Revision.from_row(row) for row in rows]
+
+    def knowledge_upload_revision(self, target, upload_id, after):
+        """Find the original publication even if another operator later edited or deleted the note."""
+        with self._connect() as db:
+            row = db.execute("""SELECT * FROM config_revisions WHERE target=? AND rev>?
+                                AND state IN ('committed','pending')
+                                AND group_id GLOB ?
+                                ORDER BY rev DESC LIMIT 1""", (target, after, f"knowledge-upload:{upload_id}:*")).fetchone()
+        return Revision.from_row(row) if row is not None else None
 
     def last_committed(self, target: str) -> Revision | None:
         with self._connect() as db:

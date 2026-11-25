@@ -278,6 +278,9 @@ class GrokToolAdapter:
                 )
                 logger.info(
                     "✅ Added speech instructions for tool response",
+                )
+                logger.debug(
+                    "Message preview",
                     message_preview=tool_message[:50] if tool_message else "",
                 )
             else:

@@ -1018,6 +1018,11 @@ class Engine:
             phone_state = "unavailable"
         if phone_state != "paired":
             logger.warning("Call AVA phone signing identity is unavailable", status=phone_state)
+        knowledge_observation = await self._knowledge_observation()
+        if knowledge_observation.get("state") == "engine_rebuild_required" and not getattr(self, "_knowledge_warning_logged", False):
+            from .knowledge.mount import ENGINE_REBUILD_CAUSE, ENGINE_REBUILD_FIX
+            logger.warning(f"{ENGINE_REBUILD_CAUSE} {ENGINE_REBUILD_FIX}")
+            self._knowledge_warning_logged = True
         for key, replacement in getattr(self.config, "deprecated_settings", ()):
             logger.warning("Deprecated configuration key", key=key, replacement=replacement)
         # v7.4 removes Contexts as a runtime persona source. Import them before
@@ -9185,7 +9190,6 @@ class Engine:
         logger.warning(
             "Attended transfer AI briefing returned unusable text",
             call_id=session.call_id,
-            preview=response_text[:160],
         )
         return None
 
@@ -16624,6 +16628,10 @@ class Engine:
                                     "Dropping hangup_call tool call from local LLM (no end-of-call intent detected)",
                                     call_id=call_id,
                                     guardrail_mode=policy_mode,
+                                    transcript_length=len(user_text),
+                                )
+                                logger.debug(
+                                    "Caller transcript preview", call_id=call_id,
                                     transcript_preview=user_text[:160],
                                 )
 
@@ -17862,22 +17870,36 @@ class Engine:
                     tools_count=len(allowed_tools),
                 )
             except Exception:
+                # A legacy pipeline tools list cannot grant vault access if Agent lookup failed.
+                if "search_knowledge" in (llm_options.get("tools") or []):
+                    llm_options = {**llm_options, "tools": [
+                        name for name in llm_options["tools"] if name != "search_knowledge"
+                    ]}
                 logger.debug("Pipeline tool injection failed", call_id=call_id, exc_info=True)
 
             # Use the same immutable configuration/allowlist as schema and execution.
             # Existing saved Agent prompts retain their text; current tool policy is appended.
             from src.tools.runtime_guidance import build_in_call_tool_runtime_guidance
+            from src.tools.business.search_knowledge import references_unavailable
+            missing_references = references_unavailable(self._tool_registry_for_session(session))
             runtime_guidance = build_in_call_tool_runtime_guidance(
                 self._tool_config_for_session(session),
-                ["microsoft_calendar"]
-                if "microsoft_calendar" in (llm_options.get("tools") or [])
-                else [],
+                [name for name in (llm_options.get("tools") or [])
+                 if name in {"microsoft_calendar", "search_knowledge"}],
+                knowledge_unavailable=missing_references,
             )
             if runtime_guidance:
                 llm_options = dict(llm_options)
                 base_prompt = str(llm_options.get("system_prompt") or "").strip()
-                if runtime_guidance not in base_prompt:
+                knowledge_enabled = missing_references or "search_knowledge" in (llm_options.get("tools") or [])
+                if runtime_guidance not in base_prompt or (knowledge_enabled and not base_prompt.endswith(runtime_guidance)):
                     llm_options["system_prompt"] = f"{base_prompt}\n\n{runtime_guidance}".strip()
+                if knowledge_enabled:
+                    # Some pipeline adapters prefer these provider-native aliases.
+                    for field in ("system_instruction", "instructions"):
+                        current = llm_options.get(field)
+                        if isinstance(current, str) and not current.rstrip().endswith(runtime_guidance):
+                            llm_options[field] = f"{current.rstrip()}\n\n{runtime_guidance}".strip()
 
             # Outbound lead context injection (structured JSON, not template substitution).
             try:
@@ -18311,6 +18333,9 @@ class Engine:
                             logger.warning(
                                 "Pipeline transcript backlog full; dropping oldest transcript",
                                 call_id=call_id,
+                            )
+                            logger.debug(
+                                "Dropped preview", call_id=call_id,
                                 dropped_preview=(dropped or "")[:80] if dropped else "",
                             )
                         except asyncio.QueueEmpty:
@@ -18949,9 +18974,13 @@ class Engine:
                             logger.warning(
                                 "Dropping hangup_call tool call (no end-of-call intent detected)",
                                 call_id=call_id,
-                                transcript_preview=normalized_user_text[:120],
+                                transcript_length=len(normalized_user_text),
                                 guardrail_mode=effective_mode,
                                 markers_source=end_markers_source,
+                            )
+                            logger.debug(
+                                "Caller transcript preview", call_id=call_id,
+                                transcript_preview=normalized_user_text[:120],
                             )
                         if not response_text and not tool_calls:
                             try:
@@ -19279,7 +19308,13 @@ class Engine:
                                                 logger.debug("Failed to speak slow-response message", call_id=call_id, exc_info=True)
                                     result = await tool_task
                                     tool_duration_ms = (time.time() - _tool_start) * 1000
-                                    logger.info("Tool execution result", tool=name, result=result)
+                                    passages = result.get("passages") if isinstance(result, dict) else None
+                                    logger.info(
+                                        "Tool execution result", tool=name,
+                                        status=normalize_tool_terminal_status(result, name),
+                                        result_fields=len(result) if isinstance(result, dict) else 0,
+                                        passages=len(passages) if isinstance(passages, list) else 0,
+                                    )
 
                                     tool_result_recorded = True
                                     try:
@@ -19383,7 +19418,7 @@ class Engine:
                                         from src.tools.adapters.sanitize import prepare_pipeline_tool_result
                                         tool_result_msg, continuation_context, continuation_options = prepare_pipeline_tool_result(
                                             name, result,
-                                            llm_options if result.get("internal_notification") else pipeline.llm_options,
+                                            llm_options if result.get("internal_notification") or "search_knowledge" in (llm_options.get("tools") or []) else pipeline.llm_options,
                                         )
                                         # Tool protocol messages are LLM context only. Keep
                                         # persisted conversation_history transcript-only.
@@ -19419,7 +19454,7 @@ class Engine:
                                                         conversation_history.append(_ts_msg("assistant", response_text))
                                                         session.conversation_history = list(conversation_history)
                                                         await self.session_store.upsert_call(session)
-                                                        logger.info("LLM continuation response", preview=response_text[:80], call_id=call_id)
+                                                        logger.info("LLM continuation response", response_chars=len(response_text), call_id=call_id)
 
                                                         if not self._pipeline_output_allowed(
                                                             call_id,
@@ -20365,7 +20400,16 @@ class Engine:
         # entered Stasis. A reload racing with routing cannot move this call to
         # the newly published generation.
         try:
-            Engine._resolve_session_tool_runtime(self, session, no_input_context)
+            knowledge_folders = []
+            if no_input_context and getattr(no_input_context, "tool_configs", None):
+                from src.knowledge.grants import agent_folders
+                from src.tools.business.search_knowledge import folders_for_call
+                try:
+                    requested = agent_folders(no_input_context.tool_configs)
+                except ValueError as exc:
+                    raise ToolConfigPolicyError("Invalid knowledge folder grant") from exc
+                knowledge_folders = await folders_for_call(requested)
+            Engine._resolve_session_tool_runtime(self, session, no_input_context, knowledge_folders=knowledge_folders)
         except ToolConfigPolicyError as exc:
             message = (
                 f"context_resolution_failed: {resolved_context}: invalid Agent tool policy: "
@@ -21014,6 +21058,7 @@ class Engine:
         self,
         session: CallSession,
         context_config: Optional[Any] = None,
+        *, knowledge_folders=(),
     ) -> None:
         """Bind one generation + one agent policy to a call exactly once."""
         if getattr(session, "routing_method", None) == "system_phone":
@@ -21071,6 +21116,17 @@ class Engine:
                 raise ToolConfigPolicyError(
                     "Invalid Agent in-call tool configuration"
                 ) from None
+        from src.knowledge.grants import agent_folders
+        from src.tools.business.search_knowledge import SearchKnowledgeTool, search
+        try:
+            granted = set(agent_folders(agent_policy)) if knowledge_folders or search is None else set()
+        except ValueError:
+            raise ToolConfigPolicyError("Invalid knowledge folder grant") from None
+        if knowledge_folders or (granted and search is None):
+            knowledge_folders = [name for name in knowledge_folders if name in granted]
+            if registry is generation.registry:
+                registry = registry.clone()
+            registry.register_instance(SearchKnowledgeTool(knowledge_folders, granted=bool(granted)))
         from src.tools.pushover import NotificationState
         if getattr(session, "notification_state", None) is None:
             session.notification_state = NotificationState()
@@ -22580,10 +22636,26 @@ class Engine:
             
             # Build context dict for providers that need it (Google Live, OpenAI Realtime)
             provider_context = {}
+            context_config = None
             try:
                 if session.context_name:
                     context_config = self.transport_orchestrator.get_context_config(
                         session.context_name, getattr(session, "routing_method", None))
+                    from src.tools.business.search_knowledge import knowledge_tool_for, provider_registry
+                    current_registry = getattr(session, "tool_runtime_registry", None)
+                    knowledge_tool = knowledge_tool_for(current_registry)
+                    allow_knowledge = knowledge_tool and knowledge_tool.is_enabled
+                    from src.knowledge.grants import needs_hosted_prompt
+                    missing_references = bool(knowledge_tool and knowledge_tool.references_unavailable)
+                    preserve_hosted_prompt = bool(knowledge_tool and (knowledge_tool.hosted_prompt_unavailable or (missing_references and needs_hosted_prompt(self._get_provider_kind(provider_name), getattr(context_config, "prompt", None)))))
+                    if allow_knowledge:
+                        active_registry = provider_registry(
+                            current_registry, self._get_provider_kind(provider_name), getattr(context_config, "prompt", None)
+                        )
+                        if active_registry is not current_registry:
+                            session.tool_runtime_registry = active_registry
+                            preserve_hosted_prompt = True
+                            allow_knowledge = False
                     logger.debug(
                         "Building provider context",
                         call_id=call_id,
@@ -22609,6 +22681,8 @@ class Engine:
                         explicit_context_tools = list(getattr(context_config, "tools", None) or [])
                         if allowed_in_call_http_tool_names:
                             explicit_context_tools.extend(allowed_in_call_http_tool_names)
+                        if not allow_knowledge:
+                            explicit_context_tools = [name for name in explicit_context_tools if name != "search_knowledge"]
                         allowed = list(explicit_context_tools)
                         try:
                             from src.tools.base import ToolPhase
@@ -22628,6 +22702,8 @@ class Engine:
                         )
                         # Local provider can choose strict context-only tools while other providers
                         # keep effective (global+context) tools in provider_context["tools"].
+                        if "search_knowledge" in provider_context["tools"] and "search_knowledge" not in explicit_context_tools:
+                            explicit_context_tools.append("search_knowledge")
                         provider_context["context_tools"] = list(explicit_context_tools)
                         try:
                             # Persist tool allowlist on session so provider-agnostic tools (e.g., hangup_call)
@@ -22658,7 +22734,7 @@ class Engine:
                         # file already substitute (engine.py:10093 for llm_options
                         # system_prompt, e.g.); this provider_context path was
                         # missed.
-                        if isinstance(prompt_override, str) and prompt_override.strip():
+                        if not preserve_hosted_prompt and isinstance(prompt_override, str) and prompt_override.strip():
                             substituted = self._apply_prompt_template_substitution(prompt_override, session)
                             provider_context["prompt"] = substituted
                             provider_context["instructions"] = substituted  # Alias for ElevenLabs
@@ -22673,17 +22749,23 @@ class Engine:
                             runtime_tool_guidance = build_in_call_tool_runtime_guidance(
                                 self._tool_config_for_session(session),
                                 provider_context.get("tools") or [],
+                                knowledge_unavailable=missing_references,
                             )
-                            if runtime_tool_guidance:
+                            if runtime_tool_guidance and not preserve_hosted_prompt:
                                 runtime_tool_guidance = str(runtime_tool_guidance).strip()
                                 base_prompt = str(
                                     provider_context.get("prompt")
                                     or provider_context.get("instructions")
                                     or ""
                                 ).strip()
-                                existing_guidance = str(provider_context.get("tool_runtime_guidance") or "").strip()
-                                if existing_guidance == runtime_tool_guidance or (
-                                    base_prompt and runtime_tool_guidance and runtime_tool_guidance in base_prompt
+                                if not base_prompt and (missing_references or "search_knowledge" in (provider_context.get("tools") or [])):
+                                    from src.core.route_persona import resolve_persona
+                                    persona = resolve_persona(self.config, context_config, provider_name, None)
+                                    if persona.prompt:
+                                        base_prompt = self._apply_prompt_template_substitution(persona.prompt, session)
+                                if base_prompt.endswith(runtime_tool_guidance) or (
+                                    not missing_references and "search_knowledge" not in (provider_context.get("tools") or [])
+                                    and runtime_tool_guidance in base_prompt
                                 ):
                                     combined_prompt = base_prompt
                                 else:
@@ -22694,6 +22776,11 @@ class Engine:
                                     )
                                 provider_context["prompt"] = combined_prompt
                                 provider_context["instructions"] = combined_prompt
+                                if missing_references or "search_knowledge" in (provider_context.get("tools") or []):
+                                    from src.tools.runtime_guidance import bind_knowledge_instructions
+                                    bind_knowledge_instructions(
+                                        provider, self._get_provider_kind(provider_name), combined_prompt
+                                    )
                                 provider_context["tool_runtime_guidance"] = runtime_tool_guidance
                                 logger.debug(
                                     "Injected runtime tool guidance into provider prompt",
@@ -22731,6 +22818,33 @@ class Engine:
             # Always pass these with defaults - ElevenLabs requires them if used in first message
             provider_context["caller_name"] = session.caller_name or "there"
             provider_context["caller_id"] = session.caller_number or ""
+            # Context resolution or template rendering can fail above. A provider must
+            # never execute knowledge without receiving the boundary on this request.
+            from src.tools.business.search_knowledge import knowledge_tool_for, without_knowledge
+            from src.tools.runtime_guidance import KNOWLEDGE_GUIDANCE
+            context_registry = getattr(session, "tool_runtime_registry", None)
+            knowledge_tool = knowledge_tool_for(context_registry)
+            if knowledge_tool and knowledge_tool.references_unavailable:
+                from src.knowledge.grants import needs_hosted_prompt
+                from src.tools.runtime_guidance import KNOWLEDGE_UNAVAILABLE_GUIDANCE, bind_knowledge_instructions
+                kind = self._get_provider_kind(provider_name)
+                if not needs_hosted_prompt(kind, getattr(context_config, "prompt", None)):
+                    prompt = str(provider_context.get("prompt") or provider_context.get("instructions") or "").strip()
+                    guidance = str(provider_context.get("tool_runtime_guidance") or "")
+                    if KNOWLEDGE_UNAVAILABLE_GUIDANCE not in guidance or not prompt.endswith(guidance):
+                        prompt = f"{prompt}\n\n{KNOWLEDGE_UNAVAILABLE_GUIDANCE}".strip()
+                        provider_context["tool_runtime_guidance"] = KNOWLEDGE_UNAVAILABLE_GUIDANCE
+                    provider_context["prompt"] = provider_context["instructions"] = prompt
+                    bind_knowledge_instructions(provider, kind, prompt)
+            if knowledge_tool and knowledge_tool.is_enabled and (
+                "search_knowledge" not in (provider_context.get("tools") or [])
+                or KNOWLEDGE_GUIDANCE not in str(provider_context.get("tool_runtime_guidance") or "")
+            ):
+                session.tool_runtime_registry = without_knowledge(context_registry)
+                for key in ("tools", "context_tools"):
+                    if key in provider_context:
+                        provider_context[key] = [name for name in provider_context[key] if name != "search_knowledge"]
+                session.allowed_tools = [name for name in (session.allowed_tools or []) if name != "search_knowledge"]
             # Keep the per-call registry on the provider object, not in the context
             # payload. Some providers serialize context values as remote dynamic
             # variables, and a Python registry object must never cross that boundary.
@@ -23569,7 +23683,7 @@ class Engine:
             )
         if provider and hasattr(provider, 'send_tool_result') and send_provider_result:
             try:
-                is_error = normalize_tool_terminal_status(result) == "failure"
+                is_error = normalize_tool_terminal_status(result, function_name) == "failure"
                 # Local needs both the immutable originating call id and the
                 # real tool name; its correlation id is intentionally opaque.
                 # Other full-agent providers only need the native call id.
@@ -25671,6 +25785,40 @@ class Engine:
             ),
         }
 
+    async def _knowledge_observation(self):
+        """Bound optional mount I/O without abandoning a worker on each health poll."""
+        from .knowledge.mount import observe_mount
+        from .tools.business.search_knowledge import search
+
+        if search is None:
+            self._knowledge_mount = {"state": "engine_rebuild_required"}
+            return self._knowledge_mount
+        loop = asyncio.get_running_loop()
+        unavailable = {"state": "unavailable"}
+
+        async def collect():
+            try:
+                self._knowledge_mount = await asyncio.to_thread(observe_mount, "engine")
+            except Exception:
+                self._knowledge_mount = unavailable
+            self._knowledge_observed_at = loop.time()
+            self._knowledge_probe = None
+            return self._knowledge_mount
+
+        pending = getattr(self, "_knowledge_probe", None)
+        if pending is None:
+            if hasattr(self, "_knowledge_mount") and loop.time() - self._knowledge_observed_at < 5:
+                return self._knowledge_mount
+            pending = self._knowledge_probe = asyncio.create_task(collect())
+            self._knowledge_probe_timed_out = False
+        if self._knowledge_probe_timed_out:
+            return unavailable
+        try:
+            return await asyncio.wait_for(asyncio.shield(pending), 0.2)
+        except TimeoutError:
+            self._knowledge_probe_timed_out = True
+            return unavailable
+
     async def _health_handler(self, request):
         """Return JSON with engine/provider status."""
         if getattr(request, "query", {}).get("section") == "connection":
@@ -25808,6 +25956,8 @@ class Engine:
                 "streaming": {},
                 "streaming_details": [],
             }
+            # Refresh after startup so Admin-first and engine-first installations converge.
+            payload["knowledge_mount"] = await self._knowledge_observation()
             return web.json_response(payload)
         except Exception as exc:
             return web.json_response({"status": "error", "error": str(exc)}, status=500)

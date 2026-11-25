@@ -16,7 +16,7 @@ import { Select } from '../ui/Select';
 import { AgentAvatarPicker, type AgentAppearance } from './AgentAvatar';
 import { FormInput, FormSelect, FormLabel } from '../ui/FormComponents';
 import HelpTooltip from '../ui/HelpTooltip';
-import { isFullAgentProvider } from '../../utils/providerNaming';
+import { getEffectiveFullAgentKind, isFullAgentProvider } from '../../utils/providerNaming';
 import AgentToolPicker from './AgentToolPicker';
 import {
     transferDestinationsFromConfig,
@@ -807,6 +807,8 @@ const AgentForm: React.FC<AgentFormProps> = ({ isOpen, onClose, onSaved, agent, 
                     catalog={catalog}
                     catalogError={catalogError}
                     state={toolState}
+                    providerKind={toolState.pipeline ? null : getEffectiveFullAgentKind(providersRaw[toolState.provider], toolState.provider)}
+                    hasLocalPrompt={Boolean(prompt.trim())}
                     onChange={setToolState}
                     transferDestinations={transferDestinations}
                     googleCalendars={googleCalendars}

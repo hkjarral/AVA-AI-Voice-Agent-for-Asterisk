@@ -288,7 +288,11 @@ class GroqSTTAdapter(STTComponent):
             call_id=call_id,
             request_id=request_id,
             latency_ms=round(latency_ms, 2),
-            transcript_preview=(transcript or "")[:80],
+            transcript_length=len(transcript or ''),
+        )
+        logger.debug(
+            "Caller transcript preview", call_id=call_id,
+            transcript_preview=(transcript or '')[:80],
         )
         return transcript or ""
 
@@ -459,8 +463,9 @@ class GroqTTSAdapter(TTSComponent):
             request_id=request_id,
             model=payload["model"],
             voice=payload["voice"],
-            text_preview=text[:64],
+            text_length=len(text),
         )
+        logger.debug("Groq TTS text preview", call_id=call_id, text_preview=text[:64])
 
         started_at = time.perf_counter()
         async with self._session.post(

@@ -44,7 +44,7 @@ func (r *Runner) Run() (*Report, error) {
 	}
 	rep.Items = append(rep.Items, r.checkDockerDaemon())
 	rep.Items = append(rep.Items, r.checkCompose())
-	rep.Items = append(rep.Items, r.checkAdminState(), r.checkEnginePairing())
+	rep.Items = append(rep.Items, r.checkAdminState(), r.checkEnginePairing(), r.checkKnowledgeImport())
 
 	// Container must exist for docker-exec probes.
 	inspect, inspectItem := r.inspectContainer("ai_engine")
@@ -109,6 +109,15 @@ func (r *Runner) checkHost() Item {
 
 func (r *Runner) checkAdminState() Item {
 	return r.checkAdminProbe("Private Admin state", "services.admin_state", "Admin private state is unavailable", "Check the Admin volume mount, appuser ownership and mode 0700.")
+}
+
+func (r *Runner) checkKnowledgeImport() Item {
+	item := r.checkAdminProbe("Knowledge file import", "services.knowledge_import_check", "Could not check whether Admin can safely import files.", "Open Knowledge to check again or choose New note to paste text.")
+	if item.Status == StatusFail {
+		// This optional feature must not block a call-serving installation or upgrade.
+		item.Status = StatusWarn
+	}
+	return item
 }
 
 func (r *Runner) checkEnginePairing() Item {

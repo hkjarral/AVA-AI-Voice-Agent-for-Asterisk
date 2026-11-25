@@ -637,6 +637,9 @@ Tool Definitions:
             self.register(UpdateCallMetadataTool)
         except ImportError as e:
             logger.warning(f"Could not import UpdateCallMetadataTool: {e}")
+
+        from src.tools.business.search_knowledge import SearchKnowledgeTool
+        self.register(SearchKnowledgeTool)
         
         try:
             from src.tools.business.gcal_tool import GCalendarTool

@@ -253,3 +253,67 @@ async def test_real_loopback_refusal_survives_httpx_wrapping(monkeypatch):
     })
     monkeypatch.setattr(system, "_resolve_app_name", lambda:"fixture")
     assert await svc._ari() == {"ari_reachable": False}
+
+
+@pytest.mark.asyncio
+async def test_older_engine_image_gives_operator_a_specific_knowledge_fix(monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import connection_check
+    for probe in ("_host", "_ari", "_setup", "_ports", "_local_listener", "_hosted_knowledge"):
+        monkeypatch.setattr(connection_check, probe, AsyncMock(return_value={}))
+    monkeypatch.setattr(connection_check, "_engine", AsyncMock(return_value={"knowledge_rebuild_required": True}))
+    monkeypatch.setattr(connection_check, "_hosted_knowledge", AsyncMock(return_value={"granted": 1}))
+    report = await connection_check.report()
+    check = next(item for item in report.checks if item.id == "knowledge_engine_image")
+    assert check.status == "warn" and "Calls can continue" in check.detail
+    assert "docker compose up -d --build ai_engine" in check.fix
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('granted,hosted',[(0,0),(1,0),(2,1)])
+async def test_reference_rebuild_home_check_is_grant_aware_and_explains_hosted_boundary(monkeypatch,granted,hosted):
+    from unittest.mock import AsyncMock
+    from services import connection_check
+    for probe in ('_host','_ari','_setup','_ports','_local_listener'):
+        monkeypatch.setattr(connection_check,probe,AsyncMock(return_value={}))
+    monkeypatch.setattr(connection_check,'_engine',AsyncMock(return_value={'knowledge_rebuild_required':True}))
+    monkeypatch.setattr(connection_check,'_hosted_knowledge',AsyncMock(return_value={'granted':granted,'assigned':hosted,'missing':hosted}))
+    checks=(await connection_check.report()).checks
+    rows=[row for row in checks if row.id=='knowledge_engine_image']
+    assert bool(rows)==bool(granted)
+    if rows:
+        assert 'reference notes are unavailable' in rows[0].detail
+        assert 'docker compose up -d --build ai_engine' in rows[0].fix
+        assert ('dashboard-owned' in rows[0].detail)==bool(hosted)
+
+
+def test_active_saved_knowledge_grants_include_normal_and_hosted_agents_only(tmp_path,monkeypatch):
+    import sqlite3,json
+    from services import knowledge_agents
+    path=tmp_path/'agents.db';monkeypatch.setenv('AGENTS_DB_PATH',str(path))
+    with sqlite3.connect(path) as db:
+        db.execute('CREATE TABLE agents(provider TEXT,prompt TEXT,tool_configs_json TEXT,is_active INTEGER)')
+        for provider,prompt,folders,active in [('local','persona',['Desk'],1),('hosted','',['Desk'],1),('local','persona',[],1),('local','persona',['Desk'],0)]:
+            db.execute('INSERT INTO agents VALUES(?,?,?,?)',(provider,prompt,json.dumps({'search_knowledge':{'folders':folders}}),active))
+    monkeypatch.setattr(knowledge_agents,'provider_blocks',lambda:{'hosted':{'type':'elevenlabs_agent'}})
+    assert knowledge_agents.hosted_knowledge_counts()=={'granted':2,'assigned':1,'missing':1}
+
+
+@pytest.mark.asyncio
+async def test_existing_home_health_api_retains_the_granted_reference_warning(monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+    from api.v1 import router
+    from api import live_status
+    from services import connection_check,alerts
+    from services.principal import Principal,get_principal
+    from unittest.mock import AsyncMock
+    from src.knowledge.mount import ENGINE_REBUILD_FIX
+    row=connection_check.Check(id='knowledge_engine_image',title='Knowledge during calls',status='warn',detail='The Agent’s reference notes are unavailable.',fix=ENGINE_REBUILD_FIX,source='Engine')
+    monkeypatch.setattr(connection_check,'run_checks',AsyncMock(return_value=[row]))
+    monkeypatch.setattr(live_status,'get_live_status',AsyncMock(return_value={'summary':{'state':'ready'},'components':{'ai_engine':{'state':'ready'}}}))
+    monkeypatch.setattr(alerts,'list_alerts',AsyncMock(return_value=[]))
+    app=FastAPI();app.include_router(router,prefix='/api/v1');app.dependency_overrides[get_principal]=lambda:Principal('user','fixture','Viewer',frozenset({'config.read'}),False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://fixture') as client:
+        reply=await client.get('/api/v1/health')
+    assert reply.status_code==200 and reply.json()['checks']==[row.model_dump()]

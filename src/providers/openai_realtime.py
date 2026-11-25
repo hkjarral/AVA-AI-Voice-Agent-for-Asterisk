@@ -721,7 +721,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 }
             )
             self._pending_response = True
-            logger.info("Sent no-input announcement to OpenAI", call_id=self._call_id, text_preview=text[:80])
+            logger.info("Sent no-input announcement to OpenAI", call_id=self._call_id)
+            logger.debug(
+                "Text preview", call_id=self._call_id,
+                text_preview=text[:80],
+            )
             return True
         except Exception:
             logger.warning("Failed to send no-input announcement to OpenAI", call_id=self._call_id, exc_info=True)
@@ -936,8 +940,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                         logger.info(
                             "🎤 Farewell response.create sent (tools disabled)",
                             call_id=self._call_id,
-                            farewell_preview=farewell_text[:80],
                             modalities=farewell_response.get("modalities"),
+                        )
+                        logger.debug(
+                            "Farewell preview", call_id=self._call_id,
+                            farewell_preview=farewell_text[:80],
                         )
                     except Exception:
                         logger.debug("Failed to send farewell response.create", call_id=self._call_id, exc_info=True)
@@ -1424,6 +1431,9 @@ class OpenAIRealtimeProvider(AIProviderInterface):
         logger.info(
             "🎤 Sending greeting response.create",
             call_id=self._call_id,
+        )
+        logger.debug(
+            "Greeting preview", call_id=self._call_id,
             greeting_preview=greeting[:50] + "..." if len(greeting) > 50 else greeting,
         )
 
@@ -2301,7 +2311,11 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                 logger.info(
                     "📝 User transcript received",
                     call_id=self._call_id,
-                    transcript_preview=transcript[:100] if len(transcript) > 100 else transcript
+                    transcript_length=len(transcript),
+                )
+                logger.debug(
+                    "Caller transcript preview", call_id=self._call_id,
+                    transcript_preview=transcript[:100],
                 )
                 await self._emit_transcript(transcript, is_final=True, role="user")
                 # Track user conversation for email tools and call history
@@ -3011,7 +3025,10 @@ class OpenAIRealtimeProvider(AIProviderInterface):
                         logger.warning(
                             "⚠️  AI used farewell phrase without invoking hangup_call tool",
                             call_id=self._call_id,
-                            text_preview=text[:100]
+                        )
+                        logger.debug(
+                            "Text preview", call_id=self._call_id,
+                            text_preview=text[:100],
                         )
             else:
                 logger.warning(

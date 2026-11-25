@@ -3,7 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 import yaml
@@ -69,12 +69,15 @@ async def test_only_configured_paths_warn_once_at_each_start(tmp_path, monkeypat
     def stop(*args, **kwargs):
         raise StopBeforeServices()
     monkeypatch.setattr(legacy_agent_migration, "ensure_legacy_contexts_imported", stop)
+    observation = AsyncMock()
+    engine = SimpleNamespace(config=cfg, _knowledge_observation=observation)
     for _ in range(2):
         warning.reset_mock()
         with pytest.raises(StopBeforeServices):
-            await Engine.start(SimpleNamespace(config=cfg))
+            await Engine.start(engine)
         events = [c.kwargs["key"] for c in warning.call_args_list if c.args == ("Deprecated configuration key",)]
         assert sorted(events) == sorted(expected)
+    assert observation.await_count == 2
     assert cfg.vad.use_provider_vad and cfg.vad.vad_mode == "auto"
 
 

@@ -140,3 +140,8 @@ it('lets a submitted Home prompt use the same drawer and call API as a typed que
         expect(send).toHaveBeenCalledWith('/api/assistant/ask',{question:'What changed?'},{signal:expect.any(AbortSignal)});
     } finally {send.mockRestore();}
 });
+
+it('offers Knowledge under Core Configuration with the configuration read grant',()=>{
+    expect(NAV.find(group=>group.title==='Core Configuration')?.items).toContainEqual(
+        expect.objectContaining({path:'/knowledge',label:'Knowledge',required:'config.read'}));
+});

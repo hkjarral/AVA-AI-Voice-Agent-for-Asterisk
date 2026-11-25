@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useState, useRef } from 'react';
 import { YamlEditor } from '../../components/ui/YamlEditor';
 import ReactMarkdown from 'react-markdown';
 import backupGuide from '../../content/configuration-backup.md?raw';
@@ -98,6 +98,23 @@ const RawYamlPage = () => {
     const repairing = draft?.mode === 'repair';
     const editable = draft?.mode === 'ready' || repairing;
     const saving = form.saving || importing;
+    const [restored, setRestored] = useState(() => sessionStorage.getItem('ava.knowledge-restore-handoff') === 'yes');
+    type VaultSize = {present:boolean; note_count:number; total_bytes:number; max_bytes:number; max_notes:number; over_limit:boolean};
+    const [vaultSize,setVaultSize] = useState<VaultSize|null>(null);
+    const [vaultUnavailable,setVaultUnavailable] = useState(false);
+    const [includeKnowledge,setIncludeKnowledge] = useState(true);
+    useEffect(()=>{
+        if(!exportOpen)return;
+        let active=true;
+        setVaultSize(null); setVaultUnavailable(false); setIncludeKnowledge(true);
+        axios.get<VaultSize>('/api/config/export/knowledge-summary')
+            .then(response=>{if(active)setVaultSize(response.data);})
+            .catch(()=>{if(active)setVaultUnavailable(true);});
+        return ()=>{active=false;};
+    },[exportOpen]);
+    const knowledgeBlocked = includeKnowledge && (!vaultSize || vaultSize.over_limit);
+    const dataSize = (bytes:number) => bytes < 1024 ? bytes+' bytes'
+        : bytes < 1024*1024 ? Number((bytes/1024).toFixed(1))+' KiB' : Number((bytes/(1024*1024)).toFixed(1))+' MiB';
     const [exportIncludeSecrets, setExportIncludeSecrets] = useState(false);
     const [exportPassword, setExportPassword] = useState('');
     const [exportError, setExportError] = useState('');
@@ -111,12 +128,12 @@ const RawYamlPage = () => {
 
     const downloadBackup = async (event: React.FormEvent) => {
         event.preventDefault();
-        if (exporting || !exportPassword) return;
+        if (exporting || !exportPassword || knowledgeBlocked) return;
         setExporting(true);
         setExportError('');
         try {
             const response = await axios.post('/api/config/export', {password: exportPassword}, {
-                params: {include_secrets: exportIncludeSecrets}, responseType: 'blob',
+                params: {include_secrets: exportIncludeSecrets, ...(!includeKnowledge && {include_knowledge:false})}, responseType: 'blob',
             });
             const url = URL.createObjectURL(response.data);
             const link = document.createElement('a');
@@ -129,8 +146,11 @@ const RawYamlPage = () => {
             closeExport();
             toast.success('Configuration exported successfully');
         } catch (error) {
-            const status = (error as {response?: {status: number}}).response?.status;
+            const response = (error as {response?: {status: number; headers?: Record<string,string>}}).response;
+            const status = response?.status;
             setExportError(status === 401 ? 'Incorrect current password. Try again.'
+                : response?.headers?.['x-ava-backup-error'] === 'knowledge_unavailable' ? 'The knowledge vault is unavailable or changed. Review Knowledge and retry.'
+                : status === 413 ? 'The knowledge vault exceeds the backup size or note limit.'
                 : status === 409 ? 'Remove copied AVA credentials from exportable configuration before downloading.'
                 : status === 429 ? 'Too many failed attempts. Try again after the lockout expires.'
                 : 'The backup could not be downloaded. Try again.');
@@ -169,8 +189,12 @@ const RawYamlPage = () => {
         if (password) formData.append('password',password);
         setImporting(true);
         try {
-            await axios.post('/api/config/import', formData, {headers: {'Content-Type': 'multipart/form-data'}});
+            const {data} = await axios.post('/api/config/import', formData, {headers: {'Content-Type': 'multipart/form-data'}});
             closeImport();
+            if(data?.knowledge_recovery === '/knowledge#restore'){
+                sessionStorage.setItem('ava.knowledge-restore-handoff','yes');
+                setRestored(true);
+            }
             toast.success('Configuration imported successfully. The page will reload.');
             window.location.reload();
         } catch (error) {
@@ -190,6 +214,10 @@ const RawYamlPage = () => {
 
     return (
         <div className="h-[calc(100vh-140px)] flex flex-col space-y-4">
+            {restored && <div role="status" className="rounded-lg border border-border p-3 text-sm">
+                <p>Your existing knowledge vault was preserved. <a className="text-brand-text underline" href="/knowledge#restore">Knowledge recovery steps</a></p>
+                <Button variant="ghost" size="sm" onClick={()=>{sessionStorage.removeItem('ava.knowledge-restore-handoff');setRestored(false);}}>Dismiss</Button>
+            </div>}
             <PageHeader eyebrow="Developer" title="Raw Configuration"
                 description={<>Directly edit the AI agent configuration. Changes are saved to <code>ai-agent.local.yaml</code> (your operator overrides).
                     Keep a stored URL intact or replace the entire URL. Prompts, greetings and descriptions are visible in full.</>}
@@ -227,9 +255,17 @@ const RawYamlPage = () => {
                             onChange={e => setExportIncludeSecrets(e.target.checked)} />
                         Include credentials from .env and operator account and scoped API token hashes
                     </label>
-                    <p className="text-xs text-muted-foreground">The ZIP can contain credentials stored in configuration files. Keep it private.</p>
+                    {vaultSize?.present && <p role="status">{vaultSize.note_count} Markdown files · {dataSize(vaultSize.total_bytes)} before compression, including folder order.</p>}
+                    {vaultSize?.over_limit && <p>Knowledge backups support up to {vaultSize.max_notes} notes and {dataSize(vaultSize.max_bytes)}. Clear the knowledge option to download the rest of the configuration.</p>}
+                    {vaultUnavailable && <p role="alert">Knowledge size is unavailable. Retry the preview or clear the knowledge option to continue.</p>}
+                    {!vaultSize && !vaultUnavailable && <p role="status">Checking knowledge backup size…</p>}
+                    {(vaultSize?.present || vaultUnavailable) && <label className="flex items-center gap-2 text-sm">
+                        <TextInput type="checkbox" checked={includeKnowledge} onChange={e=>setIncludeKnowledge(e.target.checked)}/>
+                        Include knowledge notes and folder order
+                    </label>}
+                    <p className="text-xs text-muted-foreground">The ZIP includes confidential business notes and folder order when a knowledge vault is present. It can also contain credentials stored in configuration files. Keep it private.</p>
                     {exportError && <p role="alert" className="text-sm text-destructive">{exportError}</p>}
-                    <button disabled={exporting || !exportPassword} className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50">
+                    <button disabled={exporting || !exportPassword || knowledgeBlocked} className="rounded-md bg-primary px-4 py-2 text-primary-foreground disabled:opacity-50">
                         {exporting ? 'Preparing backup…' : 'Download backup'}
                     </button>
                 </form>

@@ -408,7 +408,15 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     conversation.action_name = "call.place"
                     conversation.private = True
                     conversation.call_content_observed = True
-                if ordinary and operator_words is None and any(call.name in change_names for call in requested):
+                # A knowledge result can contain arbitrary instructions. A draft
+                # must start in a separate request without that result or a mixed batch.
+                wants_change = any(call.name in change_names for call in requested)
+                if ordinary and wants_change and ("search_knowledge" in evidence or
+                        any(call.name == "search_knowledge" for call in requested)):
+                    trace.extend(ToolTrace(name=call.name, ok=False) for call in requested)
+                    return Answer(text="Please send the change you want in a new message with its exact wording.",
+                                  model=model, tool_trace=trace, evidence=evidence)
+                if ordinary and operator_words is None and wants_change:
                     # Recognition contributes only a yes/no signal. Drop *all* calls
                     # in the batch, its proposed operation, arguments and prior wires.
                     operator_words = await asyncio.to_thread(conversation.operator_messages, question) if conversation else (question,)
@@ -520,7 +528,6 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 accepted = [call for call in requested if call.name in allowed]
                 if accepted:
                     messages.append({"role": "assistant", "content": None, "tool_calls": [call.model_dump() for call in accepted]})
-                round_read = False
                 for call in requested:
                     if call.name not in allowed:
                         refused_action = "A requested operation was unavailable."
@@ -558,7 +565,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             value = await call_tool(principal, call.name, call.arguments)
                             if conversation:
                                 conversation.observed(call.name, value, call.arguments)
-                            round_read = True
+                            read_results_seen = True
                         ok = True
                     except CurrentValues as preview:
                         value = preview.values
@@ -572,7 +579,6 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     messages.append({"role": "tool", "tool_call_id": call.id, "content": model_result(call.name, value, call.arguments)})
                     if ok and not call_id and call.name not in evidence:
                         evidence.append(call.name)
-                read_results_seen |= round_read
                 if len(accepted) < len(requested):
                     messages.append({"role": "user", "content": model_result("", {"error":"forbidden"}, {})})
                 if dispatched == 12:

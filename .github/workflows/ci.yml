@@ -170,6 +170,14 @@ jobs:
       - name: Install recording codec fixture dependency
         run: sudo apt-get update && sudo apt-get install -y sox
 
+      - name: Verify document previews in the packaged Linux Admin
+        run: |
+          docker build -f admin_ui/Dockerfile -t ava-admin:preview-test .
+          docker run --rm --read-only --cap-drop=ALL --security-opt=no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m --user 1000:1000 \
+            --entrypoint python ava-admin:preview-test \
+            -B -m unittest discover -s tests/knowledge -p test_convert.py -v
+
       - name: Run Admin backend tests
         run: |
           cd admin_ui/backend

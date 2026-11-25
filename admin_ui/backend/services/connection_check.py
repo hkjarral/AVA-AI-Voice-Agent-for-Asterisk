@@ -317,10 +317,15 @@ async def _call_history():
     return await asyncio.to_thread(observe)
 
 
+async def _hosted_knowledge():
+    from services.knowledge_agents import hosted_knowledge_counts
+    return await asyncio.to_thread(hosted_knowledge_counts)
+
+
 async def report() -> Report:
     from src.core.call_history_mount import compare
-    host, ari, engine, setup, port_values, local, history = await asyncio.gather(*(
-        _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener, _call_history)
+    host, ari, engine, setup, port_values, local, history, knowledge = await asyncio.gather(*(
+        _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener, _call_history, _hosted_knowledge)
     ))
     facts = {**host, **ari, **(asdict(setup) if isinstance(setup, SetupFacts) else {})}
     # Only the running engine may report its transport, owned listeners and bound interfaces.
@@ -396,6 +401,21 @@ async def report() -> Report:
         checks.append(_check("bind_" + key, purpose + " interface", level, detail,
                              "Review the bind address in Transport or Environment and restrict exposure to the required peers." if level == "warn" else "",
                              "Service socket"))
+    if knowledge.get("assigned"):
+        missing = knowledge["missing"]
+        agent_label = "Agent" if missing == 1 else "Agents"
+        checks.append(_check("hosted_agent_knowledge", "ElevenLabs Agent knowledge",
+                             "warn" if missing else "unknown",
+                             (f"Knowledge is inactive for {missing} active {agent_label} without a local prompt."
+                              if missing else "The dashboard client tool cannot be verified from AVA."),
+                             "Open the Agent in AVA and follow its ElevenLabs Knowledge instructions to set a local prompt, add the search tool in ElevenLabs and test a question.",
+                             "Agent settings"))
+    if engine.get("knowledge_rebuild_required") is True and knowledge.get("granted", 0) > 0:
+        from src.knowledge.mount import ENGINE_REBUILD_CAUSE, ENGINE_REBUILD_FIX
+        checks.append(_check("knowledge_engine_image", "Knowledge during calls", "warn",
+                             ENGINE_REBUILD_CAUSE + " The Agent’s reference notes are unavailable; prompt-capable calls are instructed not to use general knowledge for business facts." +
+                             (" A dashboard-owned ElevenLabs persona without a local prompt cannot receive that instruction; Knowledge remains unsupported on that path." if knowledge.get("missing") else ""),
+                             ENGINE_REBUILD_FIX, "Engine"))
     return Report(checks=checks, ports=ports)
 
 

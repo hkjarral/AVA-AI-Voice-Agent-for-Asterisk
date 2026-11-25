@@ -213,6 +213,14 @@ def _fixture(root):
         os.environ[key] = str(root / relative)
     for directory in ("config", "media", "models", "src", "static/assets"):
         (root / directory).mkdir(parents=True)
+    from services import knowledge_writes
+    from src.knowledge import mount, vault
+    data = root / "data"
+    data.mkdir(exist_ok=True)
+    knowledge_writes._layout = lambda: vault.layout(data_dir=data)
+    mount.MOUNTINFO = root / "fixture-mountinfo"
+    mount.MOUNTINFO.write_text(f"21 1 8:1 /fixture {data} rw,relatime - ext4 /fixture rw\n")
+    knowledge_writes.ensure_layout()
     (root / "static" / ASSET.lstrip("/")).write_text(PUBLIC)
     (root / "static/index.html").write_text(PUBLIC)
     (root / "media/scan.ulaw").write_bytes(b"\xff" * 160)
@@ -782,7 +790,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     inputs = {"list_calls": {}, "call_stats": {}, "list_active_calls": {}, "get_call": {"call_id": record.call_id},
         "get_call_stages": {"call_id": record.call_id}, "compare_calls": {"call_id": record.call_id},
         "get_call_logs": {"call_id": record.call_id}, "latency_by_stack": {}, "system_health": {}, "provider_health": {},
-        "list_agents": {}, "get_agent": {"slug": "row_fixture"}, "effective_settings": {"section": "llm"},
+        "list_agents": {}, "search_knowledge": {"query":"fixture hours"}, "get_agent": {"slug": "row_fixture"}, "effective_settings": {"section": "llm"},
         "list_changes": {}, "get_change": {"rev": revision}}
     from services import mcp_settings
     from api.mcp_server import VERSION
@@ -798,7 +806,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
             _assert_clean(body)
             assert status == 200 and issued.encode() not in body
             message = json.loads(body)
-            if name == "get_call_logs" and not content:
+            if name == "search_knowledge" or (name == "get_call_logs" and not content):
                 assert message["error"]["code"] == -32602
                 continue
             assert "result" in message and not message["result"].get("isError")
@@ -928,7 +936,7 @@ async def _scan(root, report):
     assert OFFLINE_STATUS.keys() <= paths
     assert {"/docs", "/redoc", "/openapi.json", "/api/config/env", "/api/config/export", "/api/system/live-status/stream"} <= paths
     stats = Counter()
-    query_samples = {"agent": "row_fixture", "section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
+    query_samples = {"path": "Fixture.md", "agent": "row_fixture", "section": "deprecations", "media_uri": "sound:ai-generated/scan", "q": "setup", "call_id": "release-scan"}
     # Exercise container drift using a synthetic running container with divergent secrets.
     container = SimpleNamespace(
         id=PUBLIC, name="ai_engine", status="running", image=SimpleNamespace(tags=["fixture:1"]),

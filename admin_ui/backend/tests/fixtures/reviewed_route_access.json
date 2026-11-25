@@ -66,6 +66,9 @@
     "GET /api/pbx/audio-confirmation",
     "GET /api/pbx/detect",
     "GET /api/pbx/selftest/{id}",
+    "GET /api/knowledge/notes/{path:path}",
+    "GET /api/knowledge/tree",
+    "GET /api/knowledge/uploads/{ident}",
     "GET /api/providers/health",
     "GET /api/system/connection-check",
     "GET /api/system/health",
@@ -74,7 +77,8 @@
     "GET /api/v1/agents/{slug}",
     "GET /api/v1/changes",
     "GET /api/v1/changes/{rev}",
-    "GET /api/v1/health"
+    "GET /api/v1/health",
+    "POST /api/knowledge/test-question"
   ],
   "credential(engine-phone)": [
     "POST /internal/call-ava/revoke",
