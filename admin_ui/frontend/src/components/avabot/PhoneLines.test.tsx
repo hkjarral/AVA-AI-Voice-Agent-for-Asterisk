@@ -44,3 +44,9 @@ it('requires a fresh inventory after an uncertain save',async()=>{
     expect(await screen.findByRole('alert')).toHaveTextContent(/refresh phone lines/i);
     expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
 });
+it('describes registration separately from incoming call reachability',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:snapshot});
+    show(false);
+    expect(await screen.findByText(/registered with the provider/i)).toBeVisible();
+    expect(screen.getByText(/make a test call to check incoming calls/i)).toBeVisible();
+});

@@ -10,7 +10,7 @@ type Line = {id:string; name:string; default_name:string; custom_name:boolean; s
 type Inventory = {version:number; coverage:'known'|'unknown'; reason:string|null; lines:Line[]};
 type Draft = {inventory:Inventory; edit:{id:string; name:string|null}|null};
 const states:Record<string,string> = {
-    registered:'Connected', unregistered:'Disconnected', rejected:'Connection rejected', stopped:'Connection stopped',
+    registered:'Registered with the provider', unregistered:'Registration inactive', rejected:'Registration rejected', stopped:'Registration stopped',
 };
 
 function draft(value:Inventory):Draft {
@@ -65,9 +65,10 @@ export default function PhoneLines({canName}:{canName:boolean}) {
         {inventory?.coverage==='unknown' && <p role="status">{inventory.reason || 'AVA could not verify the lines. Check local line access and refresh.'}</p>}
         {inventory?.coverage==='known' && !inventory.lines.length && <p>No outgoing phone lines were found.</p>}
         {inventory?.coverage==='known' && inventory.lines.length>0 && <>
+            <p>This shows the outgoing registration reported by Asterisk. Make a test call to check incoming calls.</p>
             {canName && <ol className="list-decimal space-y-1 pl-5 text-sm">
                 <li>Find the line you want to name.</li><li>Enter the name you use for it, then select Save Changes.</li>
-                <li>Ask AVA whether that line is connected.</li>
+                <li>Ask AVA whether that line is registered.</li>
             </ol>}
             <ul className="space-y-3">{inventory.lines.map(line=>{
                 const editing=edit?.id===line.id;
