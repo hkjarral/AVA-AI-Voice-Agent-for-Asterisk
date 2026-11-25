@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- License extension requests open a draft to the published support address with the installation ID and Core version.
+
 - The copyable MCP client URL uses the shared accessible form control in Settings.
 
 - Added private, expiring records that bind chat approval cards to the linked administrator, installation, conversation and confirmed native message.

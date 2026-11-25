@@ -19,7 +19,11 @@ it('offers status, Telegram setup, people, activity and empty report and calling
     expect(await screen.findByText('Telegram · ready')).toBeVisible();
     expect(screen.getByRole('link',{name:'Test chat in Telegram'})).toHaveAttribute('href','https://t.me/TestBot?start=ava_test_calls');
     const email=screen.getByRole('link',{name:'Request extension'}).getAttribute('href')!;
-    expect(decodeURIComponent(email)).toContain('install-123 running Core fixture');
+    const draft=new URL(email);
+    expect(draft.protocol).toBe('mailto:');
+    expect(draft.pathname).toBe('support@jugaar.llc');
+    expect(Array.from(draft.searchParams.keys()).sort()).toEqual(['body','subject']);
+    expect(draft.searchParams.get('body')).toBe('Installation ID: install-123\nCore version: fixture');
     for (const [tab,label] of [['Channels','Telegram'],['People','Linked operator accounts'],['Activity','Signed chat activity'],
                               ['Calling','No calls requested from chat.'],['Reports','My report schedules']]) {
         fireEvent.click(screen.getByRole('tab',{name:tab}));

@@ -24,7 +24,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
         finally {setBusy(false);}
     }
     const subject=encodeURIComponent('AVA Bot license extension');
-    const body=encodeURIComponent('Please extend the AVA Bot license for installation '+status.install_id+' running Core '+status.core_version+'.');
+    const body=encodeURIComponent('Installation ID: '+status.install_id+'\nCore version: '+status.core_version);
     return <section className="space-y-3 rounded-lg border bg-card p-4">
         <h2 className="text-lg font-semibold">Trial and license</h2>
         <p>{status.license_state ?? 'Awaiting bot status'}{status.days_remaining !== null && status.license_state !== 'idle' && ' · '+status.days_remaining+' days remaining'}</p>
@@ -33,7 +33,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
             value={key || (status.license_key_set ? {set:true} : '')} onChange={setKey}/>
         {error && <p role="alert">{error}</p>}
         <div className="flex flex-wrap items-center gap-4"><Button disabled={!key || busy} onClick={()=>void save()}>Save license key</Button>
-            <a className="text-primary underline" href={'mailto:?subject='+subject+'&body='+body}>Request extension</a></div>
+            <a className="text-primary underline" href={'mailto:support@jugaar.llc?subject='+subject+'&body='+body}>Request extension</a></div>
     </section>;
 }
 
