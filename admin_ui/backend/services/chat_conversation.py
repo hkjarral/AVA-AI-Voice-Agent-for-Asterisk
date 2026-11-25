@@ -1,0 +1,253 @@
+"""Prepare scoped conversation data for Ask AVA; never persist tool output."""
+import asyncio
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass, field
+import json
+import re
+import sqlite3
+
+from services import call_feed_actions, chat_approval, chat_authority, chat_feed_pacing, chat_links
+from services import chat_memory, chat_report_events
+from services.viewer_projection import call_reference
+from src.core.call_history import ordinary_call_predicate
+
+
+MEMORY_NOTICE = (
+    "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
+    "Personal notes stay in Core until you delete them or unlink. "
+    "1. Send “list notes” in your direct chat to see saved notes. "
+    "2. Send “forget note” and its number to delete one. "
+    "3. Send “forget this conversation” to clear recent messages."
+)
+# Every command that reads or writes this person's saved text bypasses both Activity
+# text capture and short-term history, including refusal and missing-argument cases.
+_LIST = re.compile(r"/?list\s+notes(?:\s+(\d{1,8}))?[.!?]?", re.I)
+_DELETE = re.compile(r"/?forget\s+note\s+(\d{1,18})[.!?]?", re.I)
+_CLEAR = re.compile(r"/?forget\s+this\s+conversation[.!?]?", re.I)
+_NOTE_PREFIX = re.compile(r"/?(?:list\s+notes|forget\s+note)(?:\s|$)", re.I)
+_CURRENT = ContextVar("chat_conversation", default=None)
+
+
+def first_use(actor, *, arm=False):
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not chat_authority.current_in(db, store, actor):
+            return False
+        if arm:
+            db.execute("INSERT OR IGNORE INTO chat_memory_first_use VALUES(?)", (actor.link_id,))
+        return bool(db.execute("SELECT 1 FROM chat_memory_first_use WHERE link_id=?", (actor.link_id,)).fetchone())
+
+
+def clear_first_use(actor):
+    store = chat_links._store()
+    with store.transaction() as db:
+        if chat_authority.current_in(db, store, actor):
+            db.execute("DELETE FROM chat_memory_first_use WHERE link_id=?", (actor.link_id,))
+
+
+def memory_command(message):
+    text = message.strip()
+    if _CLEAR.fullmatch(text):
+        return "forget", None
+    exact = chat_memory.extract_note(message)
+    if exact is not None:
+        return "save", exact
+    if match := _LIST.fullmatch(text):
+        return "list", int(match[1] or 1)
+    if match := _DELETE.fullmatch(text):
+        return "delete", int(match[1])
+    if _NOTE_PREFIX.match(text):
+        return "help", None
+    return None
+
+
+def manage(principal, room, message, command):
+    op, value = command
+    if op == "forget":
+        chat_memory.forget(principal, room)
+        return "I forgot this conversation’s recent messages. Your saved notes are separate."
+    if principal.group_id is not None:
+        return "Manage personal notes in your linked direct chat."
+    if op == "save":
+        try:
+            saved = chat_memory.save_note(principal, message, value)
+        except ValueError as exc:
+            return str(exc)
+        return f'Saved note {saved["id"]}: “{saved["text"]}”'
+    if op == "delete":
+        if chat_memory.delete_note(principal, value):
+            return f"I forgot note {value}."
+        return "I could not find that saved note. Send “list notes” to see the current numbers."
+    if op == "list":
+        notes = chat_memory.list_notes(principal)
+        if not notes:
+            return "You have no saved notes. To add one, send “remember” followed by the text."
+        # Three maximal Unicode notes fit even a Telegram message measured in UTF-16.
+        pages = (len(notes) + 2) // 3
+        if not 1 <= value <= pages:
+            return f"Choose a page from 1 to {pages}. Send “list notes” for the first page."
+        lines = [f"Your saved notes (page {value} of {pages})"]
+        lines.extend(f'{n["id"]}. {n["text"]}' for n in notes[(value - 1) * 3:value * 3])
+        if value < pages:
+            lines.append(f"For the next page, send “list notes {value + 1}”.")
+        return "\n".join(lines)
+    return "Send “list notes” to see your notes or “forget note” followed by its number to delete one."
+
+
+def call_ids(actor, refs):
+    """Resolve public call IDs and feed record IDs in one content-free, read-only projection."""
+    if not actor.has("calls.read") or actor.audience == "counts" or not chat_report_events._history_enabled():
+        return {}
+    requested = {kind: list({r["id"] for r in refs if r["kind"] == kind}) for kind in ("call", "feed_call")}
+    if not any(requested.values()):
+        return {}
+    result = {}
+    try:
+        with chat_report_events._reader(chat_report_events._history_path()) as db:
+            if db is None:
+                return {}
+            for kind, ids in requested.items():
+                if not ids:
+                    continue
+                column = "id" if kind == "feed_call" else "call_id"
+                if kind == "feed_call" and actor.audience != "direct":
+                    continue
+                slots = ",".join("?" for _ in ids)
+                extra = f" AND end_time IS NOT NULL AND {ordinary_call_predicate(db)}" if kind == "feed_call" else ""
+                rows = db.execute(f"SELECT {column},call_id FROM call_records WHERE {column} IN ({slots}){extra}", ids)
+                for source_id, public in rows:
+                    if public and call_reference(public) == public:
+                        result[kind, str(source_id)] = public
+    except (OSError, sqlite3.Error):
+        return {}
+    return result
+
+
+def _batch(actor, batch):
+    if actor.audience != "direct" or not actor.has("calls.read"):
+        return None
+    store = chat_links._store()
+    with store.transaction() as db:
+        if not chat_authority.current_in(db, store, actor):
+            return None
+        row = db.execute("""SELECT p.handle FROM chat_feed_batches b JOIN chat_feed_pages p ON p.batch=b.batch
+            WHERE b.batch=? AND b.link_id=? AND b.scope=? AND b.visible=1 AND b.expires>? AND p.offset=0""",
+            (batch, actor.link_id, chat_feed_pacing.scope(actor), call_feed_actions.now())).fetchone()
+    return row[0] if row else None
+
+
+def _excerpt(text, budget):
+    return text.encode("utf-8")[:budget].decode("utf-8", errors="ignore")
+
+
+@dataclass
+class Conversation:
+    actor: object
+    room: str
+    state: object
+    refs: list = field(default_factory=list)
+    private: bool = False
+    shown_ids: dict = field(default_factory=dict)
+
+    def remember_ref(self, kind, identifier):
+        if isinstance(identifier, str) and 0 < len(identifier) <= 200:
+            ref = {"kind": kind, "id": identifier}
+            if ref not in self.refs and len(self.refs) < 50:
+                self.refs.append(ref)
+
+    def retained_text(self, question, reply, *, card):
+        # The model can quote a previously resolved ID without reading a tool.
+        # Store the reference again only if it actually appears in this exchange.
+        for shown, ref in self.shown_ids.items():
+            if shown in reply or shown in question:
+                self.remember_ref(ref["kind"], ref["id"])
+        if card is not None or self.private or self.refs:
+            return "", "Showed the requested information."
+        return question, reply
+
+    def observed(self, name, value, args):
+        # Values reaching this hook already passed the dispatcher's capability and
+        # projection checks. Persist only verified identifiers or neutral receipts.
+        if name in {"list_calls", "list_active_calls"}:
+            key = "calls" if name == "list_calls" else "sessions"
+            for item in value.get(key, []):
+                self.remember_ref("call", item.get("call_id"))
+            self.private = True
+        elif name in {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}:
+            if value.get("found"):
+                self.remember_ref("call", args.get("call_id"))
+                self.remember_ref("call", value.get("other_call_id"))
+            self.private = True
+        elif name == "system_health":
+            for item in value.get("alerts", []):
+                self.remember_ref("alert", item.get("id"))
+            self.private |= bool(value.get("alerts"))
+        elif name not in {"call_stats", "latency_by_stack", "provider_health"}:
+            self.private = True
+
+    async def prior_messages(self):
+        from assistant.redaction import redact_for
+        from services import alerts
+
+        turns = self.state.turns
+        refs = [ref for turn in turns for ref in turn["refs"]]
+        ids = await asyncio.to_thread(call_ids, self.actor, refs) if refs else {}
+        known_alerts = set()
+        if self.actor.has("config.read") and self.actor.audience != "counts" and any(r["kind"] == "alert" for r in refs):
+            known_alerts = {a["id"] for a in await alerts.list_alerts(state="open", limit=100, include_calls=self.actor.has("calls.read"))}
+        messages = []
+        def data(label, value):
+            return {"role": "user", "content": json.dumps({label: redact_for(self.actor, value)}, ensure_ascii=False)}
+        for turn in turns:
+            items = []
+            for position, ref in enumerate(turn["refs"], start=1):
+                kind, identifier = ref["kind"], ref["id"]
+                before = len(items)
+                if (kind, identifier) in ids:
+                    items.append({"position": position, "kind": "call", "call_id": ids[kind, identifier]})
+                elif kind == "alert" and identifier in known_alerts:
+                    items.append({"position": position, "kind": kind, "id": identifier})
+                elif kind == "proposal" and await asyncio.to_thread(chat_approval.review_exact, self.actor, self.room, identifier):
+                    items.append({"position": position, "kind": kind, "id": identifier})
+                elif kind == "feed_batch":
+                    page = await asyncio.to_thread(_batch, self.actor, identifier)
+                    if page:
+                        items.append({"position": position, "kind": kind, "open_command": f"{call_feed_actions.command_hint(self.actor)} list {page}"})
+                if len(items) > before:
+                    shown = items[-1]
+                    identifier = shown.get("call_id") or shown.get("id") or shown["open_command"].rsplit(" ", 1)[-1]
+                    self.shown_ids[identifier] = ref
+            if turn["refs"] and not items:
+                continue
+            # Keep each past turn as a distinct data message in chronological order.
+            messages.append(data("untrusted_previous_exchange", {"question": _excerpt(turn["question"], 1400),
+                                "reply": _excerpt(turn["reply"], 1900), "items": items}))
+        if self.state.notes:
+            # Removing a note retires every direct room and outstanding delivery
+            # for its owner, including past replies that happened to restate it.
+            messages.append(data("untrusted_saved_notes", self.state.notes))
+        # Leave room for schemas, the current request and bounded tool results
+        # inside the engine's signed 128-KiB envelope. Keep newest data first.
+        selected = []
+        remaining = 76 * 1024
+        for message in reversed(messages):
+            size = len(json.dumps(message, ensure_ascii=False).encode("utf-8"))
+            if size <= remaining:
+                selected.append(message)
+                remaining -= size
+        return list(reversed(selected))
+
+
+@contextmanager
+def bind(conversation):
+    token = _CURRENT.set(conversation)
+    try:
+        yield
+    finally:
+        _CURRENT.reset(token)
+
+
+def active(principal):
+    current = _CURRENT.get()
+    return current if current is not None and current.actor is principal else None

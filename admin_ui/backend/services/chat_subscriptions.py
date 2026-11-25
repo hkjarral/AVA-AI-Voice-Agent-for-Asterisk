@@ -88,6 +88,7 @@ class Finish(Scope):
     op: Literal["finish"]
     receipt: Receipt
     outcome: Literal["sent","held","uncertain"]
+    delivery_room: str | None = Field(default=None, pattern=r"^D[A-Z0-9]{1,31}$")
 
 
 _OPERATION = TypeAdapter(Annotated[Listing | Claim | Attempt | Finish, Field(discriminator="op")])
@@ -361,6 +362,34 @@ def _held(db, row, now, reason):
     return {"state":"held"}
 
 
+def _remember_sent_feed(db, store, row, room):
+    from services import chat_memory
+
+    actor = _principal(db, store, row["link_id"], row["owner"], None, row["channel"], row["binding"])
+    if not actor:
+        return
+    # Telegram and WhatsApp identify the DM by the sender. Slack opens a
+    # separate DM conversation, confirmed by the channel after native delivery.
+    room = room if actor.channel == "slack" else actor.external_id
+    if not room:
+        return
+    batch = db.execute("""
+        SELECT batch,grouped FROM chat_feed_batches
+        WHERE receipt=? AND link_id=? AND scope=? AND visible=1
+    """, (row["receipt"], actor.link_id, chat_feed_pacing.scope(actor))).fetchone()
+    if batch is None:
+        return
+    if batch["grouped"]:
+        item = batch["batch"]
+    else:
+        member = db.execute("SELECT record_id FROM chat_feed_batch_items WHERE batch=? AND position=0",
+                            (batch["batch"],)).fetchone()
+        if member is None:
+            return
+        item = member[0]
+    chat_memory.record_feed_in(db, store, actor, room, item, grouped=bool(batch["grouped"]))
+
+
 def _prepare(cmd):
     now = int(_now())
     store = chat_links._store()
@@ -419,6 +448,7 @@ def _prepare(cmd):
                 db.execute("UPDATE chat_feed_batches SET notice_receipt='sent' WHERE notice_receipt=?", (row["receipt"],))
                 if json.loads(row["event_spec"]).get("kind")==chat_call_feed.EVENT_KIND:
                     db.execute("UPDATE chat_call_feed SET welcomed=1 WHERE link_id=?", (row["link_id"],))
+                    _remember_sent_feed(db, store, row, cmd.delivery_room)
             if cmd.outcome=="uncertain":
                 db.execute("UPDATE chat_feed_batches SET uncertain=1 WHERE receipt=?", (row["receipt"],))
             if cmd.outcome in {"sent","uncertain"} and row["group_id"] is None:
@@ -575,7 +605,9 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                 "UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=?,delivery_mode=? WHERE handle=?",
                 (now + LEASE, now, mode["mode"], row["handle"]),
             )
-        return {"receipt":receipt,"destination":actor.group_id or actor.external_id,
+        confirm_room = cmd.op == "attempt" and kind == chat_call_feed.EVENT_KIND and actor.channel == "slack" and mode["mode"] == "text"
+        return {**({"confirm_room": True} if confirm_room else {}),
+                "receipt":receipt,"destination":actor.group_id or actor.external_id,
                 "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if text is not None else {}),**({"card":card} if card is not None else {})}
 
 

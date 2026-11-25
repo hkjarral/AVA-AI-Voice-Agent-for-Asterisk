@@ -106,6 +106,7 @@ class DeliveryScheduler:
         scoped = {**scope, "receipt": receipt}
         eligible = _eligible(channel, claim)
         del claim  # The first projection is never used as send content.
+        confirmation = {}
         outcome = "held"
         if licensed() and eligible:
             fresh = await self.core.post(PATH, {**scoped, "op": "attempt"})
@@ -118,14 +119,16 @@ class DeliveryScheduler:
             if licensed() and still_current() and _eligible(channel, fresh):
                 try:
                     async with asyncio.timeout(min(40, deadline - self.clock())):
-                        await self._send(channel, fresh, still_current, licensed)
+                        sent = await self._send(channel, fresh, still_current, licensed)
+                    if channel.name == "slack" and fresh.get("confirm_room") is True:
+                        confirmation["delivery_room"] = sent.conversation
                     outcome = "sent"
                 except DeliveryHeld:
                     pass
                 except Exception:
                     # A timeout or malformed acknowledgement might follow a successful post.
                     outcome = "uncertain"
-        await self.core.post(PATH, {**scoped, "op": "finish", "outcome": outcome})
+        await self.core.post(PATH, {**scoped, "op": "finish", "outcome": outcome, **confirmation})
 
     async def _send(self, channel, item, current, licensed):
         target = _route(channel, item)
@@ -185,3 +188,4 @@ class DeliveryScheduler:
             or not 0 < len(result.id) <= 256
         ):
             raise ConnectionError("delivery_acknowledgement_unverified")
+        return result

@@ -83,7 +83,7 @@ class SlidingStatsArgs(WindowArgs):
 
 
 class StatsArgs(SlidingStatsArgs):
-    period: Literal["today"] | None = None
+    period: Literal["today", "yesterday"] | None = None
 
     @model_validator(mode="after")
     def one_window(self):
@@ -183,7 +183,7 @@ class CallTotals(BaseModel):
 
 class StatsResult(CallTotals):
     window_hours: int | None = Field(default=None, exclude_if=lambda v: v is None)
-    period: Literal["today"] | None = Field(default=None, exclude_if=lambda v: v is None)
+    period: Literal["today", "yesterday"] | None = Field(default=None, exclude_if=lambda v: v is None)
 
 
 class Session(BaseModel):
@@ -355,10 +355,14 @@ async def find_contact(principal: Principal, args: ContactArgs):
       summary="Count calls and calculate average duration in the selected time window and agent.")
 async def call_stats(principal: Principal, args: StatsArgs):
     until = datetime.now(timezone.utc)
-    if args.period == "today":
+    if args.period:
         local = until.astimezone(_get_server_timezone())
-        start = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0).astimezone(timezone.utc)
-        window = {"period": "today"}
+        midnight = local.replace(hour=0, minute=0, second=0, microsecond=0, fold=0)
+        start = midnight.astimezone(timezone.utc)
+        if args.period == "yesterday":
+            until = start - timedelta(microseconds=1)
+            start = (midnight - timedelta(days=1)).astimezone(timezone.utc)
+        window = {"period": args.period}
     else:
         start = until - timedelta(hours=args.window_hours)
         window = {"window_hours": args.window_hours}

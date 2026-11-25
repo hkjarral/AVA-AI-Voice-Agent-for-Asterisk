@@ -160,7 +160,7 @@ def _safe_turn(question, reply, refs):
         references.append({"kind": ref["kind"], "id": item_id})
     if references:
         question, reply = "", "Showed referenced items."
-    elif _sensitive(question) or _sensitive(reply):
+    elif contains_sensitive_text(question) or contains_sensitive_text(reply):
         return None
     return question[:4000], reply[:8000], json.dumps(references, separators=(",", ":"))
 
@@ -248,7 +248,7 @@ def _card(text):
     return False
 
 
-def _sensitive(text):
+def contains_sensitive_text(text):
     return bool(credential_spans(text, template=True) or _SECRET_NAME.search(text) or _SECRET_TOKEN.search(text) or _card(text))
 
 
@@ -257,7 +257,7 @@ def save_note(principal, user_message, text):
         raise ValueError("To save a note, type Remember followed by the exact words to keep.")
     if len(text) > 300:
         raise ValueError("A saved note can contain up to 300 characters.")
-    if _sensitive(text):
+    if contains_sensitive_text(text):
         raise ValueError("This looks like a credential or payment card number. Remove it before saving the note.")
     store = chat_links._store()
     with store.transaction() as db:

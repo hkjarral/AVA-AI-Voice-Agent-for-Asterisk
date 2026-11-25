@@ -421,6 +421,8 @@ async def test_first_card_welcome_and_uncertain_notice_survive_lost_receipt_unti
         await seed(n)
     receipt, packet = await attempted(op, actor)
     assert "welcome" in str(packet["card"]["fields"]).lower() and "/feed" in str(packet["card"]["fields"])
+    assert "forget this conversation" in str(packet["card"]["fields"]).lower()
+    assert "list notes" in str(packet["card"]["fields"]).lower()
     clock[0] += 75
     await op("list")
     clock[0] += 15

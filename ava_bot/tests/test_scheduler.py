@@ -363,3 +363,13 @@ async def test_call_feed_card_renders_as_text_in_whatsapp_without_buttons():
     await poll(core, channel)
     assert channel.calls == [("text", "8765@s.whatsapp.net", "Outcome: Handled")]
     assert core.state == "sent"
+
+
+async def test_slack_card_memory_uses_verified_native_dm_only_when_core_requests_it():
+    core, channel = Core(), Channel("slack")
+    core.claim["destination"] = "U1234"
+    core.attempt.update(destination="U1234", confirm_room=True)
+    await poll(core, channel)
+    assert core.ops[-1]["outcome"] == "sent"
+    assert core.ops[-1]["delivery_room"] == "D1234"
+    assert "text" not in core.ops[-1]

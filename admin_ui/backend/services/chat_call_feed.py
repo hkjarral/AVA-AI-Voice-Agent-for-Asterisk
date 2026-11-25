@@ -318,7 +318,7 @@ def handle(actor, text):
         return f"Your feed level is {_LABELS[current.level]}. {HELP} Send /feed uncertain to review updates whose delivery could not be confirmed."
 
 
-def list_batch(actor, handle):
+def list_batch(actor, handle, *, shown=None):
     """Render one bounded page. Bind fresh per-call references, never send raw database keys."""
     from services import call_feed_actions, chat_feed_pacing as pacing
     from services.chat_subscriptions import _now
@@ -369,6 +369,8 @@ def list_batch(actor, handle):
                     if token is None:
                         return unavailable
                     lines.append(f"{item['position']+1}. {stamp} · {hint} open {token}")
+                    if shown is not None:
+                        shown.append(entry.record_id)
         except (OSError, ValueError, sqlite3.Error):
             return {
                 "kind": "text",

@@ -39,3 +39,21 @@ async def test_today_uses_site_midnight_and_current_instant(monkeypatch, now, mi
 async def test_conflicting_period_and_window_are_rejected():
     with pytest.raises(ToolError, match='bad_args'):
         await call_tool(READER, 'call_stats', {'period':'today', 'window_hours':24})
+
+
+@pytest.mark.asyncio
+async def test_yesterday_uses_both_site_midnights_across_clock_change(monkeypatch):
+    class Frozen(datetime):
+        @classmethod
+        def now(cls, tz):
+            return datetime(2026, 11, 2, 19, tzinfo=timezone.utc)
+
+    monkeypatch.setenv('TZ', 'America/Los_Angeles')
+    monkeypatch.setattr(calls, 'datetime', Frozen)
+    store = SimpleNamespace(get_stats=AsyncMock(return_value={'total_calls': 2, 'outcomes': {}}))
+    monkeypatch.setattr(calls, 'get_call_history_store_async', AsyncMock(return_value=store))
+    result = await call_tool(READER, 'call_stats', {'period': 'yesterday'})
+    assert result['total'] == 2
+    args = store.get_stats.await_args.kwargs
+    assert args['start_date'].isoformat() == '2026-11-01T07:00:00+00:00'
+    assert args['end_date'].isoformat() == '2026-11-02T07:59:59.999999+00:00'

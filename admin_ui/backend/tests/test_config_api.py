@@ -862,7 +862,8 @@ async def test_wizard_save_keeps_comments_in_worker_thread(monkeypatch, tmp_path
 
     base = tmp_path / "ai-agent.yaml"
     base.write_text("asterisk:\n  app_name: base-route\n")
-    local = _use_local_file(monkeypatch, tmp_path, "# Keep this note\nasterisk:\n  app_name: local-route\n")
+    local = _use_local_file(monkeypatch, tmp_path, "# Keep this note\nasterisk:\n  app_name: local-route\n"
+                            "operator_assistant:\n  business_profile:\n    bot_name: Pip\n")
     monkeypatch.setattr(config.settings, "CONFIG_PATH", str(base))
     monkeypatch.setattr(wizard, "CONFIG_PATH", str(base))
     monkeypatch.setattr(wizard, "LOCAL_CONFIG_PATH", str(local))
@@ -892,6 +893,7 @@ async def test_wizard_save_keeps_comments_in_worker_thread(monkeypatch, tmp_path
     result = await wizard.save_setup_config(setup)
 
     assert result["status"] == "success"
+    assert yaml.safe_load(local.read_text())["operator_assistant"]["business_profile"] == {"bot_name": "Pip"}
     assert len(rewrite_threads) == 1
     assert rewrite_threads[0] != loop_thread
     assert "# Keep this note\n" in local.read_text()

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Linked chats resolve prior calls under current grants, including follow-up counts for yesterday. Core remembers a call card after its native delivery is confirmed. The assistant uses explicitly saved notes and business context with separate authorization for changes.
+
 - Core keeps up to ten recent operator chat exchanges and private, explicitly saved notes. Idle conversations expire after 24 hours. Access changes discard affected history, and unlinking or deleting the account removes personal notes. The private Admin volume backup includes this state.
 
 - AI call summaries keep a caller’s report of an earlier home internet outage and omit statements that someone rang off, ended the call or hung up on someone.

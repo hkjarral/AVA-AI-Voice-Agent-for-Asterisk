@@ -368,7 +368,7 @@ class ChannelSession:
                 return
             if linked:
                 self.denied.pop(cache_key, None)
-            if linked and result.get("feed_welcome") is True:
+            if linked and (result.get("feed_welcome") is True or result.get("memory_welcome") is True):
                 text = "/feed welcome"
             else:
                 await self.reply(channel, event, "Your AVA account is linked." if linked else

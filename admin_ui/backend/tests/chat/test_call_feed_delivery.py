@@ -78,3 +78,28 @@ async def test_claim_leaks_no_card_and_pausing_to_digest_stops_native_attempt(si
     assert "card" not in claim and "Confidential" not in str(claim)
     chat_call_feed.handle(owner, "/feed digest only")
     assert await chat_subscriptions.exchange({**payload, "op": "attempt", "receipt": claim["receipt"]}) == {"state": "held"}
+
+
+@pytest.mark.asyncio
+async def test_only_acknowledged_card_enters_memory_as_a_scoped_reference(site, tmp_path, monkeypatch):
+    from services import chat_memory
+
+    _, admin, _ = site
+    owner = link(admin, "telegram", "1234")
+    path = tmp_path / "history.db"
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(path))
+    history = CallHistoryStore(str(path))
+    end = datetime.fromtimestamp(chat_call_feed.settings(owner).started_at + 1, timezone.utc)
+    assert await history.save(CallRecord(id="dispatch-record", call_id="sample", caller_name="Private caller",
+                                         start_time=end, end_time=end))
+    written = []
+    monkeypatch.setattr(chat_memory, "record_feed_in",
+                        lambda db, store, actor, room, item, *, grouped: written.append((actor.link_id, room, item, grouped)))
+    payload = {"channel": "telegram", **source()}
+    claim = await chat_subscriptions.exchange({**payload, "op": "claim", "handle": owner.link_id})
+    event = {**payload, "receipt": claim["receipt"]}
+    await chat_subscriptions.exchange({**event, "op": "attempt"})
+    assert not written
+    for _ in range(2):
+        assert await chat_subscriptions.exchange({**event, "op": "finish", "outcome": "sent"}) == {"state": "sent"}
+    assert written == [(owner.link_id, "1234", "dispatch-record", False)]

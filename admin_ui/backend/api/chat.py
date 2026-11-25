@@ -1,12 +1,13 @@
 """Manage chat links from an operator's own session."""
 from contextlib import contextmanager
 import sqlite3
+import yaml
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Response
 from pydantic import BaseModel, ConfigDict, Field
 
-from services import bot_control, chat_channels, chat_links, chat_subscriptions
+from services import business_profile, bot_control, chat_channels, chat_links, chat_subscriptions
 from services.admin_state import AdminStateError
 from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
@@ -45,6 +46,32 @@ def own(principal: Principal = Depends(get_principal)):
     if principal.kind != "user" or principal.on_behalf_of is not None:
         raise HTTPException(403, "Use your own session.")
     return principal.id
+
+
+def note_owner(owner: str = Depends(own)):
+    if owner.startswith("legacy:"):
+        raise HTTPException(403, "Sign in with your named operator account to manage saved notes.")
+    return owner
+
+
+@router.get("/me/notes")
+@policy(AUTHENTICATED)
+def my_notes(response: Response, owner: str = Depends(note_owner)):
+    from services import chat_memory
+
+    response.headers["Cache-Control"] = "no-store"
+    with storage():
+        return chat_memory.notes_for_account(owner)
+
+
+@router.delete("/me/notes/{number}", status_code=204)
+@policy(AUTHENTICATED)
+def delete_my_note(number: int = Path(ge=1, le=2**63-1), owner: str = Depends(note_owner)):
+    from services import chat_memory
+
+    with storage():
+        if not chat_memory.delete_account_note(owner, number):
+            raise HTTPException(404, "Saved note unavailable.")
 
 
 @router.post("/me/codes")
@@ -268,3 +295,29 @@ def make_review_available(body: ChatReviewGrant, principal: Principal = Depends(
             principal, body.link_id, body.id, body.version, body.content_hash
         ):
             raise HTTPException(409, "The proposal or linked chat is unavailable.")
+
+
+@router.get("/business-profile")
+@policy(SESSION_APPROVAL)
+def get_business_profile(response: Response, principal: Principal = Depends(approval_admin)):
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return business_profile.view(business_profile.read())
+    except (OSError, ValueError, yaml.YAMLError):
+        raise HTTPException(503, "The business profile could not be read. Check the local configuration.") from None
+
+
+@router.put("/business-profile")
+@policy(SESSION_APPROVAL)
+def save_business_profile(body: business_profile.Edit, response: Response, principal: Principal = Depends(approval_admin)):
+    from services.config_actor import actor_from_principal
+
+    response.headers["Cache-Control"] = "no-store"
+    try:
+        return business_profile.update(body, actor=actor_from_principal(principal))
+    except business_profile.Stale:
+        raise HTTPException(409, "The business profile has changed. Load the saved profile before editing.") from None
+    except business_profile.InvalidProfile:
+        raise HTTPException(422, "Use business details without credentials. Check the business profile fields.") from None
+    except (AdminStateError, OSError, sqlite3.Error, ValueError, yaml.YAMLError):
+        raise HTTPException(503, "The business profile could not be saved. Reload the saved profile and try again.") from None

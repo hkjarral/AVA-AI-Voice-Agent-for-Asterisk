@@ -64,9 +64,11 @@ def delivery_guidance(db, row, actor, prefs, now, receipt, card, text):
     if card is not None and not db.execute(
         "SELECT welcomed FROM chat_call_feed WHERE link_id=?", (row["link_id"],)
     ).fetchone()[0]:
+        from services.chat_conversation import MEMORY_NOTICE
+
         level = "each new call" if prefs.level == "every_call" else "missed and failed calls"
         card["fields"].append(["Welcome to your call feed",
-                               f"This chat gets updates for {level}. {CARD_EXPLANATION} Send {feed} to choose a feed level or set quiet hours."])
+                               f"This chat gets updates for {level}. {CARD_EXPLANATION} Send {feed} to choose a feed level or set quiet hours. {MEMORY_NOTICE}"])
     # An ambiguous or held notice remains owed. Reserve only the rows this
     # receipt describes so its acknowledgement cannot clear a later failure.
     owed = db.execute("""UPDATE chat_feed_batches SET notice_receipt=?

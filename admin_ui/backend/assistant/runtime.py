@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import re
 import sqlite3
 from typing import Literal
 
@@ -9,7 +10,7 @@ import httpx
 from pydantic import BaseModel, Field
 
 from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schemas
-from assistant.prompts import SYSTEM
+from assistant.prompts import instruction_messages
 from assistant.model_results import model_result
 from assistant.settings import settings
 from assistant.limits import AskLimits, Limited
@@ -218,15 +219,33 @@ async def _release(limits, slot):
 
 
 async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
+    from services import chat_conversation, chat_memory
+
+    conversation = chat_conversation.active(principal)
     schemas = tool_schemas(principal)
     if call_id:
         names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
         schemas = [s for s in schemas if s["function"]["name"] in names]
     if review:
         schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
+    # A configuration draft must come from a fresh request. Neither a previous
+    # turn, saved note, nor operator profile can supply its target or arguments.
+    direct_draft = review or re.match(
+        r"^(?:(?:please|could you|can you|would you)\s+)*(?:draft|propose|change|set|update|create|configure|rename|modify|enable|disable)\b",
+        question.strip(), re.I,
+    )
+    isolated = bool(evaluation_model is not None or direct_draft or review)
+    messages = await asyncio.to_thread(instruction_messages, include_profile=not isolated)
+    untrusted_context = len(messages) > 1
+    if conversation and not isolated:
+        earlier = await conversation.prior_messages()
+        messages.extend(earlier)
+        untrusted_context |= bool(earlier)
+    if untrusted_context:
+        schemas = [s for s in schemas if s["function"]["name"] not in PROPOSE_TOOLS]
     allowed = {spec["function"]["name"] for spec in schemas}
     prompt = {"question": question}
-    system = SYSTEM
+    system = messages[0]["content"]
     if review:
         prompt["review_setting"] = review.model_dump()
         system += ("\nReview only this recorded setting. Its relationship to the failure is uncertain. "
@@ -238,8 +257,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                    "stages":[{"name":stage["name"], "status":stage["status"], "at_ms":stage.get("at_ms")}
                              for stage in stage_data["stages"]]}
         system += "\nThe following server finding is a fixed fact. Provide commentary consistent with it: " + json.dumps(verdict)
-    messages = [{"role": "system", "content": system},
-                {"role": "user", "content": json.dumps(redact_for(principal, prompt), ensure_ascii=False)}]
+    messages[0] = {"role": "system", "content": system}
+    messages.append({"role": "user", "content": json.dumps(redact_for(principal, prompt), ensure_ascii=False)})
     evidence, missing = [], []
     identifiers = set()
     model = None
@@ -292,6 +311,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     wire["qualification"] = evaluation_qualification
                 if len(json.dumps(wire, ensure_ascii=False, separators=(",", ":")).encode()) > 128 * 1024:
                     break
+                if conversation and not await asyncio.to_thread(
+                    chat_memory.is_current, principal, conversation.room, conversation.state.epoch
+                ):
+                    return Answer(text="This conversation changed. Please send your request again.")
                 delivery = "unknown"
                 completion = _Completion.model_validate(await _complete(wire))
                 if evaluation_model is not None and (completion.model != evaluation_model or completion.provider != provider
@@ -359,6 +382,8 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             value = {"proposal_id":ref.id, "state":"pending"}
                         else:
                             value = await call_tool(principal, call.name, call.arguments)
+                            if conversation:
+                                conversation.observed(call.name, value, call.arguments)
                             round_read = True
                         ok = True
                     except CurrentValues as preview:

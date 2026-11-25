@@ -671,8 +671,12 @@ def test_slack_card_stays_in_its_delivered_thread_room_and_installation(draft, s
         "installation_binding": binding,
     }
     code = chat_links.issue(owner.on_behalf_of.id, "slack")["code"]
-    assert signed("/internal/chat/redeem", {**identity, "code": code}).json()["linked"]
+    linked = signed("/internal/chat/redeem", {**identity, "code": code}).json()
+    assert linked["linked"] and linked["memory_welcome"]
     msg = "/internal/chat/message"
+    welcome = signed(msg, {**identity, "text": "/feed welcome", "want_receipt": True}).json()
+    for kind in ("check_delivery", "delivered"):
+        assert signed(msg, {**identity, "kind": kind, "receipt": welcome["receipt"]}).json()["accepted"]
     requester = chat_authority.resolve(
         "slack", "U001", generation=generation, installation_binding=binding
     )

@@ -13,7 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import call_cards, call_feed_actions, chat_call_feed, chat_report_commands
+from services import business_profile, call_cards, call_feed_actions, chat_call_feed, chat_conversation, chat_memory, chat_report_commands
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
@@ -44,11 +44,11 @@ _FIXED_QUESTIONS = {
 }
 
 
-async def _fixed_answer(principal, tool):
+async def _fixed_answer(principal, tool, period="today"):
     notice = {"call_stats": HISTORY_UNREADABLE, "list_active_calls": LIVE_UNREADABLE,
               "system_health": STATUS_UNREADABLE}[tool]
     try:
-        result = await dispatcher.call_tool(principal, tool, {"period": "today"} if tool == "call_stats" else {})
+        result = await dispatcher.call_tool(principal, tool, {"period": period} if tool == "call_stats" else {})
     except ToolError as exc:
         return "unavailable", NO_PERMISSION if exc.code == "forbidden" else notice
     except (TimeoutError, OSError, sqlite3.Error, AdminStateError):
@@ -62,7 +62,7 @@ async def _fixed_answer(principal, tool):
         count = result.get("active_calls" if live else "total")
         if type(count) is int and count >= 0 and (not live or result.get("available") is True):
             unit = "call" if count == 1 else "calls"
-            return "completed", f"{count} active {unit}." if live else f"{count} {unit} today."
+            return "completed", f"{count} active {unit}." if live else f"{count} {unit} {period}."
     return "unavailable", notice
 
 
@@ -155,9 +155,27 @@ async def redeem(request: Request):
             chat_authority.resolve, body.channel, body.external_id,
             generation=body.generation, installation_binding=body.installation_binding,
         )
-        if actor and await asyncio.to_thread(chat_call_feed.settings, actor):
-            result["feed_welcome"] = True
+        if actor:
+            await asyncio.to_thread(chat_conversation.first_use, actor, arm=True)
+            result["memory_welcome"] = True
+            if await asyncio.to_thread(chat_call_feed.settings, actor):
+                result["feed_welcome"] = True
     return result
+
+
+async def _welcome(principal):
+    greeting = await asyncio.to_thread(business_profile.current_greeting)
+    return (f"{greeting} {CHAT_HELP} Call cards and alerts follow your AVA access and notification settings. "
+            f"{chat_conversation.MEMORY_NOTICE}")
+
+
+def _question(text):
+    return " ".join(text.casefold().split()).rstrip(" ?.!")
+
+
+def _yesterday_followup(question, turns):
+    return (question in {"and yesterday", "what about yesterday", "how about yesterday"}
+            and bool(turns) and _FIXED_QUESTIONS.get(_question(turns[-1]["question"])) == "call_stats")
 
 
 async def handle_message(payload):
@@ -199,10 +217,20 @@ async def handle_message(payload):
     privacy_notice = False
     feed_protection = None
     feed_welcome = False
+    memory_welcome = False
     feed_action = call_feed_actions.is_command(body.text)
+    command = chat_conversation.memory_command(body.text)
+    conversation = None
 
     async def finish(result, text, card=None):
         receipt = None
+        memory = None
+        if conversation and result == "completed" and not memory_welcome:
+            if command:
+                question_text, reply_text = None, None
+            else:
+                question_text, reply_text = conversation.retained_text(body.text, text, card=card)
+            memory = (conversation.state.epoch, question_text, reply_text, conversation.refs)
         if body.want_receipt and principal and result == "completed":
             receipt = await asyncio.to_thread(
                 bot_control.issue_receipt,
@@ -213,14 +241,24 @@ async def handle_message(payload):
                 decision=decision,
                 privacy_notice=privacy_notice,
                 feed_protection=feed_protection,
-                feed_welcome=feed_welcome,
+                feed_welcome=feed_welcome, memory=memory, memory_welcome=memory_welcome,
             )
             if receipt is None:
                 result, text, card = "withheld", UNLINKED, None
+        elif memory is not None:
+            # Older signed clients have no native-delivery handshake. Commit
+            # synchronous replies only if the same account and room epoch survive.
+            epoch, question_text = memory[:2]
+            if question_text is not None:
+                await asyncio.to_thread(chat_memory.append, principal, body.delivery_room, *memory)
+            if not await asyncio.to_thread(chat_memory.is_current, principal, body.delivery_room, epoch):
+                result, text, card = "withheld", TRY_AGAIN, None
+        if memory_welcome and not body.want_receipt and result == "completed":
+            await asyncio.to_thread(chat_conversation.clear_first_use, principal)
         await asyncio.to_thread(
             assistant_actions.record, account_id=account_id, channel=body.channel,
             kind="message", result=result,
-            message_text=body.text if result == "completed" and not feed_action else None,
+            message_text=body.text if result == "completed" and not feed_action and not command and not memory_welcome else None,
         )
         response = card if card is not None else reply(text)
         if receipt:
@@ -238,6 +276,25 @@ async def handle_message(payload):
         return await finish("rate_limited", SLOW)
     card = None
     try:
+        question = _question(body.text)
+        memory_welcome = await asyncio.to_thread(chat_conversation.first_use, principal)
+        if memory_welcome and question != "/feed welcome" and not (command and command[0] in {"forget", "delete"}):
+            notice = await _welcome(principal)
+            if question not in {"hello", "hi", "hey", "/help"}:
+                notice += " Please send your request again to continue."
+            return await finish("completed", notice)
+        if command and command[0] in {"forget", "delete"}:
+            memory_welcome = False
+        if not command or command[0] in {"list", "save"}:
+            state = await asyncio.to_thread(chat_memory.snapshot, principal, body.delivery_room)
+            if not state.epoch:
+                return await finish("withheld", UNLINKED)
+            conversation = chat_conversation.Conversation(principal, body.delivery_room, state)
+        if command:
+            text = await asyncio.to_thread(chat_conversation.manage, principal, body.delivery_room, body.text, command)
+            if not await asyncio.to_thread(chat_authority.current, principal):
+                return await finish("withheld", UNLINKED)
+            return await finish("completed", text)
         if feed_action:
             if not body.want_receipt:
                 return await finish("withheld", TRY_AGAIN)
@@ -245,8 +302,10 @@ async def handle_message(payload):
             if not await asyncio.to_thread(chat_authority.current, principal):
                 return await finish("withheld", UNLINKED)
             feed_protection = offered.protection
+            for record_id in offered.memory_calls:
+                conversation.remember_ref("feed_call", record_id)
+            conversation.private = True
             return await finish("completed", "", offered.body)
-        question = " ".join(body.text.casefold().split()).rstrip(" ?.!")
         if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
                 and not principal.has("calls.content")):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
@@ -266,8 +325,14 @@ async def handle_message(payload):
                         intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
                         if configured.level != "every_call":
                             intro = "Your AVA account is linked. Choose what this chat should receive."
-                        text = f"{intro} {call_cards.CARD_EXPLANATION} Choose a feed level below or set quiet hours."
+                        greeting = await asyncio.to_thread(business_profile.current_greeting)
+                        text = (f"{greeting} {intro} {call_cards.CARD_EXPLANATION} {CHAT_HELP} "
+                                "Alerts follow your notification settings. Choose a feed level below or set quiet hours.")
                     card = call_feed_actions.menu(text.replace("/feed", "feed") if principal.channel == "slack" else text)
+                    if question == "/feed welcome":
+                        card["card"]["fields"].append(["Conversation memory", chat_conversation.MEMORY_NOTICE])
+                elif question == "/feed welcome":
+                    text = f"Your AVA account is linked. {await _welcome(principal)}"
         elif report_reply is not None:
             text, outcome = report_reply, "completed"
         elif review:
@@ -275,10 +340,13 @@ async def handle_message(payload):
             if not offered:
                 return await finish("withheld", "This change is unavailable. Open AVA to review it.")
             card, decision = offered
+            conversation.remember_ref("proposal", review.group(1))
             privacy_notice = card["kind"] == "text"
             text, outcome = "", "completed"
         elif question in {"hello", "hi", "hey", "/help"}:
-            text, outcome = f"Hello! {CHAT_HELP}", "completed"
+            text, outcome = await _welcome(principal), "completed"
+        elif _yesterday_followup(question, state.turns):
+            outcome, text = await _fixed_answer(principal, "call_stats", "yesterday")
         elif question in _FIXED_QUESTIONS:
             tool = _FIXED_QUESTIONS[question]
             outcome, text = await _fixed_answer(principal, tool)
@@ -291,7 +359,8 @@ async def handle_message(payload):
                 elif re.fullmatch(r"pick cc_[a-z]{24}", body.text.strip()):
                     outcome, text = "withheld", "That card is for another chat or has expired. Repeat your request to get a new one."
                 else:
-                    answer = await ask(principal, body.text)
+                    with chat_conversation.bind(conversation):
+                        answer = await ask(principal, body.text)
                     card = lookup.card()
                     if answer.proposals and not card:
                         offered = await asyncio.to_thread(
@@ -299,6 +368,8 @@ async def handle_message(payload):
                         )
                         if offered:
                             card, decision = offered
+                            for ref in answer.proposals:
+                                conversation.remember_ref("proposal", ref.id)
                             privacy_notice = card["kind"] == "text"
                     text = "" if card else redact_for(principal, answer.text)
                     outcome = "completed" if card or answer.model or answer.proposals else "unavailable"

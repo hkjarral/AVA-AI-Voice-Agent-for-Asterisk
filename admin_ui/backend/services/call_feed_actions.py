@@ -1,7 +1,7 @@
 """Actions issued to one linked account from its own call feed."""
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
 import re
 import secrets
@@ -31,6 +31,7 @@ class Reference:
 class Reply:
     body: dict
     protection: str | None = None
+    memory_calls: tuple[str, ...] = ()
 
 
 def is_command(text):
@@ -236,11 +237,20 @@ async def dispatch(actor, text):
     command, token = command.casefold(), token.casefold()
     hint = command_hint(actor)
     if command == "list" and args is None:
-        result = await asyncio.to_thread(chat_call_feed.list_batch, actor, token)
-        return Reply(result) if result else _text(UNAVAILABLE)
+        shown = []
+        result = await asyncio.to_thread(chat_call_feed.list_batch, actor, token, shown=shown)
+        return Reply(result, memory_calls=tuple(shown)) if result else _text(UNAVAILABLE)
     ref = await asyncio.to_thread(resolve, actor, token)
     if ref is None:
         return _text(UNAVAILABLE)
+    result = await _dispatch_ref(actor, ref, command, args, hint)
+    # Retain only the independently checked call reference. A form token,
+    # saved note, transcript, audio path or recording never enters memory.
+    return replace(result, memory_calls=(ref.record_id,))
+
+
+async def _dispatch_ref(actor, ref, command, args, hint):
+    token = ref.token
     if command == "open" and ref.purpose == "call" and args is None:
         call = await asyncio.to_thread(call_cards.read_call, ref.record_id, actor)
         if call is None:
