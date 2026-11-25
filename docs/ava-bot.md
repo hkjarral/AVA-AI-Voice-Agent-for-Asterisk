@@ -425,4 +425,19 @@ If AVA reports that it sent the request and the outcome is unknown, check the PB
 
 ### Dialplan application registration
 
-In Asterisk status checks, enable and save **Dialplan application registration** before requesting `core show applications` or `core show application Stasis` in Ask AVA or a linked direct chat. This separate group starts off and preserves existing enabled checks. The browser uses the same group and optional exact application name; no command console is available. Only the reconciled registered count or exact case-sensitive selected application's registered/not registered status is returned. Names and help descriptions stay inside the helper. The helper always executes the fixed full listing, never an operator-supplied CLI fragment. An exact selector must come from the operator; ambiguous case or unfamiliar/malformed listings remain unknown. Human config.read and current direct scopes apply; counts-only groups and services cannot read it. Application registration does not prove configured dialplan, working ARI/AudioSocket, routing or successful calls. A not-registered result describes this running instance and configuration; it does not prove that the installed Asterisk build lacks support.
+On **Asterisk Setup → Asterisk status checks**, enable **Dialplan application registration** and select **Save display groups**. In the browser, leave the application name empty for a count or enter an exact, case-sensitive name. In Ask AVA or your linked direct chat, use `core show applications` for the count or `core show application Stasis` to check Stasis.
+
+Both requests read the registered application list. The helper matches the name locally and returns only the count or the registration status. “Not registered” means the application is absent from the running instance’s registered application list. “Unknown” means AVA could not verify the listing or match the capitalization. To verify routing, ARI or media, use their connection checks and a test call.
+
+### Bridge observations
+
+On **Asterisk Setup → Asterisk status checks**, enable **Bridge observations** and select **Save display groups**. Choose a **Bridge display** and select **Read Bridge observations**. You can also send either request below through Ask AVA or your linked direct chat.
+
+| Operator question | Request | What AVA can verify |
+| --- | --- | --- |
+| How many bridges and member channels does Asterisk show? | `bridge show all` | Counts for the holding-bridge layout AVA recognizes. Other layouts return “unknown.” |
+| How many bridge technologies does Asterisk show? | `bridge technology show` | Counts for recognized, unsuspended technologies. A suspended or unfamiliar technology returns “unknown.” |
+
+Asterisk gives neither listing a total. Use the counts as a snapshot of the displayed rows. Bridge names, IDs and channel details stay inside the helper.
+
+Both display groups start off. They require configuration read permission, and reading active bridge membership also requires call read permission. Ask AVA requires call read permission for either group. Linked direct chats use the person's current permissions. Counts-only chats and service credentials have no access to these checks.
