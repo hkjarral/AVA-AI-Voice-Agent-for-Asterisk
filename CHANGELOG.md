@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The copyable MCP client URL uses the shared accessible form control in Settings.
+
 - Added private, expiring records that bind chat approval cards to the linked administrator, installation, conversation and confirmed native message.
 
 - WhatsApp Cloud settings accept a preapproved static notification template and language, with explicit confirmation that the template takes no variables.
