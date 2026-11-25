@@ -49,6 +49,7 @@ class TrustedInput(Strict):
     group_id: str
     revision: int | None = None
     validation: dict[str, str] = Field(default_factory=dict)
+    checks: dict[str, float] = Field(default_factory=dict)
 
 
 def _config():
@@ -171,7 +172,7 @@ def healthy(name, cfg):
 
 _healthy = healthy
 _CHANGED = "The agents or engine settings changed. Request a fresh engine review."
-_HEALTH = "AVA's backup check is no longer current. Ask for the switch again so AVA can check the backup before showing a new review."
+_HEALTH = "This engine review's ten-minute approval window or backup check is no longer current. Ask for the switch again so AVA can check the backup before showing a new review."
 
 
 def _prepare_health(names, cfg):
@@ -195,7 +196,7 @@ def _actor(person):
     )
 
 
-def prepare_switch(person, inputs, *, room=None):
+def _switch_candidate(person, inputs, *, room=None):
     if _actor(person) is None:
         return Refuse("An administrator with configuration approval must request this change.")
     from services.config_writers import writer_lock
@@ -232,9 +233,6 @@ def prepare_switch(person, inputs, *, room=None):
         known = _engines(cfg)
         if any(not name or name not in known or name == source for name in routes.values()):
             return Refuse("Configure a different backup engine in AVA Bot Operations before switching.")
-        failure = _prepare_health(set(routes.values()),cfg)
-        if failure:
-            return Refuse(failure)
         return TrustedInput(
             agents=slugs,
             failing_engine=source,
@@ -267,7 +265,7 @@ def _back_members(revision):
     return members
 
 
-def prepare_back(person, inputs, *, room=None):
+def _back_candidate(person, inputs, *, room=None):
     if _actor(person) is None:
         return Refuse("An administrator with configuration approval must request this change.")
     from services.config_writers import writer_lock
@@ -286,9 +284,6 @@ def prepare_back(person, inputs, *, room=None):
                 return Refuse(_CHANGED)
             routes[slug] = _route(apply_changes(rows[slug], row.inverse), cfg)
         current = {slug: _route(rows[slug], cfg) for slug in routes}
-        failure = _prepare_health(set(routes.values()),cfg)
-        if failure:
-            return Refuse(failure)
         return TrustedInput(
             agents=sorted(routes),
             failing_engine=next(iter(current.values())),
@@ -301,6 +296,42 @@ def prepare_back(person, inputs, *, room=None):
             revision=inputs.revision,
             validation=_validation(routes.values(),cfg),
         )
+
+
+def _prepare_candidate(person, inputs, builder):
+    from services.config_writers import writer_lock
+    from services.admin_state_migration import journal_path
+    from services.chat_engine_health import receipt
+    candidate = builder(person, inputs)
+    if isinstance(candidate, Refuse):
+        return candidate
+    cfg = _config()
+    if _config_hash(cfg) != candidate.config_hash:
+        return Refuse(_CHANGED)
+    failure = _prepare_health(set(candidate.routes.values()), cfg)
+    if failure:
+        return Refuse(failure)
+    with writer_lock(journal_path()):
+        # Rebuild the exact candidate after bounded external I/O. No network
+        # operations occur while configuration writers are excluded.
+        current = builder(person, inputs)
+        if isinstance(current, Refuse):
+            return current
+        fields = set(TrustedInput.model_fields) - {"group_id", "validation", "checks"}
+        if any(getattr(candidate, field) != getattr(current, field) for field in fields):
+            return Refuse(_CHANGED)
+        checks = {name: receipt(name, cfg) for name in set(candidate.routes.values())}
+        if any(value is None for value in checks.values()):
+            return Refuse(_HEALTH)
+        return candidate.model_copy(update={"checks": checks})
+
+
+def prepare_switch(person, inputs, *, room=None):
+    return _prepare_candidate(person, inputs, _switch_candidate)
+
+
+def prepare_back(person, inputs, *, room=None):
+    return _prepare_candidate(person, inputs, _back_candidate)
 
 
 def preview(inputs):
@@ -343,7 +374,12 @@ def precheck(person, inputs):
         )
         if inputs.entire_engine and complete != inputs.agents:
             return Refuse(_CHANGED)
-    if any(not _healthy(name, cfg) for name in set(inputs.routes.values())):
+    from services.chat_engine_health import receipt
+    if any(
+        (receipt(name, cfg, since=inputs.checks[name]) is None)
+        if name in inputs.checks else not _healthy(name, cfg)
+        for name in set(inputs.routes.values())
+    ):
         return Refuse(_HEALTH)
     return None
 
@@ -463,7 +499,7 @@ def actions():
             execute,
             prepare=prepare_switch,
             bound_inputs=TrustedInput,
-            version=2,
+            version=3,
         ),
         "engine.switch_back": Action(
             "engine.switch_back",
@@ -479,6 +515,6 @@ def actions():
             execute,
             prepare=prepare_back,
             bound_inputs=TrustedInput,
-            version=2,
+            version=3,
         ),
     }

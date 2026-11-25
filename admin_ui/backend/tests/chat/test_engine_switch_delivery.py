@@ -85,7 +85,7 @@ def test_receipt_expires_and_rejects_config_model_or_credential_rotation(configu
     assert not health.serviceable("backup",_config())
     monkeypatch.delenv("LOCAL_WS_AUTH_TOKEN")
     now=health._now()
-    monkeypatch.setattr(health,"_now",lambda:now+301)
+    monkeypatch.setattr(health,"_now",lambda:now+601)
     assert not health.serviceable("backup",_config())
 
 
@@ -162,3 +162,25 @@ async def test_cloud_check_refuses_incomplete_or_wrong_destination_evidence(monk
            "base_url":"wss://outside.invalid/v1/realtime" if fault=="unsafe_endpoint" else "wss://api.openai.com/v1/realtime"}
     if fault=="unsupported": block["type"]="unknown_kind"
     assert not await health._probe("backup",{"providers":{"backup":block}})
+
+
+@pytest.mark.parametrize('offset,success',[(599,True),(600,False)])
+def test_review_approval_full_window_after_slow_issuance(configured,monkeypatch,offset,success):
+    from services import chat_actions,chat_action_dispatch as dispatch,chat_approval,chat_engine_health as health
+    store,person,_=configured
+    clock=[int(dispatch._now())]
+    monkeypatch.setattr(dispatch,'_now',lambda:clock[0])
+    monkeypatch.setattr(chat_approval,'_now',lambda:clock[0])
+    monkeypatch.setattr(health,'_now',lambda:clock[0])
+    original=dispatch.issue
+    def slow_issue(*args,**kwargs):
+        clock[0]+=121
+        return original(*args,**kwargs)
+    monkeypatch.setattr(dispatch,'issue',slow_issue)
+    offer=chat_actions.request(person,person.external_id,'engine.switch',{'all_agents_on':'local'})
+    assert offer and offer[1]
+    delivered(store,person,offer[1],'slow-native')
+    clock[0]+=offset
+    result=dispatch.decide(person,person.external_id,action='confirm',native='slow-native',proof=offer[1])
+    with AgentsStore() as db:
+        assert {row['provider'] for row in db.list_all()}==({'backup'} if success else {'local'}),result

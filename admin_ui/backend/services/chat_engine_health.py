@@ -1,4 +1,4 @@
-"""Five-minute config-bound receipts from explicit, non-generating checks."""
+"""Ten-minute config-bound receipts from explicit, non-generating checks."""
 
 import asyncio
 from contextlib import closing
@@ -11,7 +11,7 @@ from urllib.parse import urlencode, urlsplit
 
 from services.admin_state import validate_admin_state
 
-TTL = 300
+TTL = 600
 PROBE_TIMEOUT = 5
 BATCH_TIMEOUT = 15
 _now = time.time
@@ -38,6 +38,22 @@ def serviceable(name, cfg):
             "SELECT proof,checked,serviceable FROM chat_engine_health WHERE engine=?", (name,)
         ).fetchone()
     return bool(row and row[2] == 1 and 0 <= _now() - row[1] <= TTL and row[0] == _config_hash(cfg))
+
+
+def receipt(name, cfg, *, since=None):
+    """Return positive config-bound evidence for this exact prepared review.
+
+    Generic signed action deadlines bound approval age. A newer success may
+    preserve an older review; a failed check or config rotation revokes it.
+    """
+    from services.chat_engine_switch import _config_hash
+    with closing(_db()) as db:
+        row = db.execute("SELECT proof,checked,serviceable FROM chat_engine_health WHERE engine=?", (name,)).fetchone()
+    if not row or row[2] != 1 or row[0] != _config_hash(cfg):
+        return None
+    if since is None:
+        return float(row[1]) if 0 <= _now()-row[1] <= TTL else None
+    return float(row[1]) if row[1] >= since and row[1] <= _now() else None
 
 
 CLOUD_KINDS = frozenset({"openai_realtime", "deepgram", "google_live", "elevenlabs_agent", "grok"})
@@ -71,9 +87,10 @@ def description(name, cfg):
 
 def failure(name, cfg):
     kind = kind_for(name, cfg)
+    label = {"openai_realtime":"OpenAI Realtime", "deepgram":"Deepgram", "google_live":"Google Live", "elevenlabs_agent":"ElevenLabs Agent", "grok":"xAI Grok Voice Agent", "local":"Local AI", "pipeline":"pipeline"}.get(kind, "configured")
     if kind not in CLOUD_KINDS | {"local"}:
-        return f"AVA has no complete check for the {kind} engine kind. Choose a backup with a supported provider check in Providers."
-    return f"AVA could not check the {kind} backup. Check its connection and credentials in Providers, then ask for the switch again."
+        return f"AVA has no complete check for the {label} engine kind. Choose a backup with a supported provider check in Providers."
+    return f"AVA could not check the {label} backup. Check its connection and credentials in Providers, then ask for the switch again."
 
 
 def _frozen_block(name, cfg):

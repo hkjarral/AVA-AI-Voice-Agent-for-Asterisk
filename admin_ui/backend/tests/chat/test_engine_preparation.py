@@ -72,7 +72,7 @@ def test_signed_failed_or_changed_validation_never_offers_switch(configured,sign
     if response.get('kind')=='text' and 'stored' in response.get('text',''):
         acknowledge(signed,wire(person),response)
         response=signed('/internal/chat/message',payload).json()
-    assert response['kind']=='text' and 'deepgram' in response['text'],response
+    assert response['kind']=='text' and 'Deepgram' in response['text'],response
     with AgentsStore() as db: assert {row['provider'] for row in db.list_all()}=={'local'}
 
 
@@ -199,3 +199,89 @@ def test_inventory_covers_every_routable_full_provider_kind():
     for kind in FULL_AGENT_KINDS:
         assert health.kind_for(kind,{'providers':{kind:{'type':'full'}}})==kind
     assert 'pipeline' in health.failure('backup',{'pipelines':{'backup':{}}})
+
+
+def test_switch_probes_outside_writer_lock_and_rechecks_candidate(configured,monkeypatch):
+    from contextlib import contextmanager
+    from services import chat_engine_switch as switch,config_writers
+    from services.chat_action_dispatch import Refuse
+    _,person,_=configured
+    locked=False
+    real=config_writers.writer_lock
+    @contextmanager
+    def tracked(*args,**kwargs):
+        nonlocal locked
+        with real(*args,**kwargs):
+            locked=True
+            try: yield
+            finally: locked=False
+    monkeypatch.setattr(config_writers,'writer_lock',tracked)
+    async def probe(*args):
+        assert not locked
+        return True
+    monkeypatch.setattr(health,'_probe',probe)
+    inputs=switch.prepare_switch(person,switch.SwitchInput(all_agents_on='local'))
+    assert not isinstance(inputs,Refuse)
+    async def changed(*args):
+        assert not locked
+        import settings
+        from pathlib import Path
+        Path(settings.ENV_PATH).write_text('ROTATED=yes\n')
+        return True
+    monkeypatch.setattr(health,'_probe',changed)
+    assert isinstance(switch.prepare_switch(person,switch.SwitchInput(all_agents_on='local')),Refuse)
+
+
+@pytest.mark.parametrize('kind,label',[('openai_realtime','OpenAI Realtime'),('deepgram','Deepgram'),('google_live','Google Live'),('elevenlabs_agent','ElevenLabs Agent'),('grok','xAI Grok Voice Agent')])
+def test_failed_checks_use_provider_display_names(kind,label):
+    message=health.failure('named',{'providers':{'named':{'type':kind}}})
+    assert label in message
+    assert f'the {kind} backup' not in message
+
+
+def test_bound_review_receipt_survives_issuance_delay_but_not_failure_or_rotation(configured,monkeypatch):
+    from services import chat_engine_switch as switch
+    from services.chat_action_dispatch import Refuse
+    _,person,_=configured
+    now=health._now()
+    monkeypatch.setattr(health,'_now',lambda:now)
+    inputs=switch.prepare_switch(person,switch.SwitchInput(all_agents_on='local'))
+    assert not isinstance(inputs,Refuse)
+    # Issuance can be delayed after preparation. The generic signed intent
+    # enforces its own600-second deadline; check its final valid second here.
+    monkeypatch.setattr(health,'_now',lambda:now+720)
+    assert switch.precheck(person,inputs) is None
+    assert health.check('backup')['serviceable']
+    assert switch.precheck(person,inputs) is None
+    async def failed(*args): return False
+    monkeypatch.setattr(health,'_probe',failed)
+    assert not health.check('backup')['serviceable']
+    assert isinstance(switch.precheck(person,inputs),Refuse)
+
+
+def test_switch_back_probes_without_writer_lock_and_rechecks_revision(configured,monkeypatch):
+    from services import chat_engine_switch as switch
+    from services.revisions import RevisionStore
+    from services.chat_action_dispatch import Refuse
+    from agents_store import AgentsStore
+    _,person,_=configured
+    inputs=switch.prepare_switch(person,switch.SwitchInput(all_agents_on='local'))
+    assert not isinstance(switch.execute(person,inputs),Refuse)
+    rev=RevisionStore().last_committed('agent:desk').rev
+    # A second process must be able to acquire the writer lock during I/O.
+    import subprocess,sys
+    # config paths are monkeypatched process-local, so use the actual lock path.
+    from services.admin_state_migration import journal_path
+    path=str(journal_path())
+    async def probe(*args):
+        completed=subprocess.run([sys.executable,'-c',
+            'from services.config_writers import writer_lock;\nwith writer_lock('+repr(path)+'): pass'],capture_output=True,timeout=2)
+        assert completed.returncode==0,completed.stderr
+        return True
+    monkeypatch.setattr(health,'_probe',probe)
+    assert not isinstance(switch.prepare_back(person,switch.BackInput(revision=rev)),Refuse)
+    async def edited(*args):
+        with AgentsStore() as db: db.update('desk',voice='Changed')
+        return True
+    monkeypatch.setattr(health,'_probe',edited)
+    assert isinstance(switch.prepare_back(person,switch.BackInput(revision=rev)),Refuse)
