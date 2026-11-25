@@ -10,7 +10,7 @@ RELEASE_GUIDES = {
     "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
     "Appointment-booking-providers.md", "Calendly-calendar-tool.md", "In-Call-Summaries.md", "AGENTS.md",
     "ARI-Endpoint-Discovery.md", "Microsoft-teams-verification.md",
-    "browser-audio.md", "call-ava.md", "mcp-client.md", "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
+    "browser-audio.md", "call-ava.md", "mcp-client.md", "http-endpoint-setup.md", "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
 }
 
 
@@ -37,6 +37,6 @@ async def test_documentation_catalog_does_not_authorize_arbitrary_paths(monkeypa
         assert exc.value.status_code == 404
 
 
-@pytest.mark.parametrize("filename", ["browser-audio.md", "call-ava.md", "mcp-client.md"])
+@pytest.mark.parametrize("filename", ["browser-audio.md", "call-ava.md", "mcp-client.md", "http-endpoint-setup.md"])
 def test_operator_procedures_match_the_text_packaged_in_admin(filename):
     assert (ROOT / "docs" / filename).read_bytes() == (ROOT / "admin_ui/frontend/src/content" / filename).read_bytes()

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- HTTP tool editors now show how to configure a protected external receiver, preview synthetic data and confirm an explicitly sent test at the destination.
+
 - The MCP access panel and Help include a numbered desktop-client setup, private token storage and a read-only connection check.
 
 - Browser audio and Call AVA now include dated steps for a secure microphone test or a protected internal handset test alongside the controls and in Help.
