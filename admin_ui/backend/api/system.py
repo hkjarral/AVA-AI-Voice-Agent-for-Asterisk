@@ -5715,7 +5715,11 @@ async def updates_branches(build_updater: bool = False):
     return UpdateBranchesResponse(branches=branches, error=None)
 
 
+from services.update_preflight import forecast as capacity_forecast
+
+
 @router.get("/updates/plan", response_model=UpdatePlanResponse)
+@capacity_forecast
 async def updates_plan(
     ref: str = "main",
     include_ui: bool = False,
@@ -5730,8 +5734,9 @@ async def updates_plan(
 
     ref = _validate_git_ref(ref)
     local_changes = _validate_update_local_changes(local_changes)
-    from services.update_preflight import check as check_update_preflight
-    await asyncio.to_thread(check_update_preflight, host_root)
+    from services.update_preflight import preview as preview_update_preflight
+    preview_head = await asyncio.to_thread(_current_project_head_sha)
+    await asyncio.to_thread(preview_update_preflight, host_root, context=(ref, include_ui, checkout, local_changes, retry_job_id, preview_head))
     retry_binding = None
     retry_image = None
     if retry_job_id is not None:

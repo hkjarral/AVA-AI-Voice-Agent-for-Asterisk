@@ -10,6 +10,7 @@ def synthetic_capacity_probe(monkeypatch):
     # suite controls retry binding without contacting Docker or the host.
     from services import update_preflight
     monkeypatch.setattr(update_preflight, "check", lambda *a, **kw: None)
+    monkeypatch.setattr(update_preflight, "preview", lambda *a, **kw: None)
 
 
 def fixture(tmp_path):

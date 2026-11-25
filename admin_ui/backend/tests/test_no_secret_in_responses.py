@@ -381,7 +381,8 @@ async def _scan_docker_success(app, token, client, report):
         ):
             status, body = await _request(app, "/api/system/updates/plan", token)
         _assert_clean(body)
-        assert status == 409 and "refused before it started" in json.loads(body)["detail"]
+        assert status == 409 and "would be refused" in json.loads(body)["detail"]
+        assert "No update has been attempted" in json.loads(body)["detail"]
     except Exception as exc:
         report["errors"].append(f"GET /api/system/updates/plan (preflight refusal): HTTP {status}, {type(exc).__name__}")
     return len(samples) + 1
