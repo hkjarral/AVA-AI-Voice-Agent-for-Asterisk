@@ -55,7 +55,7 @@ def _candidate(tool_name,arguments):
         semantic={"name"}
         if request.name in {"engine.switch","engine.switch_back"}:
             semantic.update({"inputs.failing_engine","inputs.all_agents_on"})
-        return (request,parsed),{"name":request.name,**_leaves(values,"inputs")},semantic
+        return (request,parsed),{"name":request.name,**(_leaves(values,"inputs") if values or request.name not in {"pbx.reload_dialplan","pbx.reload_pjsip"} else {})},semantic
     if tool_name == "propose_setting_change":
         parsed=SettingArgs.model_validate(arguments)
         from assistant.proposals import SETTING_PATHS
@@ -144,6 +144,9 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None):
                         if named != {inputs.service}:
                             return None
                         break
+            if request.name == "pbx.qualify_endpoint":
+                from services.chat_pbx_operations import quoted_endpoint
+                if not quoted_endpoint(inputs,quotes,words):return None
             if request.name in {"engine.switch","engine.switch_back"}:
                 from services.chat_engine_switch import quoted_targets
                 if not quoted_targets(request.name,inputs,quotes,words,directory):

@@ -31,7 +31,8 @@ _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
     r"Stasis\([a-zA-Z0-9_.-]{1,64}(?:,ava-system-phone)?\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
-_KEYS = {"catalog_read": {"check"}, "registrations": set(), "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
+_KEYS = {"catalog_read": {"check"}, "curated_inspect":{"kind","endpoint"},"endpoint_inspect":{"kind","endpoint"},
+         "curated_execute":{"kind","endpoint","expected","run_id"},"endpoint_execute":{"kind","endpoint","expected","run_id"},"registrations": set(), "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
 
@@ -71,6 +72,18 @@ def _validate(req):
         raise OperationError("invalid_request")
     if "check" in keys and (type(req["check"]) is not str or req["check"] not in catalog.COMMANDS):
         raise OperationError("invalid_request")
+    if op in {"curated_inspect","endpoint_inspect","curated_execute","endpoint_execute"}:
+        from . import curated
+        try:curated.validate(req['kind'],req['endpoint'])
+        except (ValueError,TypeError):raise OperationError('invalid_request') from None
+        if (op.startswith('endpoint_')) != (req['kind']=='endpoint_qualify'):raise OperationError('invalid_request')
+        if op.endswith('_execute'):
+            expected=req.get('expected')
+            fields={'schema_version','instance','config_proof','target_proof','idle','module_running','endpoint_available'}
+            if (not isinstance(expected,dict) or set(expected)!=fields or type(expected['schema_version']) is not int or expected['schema_version']!=1
+                or type(expected['idle']) is not bool or any(expected[k] is not None and type(expected[k]) is not bool for k in ('module_running','endpoint_available'))
+                or any(expected[k] is not None and (type(expected[k]) is not str or not _HASH.fullmatch(expected[k])) for k in ('instance','config_proof','target_proof'))
+                or expected['instance'] is None or type(req['run_id']) is not str or not re.fullmatch('[0-9a-f]{32}',req['run_id'])):raise OperationError('invalid_request')
     if "number" in keys and (type(req["number"]) is not str or not extensions.NUMBER.fullmatch(req["number"])):
         raise OperationError("invalid_request")
     if "target" in keys and req["target"] not in ("ari", "dialplan"):
@@ -426,19 +439,24 @@ def _mutate(rx, kind, req):
 def dispatch(req):
     try:
         op = _validate(req)
-        deadline = time.monotonic() + 45
+        curated_op=op in {'curated_inspect','endpoint_inspect','curated_execute','endpoint_execute'}
+        deadline = time.monotonic() + (12 if curated_op else 45)
         def rx(command, arg=None):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError()
-            options = {"require_socket_identity": True} if op == "catalog_read" else {}
+            options = {"require_socket_identity": True} if op == "catalog_read" or curated_op else {}
             return ctl.run(
                 command, arg,
-                timeout_s=min(3 if op in {"registrations", "catalog_read"} else 10, remaining),
+                timeout_s=min(3 if curated_op or op in {"registrations", "catalog_read"} else 10, remaining),
                 **options,
             )
         if op == "catalog_read":
             return catalog.parse(req["check"], rx(catalog.COMMANDS[req["check"]]))
+        if curated_op:
+            from . import curated
+            if op.endswith('_inspect'):return curated.inspect(req['kind'],req['endpoint'],rx)
+            return curated.execute(req['kind'],req['endpoint'],req['expected'],rx)
         if op == "registrations":
             return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS))}
         if op == "probe_socket":

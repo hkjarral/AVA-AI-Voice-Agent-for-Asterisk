@@ -17,9 +17,11 @@ from docker.types import LogConfig, Mount
 
 TIME_LIMIT = 60
 WIRE_LIMIT = 4 * 1024 * 1024
-SOCKET_ONLY = frozenset({"probe_socket", "socket_settings", "registrations", "catalog_read"})
-READ_OPS = SOCKET_ONLY | {"check_extension", "detect", "read_target", "read_state", "apps"}
-MUTATIONS = frozenset({"write_dialplan", "write_ari_user", "restore", "cleanup_stage"})
+SOCKET_ONLY = frozenset({"probe_socket", "socket_settings", "registrations", "endpoint_inspect", "catalog_read"})
+SOCKET_WRITES = frozenset({"endpoint_execute"})
+CURATED_WRITES = frozenset({"curated_execute","endpoint_execute"})
+READ_OPS = SOCKET_ONLY | {"curated_inspect"} | {"check_extension", "detect", "read_target", "read_state", "apps"}
+MUTATIONS = frozenset({"write_dialplan", "write_ari_user", "restore", "cleanup_stage"}) | CURATED_WRITES
 WRITE_OPS = MUTATIONS | {"check_access"}
 WRITER_LABEL = "org.ava.pbx-writer.run"
 FENCE_SECONDS = 2.0
@@ -158,7 +160,7 @@ def _read_frames(wire, deadline):
 
 def _run(request, paths, ids, read_only):
     op = request.get("op") if isinstance(request, dict) else None
-    discovery = op in SOCKET_ONLY if isinstance(op, str) else False
+    discovery = op in SOCKET_ONLY | SOCKET_WRITES if isinstance(op, str) else False
     if (not isinstance(op, str) or op not in READ_OPS | WRITE_OPS
             or read_only is not (op in READ_OPS) or discovery != (paths.config is None)
             or not _safe_source(paths.socket) or (not discovery and not _safe_source(paths.config))
@@ -173,7 +175,7 @@ def _run(request, paths, ids, read_only):
     raw = json.dumps(request, separators=(",", ":"), allow_nan=False).encode()
     if len(raw) > WIRE_LIMIT:
         raise Unavailable("invalid_request")
-    mounts = [] if discovery else [Mount("/etc/asterisk", paths.config, type="bind", read_only=read_only)]
+    mounts = [] if discovery else [Mount("/etc/asterisk", paths.config, type="bind", read_only=read_only or op in CURATED_WRITES)]
     mounts.append(Mount("/run/asterisk/asterisk.ctl", paths.socket, type="bind", read_only=True))
     client = container = attachment = None
     complete = False

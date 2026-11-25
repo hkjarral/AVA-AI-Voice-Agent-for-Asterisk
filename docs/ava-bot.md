@@ -390,3 +390,12 @@ A notice delayed by quiet hours shows the measurement from the time printed on i
 **Caller waiting** shows how long AVA has continuously observed a caller in a queue or waiting on a transfer it controls. It can also tell you when a live-agent request has no configured destination, when the selected endpoint is offline, or when a recent device check found it busy. If monitoring is interrupted, AVA needs fresh observations before it can report a duration again. A missing check leaves the outcome unknown.
 
 To receive **Daily checks passed**, choose a local time under **AVA Bot → Alerts** and enable the check. AVA looks for fresh evidence during the next five minutes. A missing daylight-saving time is skipped, and a repeated hour can yield one notice for the day. AVA needs a current PBX connection, positive registration and selected-extension checks, recent ordinary call evidence, and current serviceability of the agents’ providers. A configured provider name alone cannot prove serviceability. If any required check lacks evidence, or a warning or critical alert is open, AVA withholds the message. The schedule creates no provider traffic.
+
+
+### Local Asterisk operations
+
+In **AVA Bot → Operations**, an administrator can enable dialplan reloads, PJSIP reloads or endpoint qualification. Each has a separate switch and an installation limit of five approvals per UTC day. Request one operation in your linked direct chat. A qualify request needs the exact endpoint identifier. Read the card and confirm it before the deadline.
+
+A reload can load pending host edits made outside AVA. Review those edits on the PBX first. AVA checks the local configuration, control socket and current calls before dispatch. If it cannot verify the configuration, including some FreePBX installations using symbolic links or external configuration sources, use the PBX administrator’s normal maintenance procedure. These checks currently support Asterisk 20.20.1.
+
+If AVA reports that it sent the request and the outcome is unknown, check the PBX before requesting it again. A running module or a currently reachable endpoint describes its present state. Completion of a specific request requires separate evidence.

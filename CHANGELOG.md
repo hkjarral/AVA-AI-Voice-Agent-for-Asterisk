@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Linked administrators can review an optional local dialplan reload, PJSIP reload or endpoint qualify. Each operation starts disabled and reports the evidence available after dispatch.
+
 - A linked administrator can open caller details from callback and unanswered-transfer notices. AVA checks the current record and sharing permission before sending the details.
 
 - Local Asterisk checks can also summarize queue, endpoint and contact listings. The new groups begin disabled on existing installations and use the shared settings switches.

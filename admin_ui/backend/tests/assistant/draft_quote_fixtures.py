@@ -50,7 +50,7 @@ def quotations(name,arguments,words,directory=()):
     elif name == "propose_setting_change":
         operands={"section":arguments["section"],**_leaves(arguments["changes"],"changes")}
     elif name == "request_action":
-        operands={"name":arguments["name"],**_leaves(arguments["inputs"],"inputs")}
+        operands={"name":arguments["name"],**(_leaves(arguments["inputs"],"inputs") if arguments["inputs"] or arguments["name"] not in {"pbx.reload_dialplan","pbx.reload_pjsip"} else {})}
     else:
         return {}
     return {path:evidence(path,value) for path,value in operands.items()}
