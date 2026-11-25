@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Asterisk monitoring now refreshes its extension and channel inventory while calls are active. A bounded event replay keeps overlapping channel changes, and lost connections or a full replay buffer still mark coverage unknown.
+
 - Small permitted engine/Admin clock differences no longer discard fresh signed PBX observations and prevent extension or queue alerts. Local receive-time anchoring preserves elapsed durations and alert holds, rejects out-of-order or stale samples, and checks daily freshness after awaited reads complete.
 
 ### Added

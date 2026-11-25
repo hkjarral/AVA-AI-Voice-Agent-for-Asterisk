@@ -42,18 +42,69 @@ async def test_paired_snapshot_and_minimal_signed_projection(observer):
 
 
 @pytest.mark.asyncio
-async def test_received_event_invalidates_inflight_paired_snapshot(observer):
-    runtime, _, fetch = observer
+async def test_busy_pbx_reconciles_without_replaying_events_superseded_by_channel_inventory(observer):
+    runtime, clock, fetch = observer
     runtime.connected(1)
 
     async def inventory(path):
         if path == "endpoints":
             runtime.receive(queue_event(), 1)
-        return []
+            return [{"technology": "PJSIP", "resource": "desk", "state": "online"}]
+        # These events race the channel inventory itself. A simultaneous signed
+        # state reader also drains them before the REST response is returned.
+        runtime.receive({"type": "ChannelDestroyed", "channel": {"id": "gone"}}, 1)
+        runtime.receive({"type": "ChannelCreated", "channel": {"id": "new", "state": "Up"}}, 1)
+        runtime.view()
+        return [{"id": "gone", "state": "Up"}]
 
     fetch.side_effect = inventory
+    for _ in range(8):
+        clock[0] += 15
+        assert await runtime.reconcile()
+        view = runtime.view()
+        assert view["coverage"]["state"] == "known"
+        assert view["live_channels"] == 1 and view["queued_callers"] == 0
+        assert view["endpoints"][0]["state"] == "online"
+        assert set(runtime.wait_monitor.channels) == {"new"}
+
+
+@pytest.mark.asyncio
+async def test_replay_overflow_during_a_snapshot_is_a_gap_even_if_readers_drain(observer):
+    runtime, _, fetch = observer
+    runtime.connected(1)
+    assert await runtime.reconcile()
+    runtime.capacity = 2
+
+    async def read(path):
+        if path == "channels":
+            for _ in range(3):
+                runtime.receive(queue_event(), 1)
+                runtime.view()
+        return []
+
+    fetch.side_effect = read
     assert not await runtime.reconcile()
     assert runtime.view()["coverage"]["state"] == "unknown"
+    fetch.side_effect = None
+    assert await runtime.reconcile()
+
+
+@pytest.mark.asyncio
+async def test_old_failed_fetch_does_not_invalidate_another_connection(observer):
+    runtime, _, fetch = observer
+    runtime.connected(1)
+
+    async def read(path):
+        runtime.disconnected()
+        runtime.connected(2)
+        runtime.receive(queue_event(), 2)
+        raise TimeoutError()
+
+    fetch.side_effect = read
+    assert not await runtime.reconcile()
+    assert runtime.queue  # next epoch's event survived
+    fetch.side_effect = None
+    assert await runtime.reconcile()
 
 
 @pytest.mark.asyncio

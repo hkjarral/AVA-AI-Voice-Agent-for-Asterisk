@@ -25,7 +25,8 @@ class PBXObservation:
         self._closed = False
         self._connection = None
         self._generation = 0
-        self._receipt = 0
+        self._reconciling = False
+        self._channel_replay = None
         self._fetch = fetch or self._inventory
 
     def connected(self, generation):
@@ -33,21 +34,21 @@ class PBXObservation:
         self.queue.clear()
         self._connection = generation
         self._generation = self.reducer.connected(now=self.clock())
-        self._receipt += 1
+        self._channel_replay = None
         self.wake.set()
 
     def disconnected(self):
         self.wait_monitor.invalidate(now=self.clock())
         self._connection = None
         self.queue.clear()
-        self._receipt += 1
+        self._channel_replay = None
         self.reducer.disconnected(now=self.clock())
         self.wake.set()
 
     def gap(self):
         self.wait_monitor.invalidate(now=self.clock())
         self.queue.clear()
-        self._receipt += 1
+        self._channel_replay = None
         self.reducer.disconnected(now=self.clock())
         if self._connection is not None:
             self._generation = self.reducer.connected(now=self.clock())
@@ -94,21 +95,30 @@ class PBXObservation:
                 minimal["channel"]["dialplan"] = fields(
                     raw["dialplan"], {"app_name": 64, "app_data": 1024}
                 )
-            if len(self.queue) >= self.capacity:
+            if len(self.queue) >= self.capacity or (
+                self._channel_replay is not None and len(self._channel_replay) >= self.capacity
+            ):
                 raise ValueError
         except (ValueError, TypeError):
             self.gap()
             return False
-        self._receipt += 1
-        self.queue.append((self._generation, minimal))
+        entry = (self._generation, minimal)
+        self.queue.append(entry)
+        if self._channel_replay is not None:
+            self._channel_replay.append(entry)
         self.wake.set()
         return True
 
     def drain(self):
         while self.queue:
             generation, event = self.queue.popleft()
-            self.reducer.observe(event, generation=generation, now=self.clock())
-            self.wait_monitor.observe(event, now=self.clock())
+            if generation != self._generation:
+                continue
+            now = self.clock()
+            if not self.reducer.observe(event, generation=generation, now=now):
+                self.gap()
+                return
+            self.wait_monitor.observe(event, now=now)
 
     async def _inventory(self, path):
         session = self.ari.http_session
@@ -132,29 +142,46 @@ class PBXObservation:
             return value
 
     async def reconcile(self):
-        if self._connection is None:
+        if self._connection is None or self._reconciling:
             return False
         self.drain()
-        token, receipt = self.reducer.snapshot_token(), self._receipt
+        generation = self._generation
+        self._reconciling = True
         try:
-            # One deadline covers both read-only inventories. Neither response
-            # is published alone and any event received during either races it.
             async with asyncio.timeout(7):
                 endpoints = await self._fetch("endpoints")
+                if generation != self._generation or self._connection is None:
+                    return False
+                # Events already received precede the channel inventory request.
+                # Apply them for wait timing, then let the complete list supersede
+                # them. Only events overlapping the channel read require replay.
+                self.drain()
+                if generation != self._generation:
+                    return False
+                replay = self._channel_replay = []
                 channels = await self._fetch("channels")
-            if receipt != self._receipt:
+            if generation != self._generation or self._connection is None:
                 return False
-            accepted = self.reducer.reconcile(token, endpoints, channels, now=self.clock())
-            if accepted:
-                self.wait_monitor.reconcile(channels, now=self.clock(), endpoints=endpoints)
-            else:
-                self.wait_monitor.invalidate(now=self.clock())
-            return accepted
+            now = self.clock()
+            if not self.reducer.reconcile(self.reducer.snapshot_token(), endpoints, channels, now=now):
+                self.wait_monitor.invalidate(now=now)
+                return False
+            self.wait_monitor.reconcile(channels, now=now, endpoints=endpoints)
+            # A signed state reader may have consumed some of this queue while
+            # REST was pending. Reconcile and replay without yielding between.
+            self.queue.clear()
+            self.queue.extend(replay)
+            self.drain()
+            return generation == self._generation
         except asyncio.CancelledError:
             raise
         except Exception:
-            self.gap()
+            if generation == self._generation and self._connection is not None:
+                self.gap()
             return False
+        finally:
+            self._channel_replay = None
+            self._reconciling = False
 
     async def run(self):
         due = 0
