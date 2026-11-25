@@ -11,7 +11,8 @@ vi.mock('../../../hooks/useConfirmDialog', () => ({useConfirmDialog: () => ({con
 it('submits a credential only to the selected provider endpoint and field', async () => {
     vi.mocked(axios.get).mockResolvedValue({data:{}});
     vi.mocked(axios.post).mockResolvedValue({data:{}});
-    render(<MemoryRouter><ProviderCredentialsCard providerKey="fixture" credentialType="api-key" label="API key" /></MemoryRouter>);
+    render(<MemoryRouter><ProviderCredentialsCard providerKey="fixture" credentialType="api-key" label="API key" envVarFallback="DEEPGRAM_API_KEY" /></MemoryRouter>);
+    expect(screen.getByText('Set up Deepgram credentials',{selector:'summary'}).closest('details')?.textContent).toContain('Project');
     fireEvent.click(await screen.findByRole('button', {name:'Upload API key'}));
     fireEvent.change(screen.getByLabelText('Paste API key'), {target:{value:'synthetic-fixture'}});
     fireEvent.click(screen.getByRole('button',{name:'Save'}));

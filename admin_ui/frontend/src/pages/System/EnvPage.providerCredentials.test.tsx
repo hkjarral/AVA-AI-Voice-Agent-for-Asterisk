@@ -72,6 +72,13 @@ describe('EnvPage provider credential audit', () => {
         for (const key of ['OPENAI_API_KEY', 'CUSTOM_SUPPLIER_KEY', 'SMTP_PASSWORD', 'ASTERISK_ARI_PASSWORD', 'AAVA_OUTBOUND_PBX_TYPE']) {
             expect(body).not.toHaveProperty(key);
         }
+        for (const name of ['OpenAI','Groq','Deepgram','Google Gemini','ElevenLabs','xAI']) {
+            const guide=screen.getByText('Set up '+name+' credentials',{selector:'summary'}).closest('details')!;
+            expect(guide.querySelectorAll('ol > li')).toHaveLength(7);
+            expect(guide).toHaveTextContent('password manager');
+            expect(guide).toHaveTextContent('Checked on');
+            expect(guide.querySelector('a[href^="https://"]')).toBeTruthy();
+        }
         fireEvent.click(screen.getByRole('button', { name: 'Replace OpenAI API Key' }));
         fireEvent.change(screen.getByLabelText('OpenAI API Key'), { target: { value: 'synthetic-new' } });
         fireEvent.click(save);

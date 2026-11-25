@@ -7,7 +7,7 @@ from api import docs
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE_GUIDES = {
-    "configuration-backup.md", "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
+    "provider-credentials.md", "configuration-backup.md", "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
     "Appointment-booking-providers.md", "Calendly-calendar-tool.md", "In-Call-Summaries.md", "AGENTS.md",
     "ARI-Endpoint-Discovery.md", "Microsoft-teams-verification.md",
     "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
@@ -39,3 +39,7 @@ async def test_documentation_catalog_does_not_authorize_arbitrary_paths(monkeypa
 
 def test_backup_guide_matches_raw_yaml_help():
     assert (ROOT / "docs/configuration-backup.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/configuration-backup.md").read_bytes()
+
+
+def test_provider_setup_guide_matches_the_provider_forms():
+    assert (ROOT / "docs/provider-credentials.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/provider-credentials.md").read_bytes()

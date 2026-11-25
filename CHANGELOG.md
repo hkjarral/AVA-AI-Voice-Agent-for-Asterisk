@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Setup and credential forms include the provider console steps, protected storage choices and access checks for OpenAI, Groq, Deepgram, Google Gemini, ElevenLabs and xAI.
+
 - Raw YAML now includes a numbered configuration backup and restore guide with offline archive review, account recovery and post-import checks.
 
 - Home offers recovery controls after a ten-second health timeout, retries on demand and shows a visible keyboard focus outline on Live System Topology.

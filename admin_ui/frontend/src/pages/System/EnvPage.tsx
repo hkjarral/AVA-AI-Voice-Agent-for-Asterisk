@@ -13,7 +13,7 @@ import { ConfigCard } from '../../components/ui/ConfigCard';
 import { TextArea } from '../../components/ui/TextArea';
 import { Toggle } from '../../components/ui/Toggle';
 import { FormInput, FormLabel, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
-import { SecretInput } from '../../components/ui/SecretInput';
+import { ProviderSecretInput } from '../../components/config/providers/ProviderCredentialGuide';
 import { envString, envStrings, hasEnvValue, isSecretMarker, type EnvValue } from '../../utils/envValue';
 import { Link } from 'react-router-dom';
 import {
@@ -621,7 +621,7 @@ const EnvironmentEditor = () => {
     };
 
     const renderSecretInput = (label: string, name: string, placeholder?: string, tooltip?: string) => (
-        <SecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
+        <ProviderSecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
             value={secretChanges[name] ?? { set: hasEnvValue(savedEnv[name]) }}
             onChange={value => {
                 if (!operation.current) form.setValue(previous => ({...previous, secrets:{...previous.secrets,[name]:value}}));

@@ -16,6 +16,7 @@ DOC_CATEGORIES = {
         "icon": "📖",
         "description": "Installation, setup, and quick start guides",
         "docs": [
+            {"file": "provider-credentials.md", "title": "Set Up Provider Credentials", "description": "Create a provider credential, store it in AVA and verify access"},
             {"file": "configuration-backup.md", "title": "Back Up or Restore AVA Configuration", "description": "Review and restore a configuration ZIP or protected operator account snapshot"},
             {"file": "INSTALLATION.md", "title": "Installation Guide", "description": "Complete setup instructions"},
             {"file": "FreePBX-Integration-Guide.md", "title": "FreePBX Integration", "description": "Dialplan and queue configuration"},
