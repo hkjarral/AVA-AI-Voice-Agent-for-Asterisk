@@ -28,10 +28,10 @@ def enabled(key):
 
 
 def validate(key, data, *, listing_schema=1):
-    if type(listing_schema) is not int or listing_schema not in {1, 2}:
+    if type(listing_schema) is not int or listing_schema not in {1, 2, 3}:
         raise ValueError()
-    if listing_schema == 2:
-        return _validate_pjsip(key, data)
+    if listing_schema in {2, 3}:
+        return _validate_pjsip(key, data, listing_schema=listing_schema)
     from pbx_helper import catalog_media, catalog_workload
 
     if key in catalog_workload.KEYS:
@@ -157,8 +157,8 @@ async def _observe(key, *, queue=None, module=None, listing_schema=1):
             request["queue"] = queue
         if key == "module":
             request["module"] = module
-        if listing_schema == 2:
-            request["listing_schema"] = 2
+        if listing_schema in {2, 3}:
+            request["listing_schema"] = listing_schema
         reply = await pbx_launcher.run_helper(
             request, paths=paths, ids=ids, read_only=True
         )
@@ -169,7 +169,7 @@ async def _observe(key, *, queue=None, module=None, listing_schema=1):
                 and reply.get("error") == "unrecognised_asterisk_output"
                 else "unavailable"
             )
-        projection = {"listing_schema": 2} if listing_schema == 2 else {}
+        projection = {"listing_schema": listing_schema} if listing_schema in {2, 3} else {}
         data = validate(key, reply.get("result"), **projection)
         return {
             "coverage": "known",
@@ -191,19 +191,20 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
         principal.kind != "user"
         or not principal.has("config.read")
         or (
-            catalog.GROUP_FOR.get(key) in {"channels", "queues"}
+            (catalog.GROUP_FOR.get(key) in {"channels", "queues"} or listing_schema == 3)
             and not principal.has("calls.read")
         )
     ):
         raise HTTPException(
             403,
-            "Current human configuration read permission is required; channel and queue counts also require calls read.",
+            "Current human configuration read permission is required; channel, queue and active endpoint counts also require calls read.",
         )
     if (
         type(listing_schema) is not int
-        or listing_schema not in {1, 2}
+        or listing_schema not in {1, 2, 3}
         or listing_schema == 2
         and key not in {"endpoints", "contacts"}
+        or listing_schema == 3 and key != "endpoints"
     ):
         raise HTTPException(400, "Unsupported listing schema.")
     if key not in catalog.COMMANDS:
@@ -222,7 +223,7 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
         return unknown("disabled")
     if _pending is not None and not _pending.done():
         return unknown("busy")
-    projection = {"listing_schema": 2} if listing_schema == 2 else {}
+    projection = {"listing_schema": listing_schema} if listing_schema in {2, 3} else {}
     if key == "queue":
         projection["queue"] = queue
     if key == "module":
@@ -230,10 +231,12 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
     observation = _observe(key, **projection)
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
+    if listing_schema == 3 and (not principal.has("config.read") or not principal.has("calls.read")):
+        raise HTTPException(403, "Current calls read permission is required for active endpoint counts.")
     return result if await asyncio.to_thread(enabled, key) else unknown("disabled")
 
 
-def _validate_pjsip(key, data):
+def _validate_pjsip(key, data, *, listing_schema=2):
     fields = {
         "endpoints": {
             "observed_endpoints",
@@ -252,12 +255,16 @@ def _validate_pjsip(key, data):
             "unavailable_contacts",
         },
     }
+    if listing_schema == 3:
+        if key != "endpoints":
+            raise ValueError()
+        fields["endpoints"].add("in_use_endpoints")
     if (
         key not in fields
         or type(data) is not dict
         or set(data) != fields[key] | {"schema_version", "inventory_complete"}
         or type(data["schema_version"]) is not int
-        or data["schema_version"] != 2
+        or data["schema_version"] != listing_schema
         or type(data["inventory_complete"]) is not bool
     ):
         raise ValueError()
@@ -277,15 +284,16 @@ def _validate_pjsip(key, data):
             raise ValueError()
     elif (
         data["observed_endpoints"]
-        != data["unavailable_endpoints"] + data["not_in_use_endpoints"]
-        or data["active_channels"] != 0
+        != data["unavailable_endpoints"] + data["not_in_use_endpoints"] + data.get("in_use_endpoints", 0)
+        or data["active_channels"] != data.get("in_use_endpoints", 0)
+        or data.get("in_use_endpoints", 0) > 0 and not data["inventory_complete"]
         or data["listed_contacts"]
         != data["available_contacts"]
         + data["nonqualified_contacts"]
         + data["unavailable_contacts"]
-        or data["not_in_use_endpoints"]
+        or data["not_in_use_endpoints"] + data.get("in_use_endpoints", 0)
         > data["available_contacts"] + data["nonqualified_contacts"]
-        or data["not_in_use_endpoints"] == 0
+        or data["not_in_use_endpoints"] + data.get("in_use_endpoints", 0) == 0
         and data["available_contacts"] + data["nonqualified_contacts"] != 0
         or data["unavailable_contacts"] > 0
         and data["unavailable_endpoints"] == 0

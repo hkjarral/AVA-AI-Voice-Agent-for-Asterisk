@@ -95,3 +95,70 @@ def test_listing_schema_default_and_explicit_opt_in(client, monkeypatch):
             ).status_code
             == 422
         )
+
+
+def test_active_endpoint_api_requires_calls_read_and_forwards_schema3(client, monkeypatch):
+    from unittest.mock import AsyncMock
+    c, app = client
+    observe = AsyncMock(return_value={'coverage': 'unknown', 'data': None, 'reason': 'invalid_evidence'})
+    monkeypatch.setattr(api.catalog, '_observe', observe)
+    monkeypatch.setattr(api.catalog, 'enabled', lambda key: True)
+    monkeypatch.setattr(api.catalog, '_pending', None)
+    monkeypatch.setattr(api, '_active_reader', AsyncMock())
+    body = {'command': 'pjsip show endpoints', 'listing_schema': 3}
+    assert c.post('/api/pbx/catalog/read', json=body).status_code == 403
+    observe.assert_not_awaited()
+    app.dependency_overrides[get_principal] = lambda: Principal('user', 'invented', 'Admin', frozenset({'config.read', 'calls.read'}), True)
+    assert c.post('/api/pbx/catalog/read', json=body).status_code == 200
+    assert observe.call_args.kwargs == {'listing_schema': 3}
+
+
+@pytest.mark.parametrize('change', ['disable', 'password', 'demote', 'unchanged', 'recovery'])
+def test_active_endpoint_reauthenticates_real_session_after_paused_helper(tmp_path, monkeypatch, change):
+    import asyncio
+    import threading
+    from concurrent.futures import ThreadPoolExecutor
+    import auth
+    from services.accounts import AccountStore
+
+    monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(tmp_path))
+    monkeypatch.setattr(auth, 'USERS_PATH', str(tmp_path / 'users.json'))
+    monkeypatch.setattr(auth, 'SECRET_KEY', 'synthetic-active-read-session-key')
+    auth.save_users({'admin': {'username': 'admin', 'hashed_password': auth.get_password_hash('synthetic-recovery')}})
+    store = AccountStore()
+    person = store.create('SyntheticAdmin', 'synthetic-password', 'admin')
+    # Existing recovery semantics remain distinct from named account snapshots.
+    if change == 'recovery':
+        token = auth.create_access_token({'sub': 'admin', 'pv': auth.recovery_password_version('admin', auth.get_user('admin').hashed_password)})
+    else:
+        token = auth.create_access_token({'sub': 'u:' + person.id, 'tv': person.token_version, 'ag': person.session_generation})
+    app = FastAPI()
+    app.include_router(api.router, prefix='/api/pbx', dependencies=[Depends(enforce)])
+    entered, release = threading.Event(), threading.Event()
+    async def observe(*args, **kwargs):
+        entered.set()
+        assert await asyncio.to_thread(release.wait, 3)
+        return {'coverage': 'known', 'data': {'schema_version': 3, 'in_use_endpoints': 1}}
+    monkeypatch.setattr(api.catalog, '_observe', observe)
+    monkeypatch.setattr(api.catalog, 'enabled', lambda key: True)
+    monkeypatch.setattr(api.catalog, '_pending', None)
+    with TestClient(app) as client, ThreadPoolExecutor(max_workers=1) as pool:
+        pending = pool.submit(client.post, '/api/pbx/catalog/read',
+                              json={'command': 'pjsip show endpoints', 'listing_schema': 3},
+                              headers={'Authorization': 'Bearer ' + token})
+        assert entered.wait(3)
+        try:
+            if change == 'disable':
+                store.set_disabled(person.id, True)
+            elif change == 'password':
+                store.set_password(person.id, 'replacement-password')
+            elif change == 'demote':
+                store.update(person.id, role='viewer')
+        finally:
+            release.set()
+        response = pending.result(timeout=5)
+    if change in {'disable', 'password', 'demote'}:
+        assert response.status_code in {401, 403}
+        assert 'in_use_endpoints' not in response.text
+    else:
+        assert response.status_code == 200 and response.json()['data']['in_use_endpoints'] == 1

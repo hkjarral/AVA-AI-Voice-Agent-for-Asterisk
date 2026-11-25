@@ -1,8 +1,8 @@
-"""Opt-in schema2 PJSIP display counts; identifiers never leave this parser.
+"""Opt-in schema2/3 PJSIP display counts; identifiers never leave this parser.
 
 NonQual is unqualified, not offline or proof of current reachability. A listed
-contact (static or dynamic) cannot alone prove registration. Only complete
-reviewed zero-channel endpoint layouts and Avail/NonQual/Unavail contact rows qualify.
+contact (static or dynamic) cannot alone prove registration. Schema2 retains zero-channel layouts; schema3 additionally accepts the reviewed
+one-channel Up endpoint body. Call-bearing rows are discarded, never projected.
 """
 
 import ipaddress
@@ -69,9 +69,10 @@ def _transport(line):
         raise ctl.UnrecognisedOutput() from None
 
 
-def _endpoints(lines):
+def _endpoints(lines, *, active=False):
     empty = {
-        "schema_version": 2,
+        "schema_version": 3 if active else 2,
+        **({"in_use_endpoints": 0} if active else {}),
         "observed_endpoints": 0,
         "unavailable_endpoints": 0,
         "not_in_use_endpoints": 0,
@@ -98,18 +99,23 @@ def _endpoints(lines):
     index = 0
     seen = set()
     uris = set()
-    unavailable = available = nonqualified = unavailable_contacts = 0
+    unavailable = available = nonqualified = unavailable_contacts = in_use = 0
     while index < len(rows):
         endpoint = re.fullmatch(
             r"Endpoint: +("
             + NAME
             + r")(?:/"
             + NAME
-            + r")? +(Unavailable|Not in use) +0 of inf",
+            + (
+                r")? +(Unavailable|Not in use|In use) +([01]) of inf"
+                if active
+                else r")? +(Unavailable|Not in use) +(0) of inf"
+            ),
             rows[index],
         )
         require(endpoint is not None and endpoint[1] not in seen)
-        identifier, state = endpoint.groups()
+        identifier, state, channels = endpoint.groups()
+        require(int(channels) == (1 if state == "In use" else 0))
         seen.add(identifier)
         require(len(seen) <= 500)
         index += 1
@@ -134,21 +140,45 @@ def _endpoints(lines):
             unavailable_contacts += status == "Unavail"
             statuses.add(status)
             index += 1
-        require(count <= int(aor[2]))
-        if state == "Not in use":
+        # MaxContact limits dynamic registrations, not configured static contacts.
+        # Static AORs legitimately report MaxContact0 with a listed contact.
+        require(count <= 500)
+        if state in {"Not in use", "In use"}:
             require(count > 0 and statuses <= {"Avail", "NonQual"})
         else:
             require(statuses <= {"Unavail"})
         require(index < len(rows))
         _transport(rows[index])
         index += 1
+        if state == "In use":
+            require(index + 1 < len(rows))
+            # Validate and immediately discard call-bearing text. Only the
+            # observed one-channel Up layout qualifies; no caller fields return.
+            channel = re.fullmatch(
+                r"Channel: PJSIP/"
+                + re.escape(identifier)
+                + r"-[0-9a-f]{8}/[A-Za-z][A-Za-z0-9_]{0,63}"
+                + r" +Up +[0-9]{2}:[0-5][0-9]:[0-5][0-9]",
+                rows[index],
+            )
+            require(channel is not None)
+            require(
+                re.fullmatch(
+                    r'Exten: [A-Za-z0-9_*#.-]{1,80} +CLCID: "" <>',
+                    rows[index + 1],
+                ) is not None
+            )
+            index += 2
+            in_use += 1
         unavailable += state == "Unavailable"
     require(len(seen) == int(footer[1]) and len(seen) > 0)
     return {
         **empty,
         "observed_endpoints": len(seen),
         "unavailable_endpoints": unavailable,
-        "not_in_use_endpoints": len(seen) - unavailable,
+        "not_in_use_endpoints": len(seen) - unavailable - in_use,
+        "active_channels": in_use,
+        **({"in_use_endpoints": in_use} if active else {}),
         "listed_contacts": len(uris),
         "available_contacts": available,
         "nonqualified_contacts": nonqualified,
@@ -156,12 +186,12 @@ def _endpoints(lines):
     }
 
 
-def parse(key, text):
+def parse(key, text, *, active=False):
     require(type(text) is str and len(text.encode()) <= 65536)
     require(not any(ord(c) < 32 and c not in "\r\n\t" for c in text))
     lines = [line.strip() for line in text.splitlines() if line.strip()]
-    if key == "contacts":
+    if key == "contacts" and not active:
         return _contacts(lines)
     if key == "endpoints":
-        return _endpoints(lines)
+        return _endpoints(lines, active=active)
     raise ctl.UnrecognisedOutput()

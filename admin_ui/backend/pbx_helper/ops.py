@@ -64,8 +64,9 @@ def _validate(req):
         raise OperationError("invalid_request")
     if op == "catalog_read" and "listing_schema" in req:
         keys = keys | {"listing_schema"}
-        if (type(req["listing_schema"]) is not int or req["listing_schema"] != 2
-                or req.get("check") not in {"endpoints", "contacts"}):
+        if (type(req["listing_schema"]) is not int or req["listing_schema"] not in {2, 3}
+                or req.get("check") not in {"endpoints", "contacts"}
+                or req["listing_schema"] == 3 and req.get("check") != "endpoints"):
             raise OperationError("invalid_request")
     if op == "catalog_read" and req.get("check") == "queue":
         keys = keys | {"queue"}
@@ -479,7 +480,7 @@ def dispatch(req):
             queue = req.get("queue")
             module = req.get("module")
             text = rx(catalog.COMMANDS[req["check"]], module if module is not None else queue)
-            projection = {"listing_schema": 2} if "listing_schema" in req else {}
+            projection = {"listing_schema": req["listing_schema"]} if "listing_schema" in req else {}
             return catalog.parse(req["check"], text, queue=queue, module=module, **projection)
         if curated_op:
             from . import curated

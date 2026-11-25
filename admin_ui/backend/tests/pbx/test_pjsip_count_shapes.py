@@ -142,7 +142,7 @@ def test_explicit_empty_native_listing_and_strict_schema(key):
         if name not in {"schema_version", "inventory_complete"}
     )
     with pytest.raises(ctl.UnrecognisedOutput):
-        catalog.parse(key, "No objects found.\n", listing_schema=3)
+        catalog.parse(key, "No objects found.\n", listing_schema=4)
 
 
 @pytest.mark.parametrize(

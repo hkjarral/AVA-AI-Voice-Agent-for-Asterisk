@@ -178,14 +178,14 @@ def _duration(text):
 def parse(key, text, *, queue=None, module=None, listing_schema=1):
     if module is not None and (key != "module" or listing_schema != 1):
         raise ctl.UnrecognisedOutput()
-    if type(listing_schema) is not int or listing_schema not in {1, 2}:
+    if type(listing_schema) is not int or listing_schema not in {1, 2, 3}:
         raise ctl.UnrecognisedOutput()
-    if listing_schema == 2:
+    if listing_schema in {2, 3}:
         from . import catalog_pjsip
 
         if queue is not None:
             raise ctl.UnrecognisedOutput()
-        return catalog_pjsip.parse(key, text)
+        return catalog_pjsip.parse(key, text, active=listing_schema == 3)
     if key in {"taskprocessors", "taskprocessor_alerts"}:
         from . import catalog_workload
 

@@ -70,7 +70,7 @@ def field_kind(path):
         "uptime_seconds", "reload_seconds", "active_channels", "calls_processed", "use_count",
         "observed_queues", "queued_callers", "observed_members", "observed_endpoints",
         "unavailable_endpoints", "observed_contacts", "available_contacts", "inventory_complete",
-        "schema_version", "not_in_use_endpoints", "listed_contacts", "nonqualified_contacts", "unavailable_contacts", "max_active_calls",
+        "schema_version", "in_use_endpoints", "not_in_use_endpoints", "listed_contacts", "nonqualified_contacts", "unavailable_contacts", "max_active_calls",
         "reported_taskprocessors", "queued_tasks", "nonempty_queues", "largest_current_queue", "historical_max_depth", "processed_tasks", "reported_alerted_subsystems", "observed_modules", "running_modules", "not_running_modules", "observed_codecs", "audio_codecs", "video_codecs", "image_codecs", "text_codecs", "registered_channeltypes", "registered_file_formats", "registered_image_formats"
     }:
         return "value"

@@ -64,6 +64,8 @@ function detail(key: Key, value: Observation) {
     if (key === 'version' && 'pjproject_version' in data) return `PJPROJECT version ${data.pjproject_version}. This does not establish provider readiness.`;
     if (key === 'queues')
         return `Asterisk listed ${data.observed_queues} queues with ${data.queued_callers} queued callers and ${data.observed_members} ${data.observed_members === 1 ? 'member' : 'members'}. These counts cover the displayed queues.`;
+    if (key === 'endpoints' && data.schema_version === 3)
+        return `Asterisk listed ${data.observed_endpoints} endpoints: ${data.unavailable_endpoints} marked Unavailable, ${data.not_in_use_endpoints} marked Not in use, and ${data.in_use_endpoints} marked In use across ${data.active_channels} active endpoint channels. These are endpoint-channel counts, not a count of distinct calls. Contact reachability and phone-line health are separate.`;
     if (key === 'endpoints' && data.schema_version === 2)
         return `Asterisk listed ${data.observed_endpoints} endpoints: ${data.unavailable_endpoints} marked Unavailable and ${data.not_in_use_endpoints} marked Not in use; ${data.available_contacts} Avail, ${data.nonqualified_contacts} NonQual and ${data.unavailable_contacts ?? 0} Unavail contact rows. NonQual reachability is unknown.`;
     if (key === 'contacts' && data.schema_version === 2)
@@ -88,6 +90,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const [mediaForm, setMediaForm] = useState('core show codecs');
     const [versionForm, setVersionForm] = useState('core show version');
     const [module, setModule] = useState('');
+    const [endpointSchema, setEndpointSchema] = useState('2');
     const moduleValid = module === '' || /^[A-Za-z][A-Za-z0-9_-]{0,59}\.so$/.test(module);
     const [queue, setQueue] = useState('');
     const queueValid = queue === '' || (/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(queue) && queue.toLowerCase() !== 'rules');
@@ -127,19 +130,19 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
         try {
             const pjsip = key === 'endpoints' || key === 'contacts';
             let response;
-            try {
-                response = await axios.post('/api/pbx/catalog/read', {
-                    command,
-                    ...(pjsip ? { listing_schema: 2 } : {}),
-                });
-            } catch (error) {
-                if (
-                    !pjsip ||
-                    (error as { response?: { status?: number } })?.response?.status !== 422
-                )
-                    throw error;
-                response = await axios.post('/api/pbx/catalog/read', { command });
+            const schemas = !pjsip ? [undefined] : key === 'endpoints' && endpointSchema === '3' ? [3, 2, undefined] : [2, undefined];
+            for (const schema of schemas) {
+                try {
+                    response = await axios.post('/api/pbx/catalog/read', {
+                        command,
+                        ...(schema === undefined ? {} : {listing_schema: schema}),
+                    });
+                    break;
+                } catch (error) {
+                    if (schema === undefined || (error as {response?: {status?: number}})?.response?.status !== 422) throw error;
+                }
             }
+            if (!response) throw new Error('Display schema unavailable');
             const { data } = response;
             setResults(previous => ({ ...previous, [key]: data }));
         } catch {
@@ -202,7 +205,16 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             </Select>
                             <span className="block text-sm">This measures task queues, not calls. It does not measure CPU use or call health. Unverified output remains unknown.</span>
                         </label>}
-                        {group.key === 'media_inventory' && <label className="w-full space-y-1">
+                        {group.key === 'endpoints' && <label className="w-full space-y-1">
+                            <span>Endpoint display</span>
+                            <Select aria-label="Endpoint display" value={endpointSchema} disabled={busy || !settings.enabled.endpoints}
+                                onChange={event => {setEndpointSchema(event.target.value); setResults(previous => ({...previous, endpoints: undefined}));}}>
+                                <option value="2">Idle inventory (compatible)</option>
+                                <option value="3">Include reviewed active endpoints (requires call read)</option>
+                            </Select>
+                            <span className="block text-sm">Only reviewed active layouts qualify. Caller, channel and dialplan details are never shared. Older servers may return the compatible idle listing.</span>
+                        </label>}
+                        {group.key === 'media_inventory'  && <label className="w-full space-y-1">
                             <span>Media display</span>
                             <Select aria-label="Media display" value={mediaForm} disabled={busy || !settings.enabled.media_inventory}
                                 onChange={event => {setMediaForm(event.target.value); setResults(previous => ({...previous, media_inventory: undefined}));}}>

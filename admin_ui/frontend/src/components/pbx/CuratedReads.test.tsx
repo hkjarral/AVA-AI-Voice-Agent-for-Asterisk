@@ -258,3 +258,26 @@ it('distinguishes current workload, historical depth and Asterisk alert observat
     expect(await screen.findByText(/reported 0 alerted taskprocessor subsystems/)).toBeVisible();
     expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show taskprocessor alerted subsystems'});
 });
+it('explicit active endpoint view requests schema3 and labels counts without caller details', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,endpoints:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{schema_version:3,observed_endpoints:2,unavailable_endpoints:0,not_in_use_endpoints:1,in_use_endpoints:1,active_channels:1,available_contacts:0,nonqualified_contacts:2,unavailable_contacts:0}}});
+    render(<CuratedReads canManage />);
+    fireEvent.change(await screen.findByLabelText('Endpoint display'),{target:{value:'3'}});
+    expect(screen.getByRole('option', {name:'Include reviewed active endpoints (requires call read)'})).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Read Endpoint display counts'}));
+    await screen.findByText(/1 marked In use across 1 active endpoint channels/);
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'pjsip show endpoints',listing_schema:3});
+});
+it('active view falls back only on schema rejection, never on permission refusal', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,endpoints:true}}});
+    vi.mocked(axios.post).mockRejectedValueOnce({response:{status:422}}).mockResolvedValueOnce({data:{coverage:'unknown',observed_at:1,data:null,reason:'invalid_evidence'}});
+    render(<CuratedReads canManage={false} />);
+    fireEvent.change(await screen.findByLabelText('Endpoint display'),{target:{value:'3'}});
+    fireEvent.click(screen.getByRole('button',{name:'Read Endpoint display counts'}));
+    await screen.findByText(/could not verify the format/);
+    expect(axios.post).toHaveBeenNthCalledWith(2,'/api/pbx/catalog/read',{command:'pjsip show endpoints',listing_schema:2});
+    vi.mocked(axios.post).mockClear().mockRejectedValue({response:{status:403}});
+    fireEvent.click(screen.getByRole('button',{name:'Read Endpoint display counts'}));
+    await screen.findByText(/could not read this measurement/);
+    expect(axios.post).toHaveBeenCalledTimes(1);
+});

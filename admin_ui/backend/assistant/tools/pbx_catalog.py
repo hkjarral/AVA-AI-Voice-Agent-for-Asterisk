@@ -2,7 +2,7 @@
 
 import asyncio
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 from assistant.registry import tool
 from assistant.dispatcher import ToolError
 from services import pbx_catalog
@@ -12,7 +12,17 @@ from pbx_helper.catalog import resolve_request, Refused
 class Read(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(strict=True, max_length=128)
-    listing_schema: int = Field(default=2, strict=True, ge=1, le=2)
+    listing_schema: int = Field(default=2, strict=True, ge=1, le=3)
+
+    @model_validator(mode="after")
+    def active_endpoints_only(self):
+        if (
+            self.listing_schema == 3
+            and " ".join(self.command.lower().split()) != "pjsip show endpoints"
+        ):
+            raise ValueError("Active listing schema is only supported for endpoints.")
+        return self
+
 
 
 class Uptime(BaseModel):
@@ -142,6 +152,12 @@ class EndpointsV2(BaseModel):
     inventory_complete: bool = Field(strict=True)
 
 
+class EndpointsV3(EndpointsV2):
+    schema_version: Literal[3]
+    in_use_endpoints: int = Field(strict=True, ge=0, le=500)
+    active_channels: int = Field(strict=True, ge=0, le=500)
+
+
 class ContactsV2(BaseModel):
     model_config = ConfigDict(extra="forbid")
     schema_version: Literal[2]
@@ -188,6 +204,7 @@ class Result(BaseModel):
         | Modules
         | Queues
         | NamedQueue
+        | EndpointsV3
         | EndpointsV2
         | ContactsV2
         | Endpoints
@@ -225,7 +242,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. NonQual never means offline or reachable. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. Explicit listing_schema3 for endpoints additionally requires calls.read and reports reviewed one-channel Up/In use rows as aggregate endpoint counts; other active layouts remain unknown. No call identifiers or caller/dialplan fields are returned. NonQual never means offline or reachable. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
@@ -233,19 +250,21 @@ async def curated_read(principal, args):
         key, queue = resolve_request(args.command)
     except Refused as error:
         return {"coverage": "unknown", "reason": str(error), "data": None}
-    if pbx_catalog.catalog.GROUP_FOR.get(key) in {
-        "channels",
-        "queues",
-    } and not person.has("calls.read"):
+    if (
+        pbx_catalog.catalog.GROUP_FOR.get(key) in {"channels", "queues"}
+        or args.listing_schema == 3
+    ) and not person.has("calls.read"):
         raise ToolError("forbidden")
     projection = (
-        {"listing_schema": 2}
-        if args.listing_schema == 2 and key in {"endpoints", "contacts"}
+        {"listing_schema": args.listing_schema}
+        if args.listing_schema in {2, 3} and key in {"endpoints", "contacts"}
         else {}
     )
     if queue is not None:
         projection["module" if key == "module" else "queue"] = queue
     result = await pbx_catalog.read(person, key, **projection)
     # Resolve the exact linked authority again after socket I/O.
-    await human(principal)
+    refreshed = await human(principal)
+    if args.listing_schema == 3 and not refreshed.has("calls.read"):
+        raise ToolError("forbidden")
     return result
