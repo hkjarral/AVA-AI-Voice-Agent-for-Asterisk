@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Operators can preview and run a versioned backup before upgrading from 7.x. Recovery restores saved source, configuration, databases and Docker images, and rebinds the saved image tags so a later service recreation uses the restored version.
+
 - My Chat now explains how an eligible linked operator chooses personal completed-call messages in their direct chat, with clear next steps for missing access or an unready link and a check in Call History. Administrator monitoring remains separate.
 
 - Home now guides operators through reviewing agents, checking Asterisk and linking a personal chat. An administrator can dismiss the release checklist independently of first-run setup.
@@ -57,6 +59,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The phone-line directory now declares its administrator access requirement at the route entrance as well as checking the current named account.
 
 ### Changed
+
+- Upgrade instructions distinguish failures on the first v7.7.5 update from later 8.0 jobs and show how to preserve local edits, reroute incoming calls and verify recovery.
 
 - Web updates and rollback now require Docker 23 or later and refuse older or unverified versions before helper or update work. The refusal names a verified installed version and offers Docker upgrade or the guarded host CLI, which remains supported on older daemons whose checks pass.
 - Document where operators enable application and bridge checks, the exact requests, required read permissions and the limits of their results.

@@ -237,19 +237,17 @@ backing up the wrong file. Use the manual upgrade path with coherent snapshots o
 the actual configured files and bind mounts; never temporarily unset an override
 to bypass this check.
 
-For GUI rollback, use **Rollback** on the newest update only when it is offered.
+For GUI rollback of a job started by 8.0, use **Rollback** on the newest eligible update only when offered. **Do not press Rollback on the first job started while AVA was 7.x**, even if offered. Use the [verified restore script](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade) with the recovery copy made before that upgrade.
 AVA compares the saved version with that job's recovery branch again before any
 restore. After a re-upgrade, an older backup may no longer match: keep it and
-contact support with its job ID instead of selecting it or moving its branch.
-If Rollback is unavailable on the newest run, contact support; do not choose an
+[get upgrade help](../README.md#community-and-support) with its job ID instead of selecting it or moving its branch.
+If Rollback is unavailable on the newest run, [get upgrade help](../README.md#community-and-support); do not choose an
 older run to bypass the refusal. The call override does not override this check.
 The updater does not verify an offline bundle as an alternative authority.
 
-For the first rollback from a historical 7.x updater, use the supervisor's
-independently verified, off-checkout recovery snapshot instead of that job's
-Rollback button. If the upgrade failed before checkout, the old Admin and runner
+For the first rollback from a historical 7.x updater, run the verified `ava-restore-7x.sh` procedure with the independently checked recovery copy outside the installation; do not use that job’s Rollback button. Both backup and restore scripts default to a dry run with `--install ABS --backup ABS`; reviewed `--apply` needs an interactive confirmation. If the upgrade failed before checkout, the old Admin and runner
 still have no saved-version guard. Follow the numbered
-[supervisor rollback steps](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade),
+[verified restore steps](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade),
 including independent source/image checks after every step. The updater image
 embeds the compatible build helper so rollback to older source still works. Successful
 rollback archives pending forward actions under `.agent/updates/rolled-back/`;
@@ -430,9 +428,11 @@ Build and development details are in [`cli/README.md`](../cli/README.md).
 
 ### Failed builds and unhealthy replacement services
 
+**First job started on 7.7.5:** that page has no **Retry the build** or **Review a normal update**. Confirm the old job has stopped, repair the resource/build error named in its log, then start the same selected update again through its normal preview and confirmation. If the runtime is uncertain, use the [verified restore script](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade). **Do not press Rollback on the first job started while AVA was 7.x**, even if offered. Use the [verified restore script](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade) with the recovery copy made before that upgrade. The numbered retry/review steps below describe jobs started by 8.0.
+
 1. Open the failed run and its update log. “New containers started, but a service was unhealthy” means AVA confirmed that new containers used new images and Docker reported a health failure. “The replacement runtime could not be verified” means AVA could not confirm what is running. Neither message proves that calls are ready.
 2. Use **Retry the build** only when Updates offers it. AVA checks that this is still the same failed update, the source and saved update record have not changed, and the existing services are healthy and unchanged. It checks the selected version, active calls and available resources again. After three failed retries of the same update, investigate the build error before proceeding. Running `agent update --plan` starts a new review; it does not force the offered retry to continue.
 3. For unhealthy services, or when AVA cannot confirm what is running, inspect the service health and log on the Docker host. **Review a normal update** opens a new preview and repeats the permission, version, active-call and resource checks. It does not start an update or resume the failed build. Wait until you know the previous updater has stopped and what is running before starting another update.
-4. Use **Rollback** only when it is offered for a run whose saved recovery source AVA has verified. Otherwise, keep the log and backup details and ask the installation administrator to follow the host recovery instructions. Do not delete images needed by running services or rollback, change the saved recovery version, or remove updater locks.
+4. For a job started by 8.0, use **Rollback** only when offered for a run whose saved recovery source AVA has verified. **Do not use the first 7.x job’s Rollback button.** Otherwise, keep the log and backup details and [get upgrade help](../README.md#community-and-support) to follow the [verified restore procedure](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade). Do not delete images needed by running services or rollback, change the saved recovery version, or remove updater locks.
 
-Web updates and rollback require Docker 23 or later. Older Docker may use the guarded host CLI when its checks pass; see [Docker version and filesystem identity](UPDATER_PREFLIGHT.md#docker-version-and-filesystem-identity). Before a new normal review, run `agent update --plan` from the installation directory. With a current CLI, `agent update-preflight --services ai_engine,admin_ui` checks that exact selected rebuild set without modifying source or images; include `local_ai_server` only if the preview selects it. Use the actual preview's set rather than this example. This check neither repairs permissions nor authorizes an update, and an older CLI may not have the command.
+8.0 browser updates and rollback require Docker 23 or later and refuse an older or unverified version. **The installed 7.x updater may start without this check.** For the 7.7.5 → 8.0 upgrade, follow [Upgrade Docker first](UPGRADE_8.md#if-docker-is-older-than-23), then verify the server reports 23 or later. Do not assume a CLI self-update makes an already-started 7.x job guarded. The current host CLI has separately qualified older-Docker paths when its own checks pass; that does not qualify the installed 7.7.5 binary or replace the Docker-first steps for the initial 8.0 upgrade. See [Docker version and filesystem identity](UPDATER_PREFLIGHT.md#docker-version-and-filesystem-identity). Before a new normal review, run `agent update --plan` from the installation directory. With a current CLI, `agent update-preflight --services ai_engine,admin_ui` checks that exact selected rebuild set without modifying source or images; include `local_ai_server` only if the preview selects it. Use the actual preview's set rather than this example. This check neither repairs permissions nor authorizes an update, and an older CLI may not have the command.

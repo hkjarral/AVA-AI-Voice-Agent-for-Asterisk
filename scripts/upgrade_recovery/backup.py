@@ -1,0 +1,834 @@
+"""Create a verified stopped-install recovery copy. Default is read-only planning."""
+
+import argparse
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import json
+import http.client
+import struct
+import os
+from pathlib import Path
+import re
+import shutil
+import socket
+import stat
+import subprocess
+import sys
+
+sys.dont_write_bytecode = True
+
+if __package__:
+    from . import common, volumes
+else:
+    import common
+    import volumes
+
+_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,200}")
+_IMAGE_ID = re.compile(r"sha256:[0-9a-f]{64}")
+_SELECTORS = (
+    "COMPOSE_FILE",
+    "COMPOSE_PROJECT_NAME",
+    "COMPOSE_PROFILES",
+    "COMPOSE_PATH_SEPARATOR",
+)
+
+
+class Runtime:
+    """Fixed local Docker/Git/file operations; no network client, shell, pull or build."""
+
+    def __init__(self):
+        self.install = None
+        self.host = None
+
+    def docker(self, *args, timeout=120):
+        return common.run(["docker"] + list(args), cwd=self.install, timeout=timeout)
+
+    def docker_json(self, *args):
+        try:
+            return json.loads(self.docker(*args).decode("utf-8"))
+        except (ValueError, UnicodeError) as exc:
+            raise common.Refused(
+                "Docker returned an unrecognized observation."
+            ) from exc
+
+    def compose(self, plan, *args):
+        setup = plan["installation"]
+        command = [
+            "compose",
+            "--project-directory",
+            setup["path"],
+            "--project-name",
+            setup["project"],
+        ]
+        for name in setup["compose_files"]:
+            command += ["--file", str(Path(setup["path"]) / name)]
+        return self.docker(*(command + list(args)))
+
+    def local_daemon(self):
+        if not sys.platform.startswith("linux"):
+            raise common.Refused(
+                "This tool supports a normal Linux Docker host; use your server administrator for another layout."
+            )
+        host = os.environ.get("DOCKER_HOST")
+        if host and os.environ.get("DOCKER_CONTEXT"):
+            raise common.Refused(
+                "Ambiguous Docker selectors; choose one reviewed local context."
+            )
+        if not host:
+            host = self.docker_json(
+                "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}"
+            )
+        if (
+            not isinstance(host, str)
+            or not host.startswith("unix:///")
+            or "?" in host
+            or "#" in host
+        ):
+            raise common.Refused(
+                "Recovery requires the actual local Unix Docker socket; remote Docker is not supported."
+            )
+        path = Path(host[len("unix://") :])
+        if not path.is_absolute() or not stat.S_ISSOCK(path.stat().st_mode):
+            raise common.Refused("The selected local Docker socket cannot be verified.")
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(3)
+            peer.connect(str(path))
+            if not hasattr(socket, "SO_PEERCRED"):
+                raise common.Refused("Local Docker peer identity is unavailable.")
+            pid, uid, gid = struct.unpack(
+                "3i",
+                peer.getsockopt(
+                    socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i")
+                ),
+            )
+        if Path("/proc/{}/comm".format(pid)).read_text().strip() != "dockerd":
+            raise common.Refused(
+                "The selected socket is a forwarder/proxy, not a proven local Docker daemon."
+            )
+        self.host = host
+        info = self.docker_json("info", "--format", "{{json .}}")
+        if (
+            not isinstance(info, dict)
+            or not info.get("ID")
+            or info.get("OSType") != "linux"
+        ):
+            raise common.Refused(
+                "The selected Linux Docker daemon cannot be identified."
+            )
+        return host, info["ID"]
+
+    def volume_usage(self, names):
+        socket_path = self.host[len("unix://") :]
+
+        class LocalConnection(http.client.HTTPConnection):
+            def connect(self):
+                self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                self.sock.settimeout(10)
+                self.sock.connect(socket_path)
+
+        connection = LocalConnection("localhost", timeout=10)
+        try:
+            connection.request("GET", "/system/df", headers={"Connection": "close"})
+            response = connection.getresponse()
+            body = response.read(64 * 1024 * 1024 + 1)
+            if response.status != 200 or len(body) > 64 * 1024 * 1024:
+                raise common.Refused("Named-volume capacity cannot be verified.")
+            result = json.loads(body.decode("utf-8"))
+            found = {}
+            for row in result.get("Volumes", []):
+                if row.get("Name") in names:
+                    size = (row.get("UsageData") or {}).get("Size")
+                    if type(size) is not int or not 0 <= size <= volumes.MAX_BYTES:
+                        raise common.Refused(
+                            "A named-volume size is unknown or outside the supported bound."
+                        )
+                    found[row["Name"]] = size
+            if set(found) != set(names):
+                raise common.Refused(
+                    "Not every actual named volume has verified capacity evidence."
+                )
+            return found
+        except (OSError, ValueError, http.client.HTTPException) as exc:
+            raise common.Refused(
+                "Local named-volume capacity could not be read."
+            ) from exc
+        finally:
+            connection.close()
+
+    def observe(self, install):
+        self.install = install
+        identity = common.git_identity(install)
+        host, daemon_id = self.local_daemon()
+        check_host_storage(install)
+        common.check_no_active_updates(install)
+        config = self.docker_json(
+            "compose", "--project-directory", str(install), "config", "--format", "json"
+        )
+        project = config.get("name")
+        configured = config.get("services")
+        if (
+            not isinstance(project, str)
+            or not _NAME.fullmatch(project)
+            or not isinstance(configured, dict)
+        ):
+            raise common.Refused(
+                "The actual Compose project and services could not be resolved."
+            )
+        ids = (
+            self.docker(
+                "compose", "--project-directory", str(install), "ps", "-a", "-q"
+            )
+            .decode()
+            .split()
+        )
+        if (
+            not ids
+            or len(ids) > 1000
+            or any(not re.fullmatch("[0-9a-f]{12,64}", value) for value in ids)
+        ):
+            raise common.Refused(
+                "A bounded installed Compose container set is required."
+            )
+        containers = self.docker_json("inspect", *ids)
+        if not isinstance(containers, list) or len(containers) != len(ids):
+            raise common.Refused(
+                "Docker did not return the exact installed container set."
+            )
+        files = None
+        services = []
+        volumes = {}
+        for row in containers:
+            labels = row.get("Config", {}).get("Labels") or {}
+            name = labels.get("com.docker.compose.service")
+            if (
+                labels.get("com.docker.compose.project") != project
+                or name not in configured
+                or not _NAME.fullmatch(name or "")
+            ):
+                raise common.Refused(
+                    "Container/project ownership does not match this installation."
+                )
+            working = labels.get("com.docker.compose.project.working_dir")
+            if not working or Path(working).resolve() != install:
+                raise common.Refused(
+                    "Compose labels identify another installation directory."
+                )
+            config_files = labels.get(
+                "com.docker.compose.project.config_files", ""
+            ).split(",")
+            checked = []
+            for value in config_files:
+                path = Path(value)
+                if not path.is_absolute():
+                    path = install / path
+                if (
+                    not path.is_file()
+                    or path.is_symlink()
+                    or not common.inside(path.resolve(), install)
+                ):
+                    raise common.Refused(
+                        "Compose file outside this installation needs separate recovery mapping."
+                    )
+                checked.append(str(path.relative_to(install)))
+            if not checked or files is not None and files != checked:
+                raise common.Refused(
+                    "Actual containers disagree about the Compose file set."
+                )
+            files = checked
+            image = row.get("Image")
+            image_name = row.get("Config", {}).get("Image")
+            if (
+                not _IMAGE_ID.fullmatch(image or "")
+                or not isinstance(image_name, str)
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_./:@-]{0,300}", image_name)
+            ):
+                raise common.Refused(
+                    "Exact image IDs and normal image references are required."
+                )
+            expected = configured[name].get("image")
+            if expected:
+                if expected != image_name:
+                    raise common.Refused(
+                        "The running image name differs from the normal Compose restart mapping."
+                    )
+            else:
+                # Config --images SERVICE also includes network/dependency images. For a
+                # build-only Compose v2 service, bind the single implicit project-service name.
+                implicit = project + "-" + name
+                normalize = lambda value: (
+                    value
+                    if "@" in value or ":" in value.rsplit("/", 1)[-1]
+                    else value + ":latest"
+                )
+                observed = (
+                    self.docker(
+                        "compose",
+                        "--project-directory",
+                        str(install),
+                        "config",
+                        "--images",
+                        name,
+                    )
+                    .decode()
+                    .split()
+                )
+                if (
+                    not configured[name].get("build")
+                    or normalize(image_name) != normalize(implicit)
+                    or normalize(implicit)
+                    not in {normalize(value) for value in observed}
+                ):
+                    raise common.Refused(
+                        "The implicit Compose build image cannot be bound to its exact normal restart name."
+                    )
+            state = row.get("State") or {}
+            if (
+                state.get("Status") not in ("running", "exited", "created")
+                or state.get("Restarting")
+                or state.get("Paused")
+            ):
+                raise common.Refused(
+                    "An ambiguous/restarting container must be resolved before making a recovery copy."
+                )
+            dependency = configured[name].get("depends_on") or {}
+            if not isinstance(dependency, (dict, list)):
+                raise common.Refused("Compose service dependencies are unrecognized.")
+            dependencies = set(dependency)
+            namespace_dependencies = set()
+            for key in ("network_mode", "ipc", "pid"):
+                mode = configured[name].get(key, "")
+                if isinstance(mode, str) and mode.startswith("service:"):
+                    owner = mode.partition(":")[2]
+                    if not _NAME.fullmatch(owner):
+                        raise common.Refused(
+                            "A service namespace dependency is ambiguous."
+                        )
+                    dependencies.add(owner)
+                    namespace_dependencies.add(owner)
+                elif isinstance(mode, str) and mode.startswith("container:"):
+                    raise common.Refused(
+                        "External container namespace ownership needs a separate recovery plan."
+                    )
+            if any(
+                not isinstance(value, str) or not _NAME.fullmatch(value)
+                for value in dependencies
+            ):
+                raise common.Refused("A service dependency is ambiguous.")
+            health = {}
+            if name == "ai_engine":
+                ports = [
+                    v.partition("=")[2]
+                    for v in row.get("Config", {}).get("Env", [])
+                    if v.startswith("HEALTH_BIND_PORT=")
+                ]
+                if (
+                    len(ports) > 1
+                    or ports
+                    and (not ports[0].isdigit() or not 1 <= int(ports[0]) <= 65535)
+                ):
+                    raise common.Refused("The engine health port is ambiguous.")
+                health = {"health_port": int(ports[0]) if ports else 15000}
+            services.append(
+                dict(
+                    {
+                        "name": name,
+                        "container_id": row["Id"],
+                        "image_id": image,
+                        "image_name": image_name,
+                        "running": state.get("Running") is True,
+                    },
+                    dependencies=sorted(dependencies),
+                    namespace_dependencies=sorted(namespace_dependencies),
+                    **health,
+                )
+            )
+            inspect_mounts(self, install, row, volumes, host)
+        if len({row["name"] for row in services}) != len(services):
+            raise common.Refused(
+                "Duplicate service containers require a reviewed recovery plan."
+            )
+        helper = next(
+            (row["image_id"] for row in services if row["name"] == "admin_ui"), None
+        )
+        if helper is None:
+            raise common.Refused(
+                "The installed Admin image is required for the recovery metadata."
+            )
+        plan = {
+            "schema_version": 1,
+            "installation": {
+                "path": str(install),
+                "source_sha": identity["sha"],
+                "branch": identity["branch"],
+                "project": project,
+                "compose_files": files,
+                "compose_environment": {
+                    key: os.environ[key] for key in _SELECTORS if key in os.environ
+                },
+                "docker_host": host,
+                "daemon_id": daemon_id,
+            },
+            "services": sorted(services, key=lambda row: row["name"]),
+            "prior_running": sorted(row["name"] for row in services if row["running"]),
+            "volumes": sorted(volumes.values(), key=lambda row: row["logical"]),
+            "helper_image_id": helper,
+            "source_copy": "install",
+            "image_archive": "images.tar",
+            "inventory": "inventory.json",
+        }
+        plan["startup_order"] = common.startup_order(
+            plan["services"], plan["prior_running"]
+        )
+        check_other_writers(self, plan)
+        for volume in plan["volumes"]:
+            declaration = (config.get("volumes") or {}).get(volume["logical"]) or {}
+            if not isinstance(declaration, dict) or declaration.get("external"):
+                raise common.Refused(
+                    "External volume ownership requires a separate reviewed recovery mapping."
+                )
+        volume_sizes = (
+            self.volume_usage({v["original_name"] for v in plan["volumes"]})
+            if plan["volumes"]
+            else {}
+        )
+        plan["volume_estimated_bytes"] = volume_sizes
+        entries = common.tree_inventory(install)
+        if os.geteuid() != 0 and any(
+            e["uid"] != os.geteuid()
+            or e["gid"] not in set(os.getgroups() + [os.getegid()])
+            for e in entries
+        ):
+            raise common.Refused(
+                "This operator cannot preserve all recorded owners/groups. Use an administrator-reviewed privilege method, then plan again."
+            )
+        image_rows = self.docker_json(
+            "image", "inspect", *sorted({row["image_id"] for row in services})
+        )
+        if not isinstance(image_rows, list) or {
+            row.get("Id") for row in image_rows
+        } != {row["image_id"] for row in services}:
+            raise common.Refused(
+                "The exact original image set is unavailable locally; no pull is permitted."
+            )
+        plan["required_bytes"] = (
+            2 * sum(e.get("size", 0) for e in entries)
+            + sum(row.get("Size", 0) for row in image_rows)
+            + 3 * sum(volume_sizes.values())
+            + 256 * 1024 * 1024
+        )
+        return plan
+
+    def verify_identity(self, plan):
+        host, daemon = self.local_daemon()
+        if (host, daemon) != (
+            plan["installation"]["docker_host"],
+            plan["installation"]["daemon_id"],
+        ):
+            raise common.Refused("The selected Docker daemon changed.")
+        rows = self.docker_json(
+            "inspect", *[row["container_id"] for row in plan["services"]]
+        )
+        if {row.get("Id") for row in rows} != {
+            row["container_id"] for row in plan["services"]
+        }:
+            raise common.Refused("The installed container set changed.")
+        expected = {row["container_id"]: row for row in plan["services"]}
+        for row in rows:
+            saved = expected[row["Id"]]
+            if (
+                row.get("Image") != saved["image_id"]
+                or row.get("Config", {}).get("Image") != saved["image_name"]
+            ):
+                raise common.Refused(
+                    "An installed image changed during recovery preparation."
+                )
+        return rows
+
+    def assert_idle(self, plan):
+        rows = self.verify_identity(plan)
+        expected = {row["container_id"]: row["running"] for row in plan["services"]}
+        if any(
+            (row.get("State", {}).get("Running") is True) != expected[row["Id"]]
+            for row in rows
+        ):
+            raise common.Refused(
+                "The running service set changed before the call check."
+            )
+        values = common.engine_idle_counts(self.docker, plan["services"])
+        if any(values.values()):
+            raise common.Refused(
+                "Calls, playbacks or provider sessions are active. Keep new calls blocked, let them finish and plan again."
+            )
+        return values
+
+    def stop(self, plan):
+        self.assert_idle(plan)
+        ids = [row["container_id"] for row in plan["services"] if row["running"]]
+        if ids:
+            self.docker("stop", *ids)
+
+    def verify_stopped(self, plan):
+        rows = self.verify_identity(plan)
+        if any(
+            row.get("State", {}).get("Running")
+            or row.get("State", {}).get("Restarting")
+            for row in rows
+        ):
+            raise common.Refused(
+                "AVA writers have not all stopped; no copy was accepted."
+            )
+        check_other_writers(self, plan)
+
+    def copy_install(self, source, target):
+        common.run(["cp", "-a", "--", str(source), str(target)], timeout=1800)
+
+    def volume_inventory(self, volume, helper_image_id):
+        return volumes.helper_inventory(self, volume, helper_image_id)
+
+    def volume_export(self, volume, helper_image_id, target):
+        return volumes.helper_export(self, volume, helper_image_id, target)
+
+    def save_volumes(self, plan, target):
+        if plan["volumes"]:
+            self.verify_stopped(plan)
+            volumes.save(self, plan, target)
+            self.verify_stopped(plan)
+
+    def save_images(self, plan, target):
+        self.verify_stopped(plan)
+        # Docker itself writes the archive; no shell redirect or image pull is used.
+        self.docker(
+            "image",
+            "save",
+            "--output",
+            str(target),
+            *sorted({row["image_id"] for row in plan["services"]}),
+            timeout=1800,
+        )
+        if not target.is_file() or target.stat().st_size == 0:
+            raise common.Refused("The saved image archive is missing or empty.")
+
+    def resume(self, plan):
+        # Retain exact container IDs, but start namespace/dependency owners first.
+        by_name = {row["name"]: row for row in plan["services"]}
+        failed = []
+        for name in common.startup_order(plan["services"], plan["prior_running"]):
+            service = by_name[name]
+            rows = {row["Id"]: row for row in self.verify_identity(plan)}
+            dependencies = set(service.get("dependencies", [])) & set(
+                plan["prior_running"]
+            )
+            if any(
+                not rows[by_name[owner]["container_id"]].get("State", {}).get("Running")
+                for owner in dependencies
+            ):
+                failed.append(name)
+                continue
+            try:
+                if not rows[service["container_id"]].get("State", {}).get("Running"):
+                    self.docker("start", service["container_id"])
+            except common.Refused:
+                # A lost Docker response is not proof that start failed; observe that same ID.
+                pass
+            observed = {row["Id"]: row for row in self.verify_identity(plan)}[
+                service["container_id"]
+            ]
+            state = observed.get("State", {})
+            if (
+                state.get("Running") is not True
+                or state.get("Restarting")
+                or state.get("Paused")
+            ):
+                failed.append(name)
+        if failed:
+            raise common.Refused(
+                "Some original services did not resume: "
+                + ", ".join(failed)
+                + ". Keep calls blocked and ask your server administrator."
+            )
+
+    def verify_resumed(self, plan):
+        rows = self.verify_identity(plan)
+        expected = {row["container_id"]: row["running"] for row in plan["services"]}
+        if any(
+            (row.get("State", {}).get("Running") is True) != expected[row["Id"]]
+            for row in rows
+        ):
+            raise common.Refused(
+                "The exact original running/stopped service set was not restored. Keep calls blocked and ask your server administrator."
+            )
+
+
+def inspect_mounts(runtime, install, container, volumes, host):
+    mounts = container.get("Mounts") or []
+    destinations = [Path(m["Destination"]) for m in mounts]
+    if any(a != b and common.inside(a, b) for a in destinations for b in destinations):
+        raise common.Refused(
+            "Nested container mounts need a separate reviewed storage plan."
+        )
+    for mount in mounts:
+        kind = mount.get("Type")
+        if kind == "volume":
+            actual = mount.get("Name")
+            if not _NAME.fullmatch(actual or ""):
+                raise common.Refused(
+                    "Anonymous/unidentified volumes need separate recovery mapping."
+                )
+            found = runtime.docker_json("volume", "inspect", actual)
+            if not isinstance(found, list) or len(found) != 1:
+                raise common.Refused("The actual volume could not be inspected.")
+            found = found[0]
+            logical = (found.get("Labels") or {}).get("com.docker.compose.volume")
+            if (
+                found.get("Driver") != "local"
+                or found.get("Options")
+                or not _NAME.fullmatch(logical or "")
+                or (found.get("Labels") or {}).get("com.docker.compose.project")
+                != (container.get("Config", {}).get("Labels") or {}).get(
+                    "com.docker.compose.project"
+                )
+            ):
+                raise common.Refused(
+                    "Non-local or custom volume storage needs a separate recovery procedure."
+                )
+            if logical in volumes and volumes[logical]["original_name"] != actual:
+                raise common.Refused("Ambiguous logical volume mapping.")
+            volumes[logical] = {
+                "logical": logical,
+                "original_name": actual,
+                "archive": "volumes/" + logical + ".tar",
+            }
+        elif kind == "bind":
+            path = Path(mount.get("Source", "")).resolve()
+            destination = mount.get("Destination")
+            if common.inside(path, install):
+                continue
+            if (
+                destination == "/var/run/docker.sock"
+                and path == Path(host[len("unix://") :]).resolve()
+                and stat.S_ISSOCK(path.stat().st_mode)
+            ):
+                continue
+            if (
+                not mount.get("RW")
+                and destination == "/host/etc/os-release"
+                and path == Path("/etc/os-release").resolve()
+            ):
+                continue
+            if not mount.get("RW") and destination == "/mnt/asterisk_recordings":
+                continue
+            raise common.Refused(
+                "External writable/private storage needs a separate recovery plan; it cannot be omitted."
+            )
+        elif kind != "tmpfs":
+            raise common.Refused("Unclassified mounted storage needs separate review.")
+
+
+def check_other_writers(runtime, plan):
+    ids = runtime.docker("ps", "-a", "-q").decode().split()
+    if len(ids) > 1000:
+        raise common.Refused(
+            "Container inventory is too large for verified writer coverage."
+        )
+    if not ids:
+        return
+    own = {row["container_id"] for row in plan["services"]}
+    install = Path(plan["installation"]["path"])
+    volume_names = {row["original_name"] for row in plan["volumes"]}
+    for row in runtime.docker_json("inspect", *ids):
+        if row.get("Id") in own or not row.get("State", {}).get("Running"):
+            continue
+        for mount in row.get("Mounts") or []:
+            if not mount.get("RW"):
+                continue
+            path = Path(mount.get("Source", "/nonexistent")).resolve()
+            if (
+                mount.get("Name") in volume_names
+                or mount.get("Type") == "bind"
+                and (common.inside(path, install) or common.inside(install, path))
+            ):
+                raise common.Refused(
+                    "Another container can write these stores. Stop for a separate writer/drain plan."
+                )
+
+
+def check_host_storage(install):
+    try:
+        text = Path("/proc/self/mountinfo").read_text()
+    except OSError as exc:
+        raise common.Refused(
+            "The local storage/mount layout cannot be verified."
+        ) from exc
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) < 6:
+            raise common.Refused("Unrecognized mount evidence.")
+        name = re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), parts[4])
+        if common.inside(Path(name).resolve(), install):
+            raise common.Refused(
+                "Mounted or nested installation storage needs a separate recovery plan."
+            )
+
+
+def preview(plan, target):
+    installation = {
+        key: value
+        for key, value in plan["installation"].items()
+        if key != "compose_environment"
+    }
+    return {
+        "dry_run": True,
+        "installation": installation,
+        "services": [
+            {key: row[key] for key in ("name", "image_id", "image_name", "running")}
+            for row in plan["services"]
+        ],
+        "prior_running": plan["prior_running"],
+        "startup_order": plan.get("startup_order", []),
+        "named_volumes": len(plan["volumes"]),
+        "required_bytes": plan.get("required_bytes", 0),
+        "available_bytes": shutil.disk_usage(str(target.parent)).free,
+        "backup": str(target),
+        "next_step": "Block new calls in the PBX and let calls finish. Review this plan, then run with --apply interactively. AVA checks live call/session counts again immediately before stopping.",
+    }
+
+
+def run(install, backup, apply=False, runtime=None, prompt=input, interactive=None):
+    install, target = common.checked_paths(install, backup)
+    runtime = runtime or Runtime()
+    plan = runtime.observe(install)
+    if not apply:
+        return preview(plan, target)
+    print(json.dumps(preview(plan, target), indent=2, sort_keys=True))
+    if interactive is None:
+        interactive = sys.stdin.isatty() and sys.stdout.isatty()
+    if not interactive:
+        raise common.Refused(
+            "--apply requires an interactive terminal; do not pipe or paste it."
+        )
+    if (
+        prompt(
+            "First block new calls using the PBX routing controls and let every current call finish. Type CALLS BLOCKED AND FINISHED: "
+        )
+        != "CALLS BLOCKED AND FINISHED"
+    ):
+        raise common.Refused(
+            "Call routing/drain was not confirmed; nothing was stopped."
+        )
+    if prompt(
+        "This stops AVA briefly and copies private data. Confirm the exact installation path: "
+    ) != str(install):
+        raise common.Refused(
+            "Installation confirmation did not match; nothing was stopped."
+        )
+    with common.recovery_lock(install), common.updater_locks(install):
+        common.check_no_active_updates(install)
+        # Observe again after consent and locks: daemon/source/containers must match the reviewed plan.
+        refreshed = runtime.observe(install)
+        identity_keys = (
+            "installation",
+            "services",
+            "prior_running",
+            "volumes",
+            "helper_image_id",
+        )
+        if any(refreshed.get(key) != plan.get(key) for key in identity_keys):
+            raise common.Refused(
+                "Installation changed after review. Plan again before stopping anything."
+            )
+        plan = refreshed
+        required = plan.get("required_bytes", 0)
+        if shutil.disk_usage(str(target.parent)).free < required:
+            raise common.Refused(
+                "Recovery storage lacks space for the full copy, verification and original image set."
+            )
+        runtime.assert_idle(plan)
+        target.mkdir(mode=0o700)
+        stopped = False
+        try:
+            stopped = True  # Even a partially failed stop must attempt exact service resumption.
+            runtime.stop(plan)
+            runtime.verify_stopped(plan)
+            before = common.tree_inventory(install)
+            runtime.copy_install(install, target / "install")
+            common.verify_tree(install, before)
+            common.verify_tree(target / "install", before)
+            sqlite = common.check_sqlite(target / "install")
+            common.verify_tree(target / "install", before)
+            runtime.save_volumes(plan, target)
+            runtime.save_images(plan, target / "images.tar")
+            image_proof = common.verify_image_archive(target / "images.tar", plan)
+            runtime.verify_stopped(plan)
+            common.verify_tree(install, before)
+            common.write_json(
+                target / "inventory.json", {"schema_version": 1, "entries": before}
+            )
+            result = dict(
+                plan,
+                complete=True,
+                created_at=datetime.now(timezone.utc).isoformat(),
+                sqlite=sqlite,
+                image_proof=image_proof,
+                inventory_sha256=common.digest(target / "inventory.json"),
+                image_archive_sha256=common.digest(target / "images.tar"),
+            )
+        except BaseException as exc:
+            if isinstance(exc, common.Refused):
+                failure = exc
+            else:
+                failure = common.Refused(
+                    "Recovery copy failed; no complete backup should be used. Keep this private partial directory for review."
+                )
+            raise failure
+        finally:
+            if stopped:
+                try:
+                    runtime.resume(plan)
+                    runtime.verify_resumed(plan)
+                except BaseException as exc:
+                    raise common.Refused(
+                        "AVA could not resume its exact prior services. Keep calls blocked, retain the copy and ask your server administrator. No upgrade is authorized."
+                    ) from exc
+        common.write_json(target / "recovery.json", result)
+        common.verify_snapshot(target)
+        return result
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--install", required=True)
+    parser.add_argument("--backup", required=True)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument(
+        "--apply", action="store_true", help="Interactive, verified stop/copy/resume."
+    )
+    mode.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="Read-only plan, no source/backup writes (default).",
+    )
+    args = parser.parse_args(argv)
+    try:
+        result = run(args.install, args.backup, apply=args.apply)
+    except (common.Refused, OSError, ValueError) as exc:
+        print("Stop: " + str(exc), file=sys.stderr)
+        return 2
+    if args.apply:
+        for database in result["sqlite"]:
+            for table, count in sorted(database.get("counts", {}).items()):
+                print(
+                    "Verified SQLite rows: {} {}={}".format(
+                        database["path"], table, count
+                    )
+                )
+        print(
+            "Recovery copy verified. The exact prior services were resumed. Keep calls blocked until normal readiness is checked. Private backup: "
+            + args.backup
+        )
+    else:
+        print(json.dumps(result, indent=2, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
