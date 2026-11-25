@@ -68,10 +68,17 @@ def _card(obj):
 
 
 class Runtime:
-    def __init__(self, core, *, make_channel=_channel, clock=time.time, monotonic=time.monotonic):
+    def __init__(
+        self, core, *, make_channel=_channel, clock=time.time, monotonic=time.monotonic,
+        observe_time=None
+    ):
         self.core = core
         self.make_channel = make_channel
         self.clock = clock
+        self.observe_time = observe_time or getattr(core, "observe_time", None)
+        self.clock_install = None
+        self.clock_floor = 0
+        self.clock_lock = asyncio.Lock()
         self.monotonic = monotonic
         self.denied = OrderedDict()
         self.channel = None
@@ -116,6 +123,10 @@ class Runtime:
                 or set(data["channels"]) != {"telegram"}
             ):
                 raise ValueError("invalid_handshake")
+            core_time = data["core_time"]
+            if not _timestamp(core_time):
+                raise ValueError("invalid_core_time")
+            await self._advance_clock(install, core_time)
             binding = {
                 "install_id": install,
                 "generation": generation,
@@ -175,12 +186,29 @@ class Runtime:
             # A stale, offline or incompatible Core cannot authorize further channel traffic.
             await self.close()
 
+    async def _advance_clock(self, install, core_time=0):
+        async with self.clock_lock:
+            await self._record_time(install, max(int(self.clock()), core_time))
+
+    async def _record_time(self, install, observed):
+        if self.clock_install == install and self.clock_floor >= observed:
+            return
+        if self.observe_time is not None:
+            observed = await asyncio.to_thread(self.observe_time, install, observed)
+        if not _timestamp(observed):
+            raise ValueError("invalid_license_time")
+        old = self.clock_floor if self.clock_install == install else 0
+        self.clock_install, self.clock_floor = install, max(old, observed)
+
     def _license(self):
-        return license_status(first_connected_at=self.first, key=self.key, now=int(self.clock()))
+        return license_status(first_connected_at=self.first, key=self.key, now=self.clock_floor)
 
     async def _handle(self, channel, event):
         authority = self.authority
         if channel is not self.channel or authority is None:
+            return
+        await self._advance_clock(self.binding["install_id"])
+        if self.authority is not authority:
             return
         if not self._license().allows_messages:
             await channel.send_text(event.conversation, LAPSED)
@@ -252,6 +280,9 @@ class Runtime:
         admission = await self.core.post(
             MESSAGE, {**sender, "kind": "check_delivery", "receipt": receipt}
         )
+        if self.authority is not authority:
+            return
+        await self._advance_clock(self.binding["install_id"])
         if (
             self.authority is not authority
             or admission.get("accepted") is not True

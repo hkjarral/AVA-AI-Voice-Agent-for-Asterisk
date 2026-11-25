@@ -146,6 +146,23 @@ class BotPairing:
         except OSError:
             raise PairingError from None
 
+    def observe_time(self, install, timestamp):
+        """Record the greatest license time seen for this Core install under the mount lock."""
+        if (not isinstance(install, str) or not re.fullmatch(r"[0-9a-f]{32}", install)
+                or type(timestamp) is not int or not 0 < timestamp < 2**53):
+            raise PairingError
+        name = "license-time." + install
+        with self._open(True) as (state, _):
+            old = _read(state, name, 0o600)
+            if old is not None:
+                previous = int.from_bytes(old, "big")
+                if not 0 < previous < 2**53:
+                    raise PairingError
+                if previous >= timestamp:
+                    return previous
+            _write(state, name, timestamp.to_bytes(32, "big"), 0o600)
+            return timestamp
+
     def ensure(self):
         return self._publish(False)
 

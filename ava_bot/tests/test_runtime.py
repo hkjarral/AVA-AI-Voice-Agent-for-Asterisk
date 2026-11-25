@@ -23,6 +23,7 @@ class Core:
                 return {
                     "compatible": self.compatible,
                     "api_version": 2,
+                    "core_time": 100,
                     "core_version": "fixture",
                     "install_id": "a" * 32,
                     "generation": self.generation,

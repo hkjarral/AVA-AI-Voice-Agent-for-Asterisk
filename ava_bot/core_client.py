@@ -30,6 +30,9 @@ class CoreClient:
         self._pairing = pairing
         self._session = None
 
+    def observe_time(self, install, timestamp):
+        return self._pairing.observe_time(install, timestamp)
+
     async def post(self, path, body):
         raw, headers = await asyncio.to_thread(self._pairing.signed_json, "POST", path, body)
         if self._session is None:

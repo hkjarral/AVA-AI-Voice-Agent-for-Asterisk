@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
+
 - Confirmed answers observed before bridge registration transfer to the call session or its early hangup record. Pending observations expire and have a fixed capacity.
 
 - Chat contact search requires call-content access. Only administrators in direct messages can search outbound leads. Call-content groups cannot use configuration or log tools.
