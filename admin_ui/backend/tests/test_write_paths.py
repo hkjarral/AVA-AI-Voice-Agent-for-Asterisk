@@ -55,6 +55,15 @@ def test_pbx_cleanup_cannot_unlink_a_different_name_or_directory(tmp_path):
     assert len(inspect_writes(path, tmp_path)) == 2
 
 
+def test_dispatch_lock_cannot_follow_a_supplied_path(tmp_path):
+    path = tmp_path / "services" / "chat_action_dispatch.py"
+    path.parent.mkdir()
+    path.write_text("import os\nfrom services.admin_state import validate_admin_state\n"
+                    "def _execution_lock(ident):\n directory = validate_admin_state()\n"
+                    " os.open(directory / ident, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)\n")
+    assert any("unreviewed chat action lock" in item for item in inspect_writes(path, tmp_path))
+
+
 def test_public_writer_and_read_only_handle_are_allowed(tmp_path):
     path = tmp_path / 'reader.py'
     path.write_text("from services.env_writes import upsert_env_vars as write\n"
@@ -396,6 +405,19 @@ class WriteVisitor(ast.NodeVisitor):
                             {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())
                 if ast.unparse(node) not in approved:
                     problem = 'unreviewed PBX target write'
+            elif destinations and self.file == "services/chat_action_dispatch.py":
+                directory = self.bindings.get("directory")
+                if not (
+                    scope == "_execution_lock"
+                    and isinstance(directory, ast.Call)
+                    and self.name(directory.func) == "services.admin_state.validate_admin_state"
+                    and not directory.args and not directory.keywords
+                    and ast.unparse(node) == (
+                        "os.open(directory / f'.chat-action-{int(ident[0], 16)}.lock', "
+                        "os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 384)"
+                    )
+                ):
+                    problem = "unreviewed chat action lock destination"
             elif destinations and self.file == "services/bot_control.py":
                 directory = self.bindings.get("directory")
                 if not (

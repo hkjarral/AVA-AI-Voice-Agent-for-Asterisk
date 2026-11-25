@@ -250,11 +250,15 @@ def _actor(db, store, row):
 
 
 @contextmanager
-def _execution_lock(store, ident):
+def _execution_lock(ident):
     # Kernel releases the lock on process exit. A worker can distinguish a crashed
     # process from an active delivery, independent of external action duration.
-    path = store.path.parent / f".chat-action-{ident[0]}.lock"
-    fd = os.open(path, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    from services.admin_state import validate_admin_state
+    directory = validate_admin_state()
+    if directory is None:
+        raise OSError("Chat action locks require private Admin storage.")
+    fd = os.open(directory / f".chat-action-{int(ident[0], 16)}.lock",
+                 os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
     try:
         try:
             fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -269,7 +273,7 @@ def _execution_lock(store, ident):
 def _dispatch(ident, *, background=False):
     """Action callbacks must enforce a bounded external I/O timeout in their own client."""
     store = chat_links._store()
-    with _execution_lock(store, ident) as acquired:
+    with _execution_lock(ident) as acquired:
         with store.transaction() as db:
             row = db.execute("SELECT * FROM chat_action_intents WHERE id=?", (ident,)).fetchone()
             if row is None:
