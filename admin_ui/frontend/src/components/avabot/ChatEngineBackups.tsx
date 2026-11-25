@@ -1,6 +1,6 @@
 import axios from 'axios';
 import {useEffect,useState} from 'react';
-import {Button} from '../ui';
+import {Button,Select} from '../ui';
 
 type Backups={default:string|null;overrides:Record<string,string>;version:number;engines:string[];agents:string[];switch_revisions:number[]};
 const url='/api/chat/actions/backups';
@@ -47,14 +47,14 @@ export default function ChatEngineBackups(){
         {status&&<p role="status">{status}</p>}
         {data&&<>
             <label className="block">Default backup engine
-                <select className="ml-2 rounded border bg-background p-2" aria-label="Default backup engine" disabled={busy}
+                <Select className="ml-2" aria-label="Default backup engine" disabled={busy}
                     value={data.default??''} onChange={event=>setData({...data,default:event.target.value||null})}>
                     <option value="">No default backup</option>
                     {data.engines.map(engine=><option key={engine} value={engine}>{engine}</option>)}
-                </select>
+                </Select>
             </label>
             {data.agents.map(agent=><label className="block" key={agent}>Backup engine for {agent}
-                <select className="ml-2 rounded border bg-background p-2" aria-label={'Backup engine for '+agent} disabled={busy}
+                <Select className="ml-2" aria-label={'Backup engine for '+agent} disabled={busy}
                     value={data.overrides[agent]??''} onChange={event=>{
                         const overrides={...data.overrides};
                         if(event.target.value)overrides[agent]=event.target.value;else delete overrides[agent];
@@ -62,7 +62,7 @@ export default function ChatEngineBackups(){
                     }}>
                     <option value="">Use default backup</option>
                     {data.engines.map(engine=><option key={engine} value={engine}>{engine}</option>)}
-                </select>
+                </Select>
             </label>)}
             <Button variant="secondary" disabled={busy} onClick={()=>void save()}>Save backup engines</Button>
             <p>To restore an engine change, ask AVA in your linked direct chat using its revision. Any administrator with configuration approval can review the switch back. Later edits require a fresh review.</p>

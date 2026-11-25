@@ -1,7 +1,7 @@
 import axios from 'axios';
 import {useRef,useState} from 'react';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
-import {Button} from '../ui';
+import {Button,Select,TextInput} from '../ui';
 import {SaveBar} from '../ui/SaveBar';
 import CallingAttempts from './CallingAttempts';
 import CallDraftReview from './CallDraftReview';
@@ -51,22 +51,22 @@ export default function CallingControls(){
         {value&&<>
             {!value.settings.window_start&&<p role="status">Calling hours are not configured. 1. Confirm the time zone. 2. Set calling hours. 3. Save before requesting a call.</p>}
             <div className="grid gap-4 md:grid-cols-2">
-                <label>Outbound agent<select className="block rounded border bg-background p-2" aria-label="Outbound agent" value={value.settings.outbound_agent_slug??''} disabled={form.saving||dncBusy} onChange={e=>change('outbound_agent_slug',e.target.value||null)}><option value="">Select an eligible outbound agent</option>{(value.eligible_agents??[]).map(agent=><option key={agent.slug} value={agent.slug}>{agent.name}</option>)}</select></label>
-                <label>Time zone<input className="block w-full rounded border bg-background p-2" aria-label="Time zone" value={value.settings.timezone} disabled={form.saving||dncBusy} onChange={e=>change('timezone',e.target.value)}/></label>
-                <label>Calling hours start<input type="time" className="block rounded border bg-background p-2" aria-label="Calling hours start" value={value.settings.window_start??''} disabled={form.saving||dncBusy} onChange={e=>change('window_start',e.target.value||null)}/></label>
-                <label>Calling hours end<input type="time" className="block rounded border bg-background p-2" aria-label="Calling hours end" value={value.settings.window_end??''} disabled={form.saving||dncBusy} onChange={e=>change('window_end',e.target.value||null)}/></label>
-                {([['daily_cap','Default daily cap',1,50],['ring_timeout_seconds','Ring timeout (seconds)',5,60],['connected_cap_seconds','Connected-call limit (seconds)',15,600]] as const).map(([key,label,min,max])=><label key={key}>{label}<input type="number" min={min} max={max} aria-label={label} className="block rounded border bg-background p-2" value={value.settings[key]} disabled={form.saving||dncBusy} onChange={e=>change(key,Number(e.target.value))}/></label>)}
+                <label>Outbound agent<Select className="mt-1" aria-label="Outbound agent" value={value.settings.outbound_agent_slug??''} disabled={form.saving||dncBusy} onChange={e=>change('outbound_agent_slug',e.target.value||null)}><option value="">Select an eligible outbound agent</option>{(value.eligible_agents??[]).map(agent=><option key={agent.slug} value={agent.slug}>{agent.name}</option>)}</Select></label>
+                <label>Time zone<TextInput className="mt-1" aria-label="Time zone" value={value.settings.timezone} disabled={form.saving||dncBusy} onChange={e=>change('timezone',e.target.value)}/></label>
+                <label>Calling hours start<TextInput type="time" className="mt-1" aria-label="Calling hours start" value={value.settings.window_start??''} disabled={form.saving||dncBusy} onChange={e=>change('window_start',e.target.value||null)}/></label>
+                <label>Calling hours end<TextInput type="time" className="mt-1" aria-label="Calling hours end" value={value.settings.window_end??''} disabled={form.saving||dncBusy} onChange={e=>change('window_end',e.target.value||null)}/></label>
+                {([['daily_cap','Default daily cap',1,50],['ring_timeout_seconds','Ring timeout (seconds)',5,60],['connected_cap_seconds','Connected-call limit (seconds)',15,600]] as const).map(([key,label,min,max])=><label key={key}>{label}<TextInput type="number" min={min} max={max} aria-label={label} className="mt-1" value={value.settings[key]} disabled={form.saving||dncBusy} onChange={e=>change(key,Number(e.target.value))}/></label>)}
             </div>
             <p>Calling hours apply every day in the saved time zone. An end earlier than the start continues into the next day. Each account’s daily cap resets at midnight in that zone.</p>
             <p>Only active, non-default agents with the fixed outbound tool scope and selected transfer and calendar destinations are eligible.</p>
             <p>Caller ID is fixed by the engine’s outbound configuration and cannot be supplied from chat.</p>
             <h3 className="font-semibold">Accounts allowed to request calls</h3>
             {!value.accounts.length&&<p>No accounts have outbound.call. Grant it to a named operator in <a href="/users" className="underline">Users</a>.</p>}
-            {value.accounts.map(account=><label className="block" key={account.id}>{account.name} daily cap<input type="number" min={1} max={50} aria-label={account.name+' daily cap'} className="ml-2 rounded border bg-background p-2" value={account.daily_cap} disabled={form.saving||dncBusy} onChange={e=>form.setValue(old=>({...old,accounts:old.accounts.map(row=>row.id===account.id?{...row,daily_cap:Number(e.target.value)}:row)}))}/></label>)}
+            {value.accounts.map(account=><label className="block" key={account.id}>{account.name} daily cap<TextInput type="number" min={1} max={50} aria-label={account.name+' daily cap'} className="ml-2" value={account.daily_cap} disabled={form.saving||dncBusy} onChange={e=>form.setValue(old=>({...old,accounts:old.accounts.map(row=>row.id===account.id?{...row,daily_cap:Number(e.target.value)}:row)}))}/></label>)}
             <SaveBar dirty={form.dirty} saving={form.saving} disabled={!value.settings.window_start||!value.settings.window_end||value.settings.window_start===value.settings.window_end} error={form.error} lastResult={form.lastResult} onSave={()=>void form.save()} onReset={form.reset}/>
             <h3 className="font-semibold">System do-not-call list</h3>
             <p>Every chat call checks this list immediately before admission. Save or discard limit edits before changing the list.</p>
-            <label>Number to suppress<input aria-label="Number to suppress" className="ml-2 rounded border bg-background p-2" value={number} onChange={e=>setNumber(e.target.value)} disabled={dncBusy}/></label>
+            <label>Number to suppress<TextInput aria-label="Number to suppress" className="ml-2" value={number} onChange={e=>setNumber(e.target.value)} disabled={dncBusy}/></label>
             <Button disabled={!number||form.dirty||form.saving||dncBusy} onClick={()=>void suppress(number)}>Add to do-not-call</Button>
             <Button variant="secondary" disabled={!number||form.dirty||form.saving||dncBusy} onClick={()=>void suppress(number,true)}>Remove from do-not-call</Button>
             {!value.suppressed.length&&<p>No numbers are suppressed.</p>}
