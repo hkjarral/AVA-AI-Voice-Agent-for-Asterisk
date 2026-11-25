@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added a durable outbound call draft and attempt store. It binds approved wording to the selected agent, enforces calling hours, suppression and per-account limits, and prevents reissuing a claimed attempt after a restart.
+
 - Chat can switch from one agent to another in a conversation and accept a one-word clarification. A name inside a replacement greeting stays part of the greeting. AVA asks for the missing agent or wording when a request is incomplete.
 - A bare confirmation cannot turn a setting on or off. Operators can ask to clear an optional field in ordinary language and review the proposed change before applying it.
 

@@ -271,6 +271,8 @@ class OutboundStore:
                     cur = conn.cursor()
                     for stmt in self._CREATE_TABLES_SQL:
                         cur.execute(stmt)
+                    from .oneshot_jobs import create_tables as create_oneshot_jobs
+                    create_oneshot_jobs(conn)
                     self._ensure_schema_sync(conn)
                     conn.commit()
                     self._initialized = True
