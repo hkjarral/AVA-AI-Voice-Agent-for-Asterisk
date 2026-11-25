@@ -1,10 +1,16 @@
 # Give an Agent business knowledge
 
-Use **Core Configuration → Knowledge** to maintain hours, prices, policies and other material an Agent can quote to callers. Open **Agents**, edit an Agent, then select its **Knowledge folders** in the tool picker. Selecting no folders leaves knowledge search off for that Agent. Start a new call after changing a grant. A viewer with configuration-read access can inspect notes and test questions. An administrator can change the vault and Agent grants.
+Use **Core Configuration → Knowledge** to maintain hours, prices, policies and other material an Agent can quote to callers. Open **Agents**, edit an Agent, then select its **Knowledge folders** in the tool picker. Selecting no folders leaves knowledge search off for that Agent. Saving the folder selection takes effect on the next new call. A call already in progress keeps the folders assigned when it started. The engine can stay running. A viewer with configuration-read access can inspect notes and test questions. An administrator can change the vault and Agent grants.
 
 ## What the project measured
 
 Knowledge ships enabled. A new Agent can use it once you select its Knowledge folders. In a test using OpenAI `gpt-6-luna`, Knowledge found the expected passage for 87 of 99 answerable questions (88%, below the 90% target). The Agent stated an unsupported fact on 0 of 23 unanswerable questions. Everyday caller wording accounted for many misses. Add that wording to a note’s aliases and use **Test a question** to check the result. Google was attempted. The two newest Flash models tried did not answer, and the third reached the test key’s rate limit. The project has a release measurement for OpenAI only. Other supported providers remain available.
+
+## Storage on the AVA host
+
+Knowledge is supported on the Linux Docker Compose installation. Admin and the engine must see the same host `./data` directory mounted at `/app/data`. Admin writes the notes and index there. The engine reads them during calls. The Knowledge location is fixed in this release.
+
+On a fresh native installation without that mount, Admin waits to start the scanner and refuses vault writes. Calls still work. An Agent with no accessible assigned folder has no Knowledge tool. If you see a mount warning, check that both Compose services mount the same data directory before adding notes.
 
 ## Write and organize notes
 
