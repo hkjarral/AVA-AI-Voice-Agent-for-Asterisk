@@ -249,7 +249,16 @@ For a later job started by 8.0 itself, **Rollback** is available on the newest e
    docker inspect --format '{{.Id}} {{.Image}}' ai_engine
    ```
 
-   With calls still routed elsewhere and none active, verify a service recreation. On v7.7.5, the Dashboard’s **Restart AI Engine to reconnect ARI** action recreates the engine when the control is offered. When the connection is already healthy, run `docker compose -p asterisk-ai-voice-agent up -d --no-build --pull never --force-recreate ai_engine` from the restored standard installation. Wait for the engine to come back and repeat the last inspection command. Its first value (the container ID) must change. Its second value (the image ID) must still match the saved engine image. The ordinary restart icon on **Docker Containers** restarts the existing container and cannot prove which image a recreation would select. Then restore the recorded PBX destination, make an approved test call, and check the agent answers, audio works both ways and the call appears in History. If the test fails, return incoming traffic to the alternate destination. Keep both recovery copies until you accept the result. Take a fresh verified backup before upgrading again.
+   Keep calls routed elsewhere while you verify that a replacement engine selects the saved image. Run this from the restored standard installation. Compose automatically loads its normal `docker-compose.override.yml` when present.
+
+   ```bash
+   docker compose -p asterisk-ai-voice-agent up -d --no-deps --no-build --pull never --force-recreate ai_engine
+   docker inspect --format '{{.Id}} {{.Image}}' ai_engine
+   ```
+
+   The first value (container ID) must change. The second (image ID) must still match the saved engine image. If your installation uses a custom file list, use the same files in their recorded order. Keep calls paused if the engine cannot reach the PBX or provider. On v7.7.5, the Dashboard’s **Restart AI Engine to reconnect ARI** can omit a custom Compose file during automatic recovery after a failed readiness check. For a customized install, use the command above with the original files. The ordinary restart icon on **Docker Containers** restarts the current container and does not test image selection.
+
+5. **Return calls to AVA.** Once the PBX and provider checks are green, restore the recorded PBX destination, make an approved test call, and check the agent answers, audio works both ways and the call appears in History. If the test fails, return incoming traffic to the alternate destination. Keep both recovery copies until you accept the result. Take a fresh verified backup before upgrading again.
 
 ### Update resource and job-directory preflight
 

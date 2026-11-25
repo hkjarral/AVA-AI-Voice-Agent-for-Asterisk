@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The migration guide explains how to verify the restored 7.x engine image when a custom Compose file controls its network or storage.
+
 - Checking Home for a completed call creates the completion record only after AVA finds a successful call.
 
 - The FreePBX connector identifies unreadable certificates and explains where to check settings, how to look up ring-group members and why changes require manual confirmation in FreePBX.
