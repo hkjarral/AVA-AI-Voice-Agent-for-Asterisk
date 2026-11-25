@@ -82,3 +82,13 @@ def test_wrong_key_bad_signature_and_malformed_inputs(issuer):
                                ("ava-license-v1..", keys), (token+"=", keys)]:
         with pytest.raises(InvalidLicense):
             verify_key(candidate, install_id=SITE, public_keys=public)
+
+
+def test_shipped_issuer_public_key_matches_its_fingerprint():
+    from hashlib import sha256
+    from ava_bot.license import PUBLIC_KEYS
+
+    assert PUBLIC_KEYS
+    for key_id, public_bytes in PUBLIC_KEYS.items():
+        assert len(public_bytes) == 32
+        assert key_id == sha256(public_bytes).hexdigest()[:24]

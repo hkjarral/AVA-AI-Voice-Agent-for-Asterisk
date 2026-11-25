@@ -13,8 +13,9 @@ from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 DAY = 86_400
 TRIAL = 30 * DAY
 GRACE = 7 * DAY
-# Production verification keys are added when a maintainer provisions an issuer.
-PUBLIC_KEYS: Mapping[str, bytes] = {}
+PUBLIC_KEYS: Mapping[str, bytes] = {
+    "86c21a71782bbf74e49cae29": bytes.fromhex("0510e9623c11eea32710a06b5ef089c15d27e89216c60e37efdad7e2a056d4a5"),
+}
 
 
 class InvalidLicense(ValueError):
