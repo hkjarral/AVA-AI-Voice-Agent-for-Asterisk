@@ -113,11 +113,37 @@ describe('Fresh setup journey', () => {
         await screen.findByText('Not set');
         fireEvent.click(screen.getByText('Next'));
         expect(vi.mocked(axios.post).mock.calls.some(([url]) => url.endsWith('/validate-key'))).toBe(false);
-        fireEvent.click(screen.getByRole('button', { name: 'Replace OpenAI API Key' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add OpenAI API Key' }));
         const replacement = 'synthetic-replacement';
         fireEvent.change(screen.getByLabelText('OpenAI API Key'), { target: { value: replacement } });
         fireEvent.click(screen.getByText('Next'));
         await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/wizard/validate-key', { provider: 'openai', api_key: replacement }));
+    });
+    it('offers Add for the first Google key through the normal wizard without validating an empty marker', async () => {
+        vi.mocked(axios.get).mockResolvedValueOnce({data:{...saved,provider:'google_live',google_key:{set:false}}});
+        render(<MemoryRouter><Wizard/></MemoryRouter>);
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/wizard/load-config'));
+        fireEvent.click(screen.getByText('Next'));fireEvent.click(screen.getByText('Next'));
+        await screen.findByText('Not set');
+        fireEvent.click(screen.getByText('Next'));
+        expect(vi.mocked(axios.post).mock.calls.some(([url])=>url.endsWith('/validate-key'))).toBe(false);
+        expect(screen.queryByRole('button',{name:'Replace Google API Key'})).toBeNull();
+        fireEvent.click(screen.getByRole('button',{name:'Add Google API Key'}));
+        expect(screen.getByLabelText('Google API Key')).toHaveFocus();
+        fireEvent.change(screen.getByLabelText('Google API Key'),{target:{value:'invented-google-key'}});
+        fireEvent.click(screen.getByText('Next'));
+        await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/wizard/validate-key',{provider:'google',api_key:'invented-google-key'}));
+    });
+    it('explains the recommendation without a competing speed promise or changing saved selection', async () => {
+        render(<MemoryRouter><Wizard/></MemoryRouter>);
+        await waitFor(() => expect(axios.get).toHaveBeenCalledWith('/api/wizard/load-config'));
+        fireEvent.click(screen.getByText('Next'));
+        await screen.findByText('Select Your AI Provider');
+        expect(screen.getByText(/Recommended badge is a starting suggestion/)).toBeVisible();
+        expect(screen.getAllByText('Recommended',{exact:true})).toHaveLength(1);
+        expect(screen.queryByText(/Fastest setup|ultra-low latency|<1s/)).toBeNull();
+        expect(screen.getByText('OpenAI Realtime',{exact:true}).closest('.border-2')).toHaveClass('border-primary');
+        expect(screen.getByText('Google Gemini Live',{exact:true}).closest('.border-2')).not.toHaveClass('border-primary');
     });
     it('resumes a saved installation at the handoff', async () => {
         vi.mocked(axios.get).mockResolvedValueOnce({ data: { ...saved, onboarding: { stage: 'configuration_saved' } } });

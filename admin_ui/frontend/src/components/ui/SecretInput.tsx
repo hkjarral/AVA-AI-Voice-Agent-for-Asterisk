@@ -19,6 +19,7 @@ export function SecretInput({ name, value, onChange, label = name, placeholder, 
     const [editing, setEditing] = useState(false);
     const input = useRef<HTMLInputElement>(null);
     const marked = isSecretMarker(value);
+    const action = marked && value.set ? 'Replace' : 'Add';
     useEffect(() => {
         if (marked) setEditing(false);
     }, [marked, name]);
@@ -31,8 +32,8 @@ export function SecretInput({ name, value, onChange, label = name, placeholder, 
             {marked && !editing ? (
                 <div className="flex h-9 items-center gap-3">
                     <span className="text-sm text-muted-foreground">{value.set ? 'Set' : 'Not set'}</span>
-                    <Button variant="secondary" size="sm" id={id} aria-label={`Replace ${label}`}
-                        onClick={() => setEditing(true)}>Replace</Button>
+                    <Button variant="secondary" size="sm" id={id} aria-label={`${action} ${label}`}
+                        onClick={() => setEditing(true)}>{action}</Button>
                 </div>
             ) : (
                 <TextInput id={id} ref={input} type="password" aria-label={label} name={name} autoComplete="new-password"

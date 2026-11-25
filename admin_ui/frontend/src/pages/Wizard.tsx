@@ -1148,18 +1148,19 @@ const Wizard = () => {
                 {step === 2 && (
                     <div className="space-y-4">
                         <h2 className="text-xl font-semibold mb-4">Select Your AI Provider</h2>
+                        <p className="text-sm text-muted-foreground">The Recommended badge is a starting suggestion. You can choose another provider whose account and API key you already have. Each cloud provider needs its own credentials.</p>
                         <div className="grid gap-4">
                             <ProviderCard
                                 id="google_live"
                                 title="Google Gemini Live"
-                                description="Real-time bidirectional streaming. Native audio processing, ultra-low latency (<1s)."
+                                description="Uses Google Gemini Live for voice input and replies. Requires a Google API key."
                                 icon={Zap}
                                 recommended={true}
                             />
                             <ProviderCard
                                 id="openai_realtime"
                                 title="OpenAI Realtime"
-                                description="Fastest setup, natural conversations. Uses OpenAI's Realtime API for low-latency voice interactions."
+                                description="Uses OpenAI Realtime for voice input and replies. Requires an OpenAI API key."
                                 icon={Cloud}
                             />
                             <ProviderCard

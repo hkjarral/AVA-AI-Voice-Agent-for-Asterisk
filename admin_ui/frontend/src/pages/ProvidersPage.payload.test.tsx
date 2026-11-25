@@ -107,7 +107,7 @@ it.each([
 it('opens the shared key editor directly from the Providers page',async()=>{
     render(<MemoryRouter><Page/></MemoryRouter>);
     fireEvent.click(await screen.findByRole('button',{name:'Manage provider API keys'}));
-    expect(await screen.findByRole('button',{name:'Replace OpenAI API Key'})).toBeVisible();
+    expect(await screen.findByRole('button',{name:'Add OpenAI API Key'})).toBeVisible();
 });
 
 it('also removes obsolete text from the generic custom field editor without hiding other custom values',async()=>{

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Unset protected credentials now offer **Add**, while saved credentials retain **Replace**. The setup wizard explains its provider recommendation and uses factual Google/OpenAI descriptions without competing setup-speed claims.
 
 - Update previews now list the full names of edited files, including names with spaces and both paths of a staged rename.
 - Integration checks cover the retired gateway credential, the current assistant tool set, and both services reporting the same call-history database.

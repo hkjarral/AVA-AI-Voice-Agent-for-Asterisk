@@ -79,7 +79,7 @@ describe('EnvPage provider credential audit', () => {
             expect(guide).toHaveTextContent('Checked on');
             expect(guide.querySelector('a[href^="https://"]')).toBeTruthy();
         }
-        fireEvent.click(screen.getByRole('button', { name: 'Replace Resend API Key' }));
+        fireEvent.click(screen.getByRole('button', { name: 'Add Resend API Key' }));
         fireEvent.change(screen.getByLabelText('Resend API Key'), { target: { value: 'synthetic-new' } });
         fireEvent.click(save);
         await waitFor(() => expect(axios.post).toHaveBeenLastCalledWith('/api/config/env', expect.objectContaining({ RESEND_API_KEY: 'synthetic-new' }), expect.anything()));
@@ -100,11 +100,11 @@ describe('EnvPage provider credential audit', () => {
             expect.objectContaining({ LOG_FILE_PATH: '/mnt/asterisk_media/ai-engine.log' }), expect.anything()));
     });
 
-    it('offers Replace for server-assigned credential aliases, including known setting names', async () => {
+    it('offers Add or Replace according to server-assigned credential presence, including aliases', async () => {
         render(<MemoryRouter><EnvPage /></MemoryRouter>);
         fireEvent.click(await screen.findByRole('button', { name: 'System' }));
         expect(screen.getByRole('button', { name: 'Replace AAVA_OUTBOUND_PBX_TYPE' })).toBeInTheDocument();
-        expect(screen.getByRole('button', { name: 'Replace CUSTOM_SUPPLIER_KEY' })).toBeInTheDocument();
+        expect(screen.getByRole('button', { name: 'Add CUSTOM_SUPPLIER_KEY' })).toBeInTheDocument();
         window.history.replaceState(null, '', '/env');
     });
 
