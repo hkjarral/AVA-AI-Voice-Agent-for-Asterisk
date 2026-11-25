@@ -10,6 +10,7 @@ from pbx_helper import ctl
 
 @pytest.mark.parametrize(('command','arg'), [
     ('core show version', None), (ctl.Command.VERSION, 'extra'),
+    ('core show application Stasis', None), (ctl.Command.APPLICATIONS, 'Stasis'),
     (ctl.Command.DIALPLAN_SHOW,None), (ctl.Command.DIALPLAN_SHOW,'name with spaces'),
     (ctl.Command.DIALPLAN_SHOW,'x\n'), (ctl.Command.DIALPLAN_SHOW,'x'*65),
     (ctl.Command.DIALPLAN_SHOW,'not/a/context'),
@@ -45,7 +46,9 @@ def exchange(tmp_path,monkeypatch,reply,*,command=None,arg=None,timeout=1):
 
 
 def test_framing_and_closed_set(tmp_path,monkeypatch):
-    assert {c.value for c in ctl.Command} == {'core show taskprocessors','core show taskprocessor alerted subsystems','module show','module show like {module}','core show codecs','core show codecs audio','core show codecs video','core show codecs image','core show codecs text','core show channeltypes','core show file formats','core show image formats','pjsip show version','queue show','pjsip show endpoints','pjsip show contacts','module reload res_pjsip.so','pjsip qualify','core show uptime','core show uptime seconds','core show calls','core show calls uptime','core show calls uptime seconds','module show like res_pjsip.so','core show version','core show settings','core show channels count',
+    assert {c.value for c in ctl.Command} == {
+        'core show applications', 'bridge show all', 'bridge technology show',
+        'core show taskprocessors','core show taskprocessor alerted subsystems','module show','module show like {module}','core show codecs','core show codecs audio','core show codecs video','core show codecs image','core show codecs text','core show channeltypes','core show file formats','core show image formats','pjsip show version','queue show','pjsip show endpoints','pjsip show contacts','module reload res_pjsip.so','pjsip qualify','core show uptime','core show uptime seconds','core show calls','core show calls uptime','core show calls uptime seconds','module show like res_pjsip.so','core show version','core show settings','core show channels count',
         'http show status','pjsip show registrations','dialplan reload','module reload res_ari.so','dialplan show','dialplan show {number}@from-internal','ari show users','ari show apps','core show channels concise','channel request hangup','queue show {queue}','queue pause member','queue unpause member'}
     def reply(client):
         client.sendall(b'fixture/123/20.20.1\n')
