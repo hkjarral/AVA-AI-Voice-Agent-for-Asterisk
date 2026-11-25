@@ -76,7 +76,9 @@
     "GET /api/v1/changes",
     "GET /api/v1/changes/{rev}",
     "GET /api/v1/health",
-    "POST /api/pbx/catalog/read"
+    "POST /api/pbx/catalog/read",
+    "GET /api/frogman/status",
+    "GET /api/frogman/settings"
   ],
   "credential(engine-phone)": [
     "POST /internal/call-ava/revoke",
@@ -159,7 +161,9 @@
     "PUT /api/pbx/catalog/settings",
     "WS /api/agents/test/audio",
     "WS /api/agents/{slug}/test/audio",
-    "PUT /api/chat/phone-lines/{line_id}/name"
+    "PUT /api/chat/phone-lines/{line_id}/name",
+    "POST /api/frogman/discover",
+    "PUT /api/frogman/settings"
   ],
   "token(mcp)": [
     "POST /api/v1/mcp"

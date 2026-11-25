@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The extension privacy check now tests every returned text field independently of numeric observation times.
 
+- Administrators can connect an optional Frogman installation over HTTPS and verify its catalog version. AVA keeps the connector credential in private Admin storage.
+
 - Enabled Asterisk displays now include installed channel, endpoint and dialplan checks. Call-sensitive reads recheck permissions, and the assistant receives bounded display text with private-looking values masked.
 
 - The phone-line directory now declares its administrator access requirement at the route entrance as well as checking the current named account.
@@ -29,6 +31,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Small permitted engine/Admin clock differences no longer discard fresh signed PBX observations and prevent extension or queue alerts. Local receive-time anchoring preserves elapsed durations and alert holds, rejects out-of-order or stale samples, and checks daily freshness after awaited reads complete.
 
 ### Added
+
+- Added an optional Frogman connection card in AVA Bot Operations with explicit HTTPS catalog testing, version-bound saves and a write-only token placeholder/replace flow. Advertised reviewed group facts are read-only; no group switches or remote ring-group commit are offered. Numbered FreePBX steps explain the upstream concurrency and duplicate-execution limits, and active device qualification remains an approval action.
 
 - Operators can enable technical Asterisk displays discovered from local help, request a bounded measurement in Ask AVA or linked direct chat, and explicitly ask for a verified excerpt using the shared technical-output toggle.
 

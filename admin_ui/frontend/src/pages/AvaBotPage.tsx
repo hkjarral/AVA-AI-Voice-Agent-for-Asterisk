@@ -1,3 +1,4 @@
+import FrogmanConnection from '../components/avabot/FrogmanConnection';
 import PhoneLines from '../components/avabot/PhoneLines';
 import AlertSettings from '../components/avabot/AlertSettings';
 import ChatOperations from '../components/avabot/ChatOperations';
@@ -49,7 +50,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 
 export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
     const [tab,setTab]=useState(() => new URLSearchParams(window.location.search).has('draft')||window.location.hash.toLowerCase()==='#calling'
-        ? 'Calling' : window.location.hash === '#operations' ? 'Operations' : ['#alerts','#phone-lines'].includes(window.location.hash.toLowerCase()) ? 'Alerts' : 'Overview');
+        ? 'Calling' : ['#operations','#frogman'].includes(window.location.hash.toLowerCase()) ? 'Operations' : ['#alerts','#phone-lines'].includes(window.location.hash.toLowerCase()) ? 'Alerts' : 'Overview');
     const {confirm}=useConfirmDialog();
     async function selectTab(next:string) {
         if (next===tab) return;
@@ -98,7 +99,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                         {channel==='slack' && status.channels!.slack.installation_epoch!=null &&
                             <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
                     </div>)}</>}
-                {tab === 'Operations' && <ChatOperations/>}
+                {tab === 'Operations' && <><ChatOperations/>{capabilities.includes('config.read') && <FrogmanConnection canManage={named && capabilities.includes('config.approve')}/>}</>}
                 {tab === 'Alerts' && <><AlertSettings/>{named && capabilities.includes('config.read') &&
                     <PhoneLines canName={capabilities.includes('config.approve')}/>}</>}
                 {tab === 'Profile' && <BusinessProfile/>}

@@ -8,6 +8,7 @@ import AvaBotPage from './AvaBotPage';
 const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
 vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
 vi.mock('axios');
+vi.mock('../components/avabot/ChatOperations',()=>({default:()=> <p>Existing Asterisk operations</p>}));
 vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
 vi.mock('../components/avabot/ReportsPanel', () => ({default:()=> <p>My report schedules</p>}));
 vi.mock('../components/avabot/CallingControls', () => ({default:()=> <p>Calling controls</p>}));
@@ -98,5 +99,29 @@ it('opens and focuses verified phone lines from the Home link',async()=>{
     render(<AvaBotPage named capabilities={['config.read','config.approve']}/>);
     expect(await screen.findByText('No outgoing phone lines were found.')).toBeVisible();
     expect(screen.getByRole('heading',{name:'Phone lines'})).toHaveFocus();
+    window.history.replaceState(null,'','/');
+});
+
+
+it('places the optional connector under Operations for a configuration reader without enabling changes',async()=>{
+    window.history.replaceState(null,'','/ava-bot#frogman');
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/frogman/settings'
+        ? {version:1,enabled:false,origin:'',token_set:false}
+        : {generation:1,channel_state:'disabled'}}));
+    render(<AvaBotPage named capabilities={['config.read']}/>);
+    expect(screen.getByRole('tab',{name:'Operations'})).toHaveAttribute('aria-selected','true');
+    expect(await screen.findByText('No token saved')).toBeVisible();
+    expect(screen.queryByRole('switch')).toBeNull();
+    expect(screen.queryByRole('button',{name:'Test connection'})).toBeNull();
+    window.history.replaceState(null,'','/');
+});
+
+it('does not fetch connector configuration without configuration-read permission',()=>{
+    vi.mocked(axios.get).mockClear();
+    window.history.replaceState(null,'','/ava-bot#operations');
+    vi.mocked(axios.get).mockResolvedValue({data:{generation:1,channel_state:'disabled'}});
+    render(<AvaBotPage named capabilities={[]}/>);
+    expect(screen.queryByRole('heading',{name:/Optional FreePBX connector/})).toBeNull();
+    expect(axios.get).not.toHaveBeenCalledWith('/api/frogman/settings');
     window.history.replaceState(null,'','/');
 });

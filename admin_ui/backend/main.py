@@ -336,12 +336,13 @@ if _enable_api_docs:
 
 # Include routers
 # Public routes
-from api import pbx_catalog
+from api import frogman, pbx_catalog
 from api import assistant, assistant_activity, call_ava, chat, chat_actions, chat_alerts, chat_phone_lines, chat_calling, chat_gateway, engine_pairing, pbx, pbx_audio, proposals, users, v1
 from services.principal import get_principal
 include_admin_router(auth.router, prefix="/api/auth", tags=["auth"])
 include_admin_router(pbx_audio.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
 include_admin_router(pbx_catalog.router, prefix="/api/pbx", tags=["Asterisk diagnostics"])
+include_admin_router(frogman.router, prefix="/api/frogman", tags=["Frogman discovery"])
 include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(chat_gateway.router, tags=["chat"])

@@ -1,0 +1,24 @@
+# Synthetic Frogman catalog fixtures
+
+Protocol provenance: official Frogman release v2.9.2, peeled source commit
+`c0360c7727229fc8fa9399fca8ebf9abec09e850`. The owner cached the exact primary
+sources in `/private/tmp/ava-frogman-v292-source`; no real module was contacted.
+
+- `INTEGRATION.md`: fixed GET catalog path and `X-Frogman-Token` header.
+- `Frogman.class.php`, `handleCatalog()`: top-level status/module/version/tool_count/tools;
+  installed version from `FreePBX::Modules()->getInfo('frogman')`.
+- `Frogman.class.php`, `getToolList()`: name, description, legacy permission only.
+- `module.xml`: declared version 2.9.2.
+- `Tools/AbstractTool.php`: permissionLevel and requiredPermission are distinct.
+
+The tests invent tool descriptions, tokens, origin, account identities, counts
+and data. Tool names shown in the public guide/source identify schema examples;
+their fixture permission values are not an authorization manifest. A synthetic
+changing tool with null legacy permission deliberately proves that discovery
+cannot infer read safety. No caller/member/config object content is copied.
+No upstream implementation is vendored.
+
+MockTransport reproduces the actual HTTP envelope and raw streaming behavior.
+Canary catalog descriptions and links must cause no extra request or tool call.
+These tests establish neither an installed FreePBX runtime nor its TLS setup,
+complete catalog/tool compatibility, token provisioning or native Stage 6 exit.

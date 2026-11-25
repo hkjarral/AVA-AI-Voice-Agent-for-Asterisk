@@ -463,3 +463,39 @@ Both display groups start off. They require configuration read permission, and r
 3. Ask for the underlying output when you need it, or select **Include the sanitized technical output** on the Asterisk page. Chat sends the bounded operational text to the configured assistant. AVA masks private-looking values and removes authentication sections and channel variables. Operators should treat remaining extension names and routing details as internal.
 
 AVA checks the command against the current help on this installation. Credential displays and commands that change the phone system are withheld. A partial listing reports the rows that fit. It cannot establish a total, an absent extension, or a successful call. If a display is unavailable, check the exact spelling, access and installed Asterisk modules.
+
+## Optional Frogman connector preparation
+
+Recorded 25 November 2026. Frogman is an optional, separately installed FreePBX 17 module. AVA does not install or copy it. This slice checks its HTTPS catalog only; it adds no Frogman tool execution, chat, shell, download or action. Existing AVA functions continue to work without it.
+
+1. Ask the PBX administrator to install the tested Frogman **2.9.2** release separately. The inspected upstream commit is `c0360c7727229fc8fa9399fca8ebf9abec09e850`. Native FreePBX verification is still an owner task; the connector has only synthetic transport proof.
+2. Ask that administrator for a dedicated **read-level** remote token. Save it only through Core's administrator-only Frogman settings; never put it in shared Environment settings, send it to an assistant or paste it into chat. Set the connection origin to the PBX HTTPS origin, for example `https://pbx.example.invalid:8443`, without credentials, an API path, query or fragment. Core must trust the HTTPS certificate. There is no insecure TLS option, redirect following or HTTP fallback.
+3. Explicitly enable the saved connection when connection checks are wanted. It starts off. Settings and token are stored together in the validated Admin-private `accounts.db`, with a version check and secret-marker-only audit. There is no legacy, shared dotenv or environment fallback. Packaged engine, Local AI and bot containers do not mount this Admin volume. Admin-private backups contain the credential and need the same protection as that volume. Public revision history records secret markers only. The bot gains no token, URL, network capability or new gateway route. Changing the origin requires a fresh token; an existing credential is never silently sent to a different origin.
+4. Open **AVA Bot → Operations → Optional FreePBX connector · Frogman** (direct link `/ava-bot#frogman`). A configuration reader sees saved presence only. A named administrator with current configuration-read and approval permission can save or test it.
+5. Enter the HTTPS origin and dedicated read-level token, choose **Enable Frogman connection checks**, then **Save Changes**. Saved tokens appear only as **Set / Replace**, never their values. Changing the origin requires a fresh, different token. To remove one, turn checks off, choose **Remove saved token**, then save.
+6. Select **Test connection**. It uses the saved enabled settings only; it never checks an unsaved address or token and never runs automatically. Compare the reported version with the tested version and read the catalog count and limitations. A successful check does not prove the upstream source hash, phone service or permission to use a tool.
+7. If saving cannot be confirmed, **Reload connection settings** and check the saved state before trying again. Saving uses a version check and never resubmits a token automatically. Replacement text is cleared as Save starts, including on failure; AVA does not put it in browser storage. Enter a replacement again only if needed.
+8. If the check fails, follow its token, address or certificate guidance and test again. Other versions, unknown responses, expired tokens, redirects and unreachable servers remain unverified. Never disable certificate validation. Editing or reloading settings clears the displayed result.
+
+For API integrators, `GET /api/frogman/settings` returns public state and token presence only; `PUT /api/frogman/settings` requires an expected version and the explicit enabled state and origin. Omit the token to retain it at the same origin, supply a new token to rotate it, or supply null to remove it while disabled. `POST /api/frogman/discover` accepts an empty object under the current administrator session. `GET /api/frogman/status` is local presence only and never starts a request. A changed or disabled account, changed password or demotion during a check suppresses its result.
+
+
+The catalog endpoint is Frogman's documented HTTP API, not a streamable HTTP MCP endpoint. Core sends a single `GET /admin/ajax.php?module=frogman&command=catalog` with `X-Frogman-Token`; it never follows a URL or instruction in the response. Catalog descriptions and other untrusted text are discarded; only the tested reported version and validated tool count are projected. No caller, member or object content is requested.
+
+Frogman's pinned `getToolList()` returns names, descriptions and a legacy `permission` value. It does **not** supply parameter schemas, read/write levels, tool groups or root requirements. A null permission does not establish that a tool is safe to read or grant-free. The discovery-only backend therefore reports no groups and zero enabled tools. The UI does not infer groups or permissions from catalog names, descriptions or a tool count. When Core advertises reviewed group facts, it shows only their local labels, exact tool counts, enabled state and declared privilege requirement; missing privilege evidence remains explicitly unverified. No group-edit controls are supplied until a reviewed settings/CAS contract exists. Those facts are not authorization to run a tool. Version-pinned reads and a bounded preview are a separately reviewed increment; this connection UI does not claim that they are implemented. Neither a successful catalog check nor a saved token proves phone service. This is not the Stage 6 exit.
+
+**OWNER-TODO:** before using this connector on FreePBX, (1) independently verify the installed module/version and read-level token, (2) run the connection check over trusted HTTPS without exposing the token, (3) record the sanitized catalog shape/version/count and the refused revoked-token case, and (4) review the missing manifest, group/root classifications and UI before enabling any further scope. No installation or live connection was performed for this preparation.
+
+
+### Ring-group changes remain manual
+
+Recorded 25 November 2026 under the accepted Stage 6 amendment. AVA does not commit a Frogman ring-group member change remotely. Upstream does not bind the reviewed old list with compare-and-swap or provide an idempotency key: another operator can edit the list before execution, and a lost receipt cannot safely be retried. A bounded preview does not remove these limits.
+
+1. Open **Applications** in FreePBX.
+2. Open **Ring Groups**.
+3. Choose the group.
+4. Edit its member list after checking the current members.
+5. Select **Submit**.
+6. Select **Apply Config**.
+
+AVA may offer the reviewed read tools and bounded preview once their backend manifest and grants are integrated; it does not supply a remote commit control. This limit can be reconsidered only after upstream can bind the exact preimage and safely identify duplicate execution. Extension diagnosis that actively qualifies a SIP device **sends a test request to the phone** and belongs to the shared action/approval mechanism, never ordinary reads. The same rule applies to another tool whose verified source has a side effect.
