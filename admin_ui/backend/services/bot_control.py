@@ -290,7 +290,13 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
         if decision is not None:
             from services.chat_approval import stage
 
-            stage(db, principal, conversation, token, turn, decision)
+            try:
+                stage(db, principal, conversation, token, turn, decision)
+            except ValueError:
+                # An action switch or grant can change after preview. Retire
+                # all of this reply's staged rows together before native send.
+                db.rollback()
+                return None
         db.execute("DELETE FROM bot_exchange_receipts WHERE rowid <= (SELECT rowid FROM bot_exchange_receipts "
                    "ORDER BY rowid DESC LIMIT 1 OFFSET 4096)")
     return token

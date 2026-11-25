@@ -527,3 +527,20 @@ async def test_unavailable_numbered_choice_gets_actionable_native_reply(fixture,
         "text": "That card has expired. Ask again to get a new one.",
     }
     assert len(f.received) == 1
+
+
+@pytest.mark.asyncio
+async def test_action_card_quotes_native_confirmation_and_never_numbers_it(fixture):
+    f = fixture
+    c = await f.channel(f.url)
+    await until(lambda: bool(f.paired))
+    card = Card("action_review", (("Action", "Update sample"),),
+                (Button("Confirm", "confirm", "e"*32, 1, "f"*64),))
+    sent = await send_reply(c, JID, card)
+    assert 'Reply directly to this message with "confirm".' in f.messages[-1]["text"]
+    assert "1." not in f.messages[-1]["text"]
+    event = f.payload("confirm", "reply")
+    event["data"]["message"] = {"extendedTextMessage": {"text":"confirm", "contextInfo":{"stanzaId": sent.id}}}
+    await f.emit(event)
+    await until(lambda: bool(f.received))
+    assert f.received[-1] == Message(JID, JID, None, "confirm", reply_to=sent.id, occurred_at=f.clock)

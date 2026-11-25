@@ -69,3 +69,40 @@ async def test_exact_confirmed_card_button_and_only_first_subsequent_bare_apply(
         assert len(decisions) == count
     finally:
         await r.close()
+
+
+async def test_generic_card_receipt_and_native_confirmation():
+    from ava_bot.runtime import _card
+
+    core = Core()
+    core.enabled = True
+    baseline = core.post
+    decisions = []
+    card = {"kind": "action_review", "fields": [["Action", "Test operation"]],
+            "buttons": [{"label": "Confirm", "action": "confirm", "item_id": ID, "version": 1, "hash": HASH}]}
+
+    async def post(path, payload):
+        if path == DECIDE:
+            decisions.append(payload)
+            return {"kind": "text", "text": "Action unavailable"}
+        result = await baseline(path, payload)
+        if path == MESSAGE and payload.get("text") == "show":
+            return {"kind": "card", "card": card, "receipt": "a"*32}
+        return result
+
+    core.post = post
+    runtime = Runtime(core, make_channel=Channel, clock=lambda: 100)
+    await runtime.refresh()
+    try:
+        c = runtime.channel
+        await c.handler(Message("11", "11", None, "show"))
+        assert core.calls[-1][1]["native_ref"] == "1"
+        await c.handler(ButtonPress("11", "11", ID, 1, HASH, action="confirm", reply_to="1"))
+        assert decisions[-1]["proof"] == {"id": ID, "action": "confirm", "version": 1, "hash": HASH}
+        await c.handler(Message("11", "11", None, "confirm", reply_to="1"))
+        assert decisions[-1]["action"] == "confirm" and decisions[-1]["native"] == "1"
+        assert len(decisions) == 2
+        with pytest.raises(ValueError):
+            _card({**card, "buttons": [{**card["buttons"][0], "action": "apply"}]})
+    finally:
+        await runtime.close()

@@ -561,3 +561,27 @@ async def test_group_contact_card_needs_the_specific_approved_audience_and_edits
         assert h.events[-1].item_id == "p"
     finally:
         await h.stop()
+
+
+async def test_confirmation_button_requires_direct_room_and_exact_native_binding():
+    h = Harness()
+    await h.start()
+    try:
+        await h.bind()
+        card = Card("action_review", (("Action", "Update sample"),),
+                    (Button("Confirm", "confirm", "e"*32, 1, "f"*64),))
+        room = "D00000001"
+        source = h.events[-1]
+        sent = await h.channel.reply(source, card)
+        controls = next(block["elements"] for block in h.api.writes[-1]["blocks"] if "elements" in block)
+        press = envelope("bound-button")
+        payload = press["payload"]
+        payload["actions"][0].update(action_id="confirm", value=controls[0]["value"])
+        payload["channel"]["id"] = room
+        payload["container"]["channel_id"] = room
+        await h.feed(press)
+        assert h.events[-1].action == "confirm" and h.events[-1].reply_to == sent.id
+        with pytest.raises(ValueError):
+            await h.channel.send_card(ROOM, card, audience_user=source.user)
+    finally:
+        await h.stop()

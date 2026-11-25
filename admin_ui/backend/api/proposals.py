@@ -297,7 +297,7 @@ chat_router = APIRouter()
 
 class ChatProof(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
-    action: Literal["apply", "undo"]
+    action: Literal["apply", "undo", "confirm"]
     id: str = Field(pattern=r"^[0-9a-f]{32}$")
     version: int = Field(ge=1, lt=2**63)
     hash: str = Field(pattern=r"^[0-9a-f]{64}$")
@@ -305,7 +305,7 @@ class ChatProof(BaseModel):
 
 class ChatDecision(Sender):
     implicit: bool = False
-    action: Literal["apply", "undo"]
+    action: Literal["apply", "undo", "confirm"]
     native: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     proof: ChatProof | None = None
 
@@ -351,11 +351,21 @@ def chat_decision(request: Request):
         cmd = ChatDecision.model_validate(payload)
     except ValidationError:
         return withheld()
-    if cmd.is_group or not chat_approval.eligible(person, undo=cmd.action == "undo"):
+    if (person is None or cmd.is_group or (cmd.proof and cmd.proof.action != cmd.action)
+            or (cmd.action != "confirm" and not chat_approval.eligible(person, undo=cmd.action == "undo"))):
         return withheld()
     if not chat_authority.admit(person.on_behalf_of.id, person.channel):
         chat_approval.begin_turn(person, cmd.delivery_room)
         return withheld({"kind": "text", "text": SLOW})
+    if cmd.action == "confirm":
+        from services import chat_action_dispatch
+
+        response = chat_action_dispatch.decide(person, cmd.delivery_room, action=cmd.action, native=cmd.native,
+                                               proof=cmd.proof.model_dump() if cmd.proof else None, implicit=cmd.implicit)
+        if not response:
+            return withheld()
+        receipt = bot_control.issue_receipt(person, cmd.delivery_room)
+        return {**response, "receipt": receipt} if receipt else withheld()
     result = chat_approval.decide(
         person,
         cmd.delivery_room,

@@ -73,7 +73,8 @@ async def test_signed_handoff_can_only_follow_native_acknowledgement():
 
 
 @pytest.mark.asyncio
-async def test_button_binding_uses_native_chat_message_and_short_callback():
+@pytest.mark.parametrize("action", ["pick_contact", "confirm"])
+async def test_button_binding_uses_native_chat_message_and_short_callback(action):
     api = Api()
     chan = TelegramChannel(api=api,clock=lambda:100)
     seen = []
@@ -83,7 +84,7 @@ async def test_button_binding_uses_native_chat_message_and_short_callback():
     await chan.start(handle)
     try:
         await until(lambda: chan.health().state == "ready")
-        b = Button("Choose","pick_contact","cc_fixture",1,"a"*64)
+        b = Button("Choose",action,"cc_fixture",1,"a"*64)
         ref = await chan.send_card("77", Card("Contacts",(("1","Fixture"),),(b,)))
         callback = api.replies[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
         assert 1 <= len(callback.encode()) <= 64 and "fixture" not in callback
@@ -91,7 +92,7 @@ async def test_button_binding_uses_native_chat_message_and_short_callback():
             api.incoming.put_nowait({"update_id":n,"callback_query":{"id":str(n),"from":{"id":77,"is_bot":False},
                 "message":{"chat":{"id":chat,"type":"private"},"message_id":post,"date":30},"data":token}})
         await until(lambda: len(seen)==1)
-        assert seen == [ButtonPress("77","77","cc_fixture",1,"a"*64,action="pick_contact")]
+        assert seen == [ButtonPress("77","77","cc_fixture",1,"a"*64,action=action,reply_to=ref.id if action == "confirm" else None)]
         assert await chan.edit(ref,"Updated") == ref
         assert api.replies[-1]["reply_markup"] == {"inline_keyboard":[]}
     finally:

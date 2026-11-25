@@ -496,8 +496,9 @@ class EvolutionChannel(ManagedChannel):
             return await self._publish_card(room, card)
 
     async def _publish_card(self, room, card):
-        if card.kind in {"proposal_review", "change_applied"}:
-            action = "apply" if card.kind == "proposal_review" else "undo"
+        decision_actions = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}
+        if card.kind in decision_actions:
+            action = decision_actions[card.kind]
             if len(card.buttons) != 1 or card.buttons[0].action != action:
                 raise ValueError("invalid_decision_card")
             self._peer.choices.pop(room, None)

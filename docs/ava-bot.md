@@ -288,6 +288,14 @@ Checked November 25, 2026 against the AVA settings and proposal review flows. Ch
 3. In that linked direct chat, send the exact `review proposal …` command shown on the browser card. On first use, read the privacy notice and repeat the command if you want the chat company to receive the change. Check the proposed values before choosing **Apply**. Changing the draft version or linking a different account requires a new authorization.
 4. Check the result card for the committed revision. The approver can select **Undo** on that card within 10 minutes. In AVA, open the Home item for the revision to inspect Change History and review its current Undo eligibility.
 
+### Suspend chat actions and check their limits
+
+Open **AVA Bot → Operations**. Each action shows its risk, who can approve it, and this installation’s use since 00:00 UTC. **Refresh operations** reads the current switches and usage. Review the individual switches before resuming actions on an installation.
+
+- **Apply proposal** uses the same switch as **Overview → Chat approval**. A linked administrator can apply up to five proposals per installation per UTC day. Turning it off or using the fifth slot leaves an already issued Undo available while the master switch is on.
+- **Undo proposal** has no daily ceiling. Only the original approver may use their eligible result card within ten minutes.
+- **Suspend chat actions** stops all chat actions across channels, including Undo. Web Change History still offers Undo for eligible revisions. Suspending and resuming actions each create a Home item and a Change History entry. **Resume chat actions** restores the individual switch choices.
+
 ## Follow calls from chat
 
 A call card labels what AVA recorded as **Recorded outcome**. **AI summary** describes the conversation in the model’s words. Open **Full summary and transcript** to check what was said.

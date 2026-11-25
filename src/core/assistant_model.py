@@ -109,12 +109,16 @@ def _validate(body):
         if not isinstance(tool, dict) or tool.get("type", "function") != "function":
             raise InvalidRequest()
         fn = tool.get("function", tool)
-        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or fn["name"] not in ASSISTANT_TOOLS or fn["name"] in schemas:
+        if not isinstance(fn, dict) or not isinstance(fn.get("name"), str) or (fn["name"] not in ASSISTANT_TOOLS and fn["name"] != "request_action") or fn["name"] in schemas:
             raise InvalidRequest()
         params = fn.get("parameters")
         if not isinstance(params, dict) or params.get("type") != "object" or not isinstance(fn.get("description", ""), str):
             raise InvalidRequest()
         schemas[fn["name"]] = {"type":"function","function":{"name":fn["name"],"description":fn.get("description",""),"parameters":params}}
+    # Native confirmations are proposed in an independent chat-only model turn.
+    if "request_action" in schemas and (len(schemas) != 1 or
+            [m.get("role") if isinstance(m, dict) else None for m in messages] != ["system", "user"]):
+        raise InvalidRequest()
     wire = []
     ids = {}
     for msg in messages:

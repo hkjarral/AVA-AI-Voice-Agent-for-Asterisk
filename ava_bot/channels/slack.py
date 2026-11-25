@@ -233,7 +233,7 @@ class SlackPeer:
         if not bound:
             return
         button = bound.button
-        if button.action not in {"pick_contact", "apply", "undo"} and (
+        if button.action not in {"pick_contact", "apply", "undo", "confirm"} and (
             not _id(room, "D") or not feed.command_for(button)
         ):
             return
@@ -334,9 +334,11 @@ class SlackPeer:
         text = value
         bindings = {}
         if isinstance(value, Card):
+            if value.kind in {"action_review", "action_result"} and not _id(room, "D"):
+                raise ValueError("direct_action_required")
             text = "\n".join(f"{k}: {v}" for k, v in value.fields) or value.kind
             if len(value.buttons) > 24 or any(
-                (b.action not in {"pick_contact", "apply", "undo"} and
+                (b.action not in {"pick_contact", "apply", "undo", "confirm"} and
                  (value.kind not in feed.KINDS or not _id(room, "D") or not feed.command_for(b)))
                 or not 0 < len(b.label) <= 75
                 for b in value.buttons

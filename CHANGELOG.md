@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Linked operators can request a proposal confirmation card. AVA Bot → Operations shows approval permissions, risks and daily usage. Administrators can suspend chat actions, including Undo, while web Change History remains available. Master switch changes appear on Home and in Change History.
+
 - Core checks the exact native card and current access before applying a change. Waiting actions have a time limit, and an interrupted dispatch reports an uncertain outcome without repeating the operation.
 
 - Operators can save flight, room and parts references in chat notes. AVA checks IBAN check digits and recognizes labeled Social Security numbers.

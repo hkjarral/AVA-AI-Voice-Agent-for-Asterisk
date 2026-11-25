@@ -1,3 +1,4 @@
+import ChatOperations from '../components/avabot/ChatOperations';
 import BusinessProfile from '../components/avabot/BusinessProfile';
 import ChatApprovalSettings from '../components/avabot/ChatApprovalSettings';
 import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
@@ -14,7 +15,7 @@ import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../com
 import { Button, PageHeader, Tabs } from '../components/ui';
 import { SecretInput } from '../components/ui/SecretInput';
 
-const tabs = ['Overview','Channels','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
+const tabs = ['Overview','Channels','Operations','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
 
 function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) {
     const [key,setKey]=useState('');
@@ -44,7 +45,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 }
 
 export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
-    const [tab,setTab]=useState('Overview');
+    const [tab,setTab]=useState(() => window.location.hash === '#operations' ? 'Operations' : 'Overview');
     const {confirm}=useConfirmDialog();
     async function selectTab(next:string) {
         if (next===tab) return;
@@ -93,6 +94,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                         {channel==='slack' && status.channels!.slack.installation_epoch!=null &&
                             <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
                     </div>)}</>}
+                {tab === 'Operations' && <ChatOperations/>}
                 {tab === 'Profile' && <BusinessProfile/>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}

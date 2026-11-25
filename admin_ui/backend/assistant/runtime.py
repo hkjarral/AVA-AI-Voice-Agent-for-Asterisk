@@ -13,6 +13,7 @@ from assistant.dispatcher import CurrentValues, ToolError, call_tool, tool_schem
 from assistant.prompts import instruction_messages
 from assistant.model_results import model_result
 from assistant.settings import settings
+from assistant.tools import actions as action_cards
 from assistant.limits import AskLimits, Limited
 from services.admin_state import AdminStateError
 from services.viewer_projection import display_id
@@ -244,7 +245,18 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
     from services import chat_conversation, chat_memory
 
     conversation = chat_conversation.active(principal)
-    schemas = tool_schemas(principal)
+    action_turn = (conversation is not None and conversation.allow_action_requests
+                   and principal.audience == "direct" and not (call_id or review or evaluation_model)
+                   and action_cards.requests_card(question))
+    actions = ()
+    if action_turn:
+        from services import chat_actions
+        actions = await asyncio.to_thread(chat_actions.offered, principal, conversation.room)
+        if not actions:
+            return Answer(text=action_cards.UNAVAILABLE)
+        schemas = [action_cards.schema(actions)]
+    else:
+        schemas = tool_schemas(principal)
     if call_id:
         names = {"get_call_stages"} if evaluation_model is not None else _CALL_TOOLS
         schemas = [s for s in schemas if s["function"]["name"] in names]
@@ -252,7 +264,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         schemas = [s for s in schemas if s["function"]["name"] == "propose_agent_update"]
     # A configuration draft must come from a fresh request. Neither a previous
     # turn, saved note, nor operator profile can supply its target or arguments.
-    isolated = bool(evaluation_model is not None or review or _requests_draft(question))
+    isolated = bool(action_turn or evaluation_model is not None or review or _requests_draft(question))
     messages = await asyncio.to_thread(instruction_messages, include_profile=not isolated)
     untrusted_context = len(messages) > 1
     if conversation and not isolated:
@@ -265,6 +277,9 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
     allowed = {spec["function"]["name"] for spec in schemas}
     prompt = {"question": question}
     system = messages[0]["content"]
+    if action_turn:
+        system += ("\nOnly request a confirmation card for the action and exact inputs named by the operator. "
+                   "If anything is missing, ask for it. Only the operator can confirm the card.")
     if withheld:
         system += f"\nFor requests to draft a change using this context, tell the operator: {_DRAFT_HINT}"
     if review:
@@ -346,6 +361,15 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                     raise CompletionUnavailable
                 model = identity
                 requested = completion.message.tool_calls
+                if action_turn:
+                    if not requested:
+                        return Answer(text="Send the action and its exact details in one message so AVA can prepare a card.", model=model)
+                    if completion.model_binding is None:
+                        raise CompletionUnavailable
+                    prepared = await action_cards.prepare(conversation, actions, requested)
+                    trace.append(ToolTrace(name="request_action", ok=prepared))
+                    text = "Review the action in its confirmation card." if prepared else action_cards.UNAVAILABLE
+                    return Answer(text=text, model=model, tool_trace=trace)
                 ids = {call.id for call in requested}
                 if len(ids) != len(requested) or ids & identifiers:
                     raise CompletionUnavailable

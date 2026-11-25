@@ -263,7 +263,7 @@ async def handle_message(payload):
                 feed_welcome=feed_welcome, memory=memory, memory_welcome=memory_welcome,
             )
             if receipt is None:
-                result, text, card = "withheld", UNLINKED, None
+                result, text, card = "withheld", TRY_AGAIN if decision else UNLINKED, None
         elif memory is not None:
             # Older signed clients have no native-delivery handshake. Commit
             # synchronous replies only if the same account and room epoch survive.
@@ -308,7 +308,7 @@ async def handle_message(payload):
             state = await asyncio.to_thread(chat_memory.snapshot, principal, body.delivery_room)
             if not state.epoch:
                 return await finish("withheld", UNLINKED)
-            conversation = chat_conversation.Conversation(principal, body.delivery_room, state)
+            conversation = chat_conversation.Conversation(principal, body.delivery_room, state, allow_action_requests=body.want_receipt)
         if command:
             text = await asyncio.to_thread(chat_conversation.manage, principal, body.delivery_room, body.text, command)
             if not await asyncio.to_thread(chat_authority.current, principal):
@@ -384,7 +384,10 @@ async def handle_message(payload):
                     with chat_conversation.bind(conversation):
                         answer = await ask(principal, body.text)
                     card = lookup.card()
-                    if answer.proposals and not card:
+                    if conversation.action_offer:
+                        card, decision = conversation.action_offer
+                        privacy_notice = conversation.action_name == "proposal.apply" and card["kind"] == "text"
+                    elif answer.proposals and not card:
                         offered = await asyncio.to_thread(
                             chat_approval.review_card, principal, body.delivery_room, answer.proposals
                         )

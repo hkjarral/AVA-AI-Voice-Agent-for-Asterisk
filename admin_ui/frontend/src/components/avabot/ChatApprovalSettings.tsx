@@ -33,6 +33,7 @@ export default function ChatApprovalSettings() {
         <h2 id="chat-approval-title" className="text-lg font-semibold">Chat approval</h2>
         <p>Linked administrators can apply any proposed change in a direct chat, including Agent tools, engines and settings. Anyone who takes over the bot service could apply these changes. AVA limits chat approvals to five per installation per UTC day and records each change on Home.</p>
         <p>When you review a proposal in chat, the chat company receives and stores its change text, including Agent prompt and greeting wording. The approver can undo the change from the result card within 10 minutes.</p>
+        <p>Turning off proposal approval leaves an issued Undo available. Use the Operations master switch to suspend all chat actions, including Undo.</p>
         {policy && <><p>Chat approval is {policy.enabled?'on':'off'}.</p>
             <Button disabled={busy} variant="secondary" onClick={()=>void change()}>{policy.enabled?'Turn off chat approval':'Turn on chat approval'}</Button></>}
         {error && <><p role="alert">{error}</p>

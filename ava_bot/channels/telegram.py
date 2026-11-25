@@ -127,7 +127,7 @@ class TelegramPeer:
                 button.hash,
                 group,
                 button.action,
-                reply_to=ref.id if button.action in {"apply", "undo"} else None,
+                reply_to=ref.id if button.action in {"apply", "undo", "confirm"} else None,
             )
             # Telegram dates the original card. The authenticated callback has no
             # timestamp of its own; a valid binding was created in this activation.

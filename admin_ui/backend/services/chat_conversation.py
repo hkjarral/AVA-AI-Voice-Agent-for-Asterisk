@@ -151,6 +151,9 @@ class Conversation:
     refs: list = field(default_factory=list)
     private: bool = False
     shown_ids: dict = field(default_factory=dict)
+    allow_action_requests: bool = False
+    action_offer: tuple | None = None
+    action_name: str | None = None
 
     def remember_ref(self, kind, identifier):
         if isinstance(identifier, str) and 0 < len(identifier) <= 200:

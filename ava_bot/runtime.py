@@ -9,7 +9,7 @@ import time
 from collections import OrderedDict
 
 from .channels.base import Button, ButtonPress, Card
-from .channels import feed
+from .channels import action_result, feed
 from .channels.telegram import TelegramChannel
 from .channels.slack import SlackChannel, SlackInstallation
 from .channels.evolution import BAILEYS, EvolutionChannel
@@ -50,7 +50,7 @@ def _contact(action, item_id, version, digest):
 
 def _decision_ref(action, item, version, digest):
     if (
-        action in {"apply", "undo"}
+        action in {"apply", "undo", "confirm"}
         and isinstance(item, str)
         and re.fullmatch(r"[a-f0-9]{32}", item)
         and type(version) is int
@@ -65,11 +65,14 @@ def _decision_ref(action, item, version, digest):
 def _card(obj):
     if isinstance(obj, dict) and isinstance(obj.get("kind"), str) and obj["kind"] in feed.KINDS:
         return feed.decode(obj)
+    if isinstance(obj, dict) and obj.get("kind") == "action_result":
+        return action_result.decode(obj)
     if obj["kind"] not in {
         "contact_candidates",
         "contact_selected",
         "proposal_review",
         "change_applied",
+        "action_review",
     }:
         raise ValueError("unknown_card")
     fields, buttons = obj["fields"], obj["buttons"]
@@ -87,7 +90,7 @@ def _card(obj):
     ):
         raise ValueError("invalid_card")
     mapped = tuple(Button(**button) for button in buttons)
-    expected = {"proposal_review": "apply", "change_applied": "undo"}.get(obj["kind"])
+    expected = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}.get(obj["kind"])
     if expected:
         if (
             len(mapped) != 1
@@ -337,7 +340,7 @@ class ChannelSession:
                     return
         else:
             text = event.text.strip()
-            action = {"apply": "apply", "approve": "apply", "undo": "undo"}.get(text.casefold())
+            action = {"apply": "apply", "approve": "apply", "undo": "undo", "confirm": "confirm"}.get(text.casefold())
             if action:
                 if event.group is not None:
                     await self.reply(channel, event, UNAVAILABLE_CHANGE)
@@ -409,6 +412,7 @@ class ChannelSession:
             safe_refusals = (
                 NO_ACCESS,
                 UNAVAILABLE_CHANGE,
+                "This action is unavailable. Open AVA to review it.",
                 "That card is for another chat or has expired. Repeat your request to get a new one.",
                 "Searching contacts by name requires the call content permission.",
                 "AVA cannot read its call history right now. Open AVA, go to System and check the connection list.",
@@ -453,7 +457,9 @@ class ChannelSession:
             card = _card(result["card"])
             if card.kind in feed.KINDS and event.group is not None:
                 return
-            if card.kind in {"proposal_review", "change_applied"}:
+            if card.kind == "action_result" and event.group is not None:
+                return
+            if card.kind in {"proposal_review", "change_applied", "action_review"}:
                 if event.group is not None:
                     return
                 button = card.buttons[0]
