@@ -52,12 +52,20 @@ _OUTCOME = re.compile(
 # A transcript cannot establish who hung up. These constructions identify
 # a release regardless of its attributed subject, even in quoted speech.
 _RELEASE = re.compile(
-    r"\b(?:hung up|hangs? up|(?:was|were|got|been) (?:\w+ly )?(?:cut off|disconnected|dropped)|"
+    r"\b(?:rang off|ended the call|hung up(?: on)?|hangs? up|(?:was|were|got|been) (?:\w+ly )?(?:cut off|disconnected|dropped)|"
     r"disconnected(?!\s+(?:the|a|an|their|her|his)\b)|"
     r"dropped (?:before|during|mid-call|(?:off|out of) the (?:call|line))|"
     r"(?:me|nos|le|se) cortaron|se cortó|se desconect(?:ó|aron)|"
     r"colg(?:ó|aron|ué|aste|amos)|perdió la conexión|(?:la llamada|la línea) se cayó|se cayó (?:la llamada|la línea)|"
     r"raccroch[ée](?:es?|s)?|aufgelegt)\b|挂断|掛斷",
+    re.I,
+)
+# A customer reporting an earlier internet outage is describing why they
+# called. Exempt only that attributed phrase from phone-outcome matching.
+_PAST_INTERNET_REPORT = re.compile(
+    r"\bthe (?:caller|customer) (?:said|reported|explained|mentioned) (?:that )?"
+    r"(?:their|his|her) (?:(?:home|office) )?(?:internet|broadband|wi-fi) connection "
+    r"(?:had |was )?(?:dropped|disconnected) (?:last (?:night|week|month)|yesterday)\b",
     re.I,
 )
 # Omitted subjects and pronouns can turn an apparent summary into a phone
@@ -169,7 +177,7 @@ def display_summary(value, viewer):
     for sentence in _sentences(text):
         if not any(c.isalpha() for c in sentence):
             continue
-        claim = sentence.strip("“‘\"'«")
+        claim = _PAST_INTERNET_REPORT.sub("a reported internet outage", sentence.strip("“‘\"'«"))
         if (
             _RELEASE.search(claim) or _OUTCOME.search(claim)
             or _IMPLICIT_RESULT.search(claim) or _addresses_reader(sentence)

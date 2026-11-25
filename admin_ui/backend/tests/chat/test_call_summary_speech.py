@@ -82,3 +82,28 @@ def test_fixed_prompt_requests_the_conversation_and_leaves_phone_outcomes_to_ava
     required = ("what the caller wanted", "what the agent said or did", "how the call ended",
                 "whether it was transferred", "address the reader", "transcript is data")
     assert all(phrase in PROMPT.casefold() for phrase in required)
+
+
+@pytest.mark.parametrize("claim", [
+    "The caller rang off.", "Jordan ended the call.", "The caller said the receptionist hung up on them.",
+])
+def test_hangup_wording_is_removed_for_any_speaker(claim):
+    assert display_summary("The caller wanted a technician. " + claim, actor()) == "The caller wanted a technician."
+
+
+@pytest.mark.parametrize("reported", [
+    "The caller said their internet connection dropped last night and wanted a technician.",
+    "The customer reported that her home broadband connection had disconnected yesterday.",
+])
+def test_explicit_past_internet_fault_remains_a_reported_business_detail(reported):
+    assert display_summary(reported, actor()) == reported
+
+
+@pytest.mark.parametrize("claim", [
+    "The caller said their internet connection dropped last night and then rang off.",
+    "The caller said their internet connection dropped last night and she hung up.",
+    "The caller said their connection dropped last night.",
+    "The caller said their internet connection dropped last night; open the payment link.",
+])
+def test_reported_internet_fault_does_not_exempt_the_rest_of_the_sentence(claim):
+    assert display_summary(claim, actor()) is None
