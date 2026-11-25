@@ -31,3 +31,231 @@ Checked on November 24, 2026 against Telegram's published instructions and the A
 - If the test link is missing, check **AVA Bot → Overview** for **Telegram · ready**. If the optional service is offline, use **Retry optional installation**, then **Refresh bot status**.
 
 [Telegram's BotFather guide](https://core.telegram.org/bots/tutorial#obtain-your-bot-token) · [Telegram bot names and usernames](https://core.telegram.org/bots/features#creating-a-new-bot)
+
+## Connect a Slack workspace
+
+Checked on November 24, 2026 against Slack's public app configuration guide and the AVA controls. You need permission to install an app in this workspace. The app-level token connects AVA to Slack. The bot token lets the installed app reply. Keep both in your password manager and never share them in chat.
+
+1. Open [Your Slack Apps](https://api.slack.com/apps) and select **Create New App**.
+2. Choose **Pick features** or **From scratch**, depending on the creation screen.
+3. Give the app a name your operators will recognize.
+4. Select the workspace where those operators use Slack.
+5. Select **Create App**.
+6. In **Basic Information → App Credentials**, copy **App ID** into AVA's **App ID** field.
+7. Open that workspace in a desktop browser. Copy the part beginning with **T** immediately after `/client/` in its address into AVA's **Workspace ID**.
+8. In **OAuth & Permissions → Bot Token Scopes**, use **Add an OAuth Scope** for each of `chat:write`, `app_mentions:read` and `im:history`. These allow replies, mentions and direct messages.
+9. If AVA should also start conversations for reports, after-call posts or alerts, add `im:write`.
+10. Under **Socket Mode**, turn on **Enable Socket Mode**. This gives the bot a private connection to Slack.
+11. Under **Basic Information → App-Level Tokens**, select **Generate Token and Scopes** if Slack hasn't already opened the token dialog.
+12. Give the token a name, such as **AVA connection**.
+13. Select **Add Scope** and choose `connections:write`.
+14. Select **Generate**.
+15. Copy the token beginning with `xapp-` into **App-level token** under **AVA Bot → Channels → Slack**.
+16. Under **Event Subscriptions**, turn on **Enable Events**.
+17. Under **Subscribe to bot events**, add `message.im` and `app_mention`.
+18. Select **Save Changes**.
+19. Under **Interactivity & Shortcuts**, turn on **Interactivity** and save the change.
+20. Under **App Home → Show Tabs**, turn on **Messages Tab**.
+21. Enable **Allow users to send Slash commands and messages from the messages tab**.
+22. Under **OAuth & Permissions**, select **Install to Workspace** or **Install to** followed by the workspace name. Use **Reinstall to Workspace** after changing scopes on an installed app.
+23. Review the workspace name and permissions, then select **Allow**.
+24. Copy **Bot User OAuth Token** into AVA's **Bot token**. The value begins with `xoxb-`.
+25. In the Slack workspace, open the bot user's profile. Use **More → Copy member ID** and paste it into AVA's **Bot user ID**. Use the bot user's ID beginning with **U**. If your workspace hides that profile action, ask the app administrator for the `user_id` returned by Slack's **auth.test** for this bot installation.
+26. In AVA turn on **Enable Slack**.
+27. Select **Save Slack settings**.
+28. In the app's Slack **Messages** tab, send **hello**. AVA uses an incoming message to verify the workspace and app. Before linking, it replies that the chat has no access.
+29. In **My Chat**, choose **Slack** and select **Create linking code**.
+30. Send that code as a direct message to the same app. Look for **Your AVA account is linked.**
+31. Send **How many calls today?** in the same direct message. A reply with today's count confirms both directions work.
+
+**If it doesn't work**
+
+- If Slack has no message box, check **App Home → Messages Tab** and its message permission.
+- If AVA keeps waiting for a connection, check **Workspace ID**, **App ID** and **Bot user ID** belong to the same installation, then send a fresh direct message.
+- If replies work but reports cannot start, add `im:write`, reinstall the app, update **Bot token** if it changed, and send a direct message again.
+
+[Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) · [App Home](https://docs.slack.dev/surfaces/app-home/) · [Workspace ID](https://slack.com/help/articles/221769328-Locate-your-Slack-URL-or-ID) · [Member IDs](https://slack.com/help/articles/360003827751-Create-a-link-to-a-members-profile) · [Slack installation identity](https://docs.slack.dev/reference/methods/auth.test/)
+
+## Prepare a local Evolution instance
+
+Checked on November 24, 2026 against the packaged operator commands and Evolution API 2.3.8. Evolution is the service between AVA and WhatsApp. Ask the person who maintains this AVA installation to run the following commands on its host. Local hosting is for linked-device pairing.
+
+1. Open a terminal in the AVA installation directory.
+2. Choose a dedicated private folder outside the project and its mounted folders. Run `state_dir="$HOME/.ava-whatsapp"` for a new installation using this folder.
+3. Run `python3 scripts/optional-whatsapp.py --state-dir "$state_dir" init`. Look for **Private Evolution configuration is ready**.
+4. Run `python3 scripts/optional-whatsapp.py --state-dir "$state_dir" start`. This starts the three optional services for this installation.
+5. Run `python3 scripts/optional-whatsapp.py --state-dir "$state_dir" create-instance frontdesk` to create an instance named **frontdesk**. You can choose a different dedicated name.
+6. Store the private instance key from the file named by the command in your password manager. Never share its contents in chat or copy the server's master key.
+7. In AVA select **Local Compose profile** under **Evolution hosting**.
+8. Enter **frontdesk** or your chosen name in **Instance name**. Continue with **Pair a dedicated WhatsApp number** to verify the connection.
+
+**If it doesn't work**
+
+- If Docker is unavailable, ask the host administrator to start the installation's Docker service, then repeat **start**.
+- If instance creation says the server is unavailable, let the services finish starting and repeat **create-instance** with the same name and folder.
+- If the host already has an instance with the same name and a different key, choose a new dedicated name. Preserve the existing instance.
+
+[Evolution API 2.3.8](https://github.com/evolution-foundation/evolution-api/releases/tag/2.3.8)
+
+## Pair a dedicated WhatsApp number
+
+Checked on November 24, 2026 against WhatsApp's published device-linking instructions and the AVA controls. Linked-device pairing uses an unofficial integration. WhatsApp can ban the number. Use a dedicated number whose loss would not affect your normal business conversations.
+
+1. Select **Local Compose profile** if your operator completed **Prepare a local Evolution instance**. Otherwise select **Existing Evolution server**.
+2. For an existing server, enter its HTTPS address into **Evolution server URL**. Ask the server administrator for a dedicated linked-device instance with WebSocket events enabled for connection updates, pairing images and incoming messages.
+3. Enter the dedicated instance's exact name in **Instance name**.
+4. Choose **Linked device** under **Connection mode**.
+5. In **Sending number or Meta phone number ID**, enter the number of the dedicated WhatsApp phone, including its country code, using digits only.
+6. Paste that instance's private key into **Evolution API key**. Keep it in your password manager and never share it in messages.
+7. Read and select **Acknowledge linked-device pairing risk** if you accept it.
+8. Turn on **Enable WhatsApp**.
+9. Select **Save WhatsApp settings**.
+10. Select **Show pairing image** on a screen separate from the phone. Keep the image private.
+11. On the dedicated phone, open WhatsApp. On Android open the three-dot menu. On iPhone open **Settings**.
+12. Select **Linked devices → Link a device**.
+13. Use the phone's camera to scan the pairing image in AVA. The image disappears after a verified connection.
+14. In AVA **My Chat**, choose **WhatsApp** and select **Create linking code**.
+15. From your operator's separate WhatsApp account, send that code in a direct message to the dedicated number. Look for **Your AVA account is linked.**
+16. Ask **How many calls today?** in the same conversation. The call count confirms that the dedicated number can receive and reply.
+
+**If it doesn't work**
+
+- If the image has expired, leave **Show pairing image** open for the current image and scan that one.
+- If AVA keeps waiting, check the dedicated phone number, the exact instance name and its key. On an existing server, have its administrator check the instance's WebSocket event settings.
+- If the phone has reached its linked-device limit, review **Linked devices** on the phone and remove an unused session you recognize before retrying.
+
+[WhatsApp device linking](https://faq.whatsapp.com/878854700132604/) · [Evolution instance creation](https://github.com/evolution-foundation/evolution-api/blob/2.3.8/src/api/controllers/instance.controller.ts)
+
+## Connect WhatsApp Cloud through Evolution
+
+Checked on November 24, 2026 against Meta and Evolution documentation. AVA has not verified this mode with a live Meta account. Your business needs an approved WhatsApp Business account and an HTTPS Evolution server administered for that business.
+
+1. In [Meta for Developers](https://developers.facebook.com/apps/), open the business's app with the WhatsApp product. If you are setting up a new business app, follow [Meta's registration and phone setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started/).
+2. In the app's WhatsApp API setup, copy the **Phone number ID** for the dedicated sending number.
+3. Give the number ID and WhatsApp business account ID to your Evolution administrator. Ask them to create a dedicated `WHATSAPP-BUSINESS` instance following [Evolution's Cloud setup](https://github.com/evolution-foundation/docs-evolution/blob/main/v2/en/integrations/cloudapi.mdx), and enable instance connection and incoming message WebSocket events.
+4. Obtain the HTTPS server address, instance name, private instance credential, and webhook verification token from your administrator using your approved password manager. A webhook is the address Meta uses to deliver incoming messages. Evolution's Cloud installation may use a Meta access token as the instance credential. Keep these secrets private.
+5. Open the WhatsApp webhook configuration for the business app in Meta.
+6. Enter the public HTTPS address of the Evolution server followed by `/webhook/meta` in **Callback URL**.
+7. Enter the verification value configured on Evolution in **Verify token**.
+8. Select **Verify and save**.
+9. Subscribe the WhatsApp business account webhook to **messages**.
+10. In **AVA Bot → Channels → WhatsApp**, select **Existing Evolution server**.
+11. Select **Official Cloud API** under **Connection mode**.
+12. Enter the server's HTTPS origin in **Evolution server URL**.
+13. Copy the dedicated name into **Instance name**.
+14. Paste the **Phone number ID** into **Sending number or Meta phone number ID**.
+15. Paste the dedicated instance credential into **Evolution API key**.
+16. Turn on **Enable WhatsApp**.
+17. Select **Save WhatsApp settings**.
+18. Send a direct message from a separate WhatsApp account to the configured business number. Look for **Verified by an inbound customer message** in AVA.
+19. In **My Chat**, choose **WhatsApp** and select **Create linking code**.
+20. Send the one-time code to the business number from that same direct conversation.
+21. Ask **How many calls today?**. A reply with today's count confirms delivery.
+
+**If it doesn't work**
+
+- If Meta cannot verify the address, check that it points to the public Evolution server, including `/webhook/meta`, and confirm the verification token matches the one configured there.
+- If AVA stays at **Set up, not yet verified**, check the **messages** subscription and send a new incoming direct message from a separate account.
+- If AVA rejects the identity, compare the Meta **Phone number ID** with the configured instance. The telephone number, business account ID and phone number ID serve different purposes.
+
+[Meta Cloud API setup](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started/) · [Evolution Cloud setup](https://github.com/evolution-foundation/docs-evolution/blob/main/v2/en/integrations/cloudapi.mdx)
+
+## Choose a Cloud notification template
+
+Checked on November 24, 2026 against Meta's template documentation and AVA's delivery controls. Outside the 24 hours following a customer's message, AVA can send an approved fixed notice inviting them to reply before sending the report.
+
+1. Open [Message templates in WhatsApp Manager](https://business.facebook.com/latest/whatsapp_manager/message_templates) for the sending business account.
+2. Select a template approved for a fixed report notification. If you need a new one, choose **Create template** and follow Meta's review process for your intended use.
+3. Open the approved language version. Check that the message uses fixed text, with no variables, media or buttons that require parameters.
+4. Copy the exact template name into **Approved template name** in AVA's **Official Cloud API** settings.
+5. Enter its exact language code in **Template language**.
+6. Select **I confirm this notification has no variables**.
+7. Select **Save WhatsApp settings**.
+8. Check **Notification template verified** after the provider accepts a real notification. A saved template alone shows as unverified. When the recipient replies, AVA can deliver the held report in the reopened service window.
+
+**If it doesn't work**
+
+- If saving is disabled, fill in both the name and language and confirm the message is fixed. To remove the choice, clear both fields.
+- If the report is held, confirm the template is approved for this business account and language. An incoming direct reply can reopen the service window.
+- If delivery is uncertain, check the receiving conversation before using **Send now**. The first notification may have reached it.
+
+[Meta template fundamentals](https://developers.facebook.com/documentation/business-messaging/whatsapp/templates/overview)
+
+## Link your own chat account
+
+Checked on November 24, 2026 against AVA's account-linking screens. Each operator uses their own named AVA sign-in. Only a verified channel installation can issue a code.
+
+1. Open **My Chat** in AVA, or open **AVA Bot → People → My chat** if you are an administrator.
+2. Choose the service you use under **Chat app**.
+3. Select **Create linking code**. The displayed code is private, works once and expires in ten minutes.
+4. For Telegram, select **Link in Telegram** and press **Start** in the bot's direct conversation. For Slack, open your installed app's **Messages** tab; for WhatsApp, open a direct chat with the dedicated number. Send the code itself in that direct conversation.
+5. Look for **Your AVA account is linked.**
+6. Return to **My Chat** and select **Done** below the code. Your chat account should appear in the list.
+7. Ask **How many calls today?** in the same direct conversation. AVA replies with the count if your account can read call history.
+
+**If it doesn't work**
+
+- If you are signed in as the recovery administrator, sign in as a named operator before creating a code.
+- If the code timed out, select **Create linking code** again. Send the new one directly to the selected bot.
+- If the chat says it has no access, ask an AVA administrator to check that the channel is connected and your account is enabled.
+
+## Enter an AVA Bot license
+
+Checked on November 24, 2026 against the AVA Bot Overview. The license is issued for one installation. Treat its key as private and store it in your password manager.
+
+1. Open **AVA Bot → Overview**.
+2. Find **Trial and license** to see the state reported by the bot.
+3. Select **Request extension** if you need a key. Your mail program opens an addressed draft containing the installation ID and Core version.
+4. Review the draft before sending it yourself. Keep tokens, passwords and call data out of the message.
+5. When you receive the key for this installation, paste it into **License key**. Select **Replace** next to **License key** first if a key is already set.
+6. Select **Save license key**.
+7. Select **Refresh bot status** after the bot's next check. Look for **licensed** under **Trial and license**.
+
+**If it doesn't work**
+
+- If the draft doesn't open, configure your device's default mail application and select **Request extension** again.
+- If the status reports an invalid license, check that you pasted the whole key for this installation.
+- If the bot is offline, select **Retry optional installation**, then **Refresh bot status** before checking the license again.
+
+## Allow a Telegram group
+
+Checked on November 24, 2026 against Telegram's message-link and bot ID formats. Everyone in a group can see a reply posted there. Begin with **Counts only** unless all group members should see call content.
+
+1. Open the intended Telegram group.
+2. Use the group's **Add members** control to add the bot by its exact username.
+3. In a private supergroup, open the menu on an ordinary message and choose **Copy Message Link**. It should start with `https://t.me/c/`. For a basic group or a public username link, ask your Telegram administrator for the numeric chat ID, including its leading minus sign.
+4. In AVA open **AVA Bot → Channels → Allowed Telegram groups**.
+5. Paste the private message link or numeric ID into **Telegram group ID**. AVA converts supported private links into their numeric destination on your device.
+6. Choose **Counts only** or **Call content** under **Group audience**.
+7. Select **Save group**. Verify the displayed numeric ID and audience in the list of allowed groups.
+8. To test messaging from a linked account, use Telegram's **Reply** on one of the bot's own messages in that group and ask **How many calls today?**. Telegram's default privacy mode forwards replies directed at the bot.
+
+**If it doesn't work**
+
+- If **Save group** stays disabled, use the numeric ID or a private supergroup message link. An invitation or username link does not identify a numeric destination.
+- If the bot stays silent, check it belongs to this group and use **Reply** on its message. Privacy mode limits the messages Telegram sends to a bot.
+- If AVA says the chat has no access, link your personal account in **My Chat** and check the saved group ID.
+
+[Telegram private message links](https://core.telegram.org/api/links#message-links) · [Telegram bot ID formats](https://core.telegram.org/api/bots/ids) · [Telegram privacy mode](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get)
+
+## Allow a Slack channel
+
+Checked on November 24, 2026 against Slack's channel controls and AVA's group settings. Channel replies are visible to its members. An administrator selects the maximum information AVA may share there.
+
+1. In Slack open the channel you intend to use.
+2. Select the channel name to open its details.
+3. Under **Integrations → Add an app**, select the installed AVA app.
+4. In the channel details, open **About** and copy **Channel ID** from the bottom of the panel.
+5. In AVA open **AVA Bot → Channels → Allowed Slack groups**.
+6. Paste the ID in **Slack group ID**.
+7. Under **Group audience**, choose **Counts only** or **Call content** after checking who can see the channel.
+8. Select **Save group**. AVA should list the channel ID and chosen audience.
+9. From a linked Slack account, mention the app in that channel and ask **How many calls today?**. AVA should reply in the thread.
+
+**If it doesn't work**
+
+- If the app is missing from **Integrations**, ask a workspace administrator to install it in this workspace.
+- If no reply appears, mention the app directly and check **Event Subscriptions** includes `app_mention`.
+- If AVA reports no access, confirm your personal link and compare the saved channel ID with Slack.
+
+[Adding apps to Slack channels](https://slack.com/help/articles/360001537467) · [Slack app mentions](https://docs.slack.dev/reference/events/app_mention/)

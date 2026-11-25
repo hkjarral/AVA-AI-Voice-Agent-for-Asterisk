@@ -12,8 +12,9 @@ it('separates Slack reply scopes from proactive permission and preserves saved c
     const refresh=vi.fn();
     render(<NativeChannelSettings channel="slack" status={{...base,app_token_set:true,bot_token_set:true,
         team_id:'T123',app_id:'A234',bot_user_id:'U345'}} refresh={refresh}/>);
-    expect(screen.getByText(/app_mentions:read/)).toBeVisible();
-    expect(screen.getByText(/im:write/)).toBeVisible();
+    fireEvent.click(screen.getByText('Connect a Slack workspace',{selector:'summary'}));
+    expect(screen.getByText('app_mentions:read')).toBeVisible();
+    expect(screen.getAllByText('im:write')[0]).toBeVisible();
     fireEvent.click(screen.getByRole('checkbox',{name:'Enable Slack'}));
     vi.mocked(axios.put).mockResolvedValue({});
     fireEvent.click(screen.getByRole('button',{name:'Save Slack settings'}));
@@ -32,7 +33,7 @@ it('keeps the unofficial pairing warning visible, requires consent, and labels C
     expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeEnabled();
     fireEvent.change(screen.getByLabelText('Connection mode'),{target:{value:'WHATSAPP-BUSINESS'}});
     expect(screen.getByText(/has not been exercised against a live Meta account/i)).toBeVisible();
-    expect(screen.getByText(/webhook/i)).toBeVisible();
+    expect(screen.getByText(/Expose and secure Meta’s webhook/)).toBeVisible();
     expect(screen.queryByRole('button',{name:/pairing image/i})).toBeNull();
 });
 it('requests a pairing image only after an administrator opens pairing for a saved linked-device configuration',async()=>{
@@ -67,7 +68,9 @@ it('shows explicit operator commands for the local profile and saves only its in
     vi.mocked(axios.put).mockResolvedValue({});
     render(<NativeChannelSettings channel="whatsapp" status={{...base,api_key_set:true,instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
     fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
-    expect(screen.getByText(/create-instance INSTANCE/)).toBeInTheDocument();
+    const guide=screen.getByText('Prepare a local Evolution instance',{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li')).toHaveLength(8);
+    expect(guide).toHaveTextContent('create-instance frontdesk');
     expect(axios.post).not.toHaveBeenCalled();
     fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({url:'http://evolution-api:8080'})));
@@ -81,4 +84,18 @@ it('requires a replacement instance key when an enabled WhatsApp connection chan
     expect(screen.getByText(/enter the key for the new/i)).toBeVisible();
     fireEvent.change(screen.getByLabelText('Evolution API key'),{target:{value:'replacement-fixture'}});
     expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeEnabled();
+});
+it.each([
+    ['slack',undefined,'Connect a Slack workspace','Bot User OAuth Token'],
+    ['whatsapp','WHATSAPP-BAILEYS','Pair a dedicated WhatsApp number','Link a device'],
+    ['whatsapp','WHATSAPP-BUSINESS','Connect WhatsApp Cloud through Evolution','Verify and save'],
+    ['whatsapp','WHATSAPP-BUSINESS','Choose a Cloud notification template','WhatsApp Manager'],
+] as const)('renders numbered official steps next to each native configuration (%s, %s, %s)',(channel,mode,title,control)=>{
+    render(<NativeChannelSettings channel={channel} status={{...base,mode}} refresh={vi.fn()}/>);
+    const guide=screen.getByText(title,{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThan(4);
+    expect(guide).toHaveTextContent(control);
+    expect(guide).toHaveTextContent(/checked on/i);
+    expect(guide).toHaveTextContent(/if it doesn't work/i);
+    expect(guide.querySelector('a[href^="https://"]')).toBeTruthy();
 });

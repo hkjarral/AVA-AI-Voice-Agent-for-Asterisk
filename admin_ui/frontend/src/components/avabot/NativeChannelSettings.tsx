@@ -1,3 +1,4 @@
+import ExternalSetupGuide from './ExternalSetupGuide';
 import axios from 'axios';
 import {useEffect, useState} from 'react';
 import {Button, Field, Select, TextInput, Toggle} from '../ui';
@@ -99,8 +100,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
     return <section aria-label={name+' connection'} className="space-y-3 rounded-lg border bg-card p-4">
         <h2 className="text-lg font-semibold">{name}</h2>
         {isSlack ? <div className="space-y-1 text-sm text-muted-foreground">
-            <p>Enable Socket Mode, interactivity and the Messages tab. Subscribe to message.im and app_mention. Grant the app connections:write and the bot chat:write, app_mentions:read and im:history.</p>
-            <p>Reinstall the app after scope changes. Add im:write for messages AVA starts, including scheduled reports, after-call posts and alerts.</p>
+            <ExternalSetupGuide title="Connect a Slack workspace"/>
             {status.installation_epoch != null && <p>{status.proactive?'Proactive Slack delivery is available.':'This token permits replies. Proactive Slack delivery is unavailable.'}</p>}
         </div> : <>
             <Field label="Evolution hosting"><Select value={local?'local':'existing'} onChange={e=>{
@@ -110,18 +110,16 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
             }}>
                 <option value="existing">Existing Evolution server</option><option value="local">Local Compose profile</option>
             </Select></Field>
-            {local && <details className="space-y-2 text-sm"><summary>Local hosting setup commands</summary>
-                <p>On the deployment host, choose a private folder outside the checkout. From the project directory, run these commands and replace INSTANCE with your dedicated instance name.</p>
-                <pre className="overflow-x-auto rounded border p-2">{'python3 scripts/optional-whatsapp.py --state-dir PRIVATE_FOLDER init\npython3 scripts/optional-whatsapp.py --state-dir PRIVATE_FOLDER start\npython3 scripts/optional-whatsapp.py --state-dir PRIVATE_FOLDER create-instance INSTANCE'}</pre>
-                <p>Enter the instance name, dedicated phone number and the instance key from PRIVATE_FOLDER/INSTANCE.key below. The bot connects to {localOrigin}.</p>
-            </details>}
+            {local && <ExternalSetupGuide title="Prepare a local Evolution instance" expanded/>}
             <Field label="Connection mode"><Select value={mode} onChange={e=>{setMode(e.target.value);setAck(false);}}>
                 <option value={linked}>Linked device</option><option value={cloud} disabled={local}>Official Cloud API</option></Select></Field>
+            <ExternalSetupGuide title={mode===linked?'Pair a dedicated WhatsApp number':'Connect WhatsApp Cloud through Evolution'}/>
             {mode===linked ? <p className="text-sm">Linked-device pairing is unofficial. The number can be banned. Use a dedicated WhatsApp number.</p> :
             <div className="space-y-1 text-sm"><p>Official Cloud API mode follows Meta and Evolution documentation and has not been exercised against a live Meta account by the AVA project.</p>
                 <p>Expose and secure Meta’s webhook on your Evolution server. AVA connects outbound to Evolution.</p>
                 <p>{status.mode===cloud && status.installation_epoch!=null?'Verified by an inbound customer message.':status.enabled && status.mode===cloud ? 'Set up, not yet verified. Waiting for an authenticated inbound customer message.' : 'An authenticated inbound customer message verifies the configured connection.'}</p>
                 <p>{status.mode===cloud && status.template_verified?'Notification template verified.':'Notification template delivery has not yet been verified.'}</p>
+                <ExternalSetupGuide title="Choose a Cloud notification template"/>
                 <Field label="Approved template name" hint="Choose an existing static notification approved by Meta.">
                     <TextInput value={templateName} onChange={e=>{setTemplateName(e.target.value);setFixedNotice(false);}}/></Field>
                 <Field label="Template language"><TextInput value={language} onChange={e=>{setLanguage(e.target.value);setFixedNotice(false);}}/></Field>

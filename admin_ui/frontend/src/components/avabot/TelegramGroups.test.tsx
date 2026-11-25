@@ -33,3 +33,26 @@ it('reviews Slack group changes against the selected installation',async()=>{
     fireEvent.click(screen.getByRole('button',{name:'Save group'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',{channel:'slack',group_id:'C123',audience:'counts',expected_epoch:7}));
 });
+it('locally converts a copied private supergroup message link and shows the reviewed numeric destination',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    vi.mocked(axios.put).mockResolvedValue({data:null});
+    render(<TelegramGroups epoch={2}/>);
+    const input=screen.getByLabelText('Telegram group ID');
+    fireEvent.change(input,{target:{value:'https://t.me/c/123456789/41'}});
+    expect(input).toHaveValue('-1000123456789');
+    fireEvent.click(screen.getByRole('button',{name:'Save group'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/groups',
+        {channel:'telegram',group_id:'-1000123456789',audience:'counts',expected_epoch:2}));
+    fireEvent.change(input,{target:{value:'https://example.invalid/c/123456789/41'}});
+    expect(screen.getByRole('button',{name:'Save group'})).toBeDisabled();
+});
+it.each(['telegram','slack'] as const)('mounts the numbered group guide beside %s destination controls',async channel=>{
+    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    render(<TelegramGroups channel={channel} epoch={1}/>);
+    const title=channel==='telegram'?'Allow a Telegram group':'Allow a Slack channel';
+    const guide=screen.getByText(title,{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThan(5);
+    expect(guide).toHaveTextContent('Save group');
+    expect(guide).toHaveTextContent(/If it doesn't work/);
+    await screen.findByText(/No .* groups allowed/);
+});

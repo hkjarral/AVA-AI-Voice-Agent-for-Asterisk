@@ -50,3 +50,10 @@ describe('My chat', () => {
         expect(screen.queryByRole('button', { name: 'Create linking code' })).toBeNull();
     });
 });
+it('shows the shared numbered direct-link check next to the named account controls',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    render(<MyChatPanel named/>);
+    const steps=(await screen.findByText('Link your own chat account',{selector:'summary'})).closest('details')!;
+    expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
+    expect(steps).toHaveTextContent('Your AVA account is linked.');
+});

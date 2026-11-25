@@ -1,3 +1,4 @@
+import ExternalSetupGuide from '../avabot/ExternalSetupGuide';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select } from '../ui';
@@ -93,6 +94,7 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                         Link your account in a direct message. Your chat provider stores messages
                         you send and receive.
                     </p>
+                    <ExternalSetupGuide title="Link your own chat account"/>
                     <div className="flex flex-wrap items-end gap-3">
                         <Field label="Chat app">
                             <Select

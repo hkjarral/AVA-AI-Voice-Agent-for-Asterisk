@@ -27,7 +27,7 @@ it('offers status, Telegram setup, people, activity and empty report and calling
     for (const [tab,label] of [['Channels','Telegram'],['People','Linked operator accounts'],['Activity','Signed chat activity'],
                               ['Calling','No calls requested from chat.'],['Reports','My report schedules']]) {
         fireEvent.click(screen.getByRole('tab',{name:tab}));
-        expect(screen.getByText(label)).toBeVisible();
+        expect(tab==='Channels'?screen.getByRole('heading',{name:'Telegram'}):screen.getByText(label)).toBeVisible();
     }
 });
 
@@ -40,5 +40,12 @@ it('opens both configured channel cards from the normal Channels tab',async()=>{
     fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
     expect(screen.getByRole('region',{name:'Slack connection'})).toBeVisible();
     expect(screen.getByRole('region',{name:'WhatsApp connection'})).toBeVisible();
-    expect(screen.getByText(/dedicated WhatsApp number/i)).toBeVisible();
+    expect(screen.getByText(/The number can be banned/i)).toBeVisible();
+});
+it('places the numbered extension and verification guide by the installation license field',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{generation:1,enabled:false,channel_state:'offline',install_id:'fixture',core_version:'fixture'}});
+    render(<AvaBotPage named/>);
+    const steps=(await screen.findByText('Enter an AVA Bot license',{selector:'summary'})).closest('details')!;
+    expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
+    expect(steps).toHaveTextContent('Save license key');
 });

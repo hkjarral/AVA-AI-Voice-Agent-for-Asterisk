@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AVA Bot now shows dated, numbered instructions beside Slack, WhatsApp, group, account linking and license controls, using the same steps as the operator guide.
+
 - Added archive privacy checks for all three chat channels across configuration backups and support downloads.
 
 - Scheduled chat reports include call counts by Agent. Named operators can open their own held WhatsApp Cloud report from Reports while the delivery window is closed.

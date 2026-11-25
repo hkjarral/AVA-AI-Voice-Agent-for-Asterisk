@@ -1,3 +1,4 @@
+import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
 import axios from 'axios';
 import { useState } from 'react';
 import AssistantActivity from '../components/chat/AssistantActivity';
@@ -29,6 +30,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
         <h2 className="text-lg font-semibold">Trial and license</h2>
         <p>{status.license_state ?? 'Awaiting bot status'}{status.days_remaining !== null && status.license_state !== 'idle' && ' · '+status.days_remaining+' days remaining'}</p>
         {status.warn && <p role="status">Request an extension to keep chat available.</p>}
+        <ExternalSetupGuide title="Enter an AVA Bot license"/>
         <SecretInput name="ava_bot_license_key" label="License key" tooltip="The bot verifies the key for this installation."
             value={key || (status.license_key_set ? {set:true} : '')} onChange={setKey}/>
         {error && <p role="alert">{error}</p>}
