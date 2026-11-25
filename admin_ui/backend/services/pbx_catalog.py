@@ -32,7 +32,10 @@ def validate(key, data, *, listing_schema=1):
         raise ValueError()
     if listing_schema == 2:
         return _validate_pjsip(key, data)
-    from pbx_helper import catalog_media
+    from pbx_helper import catalog_media, catalog_workload
+
+    if key in catalog_workload.KEYS:
+        return catalog_workload.validate(key, data)
 
     if key in catalog_media.KEYS:
         return catalog_media.validate(key, data)

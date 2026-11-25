@@ -4,6 +4,8 @@ import re
 from . import ctl
 
 COMMANDS = {
+    "taskprocessors": ctl.Command.TASKPROCESSORS,
+    "taskprocessor_alerts": ctl.Command.TASKPROCESSOR_ALERTS,
     "modules": ctl.Command.MODULES,
     "module": ctl.Command.MODULE_EXACT,
     "codecs": ctl.Command.CODECS,
@@ -54,6 +56,7 @@ GROUP_FOR.update(
 GROUP_FOR["pjsip_version"] = "version"
 
 GROUP_FOR["module"] = "modules"
+GROUP_FOR.update({"taskprocessors": "workload", "taskprocessor_alerts": "workload"})
 
 
 class Refused(ValueError):
@@ -183,6 +186,12 @@ def parse(key, text, *, queue=None, module=None, listing_schema=1):
         if queue is not None:
             raise ctl.UnrecognisedOutput()
         return catalog_pjsip.parse(key, text)
+    if key in {"taskprocessors", "taskprocessor_alerts"}:
+        from . import catalog_workload
+
+        if queue is not None:
+            raise ctl.UnrecognisedOutput()
+        return catalog_workload.parse(key, text)
     if key in {"modules", "module"}:
         from . import catalog_modules
 

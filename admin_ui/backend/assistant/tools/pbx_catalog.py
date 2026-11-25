@@ -152,12 +152,29 @@ class ContactsV2(BaseModel):
     inventory_complete: Literal[True]
 
 
+class Taskprocessors(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reported_taskprocessors: int = Field(strict=True, ge=1, le=500)
+    queued_tasks: int = Field(strict=True, ge=0, le=2**53 - 1)
+    nonempty_queues: int = Field(strict=True, ge=0, le=500)
+    largest_current_queue: int = Field(strict=True, ge=0, le=2**53 - 1)
+    historical_max_depth: int = Field(strict=True, ge=0, le=2**53 - 1)
+    processed_tasks: int = Field(strict=True, ge=0, le=2**53 - 1)
+
+
+class TaskprocessorAlerts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reported_alerted_subsystems: Literal[0]
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
     observed_at: float | None = None
     data: (
-        Codecs
+        Taskprocessors
+        | TaskprocessorAlerts
+        | Codecs
         | Channeltypes
         | FileFormats
         | ImageFormats
@@ -179,7 +196,7 @@ class Result(BaseModel):
     ) = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Counts cover parsed displayed rows; inventory_complete refers only to that CLI listing when a matching total is present, not overall PBX health. Reviewed ringall queue rows remain restricted; exact named queues may include Local waiting callers. PJSIP listing schema2 distinguishes Unavailable/Not in use endpoint rows and Avail/NonQual/Unavail contacts. Unavail is Asterisk’s reported qualification failure, not proof of carrier or call health. NonQual is unqualified with unknown current reachability; contact presence does not establish registration or phone-line health. Module counts reconcile displayed rows with their native total, not overall health. A named module requires one unique exact match; substring or ambiguous matches yield unknown. Module names/descriptions never leave the helper. Other layouts yield unknown. Do not interpret unknown as offline or empty."
+        "Only the requested reviewed display is observed. Task queues are point-in-time workload counts, not CPU utilization, calls or health. Historical maximum depth and processed tasks are lifetime counters, not current backlog or observed alerts. Only the native zero-alerted-subsystem layout is verified; positive or unfamiliar alert rows return unknown. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Counts cover parsed displayed rows; inventory_complete refers only to that CLI listing when a matching total is present, not overall PBX health. Reviewed ringall queue rows remain restricted; exact named queues may include Local waiting callers. PJSIP listing schema2 distinguishes Unavailable/Not in use endpoint rows and Avail/NonQual/Unavail contacts. Unavail is Asterisk’s reported qualification failure, not proof of carrier or call health. NonQual is unqualified with unknown current reachability; contact presence does not establish registration or phone-line health. Module counts reconcile displayed rows with their native total, not overall health. A named module requires one unique exact match; substring or ambiguous matches yield unknown. Module names/descriptions never leave the helper. Other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -208,7 +225,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. NonQual never means offline or reachable. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. NonQual never means offline or reachable. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)

@@ -11,7 +11,8 @@ LEGACY_GROUPS = ("uptime", "channels", "pjsip_module")
 PREVIOUS_GROUPS = (*LEGACY_GROUPS, "queues", "endpoints", "contacts")
 VERSION_GROUPS = (*PREVIOUS_GROUPS, "version")
 MEDIA_GROUPS = (*VERSION_GROUPS, "media_inventory")
-GROUPS = (*MEDIA_GROUPS, "modules")
+MODULE_GROUPS = (*MEDIA_GROUPS, "modules")
+GROUPS = (*MODULE_GROUPS, "workload")
 
 
 class Policy(BaseModel):
@@ -27,6 +28,7 @@ class Policy(BaseModel):
             "version",
             "media_inventory",
             "modules",
+            "workload",
         ],
         StrictBool,
     ]
@@ -82,6 +84,7 @@ def read_in(db):
                 set(PREVIOUS_GROUPS),
                 set(VERSION_GROUPS),
                 set(MEDIA_GROUPS),
+                set(MODULE_GROUPS),
             )
         ):
             document = {"enabled": {**defaults()["enabled"], **document["enabled"]}}

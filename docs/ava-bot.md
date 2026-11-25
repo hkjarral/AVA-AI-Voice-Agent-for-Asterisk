@@ -405,7 +405,11 @@ Core and the bot negotiate operator-alert button support without changing API ve
 To receive **Daily checks passed**, choose a local time under **AVA Bot → Alerts** and enable the check. AVA looks for fresh evidence during the next five minutes. A missing daylight-saving time is skipped, and a repeated hour can yield one notice for the day. AVA needs a current PBX connection, positive registration and selected-extension checks, recent ordinary call evidence, and current serviceability of the agents’ providers. A configured provider name alone cannot prove serviceability. If any required check lacks evidence, or a warning or critical alert is open, AVA withholds the message. The schedule creates no provider traffic.
 
 
-### Local Asterisk operations
+#### PBX workload checks
+
+Enable **PBX workload** under **Asterisk status checks** to read task queues in the browser or a direct assistant. Current queued work is separate from historical maximum depth and processed tasks. Neither is a CPU usage or call-health measurement. **Workload display** can also request Asterisk's reported taskprocessor subsystem alerts; only its verified zero-alert layout is supported, while positive or unfamiliar output remains unknown. A zero is not an all-clear. Names are omitted, and enabling this group does not create a monitor or an action.
+
+## Local Asterisk operations
 
 In **AVA Bot → Operations**, an administrator can enable dialplan reloads, PJSIP reloads or endpoint qualification. Each has a separate switch and an installation limit of five approvals per UTC day. Request one operation in your linked direct chat. A qualify request needs the exact endpoint identifier. Read the card and confirm it before the deadline.
 

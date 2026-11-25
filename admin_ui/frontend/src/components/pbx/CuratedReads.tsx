@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, Toggle, TextInput, Select} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -11,6 +11,7 @@ type Observation = {
     data: Record<string, number | string | boolean> | null;
 };
 const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'workload', label: 'PBX workload', command: 'core show taskprocessors' },
     { key: 'media_inventory', label: 'Media inventory', command: 'core show codecs' },
     { key: 'version', label: 'Asterisk version', command: 'core show version' },
     { key: 'queues', label: 'Queue display counts', command: 'queue show' },
@@ -43,6 +44,10 @@ function detail(key: Key, value: Observation) {
         }
     }
     const data = value.data;
+    if (key === 'workload') {
+        if ('reported_alerted_subsystems' in data) return `Asterisk reported ${data.reported_alerted_subsystems} alerted taskprocessor subsystems. Only the zero-alert listing is currently verified; positive or unfamiliar listings remain unknown. This does not establish PBX health.`;
+        return `Asterisk listed ${data.reported_taskprocessors} taskprocessors with ${data.queued_tasks} queued tasks across ${data.nonempty_queues} nonempty queues. The largest current queue is ${data.largest_current_queue}; the historical maximum depth is ${data.historical_max_depth}. The processed-task counter totals ${data.processed_tasks}. Historical counters are not current backlog or reported subsystem alerts.`;
+    }
     if (key === 'modules') {
         if (data.state) {
             if (data.state === 'not_loaded') return 'The exact requested module was not listed. This does not establish phone-line health.';
@@ -79,6 +84,7 @@ function detail(key: Key, value: Observation) {
 }
 export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
+    const [workloadForm, setWorkloadForm] = useState('core show taskprocessors');
     const [mediaForm, setMediaForm] = useState('core show codecs');
     const [versionForm, setVersionForm] = useState('core show version');
     const [module, setModule] = useState('');
@@ -109,6 +115,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const choices = form.value?.enabled;
     const busy = form.saving || reading;
     async function read(key: Key, command: string) {
+        if (key === 'workload') command = workloadForm;
         if (key === 'media_inventory') command = mediaForm;
         if (key === 'version') command = versionForm;
         if (key === 'modules' && !moduleValid) return;
@@ -185,6 +192,15 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             <TextInput aria-label="One exact queue (optional)" value={queue} maxLength={64} disabled={busy || !settings.enabled.queues}
                                 onChange={event => {setQueue(event.target.value); setResults(previous => ({...previous, queues: undefined}));}} />
                             <span className="block text-sm">Leave blank for the reviewed queue listing. Queue names are case-sensitive; only letters, digits, underscore and hyphen are supported. Other layouts remain unknown.</span>
+                        </label>}
+                        {group.key === 'workload' && <label className="w-full space-y-1">
+                            <span>Workload display</span>
+                            <Select aria-label="Workload display" value={workloadForm} disabled={busy || !settings.enabled.workload}
+                                onChange={event => {setWorkloadForm(event.target.value); setResults(previous => ({...previous, workload: undefined}));}}>
+                                <option value="core show taskprocessors">Current task queues and historical counters</option>
+                                <option value="core show taskprocessor alerted subsystems">Reported taskprocessor subsystem alerts</option>
+                            </Select>
+                            <span className="block text-sm">This measures task queues, not calls. It does not measure CPU use or call health. Unverified output remains unknown.</span>
                         </label>}
                         {group.key === 'media_inventory' && <label className="w-full space-y-1">
                             <span>Media display</span>

@@ -6,6 +6,7 @@ import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
+    workload: false,
     modules:false,
     media_inventory: false,
     version: false,
@@ -240,4 +241,20 @@ it('groups optional exact-module checks with aggregate inventory and refuses ext
     await screen.findByText('The exact requested module is not running. Its use count is 2. This is not a phone-line health check.');
     expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'module show like app_queue.so'});
     expect(screen.queryByText(/Synthetic queue description/)).not.toBeInTheDocument();
+});
+
+it('distinguishes current workload, historical depth and Asterisk alert observations', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,workload:true}}});
+    vi.mocked(axios.post).mockResolvedValueOnce({data:{coverage:'known',observed_at:1,data:{reported_taskprocessors:1,queued_tasks:2,nonempty_queues:1,largest_current_queue:2,historical_max_depth:9,processed_tasks:12}}})
+        .mockResolvedValueOnce({data:{coverage:'known',observed_at:2,data:{reported_alerted_subsystems:0}}});
+    render(<CuratedReads canManage={false}/>);
+    fireEvent.click(await screen.findByRole('button',{name:'Read PBX workload'}));
+    expect(await screen.findByText(/2 queued tasks across 1 nonempty queues.*historical maximum depth is 9/)).toBeVisible();
+    expect(screen.getByText(/does not measure CPU use or call health/)).toBeVisible();
+    expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show taskprocessors'});
+    fireEvent.change(screen.getByRole('combobox',{name:'Workload display'}),{target:{value:'core show taskprocessor alerted subsystems'}});
+    expect(screen.queryByText(/historical maximum depth is 9/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button',{name:'Read PBX workload'}));
+    expect(await screen.findByText(/reported 0 alerted taskprocessor subsystems/)).toBeVisible();
+    expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show taskprocessor alerted subsystems'});
 });

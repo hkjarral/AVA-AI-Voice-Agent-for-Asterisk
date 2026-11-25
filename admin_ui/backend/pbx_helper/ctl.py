@@ -15,6 +15,8 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Command(Enum):
+    TASKPROCESSORS = "core show taskprocessors"
+    TASKPROCESSOR_ALERTS = "core show taskprocessor alerted subsystems"
     CODECS = "core show codecs"
     CODECS_AUDIO = "core show codecs audio"
     CODECS_VIDEO = "core show codecs video"
