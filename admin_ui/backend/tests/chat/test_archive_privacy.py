@@ -3,13 +3,14 @@
 import asyncio
 import io
 import json
+import sqlite3
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from api import config, support, system
+from api import calls, config, support, system
 from services import bot_control, chat_channels, chat_links
 from src.core.call_history import CallHistoryStore, CallRecord
 from test_account_backup import MEMBER, site
@@ -129,6 +130,30 @@ def test_chat_private_db_excluded_from_all_download_archives(
         tool_calls=[{"name": "fixture"}],
     )
     assert asyncio.run(history.save(record))
+    # Populate the actual notes table through a named call-content session. An exported
+    # SQLite file, prose in a support bundle, or an accidental JSON join must be caught.
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(tmp_path / "calls.db"))
+    monkeypatch.setattr(calls, "_get_call_history_store", lambda: history)
+    monkeypatch.setattr(calls, "_agent_name_map", lambda: {})
+    site.client.app.include_router(calls.router, prefix="/api")
+    note_text = "Synthetic private call note unique to the notes table"
+    note_path = f"/api/calls/{record.id}/notes"
+    named_session = {"Authorization": "Bearer " + site.login()}
+    created = site.client.post(
+        note_path, headers=named_session, json={"text": note_text, "follow_up": True}
+    )
+    assert (
+        created.status_code == 200 and created.json()["notes"][0]["text"] == note_text
+    )
+    private_chat.extend((note_text.encode(), created.json()["notes"][0]["id"].encode()))
+    for extension in ("csv", "json"):
+        exported = site.client.get(
+            f"/api/calls/export/{extension}", params={"outcome": record.outcome}
+        )
+        assert (
+            exported.status_code == 200 and record.call_id.encode() in exported.content
+        )
+        assert all(value not in exported.content for value in private_chat)
     monkeypatch.setattr(support, "_call_store", lambda: history)
     monkeypatch.setattr(system, "get_basic_system_info", lambda: {"status": "synthetic system"})
     monkeypatch.setattr(
@@ -177,3 +202,49 @@ def test_chat_private_db_excluded_from_all_download_archives(
         assert expected <= members.keys()
         assert ".env" not in members and MEMBER not in members
         assert_archive_private(members, private_chat)
+
+
+@pytest.mark.parametrize("mode", ["single", "retention"])
+def test_private_call_notes_removed_by_normal_record_erasure(
+    site, tmp_path, monkeypatch, mode
+):
+    path = tmp_path / "calls.db"
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(path))
+    history = CallHistoryStore(str(path))
+    now = datetime.now(timezone.utc)
+    old = now - timedelta(days=3)
+    records = [
+        CallRecord(call_id="old", start_time=old, end_time=old),
+        CallRecord(call_id="kept", start_time=now, end_time=now),
+    ]
+    site.client.app.include_router(calls.router, prefix="/api")
+    monkeypatch.setattr(calls, "_get_call_history_store", lambda: history)
+    named_session = {"Authorization": "Bearer " + site.login()}
+    for record in records:
+        assert asyncio.run(history.save(record))
+        route = f"/api/calls/{record.id}/notes"
+        site.client.post(
+            route,
+            headers=named_session,
+            json={"text": "private " + record.call_id, "follow_up": True},
+        ).raise_for_status()
+    if mode == "single":
+        site.client.delete(f"/api/calls/{records[0].id}").raise_for_status()
+    else:
+        site.client.delete(
+            "/api/calls", params={"older_than_days": 1}
+        ).raise_for_status()
+    assert (
+        site.client.get(
+            f"/api/calls/{records[0].id}/notes", headers=named_session
+        ).status_code
+        == 404
+    )
+    response = site.client.get(
+        f"/api/calls/{records[1].id}/notes", headers=named_session
+    )
+    assert response.json()["notes"][0]["text"] == "private kept"
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT record_id FROM call_notes").fetchall() == [
+            (records[1].id,)
+        ]
