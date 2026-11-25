@@ -8,6 +8,8 @@ Open **System → Asterisk** or the Asterisk step of the setup wizard. Run detec
 | Plain Asterisk on the AVA host | Follow the guided instructions for the detected configuration directory. Add missing include lines once, confirm the generated contexts do not collide with existing routes, reload and choose Verify. |
 | Asterisk on another host | Make the guided changes on the PBX. Supply a unique read-write ARI login through the protected connection form. Verify shows which checks can reach the remote PBX. |
 
+Follow the numbered procedures displayed in AVA for [guided setup on FreePBX or plain Asterisk](../admin_ui/frontend/src/content/pbx-guided-setup.md) and [verifying two-way audio with a phone](../admin_ui/frontend/src/content/pbx-handset-check.md).
+
 ## Optional internal test extension
 
 Automatic setup can route a number dialled from an internal phone to an active Agent. New installations start with the option off. Choose **Set an extension**, enter 1–16 digits and select an Agent. Preview the route and approve the changes. The host CLI uses the same preview with `aava asterisk setup --test-extension 0091 --agent desk`. Replace the example number and slug with your own.

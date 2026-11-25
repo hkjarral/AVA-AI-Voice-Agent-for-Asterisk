@@ -176,6 +176,12 @@ it('displays server-supplied guided text and verifies without an apply request',
     render(<SetupPanel location="wizard" canManage />);
     expect(await screen.findByText('#include extensions_custom.conf')).toBeVisible();
     expect(screen.getByText('Add only if absent.')).toBeVisible();
+    const guide = screen.getByRole('region', {name: 'Guided PBX instructions'});
+    expect(guide.querySelectorAll('ol').length).toBeGreaterThanOrEqual(3);
+    expect(guide).toHaveTextContent('Asterisk REST Interface Users');
+    expect(guide).toHaveTextContent('ARI Username');
+    expect(guide).toHaveTextContent('Apply Config');
+    expect(guide).toHaveTextContent('dialplan reload');
     fireEvent.click(button('Verify'));
     await waitFor(() =>
         expect(

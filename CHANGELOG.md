@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Guided Asterisk setup and the handset audio check show numbered operator instructions shared with the setup manual.
+
 - Home keeps the last PBX checklist observations visible for up to a minute while it refreshes an expired sample.
 
 - Asterisk connection checks use verified setup and self-test results. Home refreshes those checks in the background, and the host CLI exits nonzero when a check fails. Self-test and human audio confirmation require the administrator’s own session. Asterisk also expires diagnostic media channels if the engine exits during testing.

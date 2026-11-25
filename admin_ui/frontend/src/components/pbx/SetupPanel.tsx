@@ -1,3 +1,5 @@
+import ReactMarkdown from 'react-markdown';
+import guidedSetup from '../../content/pbx-guided-setup.md?raw';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, TextInput, Toggle } from '../ui';
@@ -528,6 +530,9 @@ function SetupTransaction({
                         {guided && (
                             <div className="space-y-2">
                                 <h3 className="font-semibold">Guided setup</h3>
+                                <section aria-label="Guided PBX instructions" className="prose prose-sm max-w-none">
+                                    <ReactMarkdown>{guidedSetup}</ReactMarkdown>
+                                </section>
                                 {setup.guided_credentials && <p>{setup.guided_credentials}</p>}
                                 {setup.guided_files?.map(file => (
                                     <article key={file.path}>
