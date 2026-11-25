@@ -6,8 +6,9 @@ The classification is independent of any optional model summary.
 """
 
 import asyncio
-from dataclasses import dataclass
+from dataclasses import replace
 from datetime import datetime, timezone
+from enum import StrEnum
 import json
 import math
 import re
@@ -17,8 +18,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import httpx
 
 from assistant.redaction import redact_for
+from services import call_summary, chat_authority
 from services.chat_report_events import _has_content, _history_enabled, _history_path, _reader
 from services.viewer_projection import display_id
+from src.core.admin_request_auth import MAX_BODY as ENGINE_REQUEST_BYTES
 from src.core.call_history import ordinary_call_predicate
 from src.core.call_stages import compute_stages
 
@@ -29,21 +32,7 @@ _STAGES = {
     "speech_recognised": "recognising speech",
     "reply_generated": "generating a reply",
     "reply_spoken": "playing a reply",
-    "tools": "running a tool",
     "transfer": "transferring the call",
-}
-# Summaries may describe caller topics only. Neither transcripts nor free-form
-# model text can set or contradict the recorded outcome on this card.
-_TOPICS = {
-    "appointments": r"appointments?|bookings?|reschedule",
-    "opening hours": r"hours|opening times?",
-    "billing": r"bill(?:s|ing)?|payments?|invoices?|refunds?",
-    "prices": r"prices?|pricing|quotes?",
-    "orders": r"orders?|purchases?",
-    "delivery": r"deliver(?:y|ies)|shipping|shipments?",
-    "availability": r"availability|in stock",
-    "location": r"location|directions?|address",
-    "technical support": r"technical support|troubleshoot(?:ing)?",
 }
 _STRUCTURED = (
     "conversation_history",
@@ -64,7 +53,24 @@ _PRIVATE = (
     "transfer_destination",
 )
 _BUDGET = 65536
-_OFF = "Summary unavailable: no assistant model is set up."
+CONTENT_BYTES = 512 * 1024  # Shared by transcript pages and the bounded model-source read.
+
+
+class Guidance(StrEnum):
+    """Operator-facing fallback strings for missing call-card facts and content."""
+    TIME = "AVA has no usable start time. Open Call History to check the call."
+    DURATION = "AVA has no usable duration. Open Call History to check the call."
+    AGENT = "AVA has no verified agent name. Open Call History to check the call."
+    OUTCOME = "AVA has no recorded outcome it can verify. Open Call History to review the call."
+    FAILURE = "AVA recorded a call error without a failing step. Open Call History to see the call details."
+    TRANSFER = "AVA requested a transfer but the phone system did not confirm the handoff. Open Call History for details."
+    NO_MODEL = "Add an assistant model in AVA, Providers, to get a summary on each card."
+    MODEL_ERROR = "Summary could not be written. Tap Full summary and transcript."
+    SILENT = "No conversation took place."
+    TRANSCRIPT = "AVA saved no transcript for this call. Open Call History to check the recording."
+    MODEL_LIMIT = "This conversation is too long for a card summary. Tap Full summary and transcript to read it."
+    CONTENT_LIMIT = "The stored call content exceeds the chat limit or could not be read. Open Call History in AVA."
+
 
 
 def _can_read(viewer):
@@ -78,16 +84,16 @@ def _map(value):
 def _verdict(record):
     stages = {s.name: s for s in compute_stages(record)}
     outcome = record.get("outcome")
-    failure = next((s for s in stages.values() if s.status == "failed"), None)
+    failure = next((s for s in stages.values() if s.status == "failed" and s.name != "tools"), None)
     if failure:
         action = (
             "connecting to the provider"
             if failure.detail.startswith("provider setup:")
             else _STAGES[failure.name]
         )
-        return "failed", f"Failed while {action}"
+        return "failed", f"Failed while {action}. Open Call History to check the failing step."
     if outcome in ("error", "failed"):
-        return "failed", "Failed; stage unconfirmed"
+        return "failed", Guidance.FAILURE
     transfer = stages["transfer"]
     if transfer.detail == "answered":
         return "handled", "transfer_answered"
@@ -104,7 +110,7 @@ def _verdict(record):
         "transfer requested",
         "PBX confirmation missing",
     ):
-        return "unknown", "Transfer requested; handoff unconfirmed"
+        return "unknown", Guidance.TRANSFER
     if transfer.detail == "handed to the PBX, answer not verified" or outcome == "transferred":
         return "handled", "transfer_unconfirmed"
     category = {"completed": "handled", "abandoned": "missed", "no_input_timeout": "missed"}.get(
@@ -119,12 +125,12 @@ def _verdict(record):
             return category, "The call ended during the greeting (from the caller’s side or the phone system)"
         return category, "The call ended from the caller’s side or the phone system"
     if transfer.detail == "transfer requested":
-        return category, "Transfer requested; handoff unconfirmed"
+        return category, Guidance.TRANSFER
     return category, {
         "completed": "Handled",
         "abandoned": "The call ended before a conversation was recorded",
         "no_input_timeout": "No response before the timeout",
-    }.get(outcome, "Outcome unconfirmed")
+    }.get(outcome, Guidance.OUTCOME)
 
 
 def classify(call):
@@ -148,6 +154,50 @@ def _safe_field(viewer, value, source, pattern):
     return value
 
 
+def spoken_turns(history):
+    if not isinstance(history, list):
+        return []
+    return [
+        turn for turn in history
+        if isinstance(turn, dict)
+        and turn.get("role") in ("user", "assistant")
+        and isinstance(turn.get("content"), str)
+        and turn["content"].strip()
+    ]
+
+
+def _empty_summary(record):
+    # A missing transcript alone cannot prove silence on older or non-transcribing calls.
+    block = _map(_map(record.get("diagnostics_snapshot")).get("stage_events"))
+    events = _map(block.get("events"))
+    heard_speech = "user_transcript_first_final" in events or bool(record.get("total_turns"))
+    if block.get("pre_registration") is True or (
+        record.get("outcome") == "no_input_timeout" and not heard_speech
+    ):
+        return Guidance.SILENT
+    return Guidance.TRANSCRIPT
+
+
+def _tool_warning(record, viewer):
+    block = _map(_map(record.get("diagnostics_snapshot")).get("stage_events"))
+    rows = block.get("tools") if block.get("v") == 1 else None
+    failed = [r for r in rows if _map(r).get("status") == "failed"] if isinstance(rows, list) else []
+    if not failed:
+        # Older calls may only have the terminal execution-history records.
+        history = record.get("tool_calls")
+        if isinstance(history, list):
+            failed = [r for r in history if _map(r).get("status") in ("failed", "error", "failure")]
+    if not failed:
+        return None
+    candidates = dict.fromkeys(display_id(r.get("name"), None) for r in failed)
+    candidates = [name for name in candidates if name and name != "unknown"][:3]
+    safe = redact_for(viewer, candidates, source=record)
+    names = [" ".join(re.split(r"[._-]+", name)) for name, checked in zip(candidates, safe) if checked == name]
+    label = "One tool did not work during the call" if len(failed) == 1 else "Some tools did not work during the call"
+    detail = ": " + ", ".join(names[:3]) if names else ""
+    return f"{label}{detail}. Open Call History for details."
+
+
 def _private_projection(record, viewer):
     source = {k: v for k, v in record.items() if k in _PRIVATE and k != "caller_name"}
     name = _safe_field(
@@ -160,25 +210,19 @@ def _private_projection(record, viewer):
     obs = _map(_map(_map(record.get("diagnostics_snapshot")).get("stage_events")).get("transfer"))
     if obs and obs.get("attempt") != 1:
         destination = None
-    turns = record.get("conversation_history")
-    topics = []
-    if isinstance(turns, list):
-        utterances = [
-            t["content"]
-            for t in turns[:120]
-            if isinstance(t, dict) and t.get("role") == "user" and isinstance(t.get("content"), str)
-        ]
-        # Keep the entire source for redaction of reflected private values.
-        safe = redact_for(viewer, " ".join(utterances)[:8192], source=record)
-        topics = [
-            topic
-            for topic, pattern in _TOPICS.items()
-            if re.search(r"\b(?:" + pattern + r")\b", safe, re.I)
-        ]
+    # Redact against the complete bounded source before applying the engine request size limit.
+    # A model receives no additional identity/phone privileges from the operator's grant.
+    model_view = replace(viewer, capabilities=viewer.capabilities - {"calls.content"})
+    turns = spoken_turns(record.get("conversation_history"))
+    safe = redact_for(model_view, [turn["content"] for turn in turns], source=record)
+    lines = [f"{turn['role']}: {text}" for turn, text in zip(turns, safe)]
+    transcript = "\n".join(lines)
     return {
         "caller": " · ".join(v for v in (name, number) if v),
         "destination": destination,
-        "topics": topics,
+        "transcript": transcript,
+        "empty_summary": _empty_summary(record),
+        "tool_warning": _tool_warning(record, viewer),
     }
 
 
@@ -189,7 +233,7 @@ def _project(record, viewer, *, private_ok=True):
         "wording": wording,
         "start_time": record.get("start_time"),
         "duration_seconds": record.get("duration_seconds"),
-        "agent": display_id(record.get("context_name"), "Unconfirmed"),
+        "agent": display_id(record.get("context_name"), Guidance.AGENT),
     }
     if _has_content(viewer) and private_ok:
         projected.update(_private_projection(record, viewer))
@@ -242,6 +286,7 @@ def read_call(reference, viewer, *, include_content=True):
                 ("outcome", 32),
                 ("context_name", 64),
                 ("duration_seconds", 32),
+                ("total_turns", 32),
                 ("diagnostics_snapshot", _BUDGET),
                 ("external_metadata", _BUDGET),
                 ("tool_calls", _BUDGET),
@@ -264,7 +309,7 @@ def read_call(reference, viewer, *, include_content=True):
                     except (ValueError, RecursionError):
                         record[key] = None
             private = (
-                _bounded_private(db, columns, reference)
+                _bounded_private(db, columns, reference, max_bytes=CONTENT_BYTES)
                 if include_content and _has_content(viewer)
                 else None
             )
@@ -289,19 +334,14 @@ def _time(value, zone):
         stamp = stamp if stamp.tzinfo else stamp.replace(tzinfo=timezone.utc)
         return stamp.astimezone(ZoneInfo(str(zone or _zone()))).strftime("%Y-%m-%d %H:%M %Z")
     except (ValueError, TypeError, ZoneInfoNotFoundError, OverflowError):
-        return "Unconfirmed"
+        return Guidance.TIME
 
 
 def _duration(value):
     if type(value) not in (int, float) or not math.isfinite(value) or not 0 <= value <= 31_536_000:
-        return "Unconfirmed"
+        return Guidance.DURATION
     minutes, seconds = divmod(int(value + 0.5), 60)
     return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
-
-
-@dataclass(frozen=True)
-class _Summary:
-    topics: tuple[str, ...] = ()
 
 
 def build_card(call, viewer, *, zone=None, summary=None):
@@ -334,35 +374,40 @@ def build_card(call, viewer, *, zone=None, summary=None):
         ]
     )
     if _has_content(viewer):
-        topics = summary.topics if isinstance(summary, _Summary) else ()
-        lines = [
-            f"The caller mentioned {t}."
-            for t in topics[:2]
-            if t in _TOPICS and t in item.get("topics", ())
-        ]
-        fields.append(
-            ["Summary", "\n".join(lines) or (_OFF if summary is None else "Summary unavailable.")]
-        )
+        if item.get("tool_warning"):
+            fields.append(["Tool", item["tool_warning"]])
+        fallback = item.get("empty_summary", Guidance.CONTENT_LIMIT)
+        fields.append(["Summary", summary or (Guidance.NO_MODEL if item.get("transcript") else fallback)])
     return {"kind": "call_feed", "fields": fields, "buttons": []}
 
 
 async def summarize_call(call, viewer):
-    """Optional one-shot configured model selection from observed redacted caller topics."""
+    """Summarize the redacted conversation using the configured assistant and its existing limits."""
     from assistant import runtime
 
     if not call or not _can_read(viewer) or not _has_content(viewer) or not viewer.on_behalf_of:
         return None
     slot = None
     try:
+        item = call if "_classification" in call else await asyncio.to_thread(_project, call, viewer)
+        if not item.get("transcript"):
+            return item.get("empty_summary", Guidance.CONTENT_LIMIT)
         settings = await asyncio.to_thread(runtime.settings)
         if not settings.get("enabled"):
-            return None
-        item = (
-            call if "_classification" in call else await asyncio.to_thread(_project, call, viewer)
-        )
-        topics = [topic for topic in item.get("topics", ()) if topic in _TOPICS]
-        if not topics:
-            return _Summary()
+            return Guidance.NO_MODEL
+        body = {
+            "provider": settings["provider"],
+            "max_tokens": 180,
+            "tools": [],
+            "messages": [
+                {"role": "system", "content": call_summary.PROMPT},
+                {"role": "user", "content": item["transcript"]},
+            ],
+        }
+        # Match the signed engine request encoding. Never conceal omitted turns in a card summary.
+        request_size = len(json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+        if request_size > ENGINE_REQUEST_BYTES:
+            return Guidance.MODEL_LIMIT
         limits = runtime.AskLimits()
         acquire = asyncio.create_task(asyncio.to_thread(limits.acquire, viewer.on_behalf_of.id))
         try:
@@ -370,32 +415,14 @@ async def summarize_call(call, viewer):
         except asyncio.CancelledError:
             slot = await acquire
             raise
-        body = {
-            "provider": settings["provider"],
-            "max_tokens": 16,
-            "tools": [],
-            "messages": [
-                {
-                    "role": "system",
-                    "content": "Select up to two distinct topics for a short call summary. Return only their numbers separated by commas.",
-                },
-                {
-                    "role": "user",
-                    "content": "\n".join(f"{i}. {t}" for i, t in enumerate(topics, 1)),
-                },
-            ],
-        }
+        if not await asyncio.to_thread(chat_authority.current, viewer):
+            return None
         async with asyncio.timeout(6):
             response = runtime._Completion.model_validate(await runtime._complete(body))
-        choice = (response.message.content or "").strip()
-        if (
-            response.provider == settings["provider"]
-            and not response.message.tool_calls
-            and re.fullmatch(r"[1-9](?:,\s*[1-9])?", choice)
-        ):
-            picks = [int(n) for n in choice.split(",")]
-            if max(picks) <= len(topics) and len(set(picks)) == len(picks):
-                return _Summary(tuple(topics[n - 1] for n in picks))
+        if response.provider == settings["provider"] and not response.message.tool_calls:
+            text = call_summary.display_summary(response.message.content, viewer)
+            if text:
+                return text
     except (
         OSError,
         sqlite3.Error,
@@ -410,4 +437,4 @@ async def summarize_call(call, viewer):
     finally:
         if slot is not None:
             await runtime._release(limits, slot)
-    return _Summary()
+    return Guidance.MODEL_ERROR

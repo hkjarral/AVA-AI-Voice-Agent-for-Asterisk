@@ -140,7 +140,7 @@ def for_delivery(db, actor, card, occurrence, now):
     token = bind_reference(db, actor, record_id, now)
     if token is None:
         return card
-    card["buttons"] = [button("call_transcript", "Summary and transcript", token)]
+    card["buttons"] = [button("call_transcript", "Full summary and transcript", token)]
     if available_recording:
         card["buttons"].append(button("call_listen", "Listen", token))
     card["buttons"].append(button("call_note", "Add note or follow-up", token))
@@ -245,12 +245,13 @@ async def dispatch(actor, text):
         call = await asyncio.to_thread(call_cards.read_call, ref.record_id, actor)
         if call is None:
             return _text(UNAVAILABLE)
-        card = call_cards.build_card(call, actor)
+        summary = await call_cards.summarize_call(call, actor)
+        card = call_cards.build_card(call, actor, summary=summary)
         if card is None:
             return _text(UNAVAILABLE)
         available = actor.has("calls.content") and await asyncio.to_thread(_content().has_recording, ref.record_id, actor)
         if actor.has("calls.content"):
-            card["buttons"] = [button("call_transcript", "Summary and transcript", ref.token),
+            card["buttons"] = [button("call_transcript", "Full summary and transcript", ref.token),
                                button("call_note", "Add note or follow-up", ref.token)]
             if available:
                 card["buttons"].insert(1, button("call_listen", "Listen", ref.token))

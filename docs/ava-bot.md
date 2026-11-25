@@ -279,7 +279,9 @@ Changing from **Digest only** to individual cards starts with calls newly record
 
 When calls arrive faster than they can be posted, AVA groups them into a **List calls** card. Open it to see the calls in that update and follow the instructions to open a specific card or get the next page. AVA gives each waiting recipient a turn before sending a second update to someone in the same round. If a provider receipt is lost, the next delivered card or digest explains how to recover the earlier calls. Send `feed uncertain` in a Slack direct message or `/feed uncertain` in Telegram or WhatsApp to see those lists for seven days.
 
-Choose **Summary and transcript** to view what was recorded. AVA explains what the chat provider can store before sharing call content for the first time. Use the next-part instruction to keep reading a long transcript. Choose **Add note or follow-up** and follow the reply to save a note, follow-up, or call-back request. Open Call History to edit the entry, record an optional callback number or due time, or mark it done. A call-back request is a reminder for the operator.
+With an assistant model enabled in **Providers**, a call card summarizes what the caller and agent discussed in the conversation’s language. AVA sends the redacted transcript to the selected provider. The phone system supplies the outcome shown beside the summary. A tool that did not work has its own line, so you can see it even when the agent handled the call.
+
+Choose **Full summary and transcript** to view what was recorded. AVA explains what the chat provider can store before sharing call content for the first time. Use the next-part instruction to keep reading a long transcript. Choose **Add note or follow-up** and follow the reply to save a note, follow-up, or call-back request. Open Call History to edit the entry, record an optional callback number or due time, or mark it done. A call-back request is a reminder for the operator.
 
 ### Listening to a call recording
 

@@ -250,3 +250,12 @@ def test_prepared_audio_rechecks_authority_and_cleans_up_before_stream_completio
     assert response.json() == {"detail": "Recording link unavailable or expired. Ask for Listen again."}
     assert "audio" not in response.headers.get("content-type", "")
     assert recording.read_bytes()[:16] not in response.content
+
+
+def test_missing_transcript_explains_the_gap_and_where_to_check(resources):
+    viewer, _, _, history = resources
+    for missing in ("[]", "null"):
+        with sqlite3.connect(history) as db:
+            db.execute("UPDATE call_records SET conversation_history=?", (missing,))
+        page = content.transcript_page("ordinary", viewer)
+        assert "no transcript" in page["text"].lower() and "Call History" in page["text"]

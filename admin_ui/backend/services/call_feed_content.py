@@ -84,20 +84,11 @@ def _transcript(record_id, actor):
         if not _row(db, record_id):
             return None
         cols = {r[1] for r in db.execute("PRAGMA table_info(call_records)")}
-        source = call_cards._bounded_private(db, cols, record_id, max_bytes=512 * 1024)
+        source = call_cards._bounded_private(db, cols, record_id, max_bytes=call_cards.CONTENT_BYTES)
     if source is None:
-        return "The stored call content exceeds the chat limit or could not be read. Open Call History in AVA."
-    turns = source.get("conversation_history")
-    if not isinstance(turns, list):
-        return "No transcript was recorded for this call."
-    messages = [
-        {"role": t["role"], "content": t["content"]}
-        for t in turns
-        if isinstance(t, dict)
-        and t.get("role") in ("user", "assistant")
-        and isinstance(t.get("content"), str)
-        and t["content"].strip()
-    ]
+        return call_cards.Guidance.CONTENT_LIMIT
+    messages = [{"role": turn["role"], "content": turn["content"]}
+                for turn in call_cards.spoken_turns(source.get("conversation_history"))]
     safe = redact_for(actor, messages, source=source)
     lines = []
     for turn, clean in zip(messages, safe):
@@ -109,7 +100,7 @@ def _transcript(record_id, actor):
         )
         label = "Caller" if turn["role"] == "user" else "AVA"
         lines.append(f"{label}: {text}")
-    return "\n".join(lines) or "No transcript was recorded for this call."
+    return "\n".join(lines) or call_cards.Guidance.TRANSCRIPT
 
 
 def transcript_page(record_id, actor, *, offset=0):
