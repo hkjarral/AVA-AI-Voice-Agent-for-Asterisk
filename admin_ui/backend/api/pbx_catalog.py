@@ -16,6 +16,7 @@ router = APIRouter(route_class=PrivateInputRoute)
 class Read(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(strict=True, max_length=128)
+    raw: bool = Field(default=False, strict=True)
     listing_schema: int = Field(default=1, strict=True, ge=1, le=3)
 
     @model_validator(mode="after")
@@ -105,10 +106,12 @@ async def read(
     )
     if queue is not None:
         projection[
-            {"module": "module", "application": "application"}.get(key, "queue")
+            {"installed_display": "form", "module": "module", "application": "application"}.get(key, "queue")
         ] = queue
+    if key == "installed_display":
+        projection = {"form": queue, "raw": body.raw}
     result = await catalog.read(principal, key, **projection)
-    if key in {"bridges", "bridge_technologies"}:
+    if key in {"bridges", "bridge_technologies", "installed_display"}:
         await _active_reader(request, principal, calls_read=key == "bridges")
     elif body.listing_schema == 3:
         await _active_reader(request, principal)

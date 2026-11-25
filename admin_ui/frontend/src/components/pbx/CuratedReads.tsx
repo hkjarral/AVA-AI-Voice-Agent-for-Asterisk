@@ -1,8 +1,9 @@
 import { useRef, useState } from 'react';
 import axios from 'axios';
+import HelpTooltip from '../ui/HelpTooltip';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, Toggle, TextInput, Select} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload' | 'applications' | 'bridge_inventory';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload' | 'applications' | 'bridge_inventory' | 'installed_display';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -11,6 +12,7 @@ type Observation = {
     data: Record<string, number | string | boolean> | null;
 };
 const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'installed_display', label: 'Other Asterisk displays', command: 'core show functions' },
     { key: 'applications', label: 'Dialplan application registration', command: 'core show applications' },
     {key:'bridge_inventory',label:'Bridge observations',command:'bridge show all'},
     { key: 'workload', label: 'PBX workload', command: 'core show taskprocessors' },
@@ -40,12 +42,26 @@ function detail(key: Key, value: Observation) {
             case 'remote_host': return 'This check needs Asterisk on the same host as AVA. For a separate PBX, open the remote connection check.';
             case 'busy': return 'Another check is running. Try again in a moment.';
             case 'socket_identity_unverified': return 'AVA could not verify the local Asterisk socket. Open System → Asterisk and run the connection check.';
+            case 'display_not_advertised': return 'This Asterisk installation did not list that exact display. Check its spelling in Asterisk help.';
             case 'invalid_evidence': return 'AVA could not verify the format of this Asterisk listing. Check it on the PBX. Its current status is unknown.';
             case 'disabled': return 'This check was turned off. Reload the settings to see the current choices.';
             default: return 'AVA could not read this measurement. Check the connection in System → Asterisk and try again.';
         }
     }
     const data = value.data;
+    if (key === 'installed_display') {
+        const count = data.value;
+        switch (data.measurement) {
+            case 'log_level': return `The SIP library reported logging level ${count}.`;
+            case 'calendar_types': return `Asterisk listed ${count} calendar integration types.`;
+            case 'listed_ciphers': return `Asterisk listed ${count} available encryption ciphers. This does not show which cipher a call used.`;
+            case 'functions': return `Asterisk reported ${count} installed dialplan functions.`;
+            case 'failed_faxes': return `Asterisk reported ${count} failed faxes in its statistics.`;
+            case 'version': return `The installed module reported version ${count}.`;
+            case 'empty': return 'Asterisk reported that it found no objects for this display.';
+            default: return `Asterisk returned ${count} nonempty lines. AVA could not identify a status measurement in that output.`;
+        }
+    }
     if (key === 'bridge_inventory') {
         if ('observed_bridge_technologies' in data) return `Asterisk displayed ${data.observed_bridge_technologies} bridge technology rows with ${data.observed_suspended_technologies} suspended. There is no native total; this is not complete inventory or a readiness check.`;
         return `Asterisk displayed ${data.observed_bridges} bridge ${data.observed_bridges === 1 ? 'row' : 'rows'} with ${data.observed_bridge_member_channels} bridge-member ${data.observed_bridge_member_channels === 1 ? 'channel' : 'channels'}. Memberships are not distinct calls or people. There is no native total; these rows do not prove complete inventory, media health or transfer success.`;
@@ -93,6 +109,8 @@ function detail(key: Key, value: Observation) {
 }
 export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
+    const [installedForm, setInstalledForm] = useState('core show functions');
+    const [technical, setTechnical] = useState(false);
     const [bridgeForm, setBridgeForm] = useState('bridge show all');
     const [workloadForm, setWorkloadForm] = useState('core show taskprocessors');
     const [mediaForm, setMediaForm] = useState('core show codecs');
@@ -128,6 +146,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const choices = form.value?.enabled;
     const busy = form.saving || reading;
     async function read(key: Key, command: string) {
+        if (key === 'installed_display') command = installedForm;
         if (key === 'bridge_inventory') command = bridgeForm;
         if (key === 'workload') command = workloadForm;
         if (key === 'applications' && !applicationValid) return;
@@ -148,6 +167,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                 try {
                     response = await axios.post('/api/pbx/catalog/read', {
                         command,
+                        ...(key === 'installed_display' && technical ? {raw:true} : {}),
                         ...(schema === undefined ? {} : {listing_schema: schema}),
                     });
                     break;
@@ -158,8 +178,10 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
             if (!response) throw new Error('Display schema unavailable');
             const { data } = response;
             setResults(previous => ({ ...previous, [key]: data }));
-        } catch {
-            setMessage(
+        } catch (error) {
+            const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+            setMessage(status === 400 && key === 'installed_display' ?
+                'AVA refused this display. Use a complete technical show or list command. Private settings and commands that change the phone system are excluded.' :
                 'AVA could not read this measurement. Check your access and the Asterisk connection, then try again.'
             );
             setResults(previous => ({ ...previous, [key]: undefined }));
@@ -183,6 +205,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                 groups.map(group => (
                     <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded border p-3" key={group.key}>
                         <h3>{group.label}</h3>
+                        {group.key === 'installed_display' && <HelpTooltip ariaLabel="About other Asterisk displays"
+                            content="AVA checks the command against help on your phone system. In a direct chat, the chat provider receives the measurement and any technical excerpt you request."/>}
                         {canManage && (
                             <label>
                                 <Toggle
@@ -197,6 +221,15 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                 Enable {group.label}
                             </label>
                         )}
+                        {group.key === 'installed_display' && <div className="w-full space-y-2">
+                            <label>Exact Asterisk display
+                                <TextInput value={installedForm} maxLength={90} disabled={busy || !settings.enabled.installed_display}
+                                    onChange={event=>{setInstalledForm(event.target.value); setResults(previous=>({...previous,installed_display:undefined}));}} />
+                            </label>
+                            <p>1. Enter the full display, such as core show functions. 2. Choose Read Other Asterisk displays. AVA checks which commands your phone system supports.</p>
+                            {settings.enabled.installed_display && <label><input type="checkbox" checked={technical} disabled={busy || !settings.enabled.installed_display}
+                                onChange={event=>{setTechnical(event.target.checked); setResults(previous=>({...previous,installed_display:undefined}));}} /> Include a safe excerpt of the technical output</label>}
+                        </div>}
                         {group.key === 'applications' && <label className="w-full space-y-1">
                             <span>One exact application name (optional)</span>
                             <TextInput aria-label="One exact application name (optional)" value={application} maxLength={64} disabled={busy || !settings.enabled.applications}
@@ -268,6 +301,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                         {results[group.key] && (
                             <>
                                 <p>{detail(group.key, results[group.key]!)}</p>
+                                {group.key === 'installed_display' && technical && results[group.key]?.coverage === 'known' &&
+                                    <p>{String(results[group.key]?.data?.detail || 'AVA could not verify a shareable excerpt.')}</p>}
                                 <p>
                                     Checked at{' '}
                                     {new Date(results[group.key]!.observed_at * 1000).toISOString()}

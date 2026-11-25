@@ -6,6 +6,7 @@ import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
+    installed_display: false,
     applications: false,
     bridge_inventory: false,
     workload: false,
@@ -323,4 +324,20 @@ it('saves the independent default-off bridge choice without widening other group
     fireEvent.click(screen.getByRole('button',{name:'Save display groups'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/pbx/catalog/settings',{expected:1,enabled:{...enabled,bridge_inventory:true}}));
     await waitFor(()=>expect(screen.getByRole('button',{name:'Read Bridge observations'})).toBeEnabled());
+});
+
+it('asks for an excerpt only when the person checks the technical output box', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,installed_display:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,
+        data:{measurement:'functions',value:23,detail:'23 custom functions installed.'}}});
+    render(<CuratedReads canManage />);
+    const run = await screen.findByRole('button',{name:'Read Other Asterisk displays'});
+    fireEvent.click(run);
+    await screen.findByText('Asterisk reported 23 installed dialplan functions.');
+    expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show functions'});
+    expect(screen.queryByText('23 custom functions installed.')).toBeNull();
+    fireEvent.click(screen.getByLabelText('Include a safe excerpt of the technical output'));
+    fireEvent.click(run);
+    await screen.findByText('23 custom functions installed.');
+    expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show functions',raw:true});
 });

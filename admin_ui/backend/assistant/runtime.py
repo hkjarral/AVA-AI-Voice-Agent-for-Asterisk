@@ -265,12 +265,21 @@ async def _missing_display_target(arguments, question, conversation):
     from pbx_helper.catalog import Refused, resolve_request
 
     try:
-        _, target = resolve_request(arguments.get("command"))
+        key, target = resolve_request(arguments.get("command"))
     except Refused:
         return False  # The dispatcher handles unsupported command forms.
     if target is None:
         return False
-    words = (question,) if conversation is None else await asyncio.to_thread(conversation.operator_messages, question)
+    if key == "installed_display":
+        # Bind the exact technical command and disclosure to the current human request.
+        if arguments.get("raw") and (
+            not re.search(r"\b(raw|technical (?:text|output)|verbatim)\b", question, re.I)
+            or re.search(r"\b(no|without|skip|exclude|omit|avoid|never|not|don't)\b", question, re.I)
+        ):
+            return True
+        words = (question,)
+    else:
+        words = (question,) if conversation is None else await asyncio.to_thread(conversation.operator_messages, question)
     # Reject substrings of other names, paths and addresses. A sentence may end in a period.
     pattern = r"(?<![\w./@:+;-])" + re.escape(target) + r"(?![\w/@:+;-]|\.(?=[\w.]))"
     return not any(re.search(pattern, text) for text in words)
@@ -573,7 +582,11 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         else:
                             if call.name == "pbx_curated_read" and await _missing_display_target(call.arguments, question, conversation):
                                 trace.append(ToolTrace(name=call.name, ok=False))
-                                return Answer(text="Please give the exact queue, module or application name you want to check.",
+                                from pbx_helper.installed_displays import eligible
+                                clarification = "Please give the exact queue, module or application name you want to check."
+                                if eligible(call.arguments.get("command")):
+                                    clarification = "Include the exact Asterisk display you want to check. Ask for its technical output if you want the safe excerpt."
+                                return Answer(text=clarification,
                                               model=model, tool_trace=trace, evidence=evidence)
                             value = await call_tool(principal, call.name, call.arguments)
                             if conversation:

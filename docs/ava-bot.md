@@ -454,3 +454,14 @@ On **Asterisk Setup → Asterisk status checks**, enable **Bridge observations**
 Asterisk gives neither listing a total. Use the counts as a snapshot of the displayed rows. Bridge names, IDs and channel details stay inside the helper.
 
 Both display groups start off. They require configuration read permission, and reading active bridge membership also requires call read permission. Ask AVA requires call read permission for either group. Linked direct chats use the person's current permissions. Counts-only chats and service credentials have no access to these checks.
+
+
+### Checking another Asterisk display
+
+1. In **System → Asterisk → Asterisk status checks**, enable **Other Asterisk displays** and save the display groups.
+2. In Ask AVA or your linked direct chat, include the exact command. For example, ask “What does `core show functions` report?” Your chat provider receives the result when you use chat.
+3. To see a verified excerpt, ask “Show the technical output for `core show functions`.” You can also select **Include a safe excerpt of the technical output** on the Asterisk page.
+
+AVA checks the local system's current command help each time. It accepts complete technical displays and literal options that help lists. Credentials, private configuration, subscriber and call details, and commands that change the phone system are excluded. Existing curated checks keep their own switches.
+
+If the exact display is missing, check the spelling in Asterisk help. If AVA reports only a line count, it could count the response but could not identify a measurement. An unfamiliar layout or missing excerpt is a reason to check the display privately on the PBX.

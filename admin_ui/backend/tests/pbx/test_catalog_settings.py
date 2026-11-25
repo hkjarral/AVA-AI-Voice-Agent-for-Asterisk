@@ -20,6 +20,7 @@ def test_default_off_and_strict():
             "workload":False,
             "applications":False,
             "bridge_inventory":False,
+            "installed_display":False,
         },
     }
     for bad in (
@@ -37,6 +38,7 @@ def test_default_off_and_strict():
             "workload":False,
             "applications":False,
             "bridge_inventory":False,
+            "installed_display":False,
         },
     ):
         with pytest.raises(ValueError):

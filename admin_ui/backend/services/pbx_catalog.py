@@ -3,7 +3,7 @@
 import asyncio
 import time
 from fastapi import HTTPException
-from pbx_helper import catalog
+from pbx_helper import catalog, installed_displays
 from services import pbx_commands, pbx_launcher, pbx_detect
 
 _pending = None
@@ -151,7 +151,7 @@ def validate(key, data, *, listing_schema=1):
     return data
 
 
-async def _observe(key, *, queue=None, module=None, application=None, listing_schema=1):
+async def _observe(key, *, queue=None, module=None, application=None, form=None, raw=False, listing_schema=1):
     try:
         if not await pbx_commands._local():
             return unknown("remote_host")
@@ -160,6 +160,8 @@ async def _observe(key, *, queue=None, module=None, application=None, listing_sc
         if ids is None:
             return unknown("socket_identity_unverified")
         request = {"op": "catalog_read", "check": key}
+        if key == "installed_display":
+            request["form"] = form
         if key == "application":
             request["application"] = application
         if key == "queue":
@@ -172,6 +174,8 @@ async def _observe(key, *, queue=None, module=None, application=None, listing_sc
             request, paths=paths, ids=ids, read_only=True
         )
         if type(reply) is not dict or reply.get("ok") is not True:
+            if key == "installed_display" and isinstance(reply, dict) and reply.get("error") == "display_not_advertised":
+                return unknown("display_not_advertised")
             return unknown(
                 "invalid_evidence"
                 if isinstance(reply, dict)
@@ -181,7 +185,11 @@ async def _observe(key, *, queue=None, module=None, application=None, listing_sc
         projection = (
             {"listing_schema": listing_schema} if listing_schema in {2, 3} else {}
         )
-        data = validate(key, reply.get("result"), **projection)
+        data = reply.get("result")
+        if key == "installed_display":
+            data = installed_displays.validate(form, data, raw=raw)
+        else:
+            data = validate(key, data, **projection)
         return {
             "coverage": "known",
             "observed_at": time.time(),
@@ -230,7 +238,7 @@ def _bridge_reader(principal, key):
 
 
 async def read(
-    principal, key, *, queue=None, module=None, application=None, listing_schema=1
+    principal, key, *, queue=None, module=None, application=None, form=None, raw=False, listing_schema=1
 ):
     global _pending
     if (
@@ -257,13 +265,18 @@ async def read(
         and key != "endpoints"
     ):
         raise HTTPException(400, "Unsupported listing schema.")
-    if key in {"bridges", "bridge_technologies"}:
+    if key in {"bridges", "bridge_technologies", "installed_display"}:
         bridge_authority = await asyncio.to_thread(_bridge_reader, principal, key)
     if key == "registrations":
         if queue is not None or module is not None:
             raise HTTPException(400, "Unreviewed display form.")
         return await registration_counts(principal)
-    if key not in catalog.COMMANDS:
+    if (
+        key == "installed_display" and not installed_displays.eligible(form)
+        or key != "installed_display" and (form is not None or raw)
+    ):
+        raise HTTPException(400, "Unsupported display form.")
+    if key != "installed_display" and key not in catalog.COMMANDS:
         raise HTTPException(400, "Unreviewed display form.")
     if (key == "queue" and not catalog.valid_queue(queue)) or (
         key != "queue" and queue is not None
@@ -292,10 +305,12 @@ async def read(
         projection["application"] = application
     if key == "module":
         projection["module"] = module
+    if key == "installed_display":
+        projection.update(form=form, raw=raw)
     observation = _observe(key, **projection)
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
-    if key in {"bridges", "bridge_technologies"}:
+    if key in {"bridges", "bridge_technologies", "installed_display"}:
         if await asyncio.to_thread(_bridge_reader, principal, key) != bridge_authority:
             raise HTTPException(403, "Access changed during the read. Retry with current credentials.")
     if listing_schema == 3 and (

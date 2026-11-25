@@ -14,7 +14,8 @@ MEDIA_GROUPS = (*VERSION_GROUPS, "media_inventory")
 MODULE_GROUPS = (*MEDIA_GROUPS, "modules")
 WORKLOAD_GROUPS = (*MODULE_GROUPS, "workload")
 APPLICATION_GROUPS = (*WORKLOAD_GROUPS, "applications")
-GROUPS = (*APPLICATION_GROUPS, "bridge_inventory")
+BRIDGE_GROUPS = (*APPLICATION_GROUPS, "bridge_inventory")
+GROUPS = (*BRIDGE_GROUPS, "installed_display")
 
 
 class Policy(BaseModel):
@@ -33,13 +34,14 @@ class Policy(BaseModel):
             "workload",
             "applications",
             "bridge_inventory",
+            "installed_display",
         ],
         StrictBool,
     ]
 
     @model_validator(mode="after")
     def complete(self):
-        if set(self.enabled) != set(GROUPS):
+        if set(self.enabled) not in (set(GROUPS), set(BRIDGE_GROUPS)):
             raise ValueError("Choose every group.")
         return self
 
@@ -91,6 +93,7 @@ def read_in(db):
                 set(MODULE_GROUPS),
                 set(WORKLOAD_GROUPS),
                 set(APPLICATION_GROUPS),
+                set(BRIDGE_GROUPS),
             )
         ):
             document = {"enabled": {**defaults()["enabled"], **document["enabled"]}}
@@ -133,6 +136,7 @@ def configure(document, *, expected, actor):
         old = read_in(db)
         if old["version"] != expected:
             raise Stale()
+        value["enabled"] = {**old["enabled"], **value["enabled"]}
         if old["enabled"] != value["enabled"]:
             db.execute(
                 "UPDATE pbx_catalog_settings SET document=?,version=version+1 WHERE id=1",

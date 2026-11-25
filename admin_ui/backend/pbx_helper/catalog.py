@@ -57,6 +57,7 @@ GROUP_FOR.update(
         or key in {"channeltypes", "file_formats", "image_formats"}
     }
 )
+GROUP_FOR["installed_display"] = "installed_display"
 GROUP_FOR["pjsip_version"] = "version"
 
 GROUP_FOR["module"] = "modules"
@@ -157,6 +158,9 @@ def resolve_request(text):
         )
         if match and valid_queue(match[1]):
             return "queue", match[1]
+    from .installed_displays import eligible
+    if eligible(text):
+        return "installed_display", text
     return resolve(text), None
 
 

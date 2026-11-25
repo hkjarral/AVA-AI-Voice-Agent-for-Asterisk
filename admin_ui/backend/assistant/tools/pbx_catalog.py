@@ -2,7 +2,7 @@
 
 import asyncio
 from typing import Literal
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, StrictStr, model_validator
 from assistant.registry import tool
 from assistant.dispatcher import ToolError
 from services import pbx_catalog
@@ -12,6 +12,7 @@ from pbx_helper.catalog import resolve_request, Refused
 class Read(BaseModel):
     model_config = ConfigDict(extra="forbid")
     command: str = Field(strict=True, max_length=128)
+    raw: bool = Field(default=False, strict=True)
     listing_schema: int = Field(default=2, strict=True, ge=1, le=3)
 
     @model_validator(mode="after")
@@ -216,12 +217,20 @@ class BridgeTechnologies(BaseModel):
     inventory_complete: Literal[False]
 
 
+class InstalledDisplay(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    measurement: Literal["functions","failed_faxes","version","empty","output_lines","listed_ciphers","log_level","calendar_types"]
+    value: StrictInt | StrictStr
+    detail: str | None = Field(default=None, max_length=100)
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
     observed_at: float | None = None
     data: (
-        Applications
+        InstalledDisplay
+        | Applications
         | Application
         | Bridges
         | BridgeTechnologies
@@ -280,7 +289,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: bridge show all (requires current calls.read too); bridge technology show; core show applications; core show application <one exact case-sensitive application name> (registered status only, no help descriptions, no proof of working routing or calls); pjsip show registrations (the existing registration-read switch, aggregate counts only); core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. Explicit listing_schema3 for endpoints additionally requires calls.read and reports reviewed one-channel Up/In use rows as aggregate endpoint counts; other active layouts remain unknown. No call identifiers or caller/dialplan fields are returned. NonQual never means offline or reachable. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: bridge show all (requires current calls.read too); bridge technology show; core show applications; core show application <one exact case-sensitive application name> (registered status only, no help descriptions, no proof of working routing or calls); pjsip show registrations (the existing registration-read switch, aggregate counts only); core show taskprocessors; core show taskprocessor alerted subsystems; core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show; module show like <one exact module.so>; module show like res_pjsip.so retains its separate PJSIP switch; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. PJSIP endpoints/contacts use listing_schema2 by default; schema1 preserves legacy meanings. Explicit listing_schema3 for endpoints additionally requires calls.read and reports reviewed one-channel Up/In use rows as aggregate endpoint counts; other active layouts remain unknown. No call identifiers or caller/dialplan fields are returned. NonQual never means offline or reachable. For other enabled stock show/list forms, supply the exact display the person asked for. AVA checks installed help and withholds private output. Explain the reported measurement in plain words. An output_lines measurement means only that Asterisk returned text, with no verified PBX status. Request raw=true only if the person explicitly asks for the technical output; detail contains only a safe excerpt if available.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
@@ -301,9 +310,17 @@ async def curated_read(principal, args):
     )
     if queue is not None:
         projection[
-            {"module": "module", "application": "application"}.get(key, "queue")
+            {"installed_display": "form", "module": "module", "application": "application"}.get(key, "queue")
         ] = queue
+    if key == "installed_display":
+        projection = {"form": queue, "raw": args.raw}
     result = await pbx_catalog.read(person, key, **projection)
+    if key == "installed_display":
+        result = {**result, "limitations": (
+            "The measurement describes only the requested display at the observation time. "
+            "Output line counts carry no service or call-health conclusion. "
+            "Detail is an explicitly requested, verified technical excerpt. Other native text stays on the PBX."
+        )}
     # Resolve the exact linked authority again after socket I/O.
     refreshed = await human(principal)
     if args.listing_schema == 3 and not refreshed.has("calls.read"):

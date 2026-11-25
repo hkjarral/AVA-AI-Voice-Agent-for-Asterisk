@@ -15,6 +15,8 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Command(Enum):
+    HELP = "core show help"
+    INSTALLED_DISPLAY = "<installed display>"
     APPLICATIONS = "core show applications"
     BRIDGES = "bridge show all"
     BRIDGE_TECHNOLOGIES = "bridge technology show"
@@ -75,7 +77,12 @@ def run(command: Command, arg: str | dict[str, str] | None = None, *, timeout_s:
     if not isinstance(command, Command):
         raise ValueError("invalid_command")
     member_line = None
-    if command is Command.MODULE_EXACT:
+    if command is Command.INSTALLED_DISPLAY:
+        from .installed_displays import AdvertisedForm
+        if not require_socket_identity or type(arg) is not AdvertisedForm:
+            raise ValueError("invalid_argument")
+        member_line = str(arg)
+    elif command is Command.MODULE_EXACT:
         from .catalog_modules import valid_module
         if not valid_module(arg):raise ValueError("invalid_argument")
         member_line=command.value.format(module=arg)
@@ -140,14 +147,15 @@ def run(command: Command, arg: str | dict[str, str] | None = None, *, timeout_s:
             raise UnrecognisedOutput()
         budget()
         conn.sendall(frame)
+        limit = {Command.HELP: 256_000, Command.INSTALLED_DISPLAY: 65_536}.get(command, _MAX_OUTPUT)
         result = bytearray()
         while True:
             budget()
-            chunk = conn.recv(min(65536, 1 + _MAX_OUTPUT - len(result)))
+            chunk = conn.recv(min(65536, 1 + limit - len(result)))
             if not chunk:
                 break
             result.extend(chunk)
-            if len(result) > _MAX_OUTPUT:
+            if len(result) > limit:
                 raise UnrecognisedOutput()
     try:
         return result.decode("utf-8")

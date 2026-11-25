@@ -63,6 +63,11 @@ def _validate(req):
         keys = _KEYS[op]
     else:
         raise OperationError("invalid_request")
+    if op == "catalog_read" and req.get("check") == "installed_display":
+        from .installed_displays import eligible
+        keys = keys | {"form"}
+        if not eligible(req.get("form")):
+            raise OperationError("invalid_request")
     if op == "catalog_read" and "listing_schema" in req:
         keys = keys | {"listing_schema"}
         if (type(req["listing_schema"]) is not int or req["listing_schema"] not in {2, 3}
@@ -90,7 +95,7 @@ def _validate(req):
             raise OperationError("invalid_request")
     if set(req) != keys | {"op"}:
         raise OperationError("invalid_request")
-    if "check" in keys and (type(req["check"]) is not str or req["check"] not in catalog.COMMANDS):
+    if "check" in keys and (type(req["check"]) is not str or req["check"] not in (*catalog.COMMANDS, "installed_display")):
         raise OperationError("invalid_request")
     if op in {"curated_inspect","endpoint_inspect","curated_execute","endpoint_execute"}:
         from . import curated
@@ -482,6 +487,13 @@ def dispatch(req):
                 **options,
             )
         if op == "catalog_read":
+            if req["check"] == "installed_display":
+                from . import installed_displays as display
+                try:
+                    form = display.authorize(req["form"], rx(ctl.Command.HELP))
+                except display.NotAdvertised:
+                    raise OperationError("display_not_advertised") from None
+                return display.project(str(form), rx(ctl.Command.INSTALLED_DISPLAY, form))
             queue = req.get("queue")
             module = req.get("module")
             text = rx(catalog.COMMANDS[req["check"]], module if module is not None else queue)
