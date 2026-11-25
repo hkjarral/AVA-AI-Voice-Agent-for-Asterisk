@@ -143,3 +143,79 @@ it('polls for a verified connection and explains code expiry without exposing th
         vi.useRealTimers();
     }
 });
+
+it.each([false,true])('automatically closes only the exact confirmed link for this channel and attempt (compact=%s)', async telegramOnly=>{
+    vi.useFakeTimers();
+    const before = {id:'older-link',channel:'telegram',external_id:'existing-peer'};
+    const elsewhere = {id:'issued-id',channel:'slack',external_id:'another-room'};
+    const simultaneous = {id:'other-attempt',channel:'telegram',external_id:'another-peer'};
+    const target = {id:'issued-id',channel:'telegram',external_id:'new-peer'};
+    let rows = [before];
+    vi.mocked(axios.get).mockImplementation(async()=>available(rows));
+    vi.mocked(axios.post).mockResolvedValue({data:{
+        code:'fixture-active',expected_link_id:target.id,expires_at:Date.now()/1000+600,
+    }});
+    try {
+        await act(async()=>{render(<MyChatPanel named telegramOnly={telegramOnly}/>);});
+        await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Create linking code'}));});
+        expect(screen.getByText('fixture-active')).toBeVisible();
+        rows = [before,elsewhere,simultaneous];
+        await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+        expect(screen.getByText('fixture-active')).toBeVisible();
+        rows = [before,simultaneous,target];
+        await act(async()=>{
+            if (telegramOnly) window.dispatchEvent(new Event('focus'));
+            else await vi.advanceTimersByTimeAsync(2000);
+        });
+        expect(screen.queryByText('fixture-active')).toBeNull();
+        expect(screen.getByText('Telegram · new-peer')).toBeVisible();
+        expect(axios.post).toHaveBeenCalledTimes(1);
+    } finally {vi.useRealTimers();}
+});
+
+it('drops a pending result when the channel changes even if old data arrives after a new attempt', async()=>{
+    vi.useFakeTimers();
+    let staleResolve: ((data:ReturnType<typeof available>)=>void)|undefined;
+    let delayNextRead = false;
+    vi.mocked(axios.get).mockImplementation(async()=>{
+        if (!delayNextRead) return available();
+        delayNextRead=false;
+        return new Promise(resolve=>{staleResolve=resolve;});
+    });
+    const attempt=(id:string)=>({data:{code:'code-'+id, expected_link_id:id, expires_at:Date.now()/1000+600}});
+    vi.mocked(axios.post).mockResolvedValueOnce(attempt('old')).mockResolvedValueOnce(attempt('new'));
+    try {
+        await act(async()=>{render(<MyChatPanel named/>);});
+        delayNextRead=true;
+        await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Create linking code'}));});
+        expect(staleResolve).toBeDefined();
+        await act(async()=>{fireEvent.change(screen.getByLabelText('Chat app'),{target:{value:'slack'}});});
+        await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Create linking code'}));});
+        await act(async()=>{staleResolve!(available([{id:'old',channel:'telegram',external_id:'obsolete'}]));});
+        expect(screen.getByText('code-new')).toBeVisible();
+        expect(screen.queryByText(/obsolete/)).toBeNull();
+    } finally {vi.useRealTimers();}
+});
+
+it('clears the code on lost installation or session authority', async()=>{
+    vi.useFakeTimers();
+    let state='ready';
+    vi.mocked(axios.get).mockImplementation(async()=>({data:{links:[],readiness:{telegram:state}}}));
+    vi.mocked(axios.post).mockResolvedValue({data:{code:'fixture-live',expected_link_id:'current',expires_at:Date.now()/1000+600}});
+    try {
+        await act(async()=>{render(<MyChatPanel named/>);});
+        const issue=()=>fireEvent.click(screen.getByRole('button',{name:'Create linking code'}));
+        await act(async()=>{issue();});
+        state='waiting';
+        await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+        expect(screen.queryByText('fixture-live')).toBeNull();
+        state='ready';
+        await act(async()=>{fireEvent.click(screen.getByRole('button',{name:'Check again'}));});
+        await act(async()=>{issue();});
+        expect(screen.getByText('fixture-live')).toBeVisible();
+        vi.mocked(axios.get).mockRejectedValue({response:{status:403}});
+        vi.mocked(axios.isAxiosError).mockReturnValue(true);
+        await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+        expect(screen.queryByText('fixture-live')).toBeNull();
+    } finally {vi.useRealTimers();}
+});

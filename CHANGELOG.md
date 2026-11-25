@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- My Chat and the setup wizard close a linking code automatically when that exact attempt succeeds. Other links and concurrent attempts leave the displayed code available.
+
 - WhatsApp forwards ordinary numbers to Core and explains expired or invalid card choices. A new outbound message closes the earlier numbered selection in that conversation.
 
 - Chat reports accept ordinary scheduling phrases like every weekday at 6pm. Chat now explains how to recover from an expired card, a missing subscription or an incomplete model reply.

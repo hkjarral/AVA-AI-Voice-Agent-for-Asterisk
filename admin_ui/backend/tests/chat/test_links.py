@@ -83,3 +83,25 @@ def test_codes_are_limited_per_account_and_groups_default_to_counts(site):
     assert not links.groups()
     with pytest.raises(links.Refused):
         links.issue("recovery","telegram")
+
+
+def test_expected_link_id_matches_only_the_successful_current_code(site):
+    import hashlib
+    import re
+
+    _, owner, other, _ = site
+    first, second, duplicate = (links.issue(owner, "telegram") for _ in range(3))
+    expected = second["expected_link_id"]
+    assert re.fullmatch("[0-9a-f]{32}", expected)
+    assert expected != first["expected_link_id"]
+    assert expected != hashlib.sha256(second["code"].encode()).hexdigest()[:32]
+    assert not links.redeem("telegram", "someone", expected, **source())
+    assert not links.redeem("telegram", "someone", second["code"], **{**source(), "generation":0})
+    assert links.redeem("telegram", "someone", first["code"], **source())
+    assert not links.redeem("telegram", "someone", duplicate["code"], **source())
+    assert [row["id"] for row in links.list_links(owner)] == [first["expected_link_id"]]
+    assert links.redeem("telegram", "someone-else", second["code"], **source())
+    assert {row["id"] for row in links.list_links(owner)} == {first["expected_link_id"],expected}
+    assert links.list_links(other) == []
+    assert links.remove_link(expected, owner=owner)
+    assert [row["id"] for row in links.list_links(owner)] == [first["expected_link_id"]]

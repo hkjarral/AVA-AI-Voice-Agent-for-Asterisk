@@ -5,7 +5,6 @@ import json
 import re
 import secrets
 import time
-import uuid
 
 from services.accounts import AccountStore, _legacy
 from services.admin_state import AdminStateError, validate_admin_state
@@ -69,6 +68,11 @@ def bind_verified(db, channel, identity, generation):
     return binding
 
 
+def _expected_link_id(code):
+    # Public correlation for the browser; the separate redemption digest stays private.
+    return hashlib.sha256(b"ava-chat-link-id-v1\x00" + code.encode()).hexdigest()[:32]
+
+
 def issue(owner, channel):
     if channel not in CHANNELS:
         raise Refused()
@@ -87,7 +91,7 @@ def issue(owner, channel):
         db.execute("""INSERT INTO chat_link_codes(digest,account_id,auth_version,channel,expires,installation_binding)
                       VALUES(?,?,?,?,?,?)""", (hashlib.sha256(value.encode()).digest(), owner,
                                              account["token_version"], channel, expires, install["binding"]))
-        result = {"code": value, "expires_at": expires}
+        result = {"code": value, "expires_at": expires, "expected_link_id": _expected_link_id(value)}
         if channel == "telegram":
             username = db.execute("SELECT telegram_username FROM bot_install WHERE id=1").fetchone()[0]
             if username:
@@ -111,7 +115,7 @@ def redeem(channel, external_id, code, *, generation, installation_binding):
         if account is None or row["auth_version"] != account["token_version"]:
             return False
         db.execute("UPDATE chat_link_codes SET consumed=1 WHERE digest=?", (digest,))
-        link_id = uuid.uuid4().hex
+        link_id = _expected_link_id(code)
         inserted = db.execute("""INSERT INTO chat_links(id,account_id,channel,external_id,linked_at,installation_binding)
                                  VALUES(?,?,?,?,?,?) ON CONFLICT(channel,external_id) DO NOTHING""",
                               (link_id, account["id"], channel, external_id, now, installation_binding))

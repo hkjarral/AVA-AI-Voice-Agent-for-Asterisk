@@ -8,7 +8,7 @@ type Channel = keyof typeof apps;
 type Link = { id: string; channel: Channel; external_id: string };
 type Readiness = Partial<Record<Channel,'ready'|'waiting'|'not_ready'|'limited'|'paused'>>;
 type LinkSnapshot = {links: Link[]; readiness: Readiness};
-type Code = { code: string; expires_at: number; start_url?: string };
+type Code = { code: string; expires_at: number; expected_link_id?: string; start_url?: string };
 
 function LinkingSteps({code, channel, done}: {code: Code; channel: Channel; done: () => void}) {
     const [copyStatus, setCopyStatus] = useState('');
@@ -46,7 +46,7 @@ function LinkingSteps({code, channel, done}: {code: Code; channel: Channel; done
                 {copyStatus && <p role="status" className="mt-1 text-sm">{copyStatus}</p>}
             </li>
             <li>
-                <p>When the bot confirms your account is linked, come back here and press Done.</p>
+                <p>Return here after linking. This box closes when your chat appears. You can also select Done to close it and refresh your chats.</p>
                 <Button variant="secondary" className="mt-2" onClick={done}>Done</Button>
             </li>
         </ol>
@@ -91,11 +91,27 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
     const mutation = useRef<AbortController | null>(null);
 
     useEffect(() => {
-        if (!named) return;
+        if (!named) {
+            mutation.current?.abort();
+            mutation.current = null;
+            setBusy(false);
+            setCode(null);
+            setLinks(null);
+            setReadiness({});
+            setRemoving(null);
+            setError('');
+            setExpired(false);
+            return;
+        }
         const controller = new AbortController();
+        const expected = code?.expected_link_id;
         let timer: number;
+        let reading = false;
         async function refresh() {
-            let delay = 5000;
+            if (reading || controller.signal.aborted) return;
+            window.clearTimeout(timer);
+            reading = true;
+            let delay = expected ? 2000 : 5000;
             try {
                 const {data} = await axios.get<LinkSnapshot | Link[]>('/api/chat/me/links', {
                     params: {include_readiness:true}, signal:controller.signal,
@@ -107,18 +123,33 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                 setLinks(rows);
                 setReadiness(availability);
                 setLoadError(false);
-                if (availability[channel] === 'ready') delay = 15000;
-                if (availability[channel] === 'waiting') setCode(null);
-            } catch {
+                if (!expected && availability[channel] === 'ready') delay = 15000;
+                if (availability[channel] === 'waiting' ||
+                    (expected && rows.some(link => link.channel === channel && link.id === expected))) {
+                    setCode(null);
+                }
+            } catch (cause) {
                 if (controller.signal.aborted) return;
                 setLoadError(true);
                 setReadiness({});
+                const status = axios.isAxiosError(cause) ? cause.response?.status : undefined;
+                if (status === 401 || status === 403) {
+                    setLinks(null);
+                    setCode(null);
+                }
+            } finally {
+                reading = false;
             }
             if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay);
         }
         void refresh();
-        return () => { controller.abort(); window.clearTimeout(timer); };
-    }, [named, channel, revision]);
+        if (expected) window.addEventListener('focus', refresh);
+        return () => {
+            controller.abort();
+            window.clearTimeout(timer);
+            window.removeEventListener('focus', refresh);
+        };
+    }, [named, channel, revision, code?.expected_link_id]);
     useEffect(() => () => mutation.current?.abort(), []);
     useEffect(() => {
         if (!code) return;
@@ -168,7 +199,7 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
             }
         } finally {
             if (!controller.signal.aborted) setBusy(false);
-            mutation.current = null;
+            if (mutation.current === controller) mutation.current = null;
         }
     }
 

@@ -190,7 +190,7 @@ Checked on November 24, 2026 against AVA's account-linking screens. Each operato
 3. Wait for **Create linking code** to become available, then select it. My Chat checks the selected connection again automatically. Use **Check again** to refresh immediately. The displayed code is private, works once and expires in ten minutes.
 4. For Telegram, select **Link in Telegram** and press **Start** in the bot's direct conversation. You can also select **Copy code** and paste it into that chat. For Slack, open the installed app's **Messages** tab. For WhatsApp, open a direct chat with the dedicated number. Use **Copy code** and send the code in that conversation before the displayed expiry time.
 5. Look for **Your AVA account is linked.**
-6. Return to **My Chat** and select **Done** below the code. Your chat account should appear in the list.
+6. Return to **My Chat**. When your new chat account appears in the list, its code box closes automatically. You can also select **Done** below the code to close it and refresh the list.
 7. Ask **How many calls today?** in the same direct conversation. AVA replies with the count if your account can read call history.
 
 **If it doesn't work**
