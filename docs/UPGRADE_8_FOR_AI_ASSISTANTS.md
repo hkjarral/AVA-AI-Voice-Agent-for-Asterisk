@@ -51,6 +51,8 @@ Two local commits do not become uncommitted edits because an assistant created t
 
 ## Finish a diverged installation
 
+Steps 2 and 4 temporarily change source files mounted into the running engine when you check out the baseline, apply the stash and apply the patches. This is expected within this sequence. Keep calls paused throughout. Only the planned update in step 3 and rebuild in step 5 may replace services. If a container restarts between steps, stop and establish which source and image it is running before continuing. Verify readiness after the step 5 rebuild and its checks.
+
 This is a maintenance procedure for local commits based on **v7.7.5**, not permission to overwrite arbitrary code. Keep calls paused and require the full backup and restore dry run first. Keep the original branch, commits, patches and exact stash IDs until final verification. Use the existing private `$upgrade_record` directory from the inventory above, moved to durable storage; set `upgrade_record` to that new absolute directory before using the commands below. A Dockerfile change needs explicit review of the new dependencies and build path: it cannot be transferred into a Compose override as a text edit. Stop and ask the operator for an approved adaptation, or an override `build:` section selecting the reviewed Dockerfile/context; do not silently build an older Dockerfile with 8.0 source.
 
 1. **Export committed changes without changing source.** Confirm the real upstream and fetched published tags. Run the following from `$INSTALL`. The ancestor check must succeed; the merge check must print nothing. A different base or merge commits requires a reviewed plan instead of this patch sequence.

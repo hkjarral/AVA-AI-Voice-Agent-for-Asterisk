@@ -293,7 +293,7 @@ Allow about 10–30 minutes for a small restore, longer for image loading and la
 
 ### If a recovery command was interrupted
 
-Keep calls blocked and reconnect to the existing tmux/screen session first. Do not start a second updater or remove transaction files. If the restore process has actually ended, rerun the **identical restore paths** with `--dry-run`:
+Keep calls blocked. Log in again using the account that started the session. If you originally used `sudo -i`, run `sudo -i` again, then `tmux attach -t ava-upgrade` (or `screen -r ava-upgrade`). Inspect the existing session first. Do not start a second updater or remove transaction files. If the restore process has actually ended, rerun the **identical restore paths** with `--dry-run`:
 
 ```bash
 cd / &&
