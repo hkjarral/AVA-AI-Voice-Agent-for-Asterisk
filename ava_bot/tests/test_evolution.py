@@ -211,6 +211,8 @@ async def test_numbered_contact_reply_binds_destination_card_and_version(fixture
         "extendedTextMessage": {"text": "1", "contextInfo": {"stanzaId": "old"}}
     }
     await f.emit(stale)
+    await until(lambda: f.messages[-1]["text"].startswith("That card has expired"))
+    sent = await send_reply(c, JID, card)
     choice = f.payload("1", "choice")
     choice["data"]["message"] = {
         "extendedTextMessage": {"text": "1", "contextInfo": {"stanzaId": sent.id}}
@@ -222,7 +224,17 @@ async def test_numbered_contact_reply_binds_destination_card_and_version(fixture
         and isinstance(f.received[-1], Message)
         and f.received[-1].text == "hello"
     )
-    assert f.received == [
+    assert (
+        Message(
+            "12025550197@s.whatsapp.net",
+            "12025550197@s.whatsapp.net",
+            None,
+            "1",
+            occurred_at=f.clock,
+        )
+        in f.received
+    )
+    assert [e for e in f.received if e.conversation == JID] == [
         ButtonPress(JID, JID, "choice", 3, "hash", action="pick_contact"),
         Message(JID, JID, None, "hello", occurred_at=f.clock),
     ]
@@ -416,7 +428,8 @@ async def test_ambiguous_bare_number_cannot_select_a_replacement_card(fixture):
     await f.emit(f.payload("mark", "sentinel"))
     await until(lambda: any(isinstance(x, Message) for x in f.received))
     assert f.received == [Message(JID, JID, None, "mark", occurred_at=f.clock)]
-    assert "reply" in f.messages[-1]["text"].lower()
+    assert f.messages[-1]["text"] == "That card has expired. Ask again to get a new one."
+    sent = await send_reply(c, JID, second)
     selection = f.payload("1", "quoted")
     selection["data"]["message"] = {
         "extendedTextMessage": {"text": "1", "contextInfo": {"stanzaId": sent.id}}
@@ -469,3 +482,48 @@ async def test_delayed_customer_message_keeps_native_timestamp(fixture):
     await f.emit(f.payload("delayed fixture", when=original))
     await until(lambda: bool(f.received))
     assert f.received[0].occurred_at == original
+
+
+@pytest.mark.asyncio
+async def test_digits_without_a_card_go_to_core_and_intervening_report_clears_only_its_room(
+    fixture,
+):
+    f = fixture
+    channel = await f.channel(f.url)
+    await until(lambda: bool(f.paired))
+    await f.emit(f.payload("1", "no-card"))
+    await f.emit(f.payload("sentinel", "sentinel-a"))
+    await until(lambda: any(getattr(e, "text", None) == "sentinel" for e in f.received))
+    assert [e.text for e in f.received] == ["1", "sentinel"]
+    card = Card("contacts", (), (Button("Select", "pick_contact", "item", 1, "hash"),))
+    await send_reply(channel, JID, card)
+    await channel.send_text("12025550197@s.whatsapp.net", "Other room report")
+    await f.emit(f.payload("1", "valid"))
+    await until(lambda: any(isinstance(e, ButtonPress) for e in f.received))
+    await send_reply(channel, JID, card)
+    await channel.send_text(JID, "Scheduled report")
+    await f.emit(f.payload("1", "after-report"))
+    await f.emit(f.payload("end", "sentinel-b"))
+    await until(lambda: getattr(f.received[-1], "text", None) == "end")
+    assert f.received[-2] == Message(JID, JID, None, "1", occurred_at=f.clock)
+    assert sum(isinstance(e, ButtonPress) for e in f.received) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("choice,elapsed", [("2", 0), ("1", 601), ("32323", 0)])
+async def test_unavailable_numbered_choice_gets_actionable_native_reply(fixture, choice, elapsed):
+    f = fixture
+    channel = await f.channel(f.url)
+    await until(lambda: bool(f.paired))
+    await send_reply(
+        channel, JID, Card("contacts", (), (Button("Select", "pick_contact", "item", 2, "hash"),))
+    )
+    f.clock += elapsed
+    await f.emit(f.payload(choice, "attempt"))
+    await f.emit(f.payload("end", "end"))
+    await until(lambda: f.received and getattr(f.received[-1], "text", None) == "end")
+    assert f.messages[-1] == {
+        "number": JID,
+        "text": "That card has expired. Ask again to get a new one.",
+    }
+    assert len(f.received) == 1

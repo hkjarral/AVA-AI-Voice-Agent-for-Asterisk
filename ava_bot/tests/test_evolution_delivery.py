@@ -115,3 +115,21 @@ async def test_linked_device_can_send_regular_due_message_but_never_a_cloud_temp
     with pytest.raises(DeliveryHeld):
         await c.send_template(JID, name="ava_report_ready", language="en_US")
     assert len(native.messages) == 1
+
+
+async def test_native_cloud_template_invalidates_previous_numbered_card(native):
+    from ava_bot.channels.base import Button, Card, Message
+
+    f = native
+    f.mode = CLOUD
+    channel = await f.channel(f.url)
+    await f.emit(f.payload("hello"))
+    await until(lambda: bool(f.received))
+    await channel.send_card(
+        JID, Card("contacts", (), (Button("Select", "pick_contact", "item", 1, "hash"),))
+    )
+    await channel.send_template(JID, name="ava_report_ready", language="en_US")
+    await f.emit(f.payload("1", "after-template"))
+    await f.emit(f.payload("sentinel", "end"))
+    await until(lambda: getattr(f.received[-1], "text", None) == "sentinel")
+    assert f.received[-2] == Message(JID, JID, None, "1", occurred_at=f.clock)

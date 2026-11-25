@@ -408,16 +408,31 @@ class EvolutionChannel(ManagedChannel):
     def __init__(
         self, *, clock=time.time, sleep=asyncio.sleep, on_verified=_noop, on_qr=_noop, **config
     ):
-        self.capabilities = Capabilities(False, False, False, False, proactive_claim_required=config.get("mode") == CLOUD)
-        peer = EvolutionPeer(clock=clock, on_verified=on_verified, on_qr=on_qr, on_ready=self._set_ready, **config)
+        self.capabilities = Capabilities(
+            False, False, False, False, proactive_claim_required=config.get("mode") == CLOUD
+        )
+        peer = EvolutionPeer(
+            clock=clock, on_verified=on_verified, on_qr=on_qr, on_ready=self._set_ready, **config
+        )
         super().__init__(peer, clock=clock, sleep=sleep)
         self._card_locks = tuple(asyncio.Lock() for _ in range(32))
 
     def _set_ready(self, ready):
         self.capabilities = replace(self.capabilities, proactive=ready)
 
+    def _room_lock(self, room):
+        return self._card_locks[hash(room) % len(self._card_locks)]
+
+    async def send_text(self, room, text):
+        async with self._room_lock(room):
+            # Clear before send: a transport timeout may still have delivered the message.
+            self._peer.choices.pop(room, None)
+            return await super().send_text(room, text)
+
     async def send_template(self, room, *, name, language):
-        return await self._peer.send_template(room, name=name, language=language)
+        async with self._room_lock(room):
+            self._peer.choices.pop(room, None)
+            return await self._peer.send_template(room, name=name, language=language)
 
     @property
     def mode(self):
@@ -439,26 +454,33 @@ class EvolutionChannel(ManagedChannel):
                 await peer._verify()
             if peer.verified is None:
                 return
-            match = re.fullmatch(r"[0-9]{1,4}", event.text.strip())
-            if match:
-                option = peer.choices.get(event.conversation)
-                if option is None:
+            digits = event.text.strip()
+            if re.fullmatch(r"[0-9]+", digits):
+                event = await self._numbered_event(event, digits)
+                if event is None:
                     return
+            await on_event(event)
+
+        await super().start(process)
+
+    async def _numbered_event(self, event, digits):
+        async with self._room_lock(event.conversation):
+            option = self._peer.choices.pop(event.conversation, None)
+            if option is not None:
                 expiry, ref, buttons, must_quote = option
-                index = int(match.group()) - 1
+                index = int(digits) - 1 if len(digits) <= 4 else -1
                 if (
                     expiry <= self._clock()
-                    or ref is None
                     or (must_quote and not event.reply_to)
                     or (event.reply_to and event.reply_to != ref.id)
                     or not 0 <= index < len(buttons)
                 ):
-                    return
+                    await super().send_text(
+                        event.conversation, "That card has expired. Ask again to get a new one."
+                    )
+                    return None
                 button = buttons[index]
-                if button.action != "pick_contact":
-                    return
-                peer.choices.pop(event.conversation)
-                event = ButtonPress(
+                return ButtonPress(
                     event.user,
                     event.conversation,
                     button.item_id,
@@ -466,12 +488,10 @@ class EvolutionChannel(ManagedChannel):
                     button.hash,
                     action=button.action,
                 )
-            await on_event(event)
-
-        await super().start(process)
+        return event
 
     async def send_numbered_card(self, room, card):
-        async with self._card_locks[hash(room) % len(self._card_locks)]:
+        async with self._room_lock(room):
             return await self._publish_card(room, card)
 
     async def _publish_card(self, room, card):
@@ -482,21 +502,16 @@ class EvolutionChannel(ManagedChannel):
             self._peer.choices.pop(room, None)
             lines = [f"{label}: {value}" for label, value in card.fields]
             lines.append(f'Reply directly to this message with "{action}".')
-            return await self.send_text(room, "\n".join(lines))
+            return await super().send_text(room, "\n".join(lines))
         if len(card.buttons) > 24 or any(b.action != "pick_contact" for b in card.buttons):
             raise ValueError("unsupported_numbered_action")
-        old = self._peer.choices.get(room)
+        old = self._peer.choices.pop(room, None)
         must_quote = old is not None and old[0] > self._clock()
-        # Invalidate the previous actions before a possibly ambiguous network send.
-        self._peer.choices[room] = (self._clock() + 600, None, (), True)
-        self._peer.choices.move_to_end(room)
-        while len(self._peer.choices) > 2048:
-            self._peer.choices.popitem(last=False)
         lines = [f"{label}: {value}" for label, value in card.fields]
         lines.extend(f"{n}. {button.label}" for n, button in enumerate(card.buttons, 1))
         if must_quote and card.buttons:
             lines.append("Reply to this message with the number of your choice.")
-        result = await self.send_text(room, "\n".join(lines) or card.kind)
+        result = await super().send_text(room, "\n".join(lines) or card.kind)
         if card.buttons:
             self._peer.choices[room] = (
                 self._clock() + 600,
@@ -504,6 +519,8 @@ class EvolutionChannel(ManagedChannel):
                 tuple(card.buttons),
                 must_quote,
             )
+            while len(self._peer.choices) > 2048:
+                self._peer.choices.popitem(last=False)
         return result
 
     async def send_card(self, room, card):

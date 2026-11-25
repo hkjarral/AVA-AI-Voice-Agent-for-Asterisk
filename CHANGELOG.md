@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- WhatsApp forwards ordinary numbers to Core and explains expired or invalid card choices. A new outbound message closes the earlier numbered selection in that conversation.
+
 - Chat reports accept ordinary scheduling phrases like every weekday at 6pm. Chat now explains how to recover from an expired card, a missing subscription or an incomplete model reply.
 
 - Linked administrators can receive a scoped call card through the existing signed chat delivery scheduler. Call details are projected again just before sending.
