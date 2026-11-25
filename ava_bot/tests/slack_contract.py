@@ -98,7 +98,7 @@ class NativeAPI(FakePeer):
                     "actions": [
                         {
                             "type": "button",
-                            "action_id": "pick_contact",
+                            "action_id": button["action_id"],
                             "value": button["value"],
                             "action_ts": f"{t:.6f}",
                         }

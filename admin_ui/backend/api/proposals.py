@@ -1,16 +1,25 @@
-"""Session-only decisions on versioned, private change proposals."""
+"""Session decisions and delivery-bound chat decisions on private change proposals."""
 
 import json
+from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field
 
+from api.chat_gateway import SLOW, Sender
 from assistant import proposals
 from assistant.proposal_apply import apply_bound
 from services.config_writers import writer_lock
 from services.principal import Principal
 from services.revisions import RevisionStore
-from services.route_policy import SESSION_APPROVAL, cap, get_principal, policy
+from services.route_policy import (
+    CHAT_APPROVAL,
+    CHAT_DECISION_PATH,
+    SESSION_APPROVAL,
+    cap,
+    get_principal,
+    policy,
+)
 
 from services.agent_writes import ProposalTargetChanged
 from services.private_inputs import PrivateInputRoute
@@ -170,6 +179,20 @@ def get_proposal(id: str, principal: Principal = Depends(get_principal)):
 @router.post("/assistant/proposals/{id}/approve")
 @policy(SESSION_APPROVAL)
 def approve(id: str, body: Proof, principal: Principal = Depends(get_principal)):
+    return approve_proof(id, body, principal)
+
+
+def approve_proof(id, body, principal):
+    from services.chat_approval import approved_person
+    from services.route_policy import permits
+
+    actor = (
+        principal
+        if permits(SESSION_APPROVAL, principal, "")
+        else approved_person(principal, id, body.version, body.content_hash)
+    )
+    if actor is None:
+        raise HTTPException(403, "Access denied")
     store = RevisionStore()
     with writer_lock(store):
         item = _fresh(id, body, store)
@@ -183,7 +206,7 @@ def approve(id: str, body: Proof, principal: Principal = Depends(get_principal))
                 """INSERT INTO proposal_decisions(id,actor,decided_at)
                    SELECT id,?,? FROM proposals WHERE id=? AND state='pending'
                    AND version=? AND content_hash=? AND expires_at>?""",
-                (principal.id, now, id, body.version, body.content_hash, now),
+                (actor.id, now, id, body.version, body.content_hash, now),
             )
             if inserted.rowcount != 1:
                 raise HTTPException(409, "proposal_no_longer_pending")
@@ -203,7 +226,7 @@ def approve(id: str, body: Proof, principal: Principal = Depends(get_principal))
                 with store._connect() as db:
                     db.execute(
                         "UPDATE proposals SET state='failed', decided_by=?,decided_at=?,fail_reason='write_failed' WHERE id=? AND state='pending'",
-                        (principal.id, store._now(), id),
+                        (actor.id, store._now(), id),
                     )
             raise HTTPException(409, "write_failed") from None
         _settle(store, id)
@@ -265,3 +288,78 @@ def revise(id: str, body: Edit, principal: Principal = Depends(get_principal)):
             )
         except (ValueError, KeyError, TypeError, HTTPException):
             raise HTTPException(422, "invalid_proposal") from None
+
+
+# This fixed signed route is intentionally outside the browser router's /api prefix.
+
+chat_router = APIRouter()
+
+
+class ChatProof(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["apply", "undo"]
+    id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    version: int = Field(ge=1, lt=2**63)
+    hash: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
+class ChatDecision(Sender):
+    implicit: bool = False
+    action: Literal["apply", "undo"]
+    native: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
+    proof: ChatProof | None = None
+
+
+@chat_router.post(CHAT_DECISION_PATH)
+@policy(CHAT_APPROVAL)
+def chat_decision(request: Request):
+    from pydantic import ValidationError
+    from services import chat_approval, chat_authority, bot_control
+    from services.chat_boundary import verified_chat_body
+
+    unavailable = {"kind": "text", "text": "This change is unavailable. Open AVA to review it."}
+    try:
+        cmd = ChatDecision.model_validate(verified_chat_body(request))
+    except ValidationError:
+        return unavailable
+    if cmd.is_group:
+        return unavailable
+    person = chat_authority.resolve(
+        cmd.channel,
+        cmd.external_id,
+        cmd.group_id,
+        generation=cmd.generation,
+        installation_binding=cmd.installation_binding,
+    )
+    if not chat_approval.eligible(person):
+        return unavailable
+    if not chat_authority.admit(person.on_behalf_of.id, person.channel):
+        chat_approval.begin_turn(person, cmd.delivery_room)
+        return {"kind": "text", "text": SLOW}
+    result = chat_approval.decide(
+        person,
+        cmd.delivery_room,
+        action=cmd.action,
+        native=cmd.native,
+        proof=cmd.proof.model_dump() if cmd.proof else None,
+        implicit=cmd.implicit,
+    )
+    if not result:
+        return unavailable
+    rev = result["revision"]
+    if cmd.action == "apply":
+        bound = {"action": "undo", "id": result["id"], "version": rev, "hash": result["hash"]}
+        fields = [["Result", "Applied"], ["Revision", str(rev)]]
+        for step in result["steps"]:
+            if step["service"] == "ai_engine":
+                if step["method"] in {"restart", "recreate"}:
+                    fields.append(["Next step", "Restart the engine from AVA after active calls finish."])
+                elif step["method"] == "hot_reload":
+                    fields.append(["Next step", "Reload the engine from AVA for new calls."])
+        response = chat_approval.make_card("change_applied", fields, bound)
+        turn = result["turn"]
+        receipt = bot_control.issue_receipt(person, cmd.delivery_room, turn=turn, decision=bound)
+    else:
+        response = {"kind": "text", "text": f"Undone in revision {rev}."}
+        receipt = bot_control.issue_receipt(person, cmd.delivery_room)
+    return {**response, "receipt": receipt} if receipt else unavailable

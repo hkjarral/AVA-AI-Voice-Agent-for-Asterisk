@@ -208,7 +208,7 @@ class SlackPeer:
         token, at = action.get("value"), action.get("action_ts")
         if (
             action.get("type") != "button"
-            or action.get("action_id") != "pick_contact"
+            or action.get("action_id") not in {"pick_contact", "apply", "undo"}
             or not _ts(at)
             or not isinstance(token, str)
             or len(token) > 64
@@ -219,7 +219,8 @@ class SlackPeer:
             return
         button = bound.button
         if (
-            bound.expires <= self.clock()
+            action["action_id"] != button.action
+            or bound.expires <= self.clock()
             or bound.ref != SentRef(room, ts)
             or msg.get("thread_ts") != bound.thread_ts
             or (bound.audience_user is not None and user != bound.audience_user)
@@ -308,7 +309,8 @@ class SlackPeer:
         if isinstance(value, Card):
             text = "\n".join(f"{k}: {v}" for k, v in value.fields) or value.kind
             if len(value.buttons) > 24 or any(
-                b.action != "pick_contact" or not 0 < len(b.label) <= 75 for b in value.buttons
+                b.action not in {"pick_contact", "apply", "undo"} or not 0 < len(b.label) <= 75
+                for b in value.buttons
             ):
                 raise ValueError("unsupported_slack_button")
             if value.buttons and _id(room, "CG") and not _id(audience_user, "UW"):
@@ -333,7 +335,7 @@ class SlackPeer:
                             {
                                 "type": "button",
                                 "text": {"type": "plain_text", "text": b.label},
-                                "action_id": "pick_contact",
+                                "action_id": b.action,
                                 "value": token,
                             }
                         ],

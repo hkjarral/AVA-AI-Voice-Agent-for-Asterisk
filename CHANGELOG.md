@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Linked administrators can review an exact configuration diff in a direct chat, apply its confirmed card once, and undo the resulting revision. Activity records the decision and other subscribed administrators receive a revision alert.
+
 - Linked operators can subscribe to filtered after-call posts and quiet-hour alerts from chat. Deliveries group call bursts, check the recipient’s current permissions and use configured model highlights only for eligible scheduled reports.
 
 - My Chat and AVA Bot reports now support filtered after-call summaries and direct alerts with optional quiet hours in the installation time zone.

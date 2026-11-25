@@ -8,7 +8,7 @@ The bot owns `/var/lib/ava-bot/bot.key` (32 raw Ed25519 seed bytes, mode 0600) o
 
 Call `BotPairing.ensure()` before starting a channel. A completed first start reopens the same key on restart. An interrupted first start finishes the staged publish. A conflicting pair refuses to sign and requires the operator re-pair operation, which calls `BotPairing.rotate()`. Rotate the bot identity only after Core has invalidated its former authority.
 
-`BotPairing.signed_json(method, path, payload)` returns the exact JSON body bytes and headers. Use that body unchanged for one POST to the configured Core service. Generate a new nonce and signature for each new request. An ambiguous delivery is not permission to repeat an operator action. Allowed paths are `/internal/chat/control`, `/internal/chat/redeem` and `/internal/chat/message`.
+`BotPairing.signed_json(method, path, payload)` returns the exact JSON body bytes and headers. Use that body unchanged for one POST to the configured Core service. Generate a new nonce and signature for each new request. An ambiguous delivery is not permission to repeat an operator action. The signing allowlist covers `/internal/chat/control`, `/internal/chat/redeem`, `/internal/chat/message`, `/internal/chat/deliveries` and `/internal/chat/proposal-decision`.
 
 The signed ASCII bytes are `METHOD + LF + PATH + LF + BODY_SHA256 + LF + TIMESTAMP + LF + NONCE`, with no trailing newline. The SHA-256 digest and Ed25519 signature are lowercase hex. Timestamps use UTC epoch seconds and nine fractional digits; nonces contain 16 cryptographically random bytes encoded in lowercase hex. The JSON content type and the four `X-AVA-` headers carry the digest (`Content-SHA256`), timestamp, nonce and signature. The receiving service verifies the original Compose peer, freshness and nonce and rejects attempted account-delegation headers.
 
@@ -33,3 +33,10 @@ The bot uses a dedicated IPv4 bridge on Linux. By default the host-side bridge a
 AVA uses Telegram's long-polling Bot API. No public webhook or inbound port is needed. Create a bot through BotFather and enter its token in the local Admin UI. Keep group privacy mode enabled. In a group Telegram delivers commands addressed to the bot, replies intended for it, and messages sent through it. A general command reaches it when it was the last bot to speak. Bot administrators receive broader group traffic. Core still requires an approved group and a linked person on every request. Send a direct message to redeem a linking code. [Telegram bot privacy FAQ](https://core.telegram.org/bots/faq#what-messages-will-my-bot-get) and [start links](https://core.telegram.org/bots/features#deep-linking).
 
 Telegram confirms an update when the bot requests a higher offset. AVA confirms each update before dispatch and answers a button callback before running its action. Buttons carry a short random reference to the original message, action, item, version and hash. Editing the message replaces its buttons. [Telegram Bot API](https://core.telegram.org/bots/api#getupdates).
+
+
+## Review a configuration change in chat
+
+In a linked administrator’s direct chat, ask AVA to draft a supported change or send `review proposal <id>` for a known pending proposal. Review the exact fields, before and after values, and reasons. Choose **Apply** on Telegram or Slack, or reply directly to that card with `apply`. A standalone `apply` or `approve` works only as the first message after your confirmed card in the same conversation and thread. Review the new card if the proposal changes or the ten-minute confirmation expires.
+
+A successful apply returns a revision and an **Undo** action. On WhatsApp, reply to the result with `undo`. An intervening edit can prevent Undo. Change History records the account and channel, and Activity links to the revision. Other eligible administrators can opt into change alerts. The Admin UI remains available for long diffs that cannot fit in a chat card.

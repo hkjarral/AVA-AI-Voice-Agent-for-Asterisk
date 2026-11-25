@@ -342,6 +342,7 @@ include_admin_router(pbx_audio.router, prefix="/api/pbx", tags=["Asterisk diagno
 include_admin_router(pbx.router, prefix="/api/pbx", tags=["Asterisk setup"])
 include_admin_router(engine_pairing.router, prefix="/api/system", tags=["system"])
 include_admin_router(chat_gateway.router, tags=["chat"])
+include_admin_router(proposals.chat_router,tags=["chat"])
 include_admin_router(chat.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(assistant_activity.router, prefix="/api/chat", tags=["chat"])
 include_admin_router(users.router, prefix="/api/users", tags=["users"])

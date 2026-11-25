@@ -91,6 +91,7 @@
     "GET /api/assistant/tools",
     "POST /api/assistant/tools/{name}"
   ],
+  "chat-approval(config.approve)": ["POST /internal/chat/proposal-decision"],
   "service(chat)": [
     "POST /internal/chat/control",
     "POST /internal/chat/deliveries",

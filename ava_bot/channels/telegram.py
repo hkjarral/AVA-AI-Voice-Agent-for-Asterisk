@@ -112,7 +112,16 @@ class TelegramPeer:
             expiry, ref, button = bound
             if expiry <= self.clock() or ref != SentRef(room, str(message.get("message_id"))):
                 return None
-            event = ButtonPress(user,room,button.item_id,button.version,button.hash,group,button.action)
+            event = ButtonPress(
+                user,
+                room,
+                button.item_id,
+                button.version,
+                button.hash,
+                group,
+                button.action,
+                reply_to=ref.id if button.action in {"apply", "undo"} else None,
+            )
             # Telegram dates the original card. The authenticated callback has no
             # timestamp of its own; a valid binding was created in this activation.
             occurred = self.clock()

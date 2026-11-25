@@ -13,7 +13,7 @@ from services.account_audit import deliver_after_write, enqueue
 MAX_ACTIONS = 10_000
 MAX_TEXT = 2048
 _KINDS = {'message', 'approval', 'dispatch', 'report', 'link'}
-_RESULTS = {'completed', 'unlinked', 'rate_limited', 'unavailable', 'withheld', 'approved', 'rejected', 'failed', 'unknown'}
+_RESULTS = {'completed', 'unlinked', 'rate_limited', 'unavailable', 'withheld', 'approved', 'undone', 'rejected', 'failed', 'unknown'}
 # Free text can contain one-time credentials. Keep metadata only for those messages.
 _SENSITIVE = re.compile(r'(?i)(?:\b(?:password|passcode|pin|secret|token|api[ _-]?key|authorization|bearer|link(?:ing)?[ -]?code)\b|\b(?:avs_|ava_|avl_|sk-|xox[baprs]-|gsk_|eyJ[A-Za-z0-9_-]{10,}\.)|\b[0-9]{7,12}:[A-Za-z0-9_-]{20,}|(?:^|\s)/link\b|\b[A-Za-z0-9_-]{32,}\b)')
 

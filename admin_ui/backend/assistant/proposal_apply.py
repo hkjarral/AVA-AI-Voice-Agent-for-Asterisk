@@ -238,8 +238,18 @@ def apply_bound(item, principal):
     from fastapi import HTTPException
     from services.route_policy import SESSION_APPROVAL, permits
 
-    if principal is None or not permits(SESSION_APPROVAL, principal, ""):
+    from services.chat_approval import approved_person
+
+    actor = (
+        principal
+        if principal and permits(SESSION_APPROVAL, principal, "")
+        else approved_person(
+            principal, item.get("id"), item.get("version"), item.get("content_hash")
+        )
+    )
+    if actor is None:
         raise HTTPException(403, "Access denied")
+    actor_name = actor.name if actor is principal else f"{actor.name} via {principal.channel}"
     from api import config
     from api.agents import _store_for_agent_write
     from migrations.m4_agent_text import mark_editor_fields
@@ -252,8 +262,8 @@ def apply_bound(item, principal):
     kind, target = item["kind"], item["target"]
     cfg = config._read_merged_config_dict()
     options = dict(
-        actor=Actor(principal.name, "assistant-approved", principal.id),
-        approved_by=principal.id,
+        actor=Actor(actor_name, "assistant-approved", actor.id),
+        approved_by=actor.id,
         summary=item["summary"],
         group_id=item["id"],
         require_history=True,

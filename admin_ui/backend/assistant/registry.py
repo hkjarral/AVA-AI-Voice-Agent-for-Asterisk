@@ -48,7 +48,9 @@ def permits_tool(principal, spec):
         from services.contact_candidates import for_principal
         return for_principal(principal) is not None and principal.has(spec.capability)
     if spec.name in PROPOSE_TOOLS and not direct_admin(principal):
-        return False
+        from services.chat_approval import eligible
+        if not eligible(principal):
+            return False
     return principal.has(spec.capability)
 
 

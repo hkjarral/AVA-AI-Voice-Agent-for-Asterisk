@@ -8,6 +8,7 @@ NON_READ_CAPABILITIES = {
     ("PUT", "/api/chat/me/reports/{handle}"): "Change an owned report schedule or pause it.",
     ("DELETE", "/api/chat/me/reports/{handle}"): "Cancel an owned report.",
     ("POST", "/api/chat/me/reports/{handle}/send"): "Request a fresh delivery under current grants.",
+    ("POST", "/internal/chat/proposal-decision"): "A current linked administrator decides one exact delivered card in a direct conversation.",
     ("POST", "/internal/chat/deliveries"): "Service a stored subscription for the verified chat installation.",
     ("PUT", "/api/chat/activity/settings"): "Administrator changes opt-in retention of linked chat troubleshooting text.",
     ("DELETE", "/api/chat/links/{link_id}"): "Administrator removes one external chat association.",
@@ -54,7 +55,7 @@ def differences(mounted, reviewed):
         if actual.get(pair) != reviewed.get(pair):
             problems.append(f"{pair}: expected {reviewed.get(pair)}, mounted {actual.get(pair)}")
     for pair, access in actual.items():
-        if (access.startswith(("cap(", "service(", "session(")) and pair[0] not in {"GET", "HEAD"}
+        if (access.startswith(("cap(", "service(", "session(", "chat-approval(")) and pair[0] not in {"GET", "HEAD"}
                 and pair not in NON_READ_CAPABILITIES):
             problems.append(f"Unreviewed non-read method for {access}: {pair}")
     return problems

@@ -1,4 +1,4 @@
-"""The assistant's three draft-only tools. Applying a draft requires a browser decision."""
+"""The assistant's three draft-only tools. Applying a draft requires a separately authenticated human decision."""
 
 import asyncio
 import json
@@ -177,15 +177,24 @@ def _create(principal, kind, target, requested, reasons, summary):
             if len(json.dumps([changes, mapped, summary]).encode()) > 59000:
                 raise ToolError("too_large")
 
+            from services.chat_approval import eligible
+
+            chat = eligible(principal)
+
             def persist():
+                if chat:
+                    from services.chat_authority import current
+
+                    if not current(principal):
+                        raise ToolError("forbidden")
                 return create(
                     kind,
                     target,
                     changes,
                     mapped,
                     summary,
-                    requested_by=principal,
-                    requested_via="web",
+                    requested_by=principal.on_behalf_of if chat else principal,
+                    requested_via=principal.channel if chat else "web",
                 )
 
             if session:

@@ -13,6 +13,8 @@ class Policy:
     names: tuple[str, ...] = ()
 
 
+CHAT_DECISION_PATH = "/internal/chat/proposal-decision"
+CHAT_APPROVAL = Policy("chat-approval", ("config.approve",))
 CHAT_SIGNED = Policy("service", ("chat",))
 PUBLIC = Policy("public")
 AUTHENTICATED = Policy("authenticated")
@@ -65,9 +67,10 @@ def request_policy(request):
 
 
 def permits(rule, principal, path):
-    if rule == CHAT_SIGNED:
+    if rule in (CHAT_SIGNED, CHAT_APPROVAL):
         from services.chat_boundary import PATHS
-        return path in PATHS and principal.kind == "service" and principal.id == "chat" and principal.on_behalf_of is None
+        scoped = path == CHAT_DECISION_PATH if rule == CHAT_APPROVAL else path in PATHS and path != CHAT_DECISION_PATH
+        return scoped and principal.kind == "service" and principal.id == "chat" and principal.on_behalf_of is None
     if rule == MCP_TOKEN:
         return path == MCP_PATH and principal.kind == "token" and principal.has("mcp")
     if principal.kind == "service":

@@ -475,6 +475,14 @@ class EvolutionChannel(ManagedChannel):
             return await self._publish_card(room, card)
 
     async def _publish_card(self, room, card):
+        if card.kind in {"proposal_review", "change_applied"}:
+            action = "apply" if card.kind == "proposal_review" else "undo"
+            if len(card.buttons) != 1 or card.buttons[0].action != action:
+                raise ValueError("invalid_decision_card")
+            self._peer.choices.pop(room, None)
+            lines = [f"{label}: {value}" for label, value in card.fields]
+            lines.append(f'Reply directly to this message with "{action}".')
+            return await self.send_text(room, "\n".join(lines))
         if len(card.buttons) > 24 or any(b.action != "pick_contact" for b in card.buttons):
             raise ValueError("unsupported_numbered_action")
         old = self._peer.choices.get(room)

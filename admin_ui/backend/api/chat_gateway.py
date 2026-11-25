@@ -14,7 +14,7 @@ from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ask
 from services import chat_report_commands
-from services import assistant_actions, bot_control, chat_authority, chat_links, chat_subscriptions, contact_candidates
+from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
 from services.route_policy import CHAT_SIGNED, policy
@@ -57,6 +57,7 @@ class Sender(BaseModel):
 
 
 class Delivery(Sender):
+    native_ref: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     kind: Literal["check_delivery", "delivered"]
     receipt: str = Field(pattern=r"^[a-zA-Z0-9_-]{32}$")
 
@@ -87,6 +88,16 @@ def reply(text):
 async def redeem(request: Request):
     try:
         body = Redemption.model_validate(verified_chat_body(request))
+        if not body.is_group:
+            previous = await asyncio.to_thread(
+                chat_authority.resolve,
+                body.channel,
+                body.external_id,
+                None,
+                generation=body.generation,
+                installation_binding=body.installation_binding,
+            )
+            await asyncio.to_thread(chat_approval.begin_turn, previous, body.delivery_room)
         ok = not body.is_group and await asyncio.to_thread(chat_links.redeem, body.channel, body.external_id, body.code,
                                                           generation=body.generation, installation_binding=body.installation_binding)
     except ValidationError:
@@ -104,8 +115,17 @@ async def handle_message(payload):
             return {"accepted":False}
         sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
                                          generation=event.generation, installation_binding=event.installation_binding)
-        accepted = bool(sender and await asyncio.to_thread(
-            bot_control.accept_receipt, sender, event.delivery_room, event.receipt, check_delivery=event.kind == "check_delivery"))
+        accepted = bool(
+            sender
+            and await asyncio.to_thread(
+                bot_control.accept_receipt,
+                sender,
+                event.delivery_room,
+                event.receipt,
+                check_delivery=event.kind == "check_delivery",
+                native_ref=event.native_ref,
+            )
+        )
         return {"accepted":accepted}
     try:
         body = Message.model_validate(payload)
@@ -116,12 +136,25 @@ async def handle_message(payload):
                                         installation_binding=body.installation_binding)
     account_id = principal.on_behalf_of.id if principal else None
 
+    turn = (
+        await asyncio.to_thread(chat_approval.begin_turn, principal, body.delivery_room)
+        if principal
+        else None
+    )
+    decision = None
     setup_test = False
 
     async def finish(result, text, card=None):
         receipt = None
         if body.want_receipt and principal and result == "completed":
-            receipt = await asyncio.to_thread(bot_control.issue_receipt,principal,body.delivery_room,setup_test)
+            receipt = await asyncio.to_thread(
+                bot_control.issue_receipt,
+                principal,
+                body.delivery_room,
+                setup_test,
+                turn=turn,
+                decision=decision,
+            )
             if receipt is None:
                 result, text, card = "withheld", UNLINKED, None
         await asyncio.to_thread(
@@ -149,11 +182,18 @@ async def handle_message(payload):
         if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
                 and not principal.has("calls.content")):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
+        review = re.fullmatch(r"review proposal ([0-9a-f]{32})", question)
         report_reply = None
         if question.startswith(("/reports", "send me ", "send us ")):
             report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
         if report_reply is not None:
             text, outcome = report_reply, "completed"
+        elif review:
+            offered = await asyncio.to_thread(chat_approval.review_exact, principal, review.group(1))
+            if not offered:
+                return await finish("withheld", "This change is unavailable. Open AVA to review it.")
+            card, decision = offered
+            text, outcome = "", "completed"
         elif question == "how many calls today":
             stats = await dispatcher.call_tool(principal, "call_stats", {"period": "today"})
             total = stats.get("total")
@@ -173,6 +213,12 @@ async def handle_message(payload):
                 else:
                     answer = await ask(principal, body.text)
                     card = lookup.card()
+                    if answer.proposals and not card:
+                        offered = await asyncio.to_thread(
+                            chat_approval.review_card, principal, answer.proposals
+                        )
+                        if offered:
+                            card, decision = offered
                     text = "" if card else redact_for(principal, answer.text)
                     outcome = "completed" if card or answer.model or answer.proposals else "unavailable"
     except Limited:

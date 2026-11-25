@@ -254,7 +254,7 @@ async def test_parallel_ticks_do_not_send_the_same_authorized_occurrence_twice()
     assert len(channel.calls) == 1
 
 
-def test_pairing_signs_the_fourth_exact_path_and_refuses_subpaths(tmp_path):
+def test_pairing_signs_only_the_reviewed_paths_and_refuses_subpaths(tmp_path):
     from ava_bot.pairing import BotPairing, PATHS, PairingError
 
     assert PATHS == {
@@ -262,6 +262,7 @@ def test_pairing_signs_the_fourth_exact_path_and_refuses_subpaths(tmp_path):
         "/internal/chat/redeem",
         "/internal/chat/message",
         "/internal/chat/deliveries",
+        "/internal/chat/proposal-decision",
     }
     (tmp_path / "state").mkdir(mode=0o700)
     (tmp_path / "public").mkdir(mode=0o755)

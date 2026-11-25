@@ -56,7 +56,7 @@ async def until(condition):
 async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness):
     channel, peer, clock = harness
     message = native_message(channel, "1001", "2001", None, "hello", "42")
-    action = "pick_contact" if channel.name in {"slack", "whatsapp"} else "apply"
+    action = "pick_contact" if channel.name == "whatsapp" else "apply"
     received = []
 
     async def work(event):
@@ -70,7 +70,7 @@ async def test_delivery_filters_acknowledgement_and_exact_button_binding(harness
         sent = await channel.send_card(message.conversation, Card("review", (("Status","pending"),),
                                 (Button("Apply", action, "proposal-3", 7, "a" * 64),)))
         press = ButtonPress(message.user, message.conversation, "proposal-3", 7, "a" * 64,
-                            action=action, reply_to=sent.id if channel.name == "slack" else None)
+                            action=action, reply_to=sent.id if channel.name in {"slack", "telegram"} else None)
         for key, t, bot, event in [
             ("old", 99, False, message),
             ("bot", 100, True, message),
@@ -125,7 +125,7 @@ async def test_send_refs_cards_edits_and_capability_fallbacks(harness):
     try:
         await until(lambda: channel.health().state == "ready")
         room = native_room(channel, "2004")
-        action = "pick_contact" if channel.name in {"slack", "whatsapp"} else "apply"
+        action = "pick_contact" if channel.name == "whatsapp" else "apply"
         card = Card("review", (("Status", "ready"),), (Button("Apply", action, "p", 2, "b" * 64),))
         sent = await send_reply(channel, room, card)
         assert sent.conversation == room and sent.id

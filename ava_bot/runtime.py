@@ -19,6 +19,8 @@ API_VERSION = 2
 CONTROL = "/internal/chat/control"
 REDEEM = "/internal/chat/redeem"
 MESSAGE = "/internal/chat/message"
+DECIDE = "/internal/chat/proposal-decision"
+UNAVAILABLE_CHANGE = "This change is unavailable. Open AVA to review it."
 POLL_SECONDS = 15
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
 NO_ACCESS = "This chat has no access. Link your account in AVA or ask your administrator."
@@ -45,8 +47,27 @@ def _contact(action, item_id, version, digest):
     )
 
 
+def _decision_ref(action, item, version, digest):
+    if (
+        action in {"apply", "undo"}
+        and isinstance(item, str)
+        and re.fullmatch(r"[a-f0-9]{32}", item)
+        and type(version) is int
+        and 0 < version < 2**63
+        and isinstance(digest, str)
+        and re.fullmatch(r"[a-f0-9]{64}", digest)
+    ):
+        return {"action": action, "id": item, "version": version, "hash": digest}
+    return None
+
+
 def _card(obj):
-    if obj["kind"] not in {"contact_candidates", "contact_selected"}:
+    if obj["kind"] not in {
+        "contact_candidates",
+        "contact_selected",
+        "proposal_review",
+        "change_applied",
+    }:
         raise ValueError("unknown_card")
     fields, buttons = obj["fields"], obj["buttons"]
     if (
@@ -63,10 +84,17 @@ def _card(obj):
     ):
         raise ValueError("invalid_card")
     mapped = tuple(Button(**button) for button in buttons)
-    if any(
-        not isinstance(b.label, str) or not _contact(b.action, b.item_id, b.version, b.hash)
-        for b in mapped
-    ):
+    expected = {"proposal_review": "apply", "change_applied": "undo"}.get(obj["kind"])
+    if expected:
+        if (
+            len(mapped) != 1
+            or mapped[0].action != expected
+            or not _decision_ref(expected, mapped[0].item_id, mapped[0].version, mapped[0].hash)
+        ):
+            raise ValueError("invalid_card")
+    elif any(not _contact(b.action, b.item_id, b.version, b.hash) for b in mapped):
+        raise ValueError("invalid_card")
+    if any(not isinstance(b.label, str) or not 0 < len(b.label) <= 100 for b in mapped):
         raise ValueError("invalid_card")
     return Card(obj["kind"], tuple(tuple(pair) for pair in fields), mapped)
 
@@ -90,6 +118,7 @@ class ChannelSession:
         self.channel = None
         self.authority = None
         self.denied = OrderedDict()
+        self.next_cards = OrderedDict()
         self.count = 0
         self.attempt = 0
         self.worker = None
@@ -157,6 +186,7 @@ class ChannelSession:
         attempt = self.attempt
         self.authority = None
         self.denied.clear()
+        self.next_cards.clear()
         await self.stop_worker()
         reply = await self.runtime.core.post(CONTROL, {**self.binding, "op": "connected", **facts})
         first, scope = reply.get("first_connected_at"), reply.get("installation_binding")
@@ -254,6 +284,7 @@ class ChannelSession:
         channel, self.channel = self.channel, None
         self.authority = None
         self.denied.clear()
+        self.next_cards.clear()
         await self.stop_worker()
         if channel:
             await channel.stop()
@@ -284,13 +315,44 @@ class ChannelSession:
         }
         if event.group is not None:
             sender["group_id"] = event.group
+        cache_key = (event.user, event.conversation)
+        card_key = (*cache_key, event.thread_ts)
+        recent = self.next_cards.pop(card_key, None)
+        decision = None
         if isinstance(event, ButtonPress):
-            if not _contact(event.action, event.item_id, event.version, event.hash):
+            proof = _decision_ref(event.action, event.item_id, event.version, event.hash)
+            if proof:
+                if event.group is not None or not event.reply_to:
+                    return
+                decision = {"action": event.action, "proof": proof, "native": event.reply_to}
+                text = ""
+            elif _contact(event.action, event.item_id, event.version, event.hash):
+                text = "pick " + event.item_id
+            else:
                 return
-            text = "pick " + event.item_id
         else:
             text = event.text.strip()
-        cache_key = (event.user, event.conversation)
+            action = {"apply": "apply", "approve": "apply", "undo": "undo"}.get(text.casefold())
+            if action:
+                if event.group is not None:
+                    await self.reply(channel, event, UNAVAILABLE_CHANGE)
+                    return
+                if event.reply_to:
+                    decision = {"action": action, "native": event.reply_to}
+                elif (
+                    recent
+                    and recent[0] > self.runtime.monotonic()
+                    and recent[2]["action"] == action
+                ):
+                    decision = {
+                        "action": action,
+                        "native": recent[1],
+                        "proof": recent[2],
+                        "implicit": True,
+                    }
+                else:
+                    await self.reply(channel, event, UNAVAILABLE_CHANGE)
+                    return
         code = text.removeprefix("/start ") if self.name == "telegram" else text
         if text.startswith("/start avl_") or text.startswith("avl_"):
             linked = False
@@ -314,7 +376,7 @@ class ChannelSession:
             return
         if self.name == "telegram" and event.group is None and text == "/start ava_test_calls":
             text = "How many calls today?"
-        if not 0 < len(text) <= 4000:
+        if decision is None and not 0 < len(text) <= 4000:
             await self.reply(channel, event, "Send a message of 1–4,000 characters.")
             return
         if self.name == "slack" and event.thread_ts is not None:
@@ -329,7 +391,10 @@ class ChannelSession:
             and _timestamp(event.occurred_at)
         ):
             request["customer_message_at"] = event.occurred_at
-        result = await self.runtime.core.post(MESSAGE, request)
+        if decision is not None:
+            result = await self.runtime.core.post(DECIDE, {**sender, **decision})
+        else:
+            result = await self.runtime.core.post(MESSAGE, request)
         if not self.current(authority):
             return
         if not self.runtime._license().allows_messages:
@@ -341,6 +406,7 @@ class ChannelSession:
             reason = result.get("text")
             safe_refusals = (
                 NO_ACCESS,
+                UNAVAILABLE_CHANGE,
                 "That card is not yours or has expired.",
                 "Searching contacts by name requires the call content permission.",
                 "Too many requests. Please try again later.",
@@ -366,8 +432,17 @@ class ChannelSession:
             or not self.runtime._license().allows_messages
         ):
             return
+        next_card = None
         if result["kind"] == "card":
-            sent = await self.reply(channel, event, _card(result["card"]))
+            card = _card(result["card"])
+            if card.kind in {"proposal_review", "change_applied"}:
+                if event.group is not None:
+                    return
+                button = card.buttons[0]
+                next_card = _decision_ref(
+                    button.action, button.item_id, button.version, button.hash
+                )
+            sent = await self.reply(channel, event, card)
         elif result["kind"] == "text" and isinstance(result["text"], str) and result["text"]:
             text = result["text"]
             for offset in range(0, len(text), 4096):
@@ -379,11 +454,16 @@ class ChannelSession:
         else:
             raise ValueError("unsupported_reply")
         if self.current(authority) and sent.conversation == event.conversation:
-            ack = await self.runtime.core.post(
-                MESSAGE, {**sender, "kind": "delivered", "receipt": receipt}
-            )
+            confirmation = {**sender, "kind": "delivered", "receipt": receipt}
+            if next_card:
+                confirmation["native_ref"] = sent.id
+            ack = await self.runtime.core.post(MESSAGE, confirmation)
             if self.current(authority) and ack.get("accepted") is True:
                 self.count = min(2**31 - 1, self.count + 1)
+                if next_card:
+                    self.next_cards[card_key] = (self.runtime.monotonic() + 600, sent.id, next_card)
+                    if len(self.next_cards) > 4096:
+                        self.next_cards.popitem(last=False)
 
 
 class Runtime:

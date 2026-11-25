@@ -207,6 +207,10 @@ def configure(payload, *, actor, account_id=None):
 
 def control(payload):
     cmd = _COMMAND.validate_python(payload)
+    if isinstance(cmd, Handshake) and cmd.api_version == API_VERSION:
+        from services.chat_approval import recover
+
+        recover()
     now = int(_now())
     with chat_links._store().transaction() as db:
         row = db.execute("SELECT * FROM bot_install WHERE id=1").fetchone()
@@ -252,7 +256,7 @@ def control(payload):
         return {"ok":True}
 
 
-def issue_receipt(principal, conversation, setup_test=False):
+def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None):
     now = int(_now())
     token = secrets.token_urlsafe(24)
     store = chat_links._store()
@@ -268,12 +272,16 @@ def issue_receipt(principal, conversation, setup_test=False):
             principal.channel, conversation, now + 600, int(setup_test), principal.installation_binding,
             principal.generation, principal.audience, principal.account_version,
         ))
+        if decision is not None:
+            from services.chat_approval import stage
+
+            stage(db, principal, conversation, token, turn, decision)
         db.execute("DELETE FROM bot_exchange_receipts WHERE rowid <= (SELECT rowid FROM bot_exchange_receipts "
                    "ORDER BY rowid DESC LIMIT 1 OFFSET 4096)")
     return token
 
 
-def accept_receipt(principal, conversation, token, *, check_delivery):
+def accept_receipt(principal, conversation, token, *, check_delivery, native_ref=None):
     store = chat_links._store()
     with store.transaction() as db:
         if not chat_authority.current_in(db, store, principal):
@@ -291,6 +299,10 @@ def accept_receipt(principal, conversation, token, *, check_delivery):
         if check_delivery:
             db.execute("UPDATE bot_exchange_receipts SET admitted=1 WHERE receipt=?", (digest,))
             return True
+        if native_ref is not None:
+            from services.chat_approval import displayed
+
+            displayed(db, principal, conversation, token, native_ref)
         db.execute("DELETE FROM bot_exchange_receipts WHERE receipt=?", (digest,))
         db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
                    "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",
