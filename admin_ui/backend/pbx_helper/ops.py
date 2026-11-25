@@ -62,6 +62,10 @@ def _validate(req):
         keys = _KEYS[op]
     else:
         raise OperationError("invalid_request")
+    if op == "catalog_read" and req.get("check") == "queue":
+        keys = keys | {"queue"}
+        if not catalog.valid_queue(req.get("queue")):
+            raise OperationError("invalid_request")
     if op in {"restore", "cleanup_stage", "write_dialplan", "write_ari_user"}:
         keys = keys | {"run_id", "stage"}
         kind = req.get("target") or ("dialplan" if op == "write_dialplan" else "ari")
@@ -462,7 +466,9 @@ def dispatch(req):
                 **options,
             )
         if op == "catalog_read":
-            return catalog.parse(req["check"], rx(catalog.COMMANDS[req["check"]]))
+            queue = req.get("queue")
+            text = rx(catalog.COMMANDS[req["check"]], queue)
+            return catalog.parse(req["check"], text, queue=queue)
         if curated_op:
             from . import curated
             if op.endswith('_inspect'):return curated.inspect(req['kind'],req['endpoint'],rx)

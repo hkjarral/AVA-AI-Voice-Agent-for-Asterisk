@@ -6,7 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from assistant.registry import tool
 from assistant.dispatcher import ToolError
 from services import pbx_catalog
-from pbx_helper.catalog import resolve, Refused
+from pbx_helper.catalog import resolve_request, Refused
 
 
 class Read(BaseModel):
@@ -37,6 +37,14 @@ class Queues(BaseModel):
     model_config = ConfigDict(extra="forbid")
     observed_queues: int = Field(strict=True, ge=1, le=500)
     queued_callers: Literal[0]
+    observed_members: int = Field(strict=True, ge=0, le=500)
+    inventory_complete: Literal[False]
+
+
+class NamedQueue(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_queues: Literal[1]
+    queued_callers: int = Field(strict=True, ge=0, le=500)
     observed_members: int = Field(strict=True, ge=0, le=500)
     inventory_complete: Literal[False]
 
@@ -82,13 +90,14 @@ class Result(BaseModel):
         | Channels
         | Module
         | Queues
+        | NamedQueue
         | Endpoints
         | Contacts
         | None
     ) = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only zero-caller ringall queues, unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
+        "Only the requested reviewed display is observed. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only reviewed ringall queue rows (exact named queues may include Local waiting callers), unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -117,12 +126,12 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
     try:
-        key = resolve(args.command)
+        key, queue = resolve_request(args.command)
     except Refused as error:
         return {"coverage": "unknown", "reason": str(error), "data": None}
     if pbx_catalog.catalog.GROUP_FOR.get(key) in {
@@ -130,7 +139,11 @@ async def curated_read(principal, args):
         "queues",
     } and not person.has("calls.read"):
         raise ToolError("forbidden")
-    result = await pbx_catalog.read(person, key)
+    result = (
+        await pbx_catalog.read(person, key, queue=queue)
+        if queue is not None
+        else await pbx_catalog.read(person, key)
+    )
     # Resolve the exact linked authority again after socket I/O.
     await human(principal)
     return result

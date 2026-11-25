@@ -109,3 +109,19 @@ it('shows version separately default off and renders only the sanitized version'
     expect(await screen.findByText('Asterisk version 20.20.1. Build user and host are not included.')).toBeVisible();
     expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'core show version'});
 });
+
+it('preserves one exact queue operand and clears old counts when selection changes', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,queues:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{observed_queues:1,queued_callers:1,observed_members:0,inventory_complete:false}}});
+    render(<CuratedReads canManage={false}/>);
+    const input = await screen.findByRole('textbox',{name:'One exact queue (optional)'});
+    fireEvent.change(input,{target:{value:'Sales_Test'}});
+    fireEvent.click(screen.getByRole('button',{name:'Read Queue display counts'}));
+    await screen.findByText('Asterisk listed 1 queues with 1 queued callers and 0 members. These counts cover the displayed queues.');
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'queue show Sales_Test'});
+    fireEvent.change(input,{target:{value:'Other'}});
+    expect(screen.queryByText(/Asterisk listed 1 queues/)).not.toBeInTheDocument();
+    fireEvent.change(input,{target:{value:'Sales_Test; core stop now'}});
+    expect(screen.getByRole('button',{name:'Read Queue display counts'})).toBeDisabled();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+});

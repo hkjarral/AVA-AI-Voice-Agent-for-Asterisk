@@ -9,6 +9,7 @@ COMMANDS = {
     "calls": ctl.Command.CALLS,
     "calls_uptime": ctl.Command.CALLS_UPTIME,
     "calls_uptime_seconds": ctl.Command.CALLS_UPTIME_SECONDS,
+    "queue": ctl.Command.MEMBER_QUEUE_SHOW,
     "queues": ctl.Command.QUEUES,
     "endpoints": ctl.Command.ENDPOINTS,
     "contacts": ctl.Command.CONTACTS,
@@ -20,9 +21,13 @@ COMMANDS = {
 
 GROUP_FOR = {
     key: (
-        "uptime"
-        if key == "uptime_seconds"
-        else "channels" if key.startswith("calls") else key
+        "queues"
+        if key == "queue"
+        else (
+            "uptime"
+            if key == "uptime_seconds"
+            else "channels" if key.startswith("calls") else key
+        )
     )
     for key in COMMANDS
 }
@@ -80,6 +85,29 @@ def resolve(text):
     raise Refused("unreviewed_form")
 
 
+QUEUE_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_-]{0,63}")
+
+
+def valid_queue(value):
+    # The native `queue show rules` form is a different command, not an
+    # unambiguous exact queue selector. Do not permit its reserved operand.
+    return (
+        type(value) is str
+        and QUEUE_NAME.fullmatch(value) is not None
+        and value.lower() != "rules"
+    )
+
+
+def resolve_request(text):
+    if type(text) is str and len(text) <= 128:
+        match = re.fullmatch(
+            r"(?i:queue +show) +([A-Za-z0-9_][A-Za-z0-9_-]{0,63})", text
+        )
+        if match and valid_queue(match[1]):
+            return "queue", match[1]
+    return resolve(text), None
+
+
 def _number(value):
     if len(value) > 10 or int(value) > 2**31 - 1:
         raise ctl.UnrecognisedOutput()
@@ -109,8 +137,14 @@ def _duration(text):
     return result
 
 
-def parse(key, text):
+def parse(key, text, *, queue=None):
     if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
+        raise ctl.UnrecognisedOutput()
+    if key == "queue":
+        from . import catalog_queue
+
+        return catalog_queue.parse(text, queue)
+    if queue is not None:
         raise ctl.UnrecognisedOutput()
     if key in {
         "version",

@@ -62,7 +62,7 @@ def validate(key, data):
         "uptime": {"uptime_seconds", "reload_seconds"},
         "channels": {"active_channels", "active_calls", "calls_processed"},
         "pjsip_module": {"state", "use_count"},
-    }[key]
+    }["queues" if key == "queue" else key]
     if set(data) != expected:
         raise ValueError()
     for name, value in data.items():
@@ -81,7 +81,7 @@ def validate(key, data):
         elif name == "inventory_complete":
             if type(value) is not bool or value is not (key == "contacts"):
                 raise ValueError()
-        elif key in {"queues", "endpoints", "contacts"}:
+        elif key in {"queue", "queues", "endpoints", "contacts"}:
             if type(value) is not int or not 0 <= value <= 500:
                 raise ValueError()
         elif name == "state":
@@ -112,6 +112,8 @@ def validate(key, data):
         raise ValueError()
     if key == "contacts" and data["observed_contacts"] != data["available_contacts"]:
         raise ValueError()
+    if key == "queue" and data["observed_queues"] != 1:
+        raise ValueError()
     if key == "queues" and (
         data["queued_callers"] != 0 or data["observed_queues"] == 0
     ):
@@ -119,7 +121,7 @@ def validate(key, data):
     return data
 
 
-async def _observe(key):
+async def _observe(key, *, queue=None):
     try:
         if not await pbx_commands._local():
             return unknown("remote_host")
@@ -127,8 +129,11 @@ async def _observe(key):
         ids = await pbx_commands._probe_identity(paths)
         if ids is None:
             return unknown("socket_identity_unverified")
+        request = {"op": "catalog_read", "check": key}
+        if key == "queue":
+            request["queue"] = queue
         reply = await pbx_launcher.run_helper(
-            {"op": "catalog_read", "check": key}, paths=paths, ids=ids, read_only=True
+            request, paths=paths, ids=ids, read_only=True
         )
         if type(reply) is not dict or reply.get("ok") is not True:
             return unknown(
@@ -152,7 +157,7 @@ async def _observe(key):
         return unknown("unavailable")
 
 
-async def read(principal, key):
+async def read(principal, key, *, queue=None):
     global _pending
     if (
         principal.kind != "user"
@@ -168,10 +173,15 @@ async def read(principal, key):
         )
     if key not in catalog.COMMANDS:
         raise HTTPException(400, "Unreviewed display form.")
+    if (key == "queue" and not catalog.valid_queue(queue)) or (
+        key != "queue" and queue is not None
+    ):
+        raise HTTPException(400, "Unreviewed display form.")
     if not await asyncio.to_thread(enabled, key):
         return unknown("disabled")
     if _pending is not None and not _pending.done():
         return unknown("busy")
-    _pending = asyncio.create_task(_observe(key), name="pbx-curated-read")
+    observation = _observe(key, queue=queue) if key == "queue" else _observe(key)
+    _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
     return result if await asyncio.to_thread(enabled, key) else unknown("disabled")

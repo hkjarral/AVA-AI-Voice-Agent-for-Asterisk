@@ -8,7 +8,7 @@ from services.principal import Principal, get_principal
 from services.private_inputs import PrivateInputRoute
 from services.route_policy import SESSION_APPROVAL, cap, policy
 from services import pbx_catalog as catalog, pbx_catalog_settings as settings
-from pbx_helper.catalog import resolve, Refused
+from pbx_helper.catalog import resolve_request, Refused
 
 router = APIRouter(route_class=PrivateInputRoute)
 
@@ -64,7 +64,11 @@ async def read(
     if principal.kind != "user" or not principal.has("config.read"):
         raise HTTPException(403, "Human configuration read permission is required.")
     try:
-        key = resolve(body.command)
+        key, queue = resolve_request(body.command)
     except Refused as error:
         raise HTTPException(400, {"reason": str(error)}) from None
-    return await catalog.read(principal, key)
+    return (
+        await catalog.read(principal, key, queue=queue)
+        if queue is not None
+        else await catalog.read(principal, key)
+    )

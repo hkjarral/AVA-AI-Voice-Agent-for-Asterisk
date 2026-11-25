@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
-import {Button, Toggle} from '../ui';
+import {Button, Toggle, TextInput} from '../ui';
 type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
@@ -49,6 +49,8 @@ function detail(key: Key, value: Observation) {
 }
 export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
+    const [queue, setQueue] = useState('');
+    const queueValid = queue === '' || (/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(queue) && queue.toLowerCase() !== 'rules');
     const [reading, setReading] = useState(false);
     const [message, setMessage] = useState('');
     const [results, setResults] = useState<Partial<Record<Key, Observation>>>({});
@@ -73,6 +75,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const choices = form.value?.enabled;
     const busy = form.saving || reading;
     async function read(key: Key, command: string) {
+        if (key === 'queues' && !queueValid) return;
+        if (key === 'queues' && queue !== '') command = `queue show ${queue}`;
         setReading(true);
         setMessage('');
         try {
@@ -115,9 +119,15 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                 Enable {group.label}
                             </label>
                         )}
+                        {group.key === 'queues' && <label className="w-full space-y-1">
+                            <span>One exact queue (optional)</span>
+                            <TextInput aria-label="One exact queue (optional)" value={queue} maxLength={64} disabled={busy || !settings.enabled.queues}
+                                onChange={event => {setQueue(event.target.value); setResults(previous => ({...previous, queues: undefined}));}} />
+                            <span className="block text-sm">Leave blank for the reviewed queue listing. Queue names are case-sensitive; only letters, digits, underscore and hyphen are supported. Other layouts remain unknown.</span>
+                        </label>}
                         <Button variant="secondary"
                             type="button"
-                            disabled={busy || !settings.enabled[group.key]}
+                            disabled={busy || !settings.enabled[group.key] || (group.key === 'queues' && !queueValid)}
                             onClick={() => read(group.key, group.command)}
                         >
                             Read {group.label}
