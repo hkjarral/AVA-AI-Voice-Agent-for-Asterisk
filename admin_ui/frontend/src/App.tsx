@@ -38,6 +38,7 @@ const LLMPage = lazy(() => import('./pages/Advanced/LLMPage'));
 const TransportPage = lazy(() => import('./pages/Advanced/TransportPage'));
 const BargeInPage = lazy(() => import('./pages/Advanced/BargeInPage'));
 const ChangeHistoryPage = lazy(() => import('./pages/System/ChangeHistoryPage'));
+const ReportsPanel = lazy(() => import('./components/avabot/ReportsPanel'));
 const MyChatPanel = lazy(() => import('./components/account/MyChatPanel'));
 const UsersPage = lazy(() => import('./pages/System/UsersPage'));
 const EnvPage = lazy(() => import('./pages/System/EnvPage'));
@@ -213,7 +214,8 @@ export function ApplicationRoutes() {
                                 {/* System Management */}
                                 <Route path="/changes" element={<ChangeHistoryPage readOnly={!isAdmin} />} />
                                 <Route path="/users" element={<UsersPage key={user?.username} named={user?.is_recovery === false} />} />
-                                <Route path="/my-chat" element={<MyChatPanel key={user?.username} named={user?.is_recovery === false} />} />
+                                <Route path="/my-chat" element={<div key={user?.username} className="space-y-4"><MyChatPanel named={user?.is_recovery === false} />
+                                    <ReportsPanel named={user?.is_recovery === false} admin={isAdmin}/></div>} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />
                                 <Route path="/asterisk" element={<AsteriskPage key={user?.username} isAdmin={isAdmin} />} />

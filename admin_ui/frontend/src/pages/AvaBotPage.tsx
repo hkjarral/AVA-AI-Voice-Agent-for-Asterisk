@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useState } from 'react';
 import AssistantActivity from '../components/chat/AssistantActivity';
+import ReportsPanel from '../components/avabot/ReportsPanel';
 import NativeChannelSettings from '../components/avabot/NativeChannelSettings';
 import TelegramGroups from '../components/avabot/TelegramGroups';
 import BotPeople from '../components/avabot/BotPeople';
@@ -76,7 +77,7 @@ export default function AvaBotPage({named}: {named:boolean}) {
                     </div>)}</>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
-                {tab === 'Reports' && <p>No scheduled chat reports.</p>}
+                {tab === 'Reports' && <ReportsPanel named={named} admin/>}
                 {tab === 'Calling' && <p>No calls requested from chat.</p>}
             </div>
         </Tabs>

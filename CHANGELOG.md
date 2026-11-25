@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Named operators can schedule their own chat reports in My Chat, view held or uncertain outcomes, update a schedule and request an immediate delivery.
+
 - Scheduled WhatsApp Cloud reports use each linked customer’s verified 24-hour reply window. Outside it, AVA holds the report or sends a configured static notice, then waits for a reply before delivering report content.
 
 - WhatsApp direct messages retain their native customer timestamp for Cloud delivery-window checks when delivery to AVA is delayed.

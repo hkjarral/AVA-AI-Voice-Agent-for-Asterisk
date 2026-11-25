@@ -7,6 +7,7 @@ import AvaBotPage from './AvaBotPage';
 
 vi.mock('axios');
 vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
+vi.mock('../components/avabot/ReportsPanel', () => ({default:()=> <p>My report schedules</p>}));
 vi.mock('../components/chat/AssistantActivity', () => ({default:()=> <p>Signed chat activity</p>}));
 afterEach(cleanup);
 
@@ -20,7 +21,7 @@ it('offers status, Telegram setup, people, activity and empty report and calling
     const email=screen.getByRole('link',{name:'Request extension'}).getAttribute('href')!;
     expect(decodeURIComponent(email)).toContain('install-123 running Core fixture');
     for (const [tab,label] of [['Channels','Telegram'],['People','Linked operator accounts'],['Activity','Signed chat activity'],
-                              ['Calling','No calls requested from chat.'],['Reports','No scheduled chat reports.']]) {
+                              ['Calling','No calls requested from chat.'],['Reports','My report schedules']]) {
         fireEvent.click(screen.getByRole('tab',{name:tab}));
         expect(screen.getByText(label)).toBeVisible();
     }
