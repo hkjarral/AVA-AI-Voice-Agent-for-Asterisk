@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Reusing a chat note form saves exactly once. A changed submission opens a recovery instruction, while an exact retry preserves any later edits made in Call History.
 
+- Recording links from chat now recheck access after audio preparation. A revoked link, expired ticket or removed call stops playback before any audio is sent.
+
 - Call cards identify a greeting interrupted by a remote release when Asterisk observed the greeting playing and then failing on the same caller channel.
 
 - Viewers with an explicit call content grant can choose to receive the feed from their direct chat. Losing that grant cancels the opt-in. Telegram also gives the Call History playback path if an audio upload cannot be confirmed.

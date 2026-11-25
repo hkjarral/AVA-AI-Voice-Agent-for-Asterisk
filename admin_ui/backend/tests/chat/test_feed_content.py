@@ -205,3 +205,48 @@ def test_telegram_content_room_receives_account_link_instead_of_audio(resources)
     viewer = replace(resources[0], audience="call_content", group_id="group")
     result = content.recording("ordinary", viewer)
     assert result["kind"] == "link" and "data" not in result
+
+
+@pytest.mark.parametrize("change", ["unlinked", "expired", "record_removed", "ticket_evicted", "unchanged"])
+def test_prepared_audio_rechecks_authority_and_cleans_up_before_stream_completion(resources, monkeypatch, change):
+    from pathlib import Path
+    from api import calls
+
+    viewer, active, recording, history_path = resources
+    clock = [200.0]
+    monkeypatch.setattr(content, "_now", lambda: clock[0])
+    link = content.recording("ordinary", replace(viewer, channel="slack"))
+    token = link["path"].split("#")[1]
+    prepare = calls._prepare_recording
+    retained = []
+
+    def changed_while_preparing(*args, **kwargs):
+        response = prepare(*args, **kwargs)
+        retained.append(Path(response.directory.name))
+        assert Path(response.path).is_file()
+        if change == "unlinked":
+            active[0] = False
+        elif change == "expired":
+            clock[0] += 600
+        elif change == "record_removed":
+            with sqlite3.connect(history_path) as db:
+                db.execute("DELETE FROM call_records WHERE id='ordinary'")
+        elif change == "ticket_evicted":
+            with content._lock:
+                content._tickets.pop(token)
+        return response
+
+    monkeypatch.setattr(calls, "_prepare_recording", changed_while_preparing)
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(calls.router, prefix="/api")
+    app.dependency_overrides[get_principal] = lambda: viewer.on_behalf_of
+    response = TestClient(app).get("/api/call-feed/recordings/" + token, headers={"Range": "bytes=0-31"})
+    assert retained and not retained[0].exists()
+    if change == "unchanged":
+        assert response.status_code == 206
+        assert response.content == recording.read_bytes()[:32]
+        return
+    assert response.status_code == 404
+    assert response.json() == {"detail": "Recording link unavailable or expired. Ask for Listen again."}
+    assert "audio" not in response.headers.get("content-type", "")
+    assert recording.read_bytes()[:16] not in response.content

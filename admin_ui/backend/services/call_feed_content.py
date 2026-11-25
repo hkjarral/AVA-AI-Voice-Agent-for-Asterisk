@@ -15,6 +15,7 @@ from urllib.parse import urlsplit
 import wave
 
 from fastapi import HTTPException
+from starlette.responses import Response
 
 from assistant.redaction import redact_for
 from services import call_cards, chat_authority
@@ -279,6 +280,38 @@ def recording(record_id, actor):
         return None
 
 
+def _still_playable(token, ticket, native):
+    try:
+        if not _allowed(ticket.actor) or _native(ticket.record_id) != native:
+            return False
+    except (OSError, sqlite3.Error, ValueError):
+        return False
+    with _lock:
+        return _tickets.get(token) is ticket and ticket.expires > _now()
+
+
+class _TicketPlayback(Response):
+    """Keep file/range handling and snapshot cleanup in the ordinary recording response."""
+
+    def __init__(self, prepared, token, ticket, native):
+        super().__init__(status_code=prepared.status_code)
+        self.raw_headers = prepared.raw_headers
+        self.prepared = prepared
+        self.token = token
+        self.ticket = ticket
+        self.native = native
+
+    async def __call__(self, scope, receive, send):
+        async def authorized_send(message):
+            if message["type"] == "http.response.start":
+                if not await asyncio.to_thread(_still_playable, self.token, self.ticket, self.native):
+                    raise HTTPException(404, "Recording link unavailable or expired. Ask for Listen again.")
+            await send(message)
+
+        # Its finally block also removes the private file when authorized_send refuses.
+        await self.prepared(scope, receive, authorized_send)
+
+
 def playback(token, principal):
     from api import calls
 
@@ -305,6 +338,6 @@ def playback(token, principal):
         response = calls._prepare_recording(*native, False, expected_identity=ticket.identity)
         response.headers["Content-Disposition"] = 'inline; filename="call.wav"'
         response.headers["Referrer-Policy"] = "no-referrer"
-        return response
+        return _TicketPlayback(response, token, ticket, native)
     except (HTTPException, OSError, sqlite3.Error, ValueError):
         raise missing from None
