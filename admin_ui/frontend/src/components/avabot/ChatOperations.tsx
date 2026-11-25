@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useEffect, useState } from 'react';
 import { Button } from '../ui';
+import ChatEngineBackups from './ChatEngineBackups';
 
 type Switch = {enabled: boolean; version: number};
 type Action = Switch & {
@@ -83,5 +84,6 @@ export default function ChatOperations() {
         <Button disabled={busy} variant="secondary" onClick={() => {setData(null); setRevision(v => v + 1);}}>
             Refresh operations
         </Button>
+        <ChatEngineBackups/>
     </section>;
 }

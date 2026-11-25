@@ -1,4 +1,5 @@
 import ChatOperations from '../components/avabot/ChatOperations';
+import CallingControls from '../components/avabot/CallingControls';
 import BusinessProfile from '../components/avabot/BusinessProfile';
 import ChatApprovalSettings from '../components/avabot/ChatApprovalSettings';
 import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
@@ -45,13 +46,14 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 }
 
 export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
-    const [tab,setTab]=useState(() => window.location.hash === '#operations' ? 'Operations' : 'Overview');
+    const [tab,setTab]=useState(() => new URLSearchParams(window.location.search).has('draft')||window.location.hash.toLowerCase()==='#calling'
+        ? 'Calling' : window.location.hash === '#operations' ? 'Operations' : 'Overview');
     const {confirm}=useConfirmDialog();
     async function selectTab(next:string) {
         if (next===tab) return;
-        if (tab==='Profile' && hasPendingSettings()) {
+        if ((tab==='Profile'||tab==='Calling') && hasPendingSettings()) {
             if (hasActiveSave()) return;
-            const discard=await confirm({title:'Discard unsaved changes?',description:'Your business profile has unsaved edits.',
+            const discard=await confirm({title:'Discard unsaved changes?',description:tab==='Calling'?'Your calling controls have unsaved edits.':'Your business profile has unsaved edits.',
                 confirmText:'Discard changes',cancelText:'Keep editing',variant:'destructive'});
             if (!discard || hasActiveSave()) return;
         }
@@ -99,7 +101,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
                 {tab === 'Reports' && <ReportsPanel named={named} admin capabilities={capabilities}/>}
-                {tab === 'Calling' && <p>No calls requested from chat.</p>}
+                {tab === 'Calling' && <CallingControls/>}
             </div>
         </Tabs>
     </div>;

@@ -1,0 +1,37 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import {cleanup,fireEvent,render,screen} from '@testing-library/react';
+import {MemoryRouter} from 'react-router-dom';
+import axios from 'axios';
+import {afterEach,expect,it,vi} from 'vitest';
+import CallingControls from './CallingControls';
+
+vi.mock('axios');
+vi.mock('./CallingAttempts',()=>({default:()=>null}));
+afterEach(()=>{cleanup();vi.resetAllMocks();});
+const snapshot={settings:{id:1,timezone:'America/Los_Angeles',window_start:null,window_end:null,daily_cap:5,
+    ring_timeout_seconds:25,connected_cap_seconds:180,version:1,outbound_agent_slug:null},suppressed:['15551234567'],
+    accounts:[{id:'one',name:'Operator',daily_cap:3}],caller_id:'6789'};
+it('shows unset-hours guidance and saves bounded controls with account caps',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:snapshot});
+    vi.mocked(axios.put).mockResolvedValue({data:{...snapshot,settings:{...snapshot.settings,window_start:'09:00',window_end:'17:00',version:2}}});
+    render(<MemoryRouter><CallingControls/></MemoryRouter>);
+    expect(await screen.findByText(/Calling hours are not configured/)).toBeVisible();
+    expect(screen.getByLabelText('Ring timeout (seconds)')).toHaveAttribute('max','60');
+    expect(screen.getByLabelText('Connected-call limit (seconds)')).toHaveAttribute('min','15');
+    fireEvent.change(screen.getByLabelText('Calling hours start'),{target:{value:'09:00'}});
+    fireEvent.change(screen.getByLabelText('Calling hours end'),{target:{value:'17:00'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    expect(await screen.findByText('Saved.')).toBeVisible();
+    expect(axios.put).toHaveBeenCalledWith('/api/chat/calling',{timezone:'America/Los_Angeles',window_start:'09:00',window_end:'17:00',
+        daily_cap:5,ring_timeout_seconds:25,connected_cap_seconds:180,outbound_agent_slug:null,account_caps:{one:3},expected:1});
+});
+it('edits do-not-call through a versioned request and refreshes after uncertain writes',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:snapshot});
+    vi.mocked(axios.put).mockRejectedValue(new Error('lost response'));
+    render(<MemoryRouter><CallingControls/></MemoryRouter>);
+    fireEvent.change(await screen.findByLabelText('Number to suppress'),{target:{value:'+15559999999'}});
+    fireEvent.click(screen.getByRole('button',{name:'Add to do-not-call'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent(/Refresh Calling/);
+    expect(axios.put).toHaveBeenCalledWith('/api/chat/calling/suppression',{number:'+15559999999',expected:1,remove:false});
+});

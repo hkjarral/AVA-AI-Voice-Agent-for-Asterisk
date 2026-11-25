@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.
+
 - Proposal reviews can show the operator’s quoted wording alongside the proposed change. Editing the proposal invalidates its earlier evidence and approval proof.
 
 - The engine can originate a single approved outbound attempt through Asterisk. It verifies the answered leg, applies the reviewed instructions and tool scope to that call, and reconciles uncertain outcomes against channel and history evidence.

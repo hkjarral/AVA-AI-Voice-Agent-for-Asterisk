@@ -10,10 +10,20 @@ vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirm
 vi.mock('axios');
 vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
 vi.mock('../components/avabot/ReportsPanel', () => ({default:()=> <p>My report schedules</p>}));
+vi.mock('../components/avabot/CallingControls', () => ({default:()=> <p>Calling controls</p>}));
 vi.mock('../components/chat/AssistantActivity', () => ({default:()=> <p>Signed chat activity</p>}));
 afterEach(cleanup);
 
-it('offers status, Telegram setup, people, activity and empty report and calling tabs', async () => {
+it('opens Calling directly for an account-bound draft link',async()=>{
+    window.history.replaceState(null,'','/ava-bot?draft='+ 'a'.repeat(32)+'#calling');
+    vi.mocked(axios.get).mockResolvedValue({data:{generation:1,channel_state:'disabled'}});
+    render(<AvaBotPage named/>);
+    expect(screen.getByRole('tab',{name:'Calling'})).toHaveAttribute('aria-selected','true');
+    expect(screen.getByText('Calling controls')).toBeVisible();
+    window.history.replaceState(null,'','/');
+});
+
+it('offers status, Telegram setup, people, activity, reports and calling controls', async () => {
     vi.mocked(axios.get).mockResolvedValue({data:{generation:1, enabled:true, telegram_username:'TestBot',
         install_id:'install-123',core_version:'fixture', telegram_token_set:true, license_key_set:true, channel_state:'ready',
         exchange_count:2, license_state:'trial',warn:false,days_remaining:27}});
@@ -27,7 +37,7 @@ it('offers status, Telegram setup, people, activity and empty report and calling
     expect(Array.from(draft.searchParams.keys()).sort()).toEqual(['body','subject']);
     expect(draft.searchParams.get('body')).toBe('Installation ID: install-123\nCore version: fixture');
     for (const [tab,label] of [['Channels','Telegram'],['People','Linked operator accounts'],['Activity','Signed chat activity'],
-                              ['Calling','No calls requested from chat.'],['Reports','My report schedules']]) {
+                              ['Calling','Calling controls'],['Reports','My report schedules']]) {
         fireEvent.click(screen.getByRole('tab',{name:tab}));
         expect(tab==='Channels'?screen.getByRole('heading',{name:'Telegram'}):screen.getByText(label)).toBeVisible();
     }
