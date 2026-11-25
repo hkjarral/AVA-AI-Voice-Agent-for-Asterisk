@@ -92,8 +92,8 @@ Twenty failed logins to one account within 15 minutes put it in protected mode f
 
 ## v7.7.3 to v7.7.4
 
-Use the [v7.7.4 upgrade procedure](INSTALLATION.md#upgrade-to-v774-existing-checkout)
-only after its tag/artifacts are published. Stop new admissions and drain calls
+Use the current [v7.7.5 upgrade procedure](INSTALLATION.md#upgrade-to-v775-existing-checkout)
+to reach the final 7.x starting point before 8.0. Stop new admissions and drain calls
 before replacing Engine and Admin UI together. Rebuild installed Local AI CPU or
 CUDA images with their original profiles; preserve model volumes, managed
 credentials, state backups, configuration overlays and intentionally stopped
@@ -175,13 +175,395 @@ Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedur
 3. If the Web request fails before a job appears, check whether the Admin process and the updater's checkout owner can both create and rename a file in `.agent/updates/jobs`. A rootless installation can map these to different host users. Repair only the affected job directory for those two identities, then retry after confirming that no job is running.
 4. After a failed build, check `git rev-parse HEAD`, `docker compose ps` and the image IDs of the running Admin and engine. The checkout can already be at the target while the old containers still serve traffic. Do not use Rollback on the first historical 7.x job. Follow the supervisor recovery steps below with the independently verified off-checkout snapshot, then recheck source, images and saved state.
 
+### Make and test a recovery copy before upgrading
+
+Allow about 10–30 minutes for this preparation; large recordings, databases or image archives take longer. Calls stay paused while the copy is made. These commands are for a normal **Linux, same-host Docker Compose installation**, run in Bash as its usual operator. Check `python3 --version` (3.6 or newer) and `docker compose version` (Compose v2) first; otherwise stop for your server administrator. `sudo` is needed to preserve file owners. They copy the whole installation, including `.git`, `.env`, local code, ignored files, `config/`, `data/` and credentials; copying only `data/` and `config/` is insufficient.
+
+**Stop here for a different layout.** A Git worktree with a `.git` *file*, a remote Docker server, storage outside the installation, a non-local volume driver, or separate writers needs your server administrator to write the corresponding backup and restore mapping first. Include every configured database/Knowledge/custom-storage path and every private Admin, engine trust, phone trust and bot volume. A read-only PBX recording mount is an external dependency; do not copy or restore `/etc/asterisk` or a Docker socket. The procedure below does not back up a PBX, external calendar or provider.
+
+1. Open the installation directory. Set its absolute path and a **new, private directory on a recovery disk outside it**. Replace the first two paths; do not put the copy below the installation or the installation below the copy.
+
+   ```bash
+   bash
+   set -euo pipefail
+   cd /absolute/path/to/AVA
+   INSTALL=$(pwd -P)
+   BACKUP=/absolute/path/on/recovery-disk/ava-before-8-$(date +%Y%m%d-%H%M%S)
+   umask 077
+   mkdir -m 700 -- "$BACKUP"
+   printf '%s\n' "$INSTALL" > "$BACKUP/install.path"
+   test -d "$INSTALL/.git" || { echo 'Stop: this is not a normal Git clone.'; exit 1; }
+   test "$(git rev-parse --show-toplevel)" = "$INSTALL" || { echo 'Stop: Git points to a different work directory.'; exit 1; }
+   python3 - "$INSTALL" "$BACKUP" <<'PY'
+   import pathlib, sys
+   a, b = map(lambda p: pathlib.Path(p).resolve(), sys.argv[1:])
+   assert a != b and a not in b.parents and b not in a.parents, 'Paths overlap; stop.'
+   import os, stat
+   info = b.stat()
+   assert info.st_uid == os.getuid() and not stat.S_IMODE(info.st_mode) & 0o077, 'Recovery directory is not private'
+   assert (a / '.git').is_dir() and not (a / '.git').is_symlink(), 'Linked Git metadata needs review'
+   assert not (a / '.git/commondir').exists(), 'Shared Git metadata needs review'
+   alt = a / '.git/objects/info/alternates'
+   assert not alt.exists() or not alt.read_bytes().strip(), 'Shared Git objects need review'
+   for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'):
+       assert not os.environ.get(name), 'Custom Git environment needs review'
+   for directory, dirs, files in os.walk(a, followlinks=False):
+       for name in dirs + files:
+           path = pathlib.Path(directory) / name
+           if path.is_symlink():
+               target = path.resolve()
+               assert target == a or a in target.parents, 'External symlink needs a separate storage plan'
+   for line in pathlib.Path('/proc/self/mountinfo').read_text().splitlines():
+       field = line.split()[4]
+       point = pathlib.Path(__import__('re').sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), field)).resolve()
+       assert point != a and a not in point.parents, 'Mounted installation/nested storage needs a separate plan'
+   PY
+   ```
+
+   Run `df -h "$INSTALL" "$BACKUP"` and `sudo du -sh "$INSTALL"` to compare available space with the source-copy size; allow additional room for all volume archives and saved images. Stop if that room is unavailable. You will see no validation error. Keep this shell open so its variables remain available. A failed command means stop, not continue with the next step.
+
+2. Record the exact source and all local changes privately. These files can contain credentials; do not paste them into chat.
+
+   ```bash
+   git rev-parse HEAD > "$BACKUP/source.sha"
+   git symbolic-ref --quiet --short HEAD > "$BACKUP/source.branch" || { echo 'Stop: detached source needs review.'; exit 1; }
+   git status --short --untracked-files=all --ignored > "$BACKUP/local-files.txt"
+   git diff --binary HEAD > "$BACKUP/local-code.patch"
+   git log --oneline origin/main..HEAD > "$BACKUP/local-commits.txt"
+   ```
+
+   `source.sha` must contain a 40-character commit. If `origin/main` is absent, record that and have your server administrator identify the fork's comparison point; do not fetch or guess one merely to make the command pass. The full directory copy below also retains untracked/ignored files and local commits. Non-UTF-8 filenames may appear replaced in the updater's JSON preview; the copied files and Git's own inventory are the authority.
+
+3. Record the exact Compose installation and running services. Use the same Compose files, environment and project options you normally use; do not substitute the default command for a customized launch.
+
+   ```bash
+   docker compose config > "$BACKUP/compose-resolved.private.yaml"
+   docker compose ps -a > "$BACKUP/services.txt"
+   docker compose ps --services --status running > "$BACKUP/start-services.txt"
+   docker inspect $(docker compose ps -aq) > "$BACKUP/containers.private.json"
+   ```
+
+   The resolved file is private evidence, **not** the file to run later. In the container inventory, record each service's `Image`, its project/config-file labels, and every `Mounts` entry. For each named volume, run `docker volume inspect VOLUME_NAME` and record its name, local driver and Compose volume label. Write `volumes.tsv` in the recovery directory with **one tab-separated row per actual named volume**: logical Compose volume name, actual Docker volume name. Include stopped services' volumes. Do not include read-only host files or the Docker socket. If a writable bind mount is outside `$INSTALL`, an anonymous volume has no reviewed mapping, or a volume has driver options/custom ACLs that this archive does not preserve, stop for a separately verified storage procedure rather than omit it.
+
+Before stopping anything, validate that this list covers **every actual volume** and that no writable or nested mount was missed. If there are no named volumes, create an empty list with `: > "$BACKUP/volumes.tsv"`.
+
+   ```bash
+   python3 - "$BACKUP/volumes.tsv" <<'PY'
+   import json, pathlib, re, subprocess, sys
+   inventory = json.loads((pathlib.Path(sys.argv[1]).parent / 'containers.private.json').read_text())
+   install = pathlib.Path((pathlib.Path(sys.argv[1]).parent / 'install.path').read_text().strip()).resolve()
+   actual_volumes = set()
+   for container in inventory:
+       mounts = container.get('Mounts', [])
+       destinations = [pathlib.PurePosixPath(m['Destination']) for m in mounts]
+       assert all(a not in b.parents for a in destinations for b in destinations if a != b), 'Nested container mount needs review'
+       for mount in mounts:
+           if mount['Type'] == 'volume':
+               actual_volumes.add(mount['Name'])
+           elif mount['Type'] == 'bind' and mount['Destination'] == '/var/run/docker.sock':
+               import stat
+               assert stat.S_ISSOCK(pathlib.Path(mount['Source']).stat().st_mode), 'Docker socket mapping needs review'
+           elif mount['Type'] == 'bind':
+               source = pathlib.Path(mount['Source']).resolve()
+               inside = source == install or install in source.parents
+               system_file = not mount.get('RW') and mount['Destination'] == '/host/etc/os-release' and source == pathlib.Path('/etc/os-release').resolve()
+               pbx_recordings = not mount.get('RW') and mount['Destination'] == '/mnt/asterisk_recordings'
+               assert inside or system_file or pbx_recordings, 'External storage/credential mount needs a separate plan'
+           else:
+               assert mount['Type'] in ('bind', 'tmpfs'), 'Unclassified storage needs review'
+   mapped = set()
+   logical_names = set()
+   for line in pathlib.Path(sys.argv[1]).read_text().splitlines():
+       logical, volume = line.split('\t')
+       assert logical not in logical_names and volume not in mapped, 'Duplicate volume mapping'
+       logical_names.add(logical)
+       mapped.add(volume)
+       assert all(re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]{0,200}', x) for x in (logical, volume))
+       row = json.loads(subprocess.check_output(['docker', 'volume', 'inspect', volume]))[0]
+       assert row['Driver'] == 'local' and not row.get('Options'), 'Separate storage procedure required'
+       assert (row.get('Labels') or {}).get('com.docker.compose.volume') == logical, 'Volume mapping needs review'
+   assert mapped == actual_volumes, 'Volume list does not exactly cover actual containers'
+   PY
+   ```
+
+A Docker socket exemption applies only to an actual local socket at the recorded source. If the path is missing, inaccessible or belongs to a remote Docker server, stop for your server administrator on that host; do not substitute a directory or skip the check.
+
+4. Prevent new calls with your PBX's normal routing controls. Let all current calls finish. Stop every AVA writer, including selected bot/Local AI services and any external process writing these stores.
+
+   ```bash
+   docker compose stop
+   docker compose ps -a
+   ```
+
+   All selected services must show stopped. Do not use `down -v`, delete lock files or force an active call to end. A database copied while another writer is active is not a verified recovery copy.
+
+5. Copy the entire stopped installation, preserving owners, permissions, hidden files and SQLite sidecar files. Check the copy before continuing.
+
+   ```bash
+   sudo cp -a -- "$INSTALL" "$BACKUP/install"
+   sudo diff -qr -- "$INSTALL" "$BACKUP/install"
+   test "$(cd "$BACKUP/install" && git rev-parse HEAD)" = "$(cat "$BACKUP/source.sha")"
+   ```
+
+   `diff` must print nothing and exit successfully. Do not omit `-a`, `.git`, `.env`, `ai-agent.local.yaml`, `users.json`, private keys, or SQLite `-wal`/`-shm` files. The stopped copy includes them; do not copy only the main `.db` files.
+
+6. Save every mapped named volume. Set `HELPER_IMAGE` to the **recorded Admin image ID** from step 3; its Python interpreter reads the volume without starting AVA. Replace the example ID. This loop makes one archive for every row in your reviewed `volumes.tsv`.
+
+   ```bash
+   HELPER_IMAGE=sha256:REPLACE_WITH_RECORDED_ADMIN_IMAGE_ID
+   printf '%s\n' "$HELPER_IMAGE" > "$BACKUP/helper-image.txt"
+   mkdir -m 700 -- "$BACKUP/volumes"
+   cat > "$BACKUP/restore-volume.py" <<'PY'
+   import pathlib, sys, tarfile
+   root = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else '/saved').resolve()
+   assert root.is_dir() and not any(root.iterdir()), 'Restore destination must be new and empty'
+   def checked(member, destination):
+       original = pathlib.PurePosixPath(member.name)
+       if original.is_absolute() or '..' in original.parts:
+           raise ValueError('Archive path needs review')
+       target = (root / member.name).resolve()
+       if target != root and root not in target.parents:
+           raise ValueError('Archive destination leaves restored volume')
+       if not (member.isfile() or member.isdir() or member.issym() or member.islnk()):
+           raise ValueError('Special archive entry refused')
+       if member.issym() or member.islnk():
+           if pathlib.PurePosixPath(member.linkname).is_absolute():
+               raise ValueError('Absolute archive link needs review')
+           parent = (root / member.name).parent if member.issym() else root
+           target = (parent / member.linkname).resolve()
+           if target != root and root not in target.parents:
+               raise ValueError('Archive link leaves the restored volume')
+       return member
+   with tarfile.open(fileobj=sys.stdin.buffer, mode='r|') as archive:
+       archive.extraction_filter = checked
+       for member in archive:
+           checked(member, root)
+           archive.extract(member, path=root, numeric_owner=True)
+   PY
+
+   while IFS=$'\t' read -r logical volume; do
+     test -n "$logical" && test -n "$volume" || exit 1
+     docker run --rm --pull never --network none --read-only --cap-drop ALL --cap-add DAC_OVERRIDE --user 0:0 \
+       --entrypoint python3 --mount "type=volume,src=$volume,dst=/saved,readonly" \
+       "$HELPER_IMAGE" -c 'import sys,tarfile; t=tarfile.open(fileobj=sys.stdout.buffer,mode="w|"); t.add("/saved",arcname="."); t.close()' \
+       > "$BACKUP/volumes/$logical.tar" || exit 1
+   done < "$BACKUP/volumes.tsv"
+   ```
+
+   Each archive must exist and be nonempty. Volume and logical names must be the exact reviewed Docker names, not paths or guessed defaults. If there are no named volumes, create an empty `volumes.tsv` and record why. This helper has no network, Docker socket or host source mount.
+
+7. Retain the actual image set. Generate its complete list from the recorded containers, then save it for offline recovery.
+
+   ```bash
+   python3 - "$BACKUP/containers.private.json" > "$BACKUP/images.txt" <<'PY'
+   import json, re, sys
+   images = sorted({row['Image'] for row in json.load(open(sys.argv[1]))})
+   assert images and all(re.fullmatch(r'sha256:[0-9a-f]{64}', x) for x in images)
+   print('\n'.join(images))
+   PY
+   docker image save -o "$BACKUP/images.tar" $(cat "$BACKUP/images.txt")
+   (cd "$BACKUP" && sha256sum images.tar restore-volume.py volumes/*.tar > archive-sha256.txt)
+   ```
+
+   When `volumes.tsv` is empty, omit the `volumes/*.tar` argument. This may require several GiB. Do not prune old images to make room. Save an independent copy of this recovery directory on suitable private storage.
+
+8. Test the copy **without starting it**. First verify the archives, then test every copied SQLite database, including databases extracted from the volume archives into a new private `verify-volumes/` directory. Use your server administrator for this step if extraction or file ownership fails.
+
+   ```bash
+   (cd "$BACKUP" && sha256sum -c archive-sha256.txt)
+   sudo python3 - "$BACKUP/install" <<'PY'
+   import pathlib, sqlite3, sys
+   root = pathlib.Path(sys.argv[1])
+   checked = 0
+   for p in root.rglob('*'):
+       if not p.is_file() or p.is_symlink():
+           continue
+       with p.open('rb') as f:
+           header = f.read(16)
+       if header == b'SQLite format 3\x00':
+           with sqlite3.connect(p.as_uri() + '?mode=ro', uri=True) as db:
+               assert db.execute('PRAGMA integrity_check').fetchone()[0] == 'ok', str(p)
+           checked += 1
+   print('SQLite files checked:', checked)
+   PY
+   ```
+
+   To test a named-volume archive: `sudo mkdir -p "$BACKUP/verify-volumes/LOGICAL_NAME"`, then `sudo python3 "$BACKUP/restore-volume.py" "$BACKUP/verify-volumes/LOGICAL_NAME" < "$BACKUP/volumes/LOGICAL_NAME.tar"` and repeat the Python check with that directory. Use only your own verified archives; do not extract untrusted archives. Inspect the copied Agent and History records privately and verify the saved account/configuration files are present. An integrity check alone does not prove the expected records exist. A source/image archive alone does not prove data restoration. Stop on any missing file, permission error, failed check or uncertain storage path.
+
+After all copy/SQLite/record checks finish, freeze and later verify the complete installation's contents with this private manifest. It includes file bytes, owners, permissions and symlink targets; it does not follow links. Keep the script and manifest with the backup, and do not edit the saved `install/` afterwards.
+
+```bash
+cat > "$BACKUP/verify-install.py" <<'PY'
+import base64, hashlib, json, os, pathlib, stat, sys
+root = pathlib.Path(sys.argv[1]).resolve()
+info = root.stat()
+result = {'.': {'mode': stat.S_IMODE(info.st_mode), 'uid': info.st_uid, 'gid': info.st_gid}}
+for directory, dirs, files in os.walk(root, followlinks=False):
+    for name in dirs + files:
+        path = pathlib.Path(directory) / name
+        info = path.lstat()
+        key = base64.b64encode(os.fsencode(path.relative_to(root))).decode('ascii')
+        entry = {'mode': stat.S_IMODE(info.st_mode), 'uid': info.st_uid, 'gid': info.st_gid}
+        if path.is_symlink():
+            entry['link'] = base64.b64encode(os.fsencode(os.readlink(path))).decode('ascii')
+        elif path.is_file():
+            digest = hashlib.sha256()
+            with path.open('rb') as file:
+                for block in iter(lambda: file.read(1024 * 1024), b''):
+                    digest.update(block)
+            entry['sha256'] = digest.hexdigest()
+        elif not path.is_dir():
+            raise ValueError('Special source file requires a reviewed backup plan')
+        result[key] = entry
+manifest = pathlib.Path(sys.argv[2])
+if sys.argv[3] == 'record':
+    manifest.write_text(json.dumps(result, sort_keys=True))
+else:
+    assert sys.argv[3] == 'check' and result == json.loads(manifest.read_text()), 'Saved installation changed; stop'
+print('Verified installation entries:', len(result))
+PY
+sudo python3 "$BACKUP/verify-install.py" "$BACKUP/install" "$BACKUP/install-manifest.json" record
+sudo python3 "$BACKUP/verify-install.py" "$BACKUP/install" "$BACKUP/install-manifest.json" check
+(cd "$BACKUP" && sha256sum verify-install.py install-manifest.json >> archive-sha256.txt)
+```
+
+9. Start only the services that were running before the copy, using the same Compose invocation as step 3.
+
+   ```bash
+   test -s "$BACKUP/start-services.txt" || { echo 'Stop: no previous running services were recorded.'; exit 1; }
+   docker compose start $(cat "$BACKUP/start-services.txt")
+   ```
+
+   Confirm their prior health, leave new calls paused, and proceed to the update preview. If configuration or data changes after the copy, review whether a new recovery copy is required. Do not start the copied installation alongside the original: it contains the same identities and bindings.
+
 ### Rollback after an upgrade or re-upgrade
 
-1. Before the first leg, the supervisor stops new calls, drains active calls and saves a private, coherent recovery snapshot outside the checkout. Record `git rev-parse HEAD`, the actual running image IDs and the matching configuration, databases and private Admin volume. Verify the saved source and backup integrity independently; keeping a mutable Git branch is not a substitute. These are supervised recovery records, not an offline bundle that the updater can validate automatically.
-2. After **every** apply, failed build, rollback and re-upgrade, independently run `git rev-parse HEAD` and inspect `docker compose ps` plus the running image IDs. Compare them with the intended source and images; a working UI or a healthy old container does not prove the checkout is at the intended version. Recheck effective Agent settings, login, Agent/History records and the preserved recovery snapshot.
-3. The historical 7.x updater has no immutable rollback guard. If its first upgrade fails before checkout, Admin and the runner remain 7.x and the new guard has not run. **Do not use Rollback on that job.** Its first rollback must follow the installation's supervised recovery procedure from the independently verified off-checkout snapshot, with the matching source and images. Keep calls stopped and preserve newer data for review; restoring old databases or account state needs an explicit recovery decision.
-4. On the guarded updater, use **Rollback** on the newest update only if offered. After re-upgrading, an older backup can be refused because its saved version no longer matches. Keep it and contact support with the job ID. If the newest run has no Rollback action, contact support rather than selecting an older run or changing its recorded commit/recovery branch. Missing metadata is an inability to verify the backup, not proof that it moved.
-5. Independently verify the intended source before copying configuration, and source plus actual images again after replacement. Run the normal health/state checks and the approved phone-route test before reopening calls. A source/config rollback does not undo external call, calendar or integration effects, and does not automatically rewind live databases.
+Allow at least 10–30 minutes plus service startup and verification; a rebuild takes longer. Use the exact recovery directory produced above. **Do not press Rollback on the first job started while AVA was 7.x.** Its saved branch can move during a later update. In Updates, record the current version before applying, then save the **Job:** ID as soon as the first update starts and its **When**/**Branch** values in Recent Runs; there is no reliable “Started by: AVA 7.7.5” field. Match that saved ID and the Recent Runs **When**/**Branch** values with the pre-update version/commit in your recovery copy; **Follow job** appears for a running/stale job, not every completed row. Target alone names the destination, not the updater that started it. If you did not record this, treat the first upgrade's job as unverified and ask your server administrator; do not guess from the current version card.
+
+On the 8.0 updater, use **Rollback** only on the newest eligible failed, cancelled or validation-failed job when offered. A successful job has no Rollback button. Older backups can be refused after a re-upgrade because the saved source no longer matches. Keep them; do not edit job metadata or move branches to make them eligible. The following is the explicit supervised fallback for returning a successful upgrade to its recorded 7.7.5 state.
+
+1. Choose the data outcome. Restoring the old copy returns accounts, settings and databases to that moment. **New calls, follow-ups, accounts and edits made since then will not appear in the restored service.** If you need to retain or reconcile those records, stop for your server administrator's version-compatible data plan; do not copy newer SQLite tables over older ones. The procedure below preserves the whole newer installation and its original volumes for that later review; it never clears them.
+
+2. Set the original installation and verified recovery-copy paths. Verify the saved source and archive checks **before stopping services or changing configuration**. Repeat the backup's SQLite/record checks if the copy was moved.
+
+   ```bash
+   bash
+   set -euo pipefail
+   cd /absolute/path/to/AVA
+   INSTALL=$(pwd -P)
+   BACKUP=/absolute/path/to/the/verified/ava-before-8-copy
+   test "$INSTALL" = "$(cat "$BACKUP/install.path")"
+   python3 - "$INSTALL" "$BACKUP" <<'PY'
+   import pathlib, sys
+   a, b = map(lambda p: pathlib.Path(p).resolve(), sys.argv[1:])
+   assert a != b and a not in b.parents and b not in a.parents, 'Paths overlap; stop.'
+   PY
+   (cd "$BACKUP" && sha256sum -c archive-sha256.txt)
+   sudo python3 "$BACKUP/verify-install.py" "$BACKUP/install" "$BACKUP/install-manifest.json" check
+   test "$(cd "$BACKUP/install" && git rev-parse HEAD)" = "$(cat "$BACKUP/source.sha")"
+   (cd "$BACKUP/install" && git describe --tags --always)
+   ```
+
+   The saved commit must be your recorded 7.7.5 commit, not the tip of a mutable recovery branch. If local commits were present, compare the recorded branch/commit and saved changes, not only a version label. A mismatch means stop. Keep the original backup unchanged. Make a new private directory for this recovery's helper files and mappings:
+
+   ```bash
+   umask 077
+   RECOVERY="$(dirname "$INSTALL")/ava-recovery-$(date +%Y%m%d-%H%M%S)"
+   mkdir -m 700 -- "$RECOVERY"
+   ```
+
+3. Pause new calls, let current calls finish, and stop all AVA/store writers with the same Compose invocation recorded before the upgrade.
+
+   ```bash
+   docker compose stop
+   docker compose ps -a
+   ```
+
+   All selected writers must be stopped. Confirm no updater is still running; follow its exact job rather than deleting locks or killing an uncertain runner.
+
+4. Preserve the entire post-upgrade directory at a **new sibling path**, then copy the verified old installation back to its original path. Replace the example paths; never put one inside another.
+
+   ```bash
+   POST="${INSTALL}.after-upgrade-$(date +%Y%m%d-%H%M%S)"
+   test ! -e "$POST" || exit 1
+   cd "$(dirname "$INSTALL")"
+   sudo mv -- "$INSTALL" "$POST"
+   sudo chmod 700 "$POST"
+   sudo cp -a -- "$BACKUP/install" "$INSTALL"
+   test "$(cd "$INSTALL" && git rev-parse HEAD)" = "$(cat "$BACKUP/source.sha")"
+   ```
+
+   This restores `.env`, user code, Git history, configuration and the stopped `data/` copy together. It does not force-reset either checkout or delete newer data. Keep `$POST` private and unchanged. Do not start both directories.
+
+5. Restore each volume into a **new** Docker volume, keeping every post-upgrade volume untouched. Select a unique prefix and the saved helper image. Loading the saved images does not start them.
+
+   ```bash
+   docker image load -i "$BACKUP/images.tar"
+   HELPER_IMAGE=$(cat "$BACKUP/helper-image.txt")
+   PREFIX=ava-recovery-$(date +%Y%m%d-%H%M%S)
+   cp -- "$BACKUP/restore-volume.py" "$RECOVERY/restore-volume.py"
+   : > "$RECOVERY/restored-volumes.tsv"
+   while IFS=$'\t' read -r logical old_volume; do
+     new_volume="$PREFIX-$logical"
+     if docker volume inspect "$new_volume" >/dev/null 2>&1; then echo 'Stop: recovery volume already exists'; exit 1; fi
+     docker volume create "$new_volume" >/dev/null || exit 1
+     docker run --rm --pull never -i --network none --read-only --user 0:0 \
+       --cap-drop ALL --cap-add CHOWN --cap-add FOWNER --cap-add DAC_OVERRIDE \
+       --entrypoint python3 --mount "type=volume,src=$new_volume,dst=/saved" \
+       "$HELPER_IMAGE" -c "$(cat "$RECOVERY/restore-volume.py")" \
+       < "$BACKUP/volumes/$logical.tar" || exit 1
+     printf '%s\t%s\n' "$logical" "$new_volume" >> "$RECOVERY/restored-volumes.tsv"
+   done < "$BACKUP/volumes.tsv"
+   ```
+
+   Use only the archives you created and verified. No old or newer volume is emptied or overwritten. If a restore fails, stop; leave the partial new volume identified for review, never re-run into it blindly.
+
+6. Create a recovery Compose override that selects the **saved image IDs** and the **new restored volumes**. From `containers.private.json`, map each Compose service label to its saved `Image`. For example, replace these example values with your recorded values, and include every restored volume and every service you intend to start:
+
+   ```yaml
+   services:
+     ai_engine:
+       image: sha256:RECORDED_ENGINE_IMAGE_ID
+       pull_policy: never
+     admin_ui:
+       image: sha256:RECORDED_ADMIN_IMAGE_ID
+       pull_policy: never
+   volumes:
+     admin_state:
+       external: true
+       name: EXACT_NEW_NAME_FROM_restored-volumes.tsv
+   ```
+
+   Save this as `$RECOVERY/recovery.override.yaml`. Omit absent services/volumes; add recorded Local AI/bot/other services when applicable. Do not use the example image IDs or guess a volume name. Keep the original project name, saved Compose files and saved environment options. If their recorded source files are outside `$INSTALL`, use the separate-storage procedure; the default copy cannot restore them.
+
+7. Validate the restored Compose plan, then recreate **only the previously running services**, with saved images and no build/pull. This example is for the default single-file installation; include each recorded additional `-f` file before the recovery override when applicable.
+
+   ```bash
+   cd "$INSTALL"
+   PROJECT=REPLACE_WITH_RECORDED_COMPOSE_PROJECT
+   docker compose -p "$PROJECT" -f docker-compose.yml -f "$RECOVERY/recovery.override.yaml" config > "$RECOVERY/recovery-resolved.private.yaml"
+   ```
+
+   Inspect the resolved private file first: every restored volume must point to its new name and every started service to its saved image ID. Do not start if it references a newer volume, a missing image or an unexpected host path. Reuse this full invocation until a reviewed configuration change makes the recovery override permanent. This route **loads the saved 7.7.5 images**, rather than rebuilding changed dependencies or pulling a differently built image under the same tag. If those images were not saved, stop and obtain a separately reviewed rebuild/pull plan; do not call that exact-image restoration.
+
+Only after that inspection passes, start the exact recorded set. `--no-deps` prevents Compose from adding dependencies that were not recorded as running.
+
+   ```bash
+   test -s "$BACKUP/start-services.txt" || { echo 'Stop: no previous running services were recorded.'; exit 1; }
+   docker compose -p "$PROJECT" -f docker-compose.yml -f "$RECOVERY/recovery.override.yaml" up -d --no-deps --no-build --pull never $(cat "$BACKUP/start-services.txt")
+   ```
+
+8. Verify source and runtime separately.
+
+   ```bash
+   test "$(git rev-parse HEAD)" = "$(cat "$BACKUP/source.sha")"
+   docker compose -p "$PROJECT" -f docker-compose.yml -f "$RECOVERY/recovery.override.yaml" ps
+   docker inspect --format '{{.Name}} {{.Image}}' $(docker compose -p "$PROJECT" -f docker-compose.yml -f "$RECOVERY/recovery.override.yaml" ps -q)
+   ```
+
+   Compare **every** image ID with the recorded set. Sign in; check **System → Updates** shows the expected installed version/commit. Check the original Agent settings, Call History and accounts; record which newer data is preserved only in `$POST`/old volumes. With the operator's approval, make a test call, verify its expected route/audio/result and that it appears in Call History before reopening calls. A working UI is not proof of working telephone routing. No source rollback undoes an external calendar write, provider action or completed call.
+
+9. Keep both recovery copies and their exact image/volume mappings until the operator accepts the result. Before a later re-upgrade, take a fresh verified copy and preview the chosen version again. Never choose an earlier job merely because its Rollback button is visible.
 
 
 ### Update resource and job-directory preflight
