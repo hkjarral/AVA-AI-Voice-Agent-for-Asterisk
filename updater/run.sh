@@ -203,14 +203,44 @@ BACKUP_DIR_REL=".agent/update-backups/${JOB_ID}"
 
 now_iso() { date -u +"%Y-%m-%dT%H:%M:%SZ"; }
 
+# Pin the selection in the parent shell. Check the live labels and files again
+# before every operation, including after checking out the historical source.
+bind_compose_selection() {
+  local selected arg
+  selected="$("${BUILTIN_AGENT}" update-compose-args --project-root "${PROJECT_ROOT}")" || return 1
+  selected="$(jq -ce --arg root "${PROJECT_ROOT}" '
+    select(type == "array" and length >= 7 and
+           .[0:4] == ["compose","--project-directory",$root,"-p"] and .[5] == "-f" and
+           all(.[]; type == "string" and length > 0 and (explode | all(. >= 32))))' <<<"${selected}")" || return 1
+  if [ -n "${compose_selection:-}" ] && [ "${compose_selection}" != "${selected}" ]; then
+    echo "ERR: the installation’s Compose selection changed; inspect the current stack before trying again" >&2
+    return 1
+  fi
+  compose_selection="${selected}"
+  compose_args=()
+  while IFS= read -r arg; do compose_args+=("${arg}"); done < <(jq -r '.[]' <<<"${selected}")
+}
+
+compose_selection_sha() {
+  printf '%s' "${compose_selection}" | sha256sum | cut -d' ' -f1
+}
+
+bound_compose() {
+  bind_compose_selection || return 1
+  docker "${compose_args[@]}" "$@"
+}
+
+bound_compose_build() {
+  bind_compose_selection || return 1
+  "${COMPOSE_BUILD_HELPER}" "${compose_args[@]:1}" "$@"
+}
+
 compose_existing_services() {
-  docker compose ps --services --all 2>/dev/null \
-    || docker compose ps --services 2>/dev/null
+  bound_compose ps --services --all
 }
 
 compose_running_services() {
-  docker compose ps --services --status running 2>/dev/null \
-    || docker compose ps --services 2>/dev/null
+  bound_compose ps --services --status running
 }
 
 ensure_dirs() {
@@ -283,7 +313,7 @@ is_truthy() {
 query_ai_engine_active_calls() {
   # -i is required because the probe script is supplied on stdin. Without it,
   # python receives an empty program and exits successfully with no count.
-  docker exec -i ai_engine python3 - <<'PY'
+  docker exec -i "$1" python3 - <<'PY'
 import json
 import os
 import sys
@@ -339,25 +369,28 @@ guard_rollback_active_calls() {
     return 0
   fi
 
-  local running
-  if ! running="$(compose_running_services)"; then
-    echo "ERR: cannot inspect engine running state before rollback" >&2
+  local engine state project
+  if ! engine="$(bound_compose ps --all -q ai_engine)" || ! [[ "${engine}" =~ ^[a-f0-9]{64}$ ]]; then
+    if [ "${local_ai_changes}" = true ]; then
+      echo "ERR: cannot verify remote active calls on an inference-only host; drain every remote engine before using the explicit active-call override" >&2
+    else
+      echo "ERR: cannot identify exactly one AI Engine for this installation; check the Compose project and running services before rollback" >&2
+    fi
     return 1
   fi
-  if ! grep -Fxq ai_engine <<<"${running}"; then
-    if [ "${local_ai_changes}" = "true" ]; then
-      local existing
-      if ! existing="$(compose_existing_services)" || ! grep -Fxq ai_engine <<<"${existing}"; then
-        echo "ERR: cannot verify remote active calls on an inference-only host; drain every remote engine, then explicitly set AAVA_UPDATE_FORCE_ACTIVE_CALLS=true" >&2
-        return 1
-      fi
-    fi
-    return 0
+  project="${compose_args[4]}"
+  state="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.service"}} {{.State.Status}} {{.State.Running}} {{.State.Paused}} {{.State.Restarting}} {{.State.Pid}}' "${engine}")" || return 1
+  case "${state}" in
+    "${project} ai_engine exited false false false 0"|"${project} ai_engine created false false false 0") return 0 ;;
+  esac
+  if ! [[ "${state}" =~ ^"${project}"[[:space:]]ai_engine[[:space:]]running[[:space:]]true[[:space:]]false[[:space:]]false[[:space:]][1-9][0-9]*$ ]]; then
+    echo "ERR: cannot verify the selected AI Engine's ownership or runtime state; inspect it before retrying rollback" >&2
+    return 1
   fi
 
   local output rc
   set +e
-  output="$(query_ai_engine_active_calls 2>&1)"
+  output="$(query_ai_engine_active_calls "${engine}" 2>&1)"
   rc=$?
   set -e
 
@@ -610,7 +643,7 @@ verify_rollback_source() {
 }
 
 read_update_runtime_snapshot() {
-  python3 /usr/local/lib/aava-update-runtime-evidence.py "$1" "${PROJECT_ROOT}" 2>/dev/null
+  python3 /usr/local/lib/aava-update-runtime-evidence.py "$1" "${PROJECT_ROOT}" "${compose_selection}" 2>/dev/null
 }
 
 run_update() {
@@ -664,7 +697,7 @@ run_update() {
   # Capture desired runtime state before the update can stop or remove a
   # container. Rollback must not infer this state from a partially updated
   # stack because a previously running optional service may then be absent.
-  if ! pre_update_running_services="$(compose_running_services)"; then
+  if ! bind_compose_selection || ! pre_update_running_services="$(compose_running_services)"; then
     echo "ERR: could not discover running Compose services before update" >&2
     JOB_FINISHED_AT="$(now_iso)"
     export JOB_FINISHED_AT
@@ -685,6 +718,7 @@ run_update() {
 
   # Merge metadata into job state so the UI can show an actionable summary even if logs are pruned.
   meta_patch="$(jq -n \
+    --arg pre_update_compose_sha256 "$(compose_selection_sha)" \
     --arg type "update" \
     --arg ref "${REF}" \
     --arg remote "${REMOTE}" \
@@ -706,6 +740,7 @@ run_update() {
       local_changes: $local_changes,
       backup_dir_rel: $backup_dir_rel,
       pre_update_branch: $pre_update_branch,
+      pre_update_compose_sha256: $pre_update_compose_sha256,
       pre_update_sha: (if ($pre_update_sha|length) == 0 then null else $pre_update_sha end),
       pre_update_ref: (if ($pre_update_ref|length) == 0 then null else $pre_update_ref end),
       pre_update_running_services: $pre_update_running_services,
@@ -874,10 +909,18 @@ run_rollback() {
   fi
 
   rollback_default_rebuild=("ai_engine")
-  if ! rollback_existing_services="$(compose_existing_services)"; then
+  if ! bind_compose_selection || ! rollback_existing_services="$(compose_existing_services)"; then
     echo "ERR: could not discover existing Compose services before rollback" >&2
     write_job_state "failed" "2"
     prune_job_logs || true
+    exit 2
+  fi
+  # Older jobs predate the selector fingerprint. For those jobs the live
+  # label proof and active-call gate still apply before checkout and recreate.
+  if ! jq -e --arg selection "$(compose_selection_sha)" '
+      (has("pre_update_compose_sha256") | not) or .pre_update_compose_sha256 == $selection' "${src_state}" >/dev/null; then
+    echo "ERR: the current Compose selection differs from the source job; inspect the installation before rollback" >&2
+    write_job_state "failed" "2"
     exit 2
   fi
   if grep -Fxq "local_ai_server" <<<"${rollback_existing_services}" \
@@ -1129,12 +1172,12 @@ run_rollback() {
 
     if [ "${#build_only_services[@]}" -gt 0 ]; then
       echo "==> Rebuilding stopped service images without starting them: ${build_only_services[*]}" >&2
-      "${COMPOSE_BUILD_HELPER}" "${build_only_services[@]}"
+      bound_compose_build "${build_only_services[@]}"
     fi
 
     if [ "${#rebuild_services[@]}" -gt 0 ]; then
       echo "==> Rebuilding services: ${rebuild_services[*]}" >&2
-      "${COMPOSE_BUILD_HELPER}" "${rebuild_services[@]}"
+      bound_compose_build "${rebuild_services[@]}"
     fi
 
     # A long build can outlast the initial active-call check. Check again
@@ -1144,16 +1187,16 @@ run_rollback() {
     fi
     verify_rollback_source "${pre_branch}" "${pre_sha}" true
     if [ "${compose_changed}" = "true" ] && [ "${#targets[@]}" -gt 0 ]; then
-      docker compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
+      bound_compose up -d --remove-orphans --no-build --pull never "${targets[@]}"
     fi
     if [ "${#rebuild_services[@]}" -gt 0 ]; then
-      docker compose up -d --no-build --pull never "${rebuild_services[@]}"
+      bound_compose up -d --no-build --pull never "${rebuild_services[@]}"
     fi
 
     if [ "${#restart_services[@]}" -gt 0 ]; then
       echo "==> Restarting services: ${restart_services[*]}" >&2
       for svc in "${restart_services[@]}"; do
-        docker compose restart "${svc}" || docker compose up -d --no-build --pull never "${svc}"
+        bound_compose restart "${svc}" || bound_compose up -d --no-build --pull never "${svc}"
       done
     fi
 

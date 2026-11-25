@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Updates and rollback use the installation’s recorded Compose project for service discovery, builds and restarts. Rollback checks the identified engine for active calls before switching code and again after the build. If AVA cannot identify the engine or confirm call state, it stops and explains what to inspect.
+
 - The 7.x recovery tools now check whether a backup can actually restore the installation before certifying it. They track interrupted restores, protect the original services during a terminal disconnect, and report where to find the recovery record if a step fails.
 
 - Admin, setup and model changes preserve the running installation’s Compose files and environment. If a replacement fails readiness, the UI reports whether the previous image came back and shows the matching host command. PBX setup can put the prior environment back after the engine stops when it can verify the original installation.

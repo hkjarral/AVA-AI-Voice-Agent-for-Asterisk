@@ -16,11 +16,13 @@ IMAGE = re.compile(r"sha256:[a-f0-9]{64}")
 CONFIG_LIMIT = 32 * 1024 * 1024
 
 
-def settings_hash(root):
+def settings_hash(root, env_files=()):
     """Fingerprint operator configuration. A missing required file or partial read is unknown."""
     digest = hashlib.sha256()
     budget = CONFIG_LIMIT
     paths = [root / name for name in (".env", "config/ai-agent.yaml", "config/ai-agent.local.yaml", "config/users.json", "config/contexts")]
+    required = {root / "config/ai-agent.yaml", *(env_files or [root / ".env"])}
+    paths.extend(path for path in env_files if path not in paths)
     if (root / "config").is_symlink():
         return None
     try:
@@ -28,11 +30,13 @@ def settings_hash(root):
         while index < len(paths):
             path = paths[index]
             index += 1
+            if path.parent.resolve() != path.parent or root not in path.parents:
+                return None
             digest.update(os.fsencode(path.relative_to(root)) + b"\0")
             try:
                 mode = path.lstat().st_mode
             except FileNotFoundError:
-                if index <= 2:
+                if path in required:
                     return None
                 digest.update(b"absent\0")
                 continue
@@ -77,21 +81,38 @@ print('healthy' if response.status == 200 and payload.get('status') == 'healthy'
 def run(root, *args):
     try:
         result = subprocess.run(args, cwd=root, stdin=subprocess.DEVNULL, capture_output=True, timeout=5)
-        if result.returncode == 0 and len(result.stdout) <= 4096:
-            return result.stdout.decode("ascii").strip()
+        limit = 65536 if args[0] == "/usr/local/bin/agent" else 4096
+        if result.returncode == 0 and len(result.stdout) <= limit:
+            return result.stdout.decode("utf-8").strip()
     except (OSError, UnicodeError, subprocess.TimeoutExpired):
         pass
     return ""
 
 
-def capture(root):
+def compose_selection(root, expected):
+    raw = run(root, "/usr/local/bin/agent", "update-compose-args", "--project-root", str(root))
+    try:
+        args = json.loads(raw)
+    except ValueError:
+        return None
+    if (not isinstance(args, list) or len(args) < 7
+            or args[:4] != ["compose", "--project-directory", str(root), "-p"]
+            or args[5] != "-f" or not all(isinstance(arg, str) and arg for arg in args)):
+        return None
+    if expected is not None and args != expected:
+        return None
+    return args
+
+
+def capture(root, expected=None):
     head = run(root, "git", "-c", f"safe.directory={root}", "rev-parse", "--verify", "HEAD")
     services = {}
-    inventory = run(root, "docker", "compose", "ps", "--status", "running", "--services")
+    args = compose_selection(root, expected)
+    inventory = run(root, "docker", *args, "ps", "--status", "running", "--services") if args else ""
     for name in SERVICES:
         if name not in inventory.splitlines():
             continue
-        container = run(root, "docker", "compose", "ps", "-q", name)
+        container = run(root, "docker", *args, "ps", "-q", name)
         if not CONTAINER.fullmatch(container):
             services[name] = None
             continue
@@ -105,7 +126,11 @@ def capture(root):
             variable, default = ("HEALTH_BIND_PORT", "15000") if name == "ai_engine" else ("UVICORN_PORT", "3003")
             health = run(root, "docker", "exec", container, "python3", "-c", PROBE, variable, default)
         services[name] = {"container": container, "image": fields[0], "health": health if health in {"healthy", "unhealthy", "starting"} else "unknown"}
-    return {"head": head if SHA.fullmatch(head) else None, "settings_hash": settings_hash(root), "services": services}
+    fingerprint = None
+    if args:
+        env_files = [Path(value) for flag, value in zip(args[1::2], args[2::2]) if flag == "--env-file"]
+        fingerprint = settings_hash(root, env_files)
+    return {"head": head if SHA.fullmatch(head) else None, "settings_hash": fingerprint, "services": services}
 
 
 def compare(before, after, target):
@@ -242,7 +267,8 @@ def journal_binding(root, before, target, checkout):
 
 if __name__ == "__main__":
     project = Path(sys.argv[2])
-    result = capture(project)
+    expected = json.loads(sys.argv[3]) if len(sys.argv) > 3 else None
+    result = capture(project, expected)
     if sys.argv[1] == "post-start":
         before, target = json.load(sys.stdin)
         result = post_start(before, result, target)

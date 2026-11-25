@@ -37,12 +37,19 @@ def test_build_report_requires_the_observed_target_runtime_and_settings_to_match
 def test_capture_uses_the_exact_running_container_and_drops_unknown_health(monkeypatch, tmp_path):
     cid = '4' * 64
     image = 'sha256:' + '3' * 64
+    import json
+    args_prefix = ("compose", "--project-directory", str(tmp_path), "-p", "desk", "-f", str(tmp_path / "desk file.yml"))
     calls = []
 
     def runner(root, *args):
         calls.append(args)
         if args[0] == 'git':
             return '1' * 40
+        if args[0] == '/usr/local/bin/agent':
+            assert args[1:] == ('update-compose-args', '--project-root', str(tmp_path))
+            return json.dumps(args_prefix)
+        if args[1] == 'compose':
+            assert args[1:1+len(args_prefix)] == args_prefix
         if '--services' in args:
             return 'ai_engine'
         if '-q' in args:
@@ -59,6 +66,13 @@ def test_capture_uses_the_exact_running_container_and_drops_unknown_health(monke
     snapshot = evidence.capture(tmp_path)
     assert snapshot['services'] == {'ai_engine': {'container': cid, 'image': image, 'health': 'unknown'}}
     assert 'private' not in str(snapshot)
+    # A different project after checkout invalidates the observation, even when healthy.
+    calls.clear()
+    other = list(args_prefix)
+    other[4] = "neighbor"
+    assert evidence.capture(tmp_path, other)["services"] == {}
+    assert all(call[0] != "docker" for call in calls)
+
 
 
 def test_retry_binding_requires_the_original_journal_and_current_checkout(tmp_path):
@@ -165,3 +179,16 @@ def test_repeated_retry_capture_keeps_only_exact_approved_journal(
         json.dumps({**bound, "services_rebuild": ["admin_ui"]}),
     )
     assert evidence.journal_binding(tmp_path, target, target, target) == {}
+
+
+def test_bound_custom_env_change_invalidates_settings_evidence(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / ".env").write_text("DEFAULT=1")
+    (tmp_path / "config/ai-agent.yaml").write_text("agents: {}")
+    custom = tmp_path / "desk.env"
+    custom.write_text("SETTING=one")
+    first = evidence.settings_hash(tmp_path, [custom])
+    custom.write_text("SETTING=two")
+    assert first and evidence.settings_hash(tmp_path, [custom]) != first
+    custom.unlink()
+    assert evidence.settings_hash(tmp_path, [custom]) is None
