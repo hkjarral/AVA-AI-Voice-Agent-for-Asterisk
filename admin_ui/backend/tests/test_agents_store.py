@@ -169,8 +169,8 @@ def test_create_allows_empty_provider(store):
     assert row["provider"] == ""
 
 
-@pytest.mark.parametrize("old_admin_schema", [True, False])
-def test_release_marker_requires_the_preexisting_7x_admin_schema(tmp_path, old_admin_schema):
+@pytest.mark.parametrize("source", ["7.x Admin", "legacy Context importer", "partial 8.0 schema"])
+def test_release_marker_requires_the_preexisting_7x_admin_schema(tmp_path, source):
     import sqlite3
     from agents_store import AgentsStore, SCHEMA
 
@@ -178,15 +178,17 @@ def test_release_marker_requires_the_preexisting_7x_admin_schema(tmp_path, old_a
     # Both a 7.x Admin store and a context migration can predate first Admin start.
     # Only the 7.x Admin store already has avatars but lacks text-ownership fields.
     omitted = {"greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash"}
-    if not old_admin_schema:
+    if source == "legacy Context importer":
         omitted.update({"avatar_preset", "avatar_image"})
+    if source == "partial 8.0 schema":
+        omitted.remove("prompt_owned_at")
     from contextlib import closing
     with closing(sqlite3.connect(path)) as conn:
         conn.executescript("\n".join(line for line in SCHEMA.splitlines()
                                      if not any(line.strip().startswith(col + " ") for col in omitted)))
     with AgentsStore(str(path)) as first:
         found = first.conn.execute("SELECT applied_at FROM schema_migrations WHERE version=8").fetchone()
-    assert bool(found) is old_admin_schema
+    assert bool(found) == (source == "7.x Admin")
     with AgentsStore(str(path)) as restarted:
         rows = restarted.conn.execute("SELECT applied_at FROM schema_migrations WHERE version=8").fetchall()
         assert [row[0] for row in rows] == ([found[0]] if found else [])

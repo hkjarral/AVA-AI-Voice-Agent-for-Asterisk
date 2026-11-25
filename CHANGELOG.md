@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- CLI update plans preserve local filenames on older Git versions. Home now dates its upgrade checklist from a detected 7.x Agent database migration and hides completed tasks.
+- CLI update plans preserve local filenames on older Git versions. Home now dates its upgrade checklist from a detected 7.x Agent database migration and hides completed tasks. Fresh or partly migrated 8.0 schemas do not start a new upgrade window.
 - Unset protected credentials now offer **Add**, while saved credentials retain **Replace**. The setup wizard explains its provider recommendation and uses factual Google/OpenAI descriptions without competing setup-speed claims.
 
 - Update previews now list the full names of edited files, including names with spaces and both paths of a staged rename.

@@ -8,6 +8,7 @@ from pathlib import Path
 DB_DEFAULT = "/app/data/operator/agents.db"
 # Version 1 is the legacy Context import. Version 8 dates a proven Admin upgrade.
 HOME_8_UPGRADE = 8
+_TEXT_OWNERSHIP_COLUMNS = ("greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash")
 _SLUG_RE = re.compile(r"[^a-z0-9_]+")
 
 NULLABLE_MIGRATION_COLUMNS = {
@@ -118,16 +119,16 @@ class AgentsStore:
             existing = {str(r[1]) for r in
                         self.conn.execute("PRAGMA table_info(agents)").fetchall()}
             with self.conn:
-                if {"avatar_preset", "avatar_image"} <= existing and "greeting_owned_at" not in existing:
+                if {"avatar_preset", "avatar_image"} <= existing and existing.isdisjoint(_TEXT_OWNERSHIP_COLUMNS):
                     # The 7.x Admin schema has avatars but no ownership columns.
                     # Neither a new 8.0 store nor the engine's Context importer
                     # starts in this shape. Record the date atomically with ALTER.
                     self.conn.execute("BEGIN IMMEDIATE")
                     existing = {r[1] for r in self.conn.execute("PRAGMA table_info(agents)")}
-                    if "greeting_owned_at" not in existing:
+                    if existing.isdisjoint(_TEXT_OWNERSHIP_COLUMNS):
                         self.conn.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(?,?)",
                                           (HOME_8_UPGRADE, _now()))
-                for column in ("avatar_preset", "avatar_image", "greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash"):
+                for column in ("avatar_preset", "avatar_image", *_TEXT_OWNERSHIP_COLUMNS):
                     if column not in existing:
                         self.conn.execute(f"ALTER TABLE agents ADD COLUMN {column} TEXT")
                 if "email_recipient" not in existing:
