@@ -34,7 +34,7 @@ def test_troubleshooting_never_captures_unlinked_text_or_link_codes(activity):
     actions.record(account_id=None,channel='telegram',kind='message',result='unlinked',message_text='anonymous secret')
     actions.record(account_id=person.id,channel='telegram',kind='message',result='completed',message_text='A synthetic scheduling question')
     rows = actions.recent()['actions']
-    assert rows[0]['message_text'] == 'A synthetic scheduling question' and rows[1]['message_text'] is None
+    assert rows[0]['message_text'] == 'A synthetic scheduling question' and len(rows) == 1
     with pytest.raises(ValueError):
         actions.record(account_id=person.id,channel='telegram',kind='issue-code',result='completed',message_text='private')
     with pytest.raises(actions.SettingChanged):

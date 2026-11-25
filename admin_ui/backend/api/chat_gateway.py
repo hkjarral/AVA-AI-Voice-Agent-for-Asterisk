@@ -1,5 +1,6 @@
 """Signed chat protocol. Core resolves the sender for each delivery."""
 import asyncio
+import re
 import sqlite3
 from typing import Literal
 
@@ -112,7 +113,9 @@ async def handle_message(payload):
         return response
 
     if principal is None:
-        return await finish("unlinked", UNLINKED)
+        await asyncio.to_thread(assistant_actions.count_unlinked, body.channel, generation=body.generation,
+                                installation_binding=body.installation_binding)
+        return reply(UNLINKED)
     if not await asyncio.to_thread(chat_authority.admit, account_id, body.channel):
         return await finish("rate_limited", SLOW)
     card = None
@@ -135,6 +138,8 @@ async def handle_message(payload):
                 card = lookup.pick(body.text)
                 if card:
                     outcome, text = "completed", ""
+                elif re.fullmatch(r"pick cc_[a-z]{24}", body.text.strip()):
+                    outcome, text = "withheld", "That card is not yours or has expired."
                 else:
                     answer = await ask(principal, body.text)
                     card = lookup.card()

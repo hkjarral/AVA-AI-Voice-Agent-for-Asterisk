@@ -1,4 +1,8 @@
-"""Check Python imports and source headers without importing Core or AVA Bot."""
+"""Lint tracked Python imports and source headers without importing either application.
+
+This static check cannot detect runtime dynamic imports, copied implementation code,
+network access or packaging errors. Runtime and packaging tests cover those boundaries.
+"""
 
 import ast
 from pathlib import Path

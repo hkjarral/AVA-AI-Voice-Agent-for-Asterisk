@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 19
+_SCHEMA_VERSION = 20
 
 
 class AccountStore:
@@ -313,6 +313,10 @@ class AccountStore:
                     COALESCE((SELECT MAX(last_seen_at) FROM chat_channel_settings),0))
                 FROM bot_install WHERE id=1""")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(19,?)", (self._now(),))
+            db.execute("""CREATE TABLE IF NOT EXISTS chat_unlinked_counts(
+                channel TEXT PRIMARY KEY CHECK(channel IN ('telegram','whatsapp','slack')),
+                binding TEXT NOT NULL, day TEXT NOT NULL, requests INTEGER NOT NULL)""")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(20,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

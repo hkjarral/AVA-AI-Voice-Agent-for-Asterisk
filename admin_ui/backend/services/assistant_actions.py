@@ -55,9 +55,24 @@ def set_capture(enabled, *, expected, actor):
     return {'capture_text': enabled}
 
 
+def count_unlinked(channel, *, generation, installation_binding, day=None):
+    """One saturating counter for the current installation and UTC day per channel."""
+    today = (day or datetime.now(timezone.utc).date()).isoformat()
+    with _store().transaction() as db:
+        if not chat_links.active(db, channel, generation=generation, installation_binding=installation_binding):
+            return
+        db.execute("""INSERT INTO chat_unlinked_counts(channel,binding,day,requests) VALUES(?,?,?,1)
+            ON CONFLICT(channel) DO UPDATE SET binding=excluded.binding, day=excluded.day,
+            requests=CASE WHEN binding=excluded.binding AND day=excluded.day
+                          THEN min(requests + 1, 2147483647) ELSE 1 END
+            WHERE binding != excluded.binding OR day <= excluded.day""", (channel, installation_binding, today))
+
+
 def record(*, account_id, channel, kind, result, message_text=None, revision=None, call_id=None):
     if channel not in chat_links.CHANNELS or kind not in _KINDS or result not in _RESULTS:
         raise ValueError('invalid activity metadata')
+    if result == "unlinked":
+        return None
     if revision is not None and (type(revision) is not int or not 0 < revision < 2**63):
         raise ValueError('invalid revision')
     if call_id is not None and (type(call_id) is not str or not re.fullmatch(r'[A-Za-z0-9_.:-]{1,128}', call_id)):

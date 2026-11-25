@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Unlinked chat traffic updates one bounded daily counter per installation without displacing operator activity. A contact button used by another sender returns a fixed refusal.
+
 - The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
 
 - Confirmed answers observed before bridge registration transfer to the call session or its early hangup record. Pending observations expire and have a fixed capacity.

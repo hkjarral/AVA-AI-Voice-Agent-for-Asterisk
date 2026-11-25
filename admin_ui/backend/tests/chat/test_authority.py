@@ -21,15 +21,19 @@ def site(tmp_path, monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_unlinked_or_disallowed_group_never_dispatches(site, monkeypatch):
+@pytest.mark.parametrize("text", ["health", "How many calls today?"])
+async def test_unlinked_or_disallowed_group_never_dispatches(site, monkeypatch, text):
     from api import chat_gateway as gateway
     ask = AsyncMock()
     monkeypatch.setattr(gateway,"ask",ask)
-    dm = {**source(), "channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":"health"}
+    tool = AsyncMock()
+    monkeypatch.setattr(gateway.dispatcher,"call_tool",tool)
+    dm = {**source(), "channel":"telegram", "external_id":"unknown", "conversation_id":"unknown", "is_group":False, "text":text}
     assert (await gateway.handle_message(dm))["kind"] == "text"
     group = {**dm,"external_id":"desk","conversation_id":"team","is_group":True,"group_id":"team"}
     assert (await gateway.handle_message(group))["text"] == (await gateway.handle_message(dm))["text"]
     ask.assert_not_awaited()
+    tool.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -155,8 +159,13 @@ async def test_each_chat_delivery_records_one_safe_outcome(site, monkeypatch, ou
     assert ("A private reply." in response["text"]) == (outcome == "completed")
     with site[0].transaction() as db:
         rows = db.execute("SELECT account_id,channel,kind,result,message_text FROM assistant_actions").fetchall()
+        if outcome == "unlinked":
+            assert not rows
+            counter = db.execute("SELECT requests FROM chat_unlinked_counts").fetchall()
+            assert [r[0] for r in counter] == [1]
+            return
     assert [tuple(row) for row in rows] == [
-        (None if outcome == "unlinked" else operator.id, "telegram", "message", "unavailable" if outcome == "model_off" else outcome,
+        (operator.id, "telegram", "message", "unavailable" if outcome == "model_off" else outcome,
          question if outcome == "completed" else None)
     ]
 
@@ -221,6 +230,12 @@ async def test_gateway_only_sends_code_built_contact_choices_to_the_same_human(s
     assert "alternate destination" not in str(presented)
     selected = await gateway.handle_message({**data,"text":"1"})
     assert selected["card"]["kind"] == "contact_selected"
+    second = site[0].create("second-card-user", "fixture-password", "admin", ())
+    assert chat_links.redeem("telegram","other",chat_links.issue(second.id,"telegram")["code"], **source())
+    handle = presented["card"]["buttons"][0]["item_id"]
+    stranger = {**data, "external_id":"other", "conversation_id":"other", "text":"pick " + handle}
+    denied = await gateway.handle_message(stranger)
+    assert denied["text"] == "That card is not yours or has expired."
     fake.assert_awaited_once()
 
 
@@ -272,3 +287,17 @@ async def test_viewer_gets_the_missing_permission_on_an_explicit_contact_lookup(
     data = {**source(), "channel":"telegram", "external_id":"viewer", "conversation_id":"viewer",
             "is_group":False, "text":"Find contact Example"}
     assert "call content permission" in (await gateway.handle_message(data))["text"]
+
+
+def test_unlinked_count_is_bounded_by_channel_and_latest_day(site):
+    from services import assistant_actions as actions
+    from datetime import date
+
+    installed = source()
+    for day in (date(2026, 1, 1), date(2026, 1, 2), date(2026, 1, 2)):
+        actions.count_unlinked("telegram", **installed, day=day)
+    actions.count_unlinked("telegram", **{**installed, "installation_binding":"foreign"})
+    with site[0].transaction() as db:
+        rows = db.execute("SELECT day,requests FROM chat_unlinked_counts").fetchall()
+        assert [tuple(row) for row in rows] == [("2026-01-02",2)]
+        assert not db.execute("SELECT 1 FROM assistant_actions").fetchone()
