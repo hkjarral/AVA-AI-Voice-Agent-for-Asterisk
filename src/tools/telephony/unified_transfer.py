@@ -795,7 +795,13 @@ class UnifiedTransferTool(Tool):
         handoff_indeterminate = handed_off is not True and handed_off is not False
 
         if session and handed_off is True:
-            session.stage_events.transfer(transfer_type, "pbx_accepted", evidence="dialplan continue accepted", attempt_id=attempt_id)
+            current = session.stage_events.transfer(
+                transfer_type, "pbx_accepted", evidence="dialplan continue accepted", attempt_id=attempt_id
+            )
+            if (current and session.transfer_active and session.transfer_state == transfer_state
+                    and session.transfer_target == description):
+                # Store the acknowledged destination alongside the still-owned handoff.
+                session.transfer_destination = description
             flush = getattr(getattr(context.ari_client, "engine", None), "_flush_late_stage_hangup", None)
             if flush:
                 flush(session)

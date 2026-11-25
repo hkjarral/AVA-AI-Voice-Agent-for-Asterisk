@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call History retains the destination of a confirmed blind transfer. The call feed distinguishes a transfer request from a PBX-confirmed handoff or an observed answer.
+
 - The call feed sends a daily digest at the linked operator’s chosen time. It reports outcomes, the busiest hour and open follow-ups. Calls during quiet hours appear in the digest.
 
 - Slack reconnects and restarts can resume scheduled direct messages after verifying the configured workspace, bot user and app on the new connection. Incoming events still undergo their own authorization checks.

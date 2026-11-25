@@ -522,3 +522,67 @@ def test_earlier_pbx_cause_survives_later_accepted_agent_hangup():
     recorder.hangup(side="ava", cause=None, source="engine")
     row = recorder.hangup_observation
     assert (row["side"], row["cause"], row["cause_source"]) == ("ava", "16", "asterisk")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ack", [True, False, None])
+async def test_only_pbx_accepted_blind_destination_reaches_persisted_history(
+    tmp_path, monkeypatch, ack
+):
+    from src.core.call_history import CallHistoryStore
+
+    history = CallHistoryStore(str(tmp_path / "calls.db"))
+    monkeypatch.setattr(
+        "src.core.call_history.get_call_history_store_async", AsyncMock(return_value=history)
+    )
+    engine, session = await call()
+    ctx = ToolExecutionContext(
+        call_id="call",
+        caller_channel_id="call",
+        session_store=engine.session_store,
+        ari_client=SimpleNamespace(continue_in_dialplan=AsyncMock(return_value=ack)),
+        tool_call_id="initial",
+    )
+    await UnifiedTransferTool()._continue_to_dialplan(
+        context=ctx,
+        target="204",
+        description="Desk 204",
+        transfer_type="extension",
+        dialplan_context="local",
+        transfer_state="transferring",
+    )
+    await engine._persist_call_history(session, "call")
+    record = await history.get_by_call_id("call")
+    assert record.transfer_destination == ("Desk 204" if ack is True else None)
+    transfer = record.diagnostics_snapshot["stage_events"]["transfer"]
+    assert transfer["state"] == {True: "pbx_accepted", False: "failed", None: "requested"}[ack]
+
+
+@pytest.mark.asyncio
+async def test_superseded_accepted_transfer_cannot_replace_current_destination():
+    engine, session = await call()
+
+    async def late_ack(*_args, **_kwargs):
+        session.stage_events.transfer(
+            "extension", "requested", evidence="dialplan handoff requested", attempt_id="new"
+        )
+        session.transfer_target = "Desk 205"
+        return True
+
+    ctx = ToolExecutionContext(
+        call_id="call",
+        caller_channel_id="call",
+        session_store=engine.session_store,
+        ari_client=SimpleNamespace(continue_in_dialplan=late_ack),
+        tool_call_id="old",
+    )
+    await UnifiedTransferTool()._continue_to_dialplan(
+        context=ctx,
+        target="204",
+        description="Desk 204",
+        transfer_type="extension",
+        dialplan_context="local",
+        transfer_state="transferring",
+    )
+    assert session.stage_events.to_dict()["transfer"]["state"] == "requested"
+    assert session.transfer_destination is None

@@ -100,6 +100,11 @@ def _verdict(record):
         for t in tools
     ):
         return "handled", "Sent to voicemail"
+    if outcome == "transferred" and transfer.detail in (
+        "transfer requested",
+        "PBX confirmation missing",
+    ):
+        return "unknown", "Transfer requested; handoff unconfirmed"
     if transfer.detail == "handed to the PBX, answer not verified" or outcome == "transferred":
         return "handled", "transfer_unconfirmed"
     category = {"completed": "handled", "abandoned": "missed", "no_input_timeout": "missed"}.get(

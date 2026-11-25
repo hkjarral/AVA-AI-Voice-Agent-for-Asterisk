@@ -161,19 +161,20 @@ class StageRecorder:
             row.update(status=status, end_ms=self.elapsed_ms())
 
     def transfer(self, kind: str, state: TransferState, *, evidence: str,
-                 source: Source | None = None, attempt_id: str | None = None) -> None:
+                 source: Source | None = None, attempt_id: str | None = None) -> bool:
+        """Record the observation and report whether it advanced the current attempt."""
         key = (kind, attempt_id)
         previous = self._transfer_attempts.get(key)
         if previous is None:
             if len(self._transfer_attempts) >= 100:
-                return
+                return False
             attempt = len(self._transfer_attempts) + 1
         else:
             attempt, old_state = previous
             # A delayed acknowledgment cannot undo a terminal outcome or restart
             # an attempt. A separately correlated request gets its own history.
             if old_state in ("failed", "answered") or state in ("requested", old_state):
-                return
+                return False
         self._transfer_attempts[key] = (attempt, state)
         observation = {
             "kind": kind, "state": state, "evidence": evidence, "at_ms": self.elapsed_ms(),
@@ -190,6 +191,8 @@ class StageRecorder:
                 self._hangup = merge_hangup(self._hangup, {
                     "side": "ava", "cause": None, "source": "engine", "at_ms": observation["at_ms"],
                 })
+            return True
+        return False
 
     @property
     def hangup_observation(self):

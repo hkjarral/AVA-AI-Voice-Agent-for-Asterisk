@@ -302,3 +302,15 @@ def test_classification_read_never_loads_transcript_or_identity(history, monkeyp
     assert cards.read_classification("ordinary", actor()) == "missed"
     assert cards.read_classification("phone", actor()) is None
     assert cards.read_classification("ordinary", actor(caps=set())) is None
+
+
+def test_reserved_transfer_ownership_is_not_a_confirmed_handoff():
+    record = row(
+        outcome="transferred",
+        transfer_destination="204",
+        diagnostics_snapshot=stages(
+            transfer={"state": "requested", "attempt": 1, "source": "engine", "at_ms": 2}
+        ),
+    )
+    assert field_map(record)["Outcome"] == "Transfer requested; handoff unconfirmed"
+    assert cards.classify(record) == "unknown"
