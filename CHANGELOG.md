@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Start, Stop and Restart All use the GPU settings from the selected environment files. When a recreation fails, Admin reports whether the previous image returned and supplies a read-only inspection command and steps for reviewing saved settings.
+
 - CLI setup and build retries honor the selected Compose project, including ordered environment files and safe files in subdirectories. Setup explains when its default environment file differs from the one the installation uses, before saving credentials.
 
 - Updates and rollback use the installation’s recorded Compose project for service discovery, builds and restarts. Rollback checks the identified engine for active calls before switching code and again after the build. If AVA cannot identify the engine or confirm call state, it stops and explains what to inspect.

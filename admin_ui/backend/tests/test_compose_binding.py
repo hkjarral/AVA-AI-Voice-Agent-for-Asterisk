@@ -160,8 +160,13 @@ async def test_readiness_recovery_resolves_same_real_network_volume_and_environm
         assert service["volumes"][0]["source"] == "private_state"
         assert model["volumes"]["private_state"]["name"] == "invented_private"
         assert model["name"] == "operator"
-    assert "--env-file operator.env" in result["host_command"]
-    assert "-f docker-compose.override.yml" in result["host_command"]
+    assert result["settings_pending"] is True
+    assert "undo" in result["remediation"].lower()
+    assert "--env-file operator.env" in result["inspection_command"]
+    assert "-f docker-compose.override.yml" in result["inspection_command"]
+    assert "up" not in shlex.split(result["inspection_command"])
+    assert "--force-recreate" not in result["inspection_command"]
+    assert not result.get("host_command")
     assert all(not path.exists() for path in private_paths)
     assert "settings were not changed" not in result["message"].lower()
     assert "synthetic-private-value-must-not-leak" not in json.dumps(result)
@@ -472,3 +477,98 @@ def test_default_volume_override_is_not_bypassed_by_normal_admin_recreation(
     }
     assert model["services"]["ai_engine"]["volumes"][0]["source"] == "private_state"
     assert model["name"] == "operator"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["start", "stop", "restart"])
+async def test_group_operations_normalize_per_service_gpu_file_using_bound_env(
+    stack, monkeypatch, operation
+):
+    from copy import deepcopy
+    from types import SimpleNamespace
+
+    project, rows, client = stack
+    gpu = project / "docker-compose.gpu.yml"
+    gpu.write_text("services:\n  local_ai_server:\n    image: invented/gpu:offline\n")
+    (project / "operator.env").write_text("GPU_AVAILABLE=true\n")
+    (project / ".env").write_text("GPU_AVAILABLE=false\n")
+    local = SimpleNamespace(
+        id="local",
+        name="local_ai_server",
+        reload=lambda: None,
+        attrs=deepcopy(rows["ai_engine"].attrs),
+    )
+    local.attrs["Config"]["Labels"]["com.docker.compose.service"] = "local_ai_server"
+    local.attrs["Config"]["Labels"][
+        "com.docker.compose.project.config_files"
+    ] += "," + str(gpu)
+    rows["local_ai_server"] = local
+    calls = []
+    monkeypatch.setattr(
+        system,
+        "_run_updater_ephemeral",
+        lambda root, **kwargs: (calls.append(kwargs["command"]) or (0, "synthetic")),
+    )
+    monkeypatch.setattr(
+        system, "_validate_websocket_restart_environment", lambda **kwargs: None
+    )
+    function = {
+        "start": system.start_containers,
+        "stop": system.stop_containers,
+        "restart": system.restart_all_containers,
+    }[operation]
+    assert (await function())["success"] is True
+    words = shlex.split(calls[0])
+    index = words.index("compose")
+    assert [words[i + 1] for i in range(index, len(words) - 1) if words[i] == "-f"] == [
+        "docker-compose.yml",
+        "docker-compose.gpu.yml",
+    ]
+    assert words[words.index("--env-file") + 1] == "operator.env"
+    assert words[words.index("-p") + 1] == "operator"
+
+
+def test_safe_nested_compose_path_remains_supported(stack):
+    project, rows, client = stack
+    nested = project / "reviewed"
+    nested.mkdir()
+    selected = nested / "operator.yml"
+    selected.write_text("services: {}\n")
+    for row in rows.values():
+        row.attrs["Config"]["Labels"][
+            "com.docker.compose.project.config_files"
+        ] += "," + str(selected)
+    assert (
+        system._compose_operation_binding("ai_engine")["files"]
+        == "-f docker-compose.yml -f reviewed/operator.yml"
+    )
+
+
+def test_gpu_selection_refuses_environment_changed_and_restored_during_read(
+    stack, monkeypatch
+):
+    import dotenv, time
+
+    project, rows, client = stack
+    (project / "docker-compose.gpu.yml").write_text("services: {}\n")
+    env_path = project / "operator.env"
+    env_path.write_text("GPU_AVAILABLE=false\n")
+    before = env_path.stat()
+    raw = env_path.read_bytes()
+    read = dotenv.dotenv_values
+
+    def changing(path, *args, **kwargs):
+        time.sleep(0.002)
+        env_path.write_text("GPU_AVAILABLE=true\n")
+        values = read(path, *args, **kwargs)
+        env_path.write_bytes(raw)
+        os.utime(env_path, ns=(before.st_atime_ns, before.st_mtime_ns))
+        return values
+
+    monkeypatch.setattr(dotenv, "dotenv_values", changing)
+    labels = dict(rows["ai_engine"].attrs["Config"]["Labels"])
+    labels["com.docker.compose.service"] = "local_ai_server"
+    with pytest.raises(HTTPException):
+        system._compose_recreate_files(
+            "local_ai_server", labels, str(project), str(project)
+        )

@@ -133,7 +133,11 @@ async def test_digest_only_previous_image_aborts_before_compose():
         with pytest.raises(HTTPException) as exc:
             await system._recreate_via_compose("ai_engine", health_check=False)
 
-    assert "no restorable tag" in exc.value.detail
+    assert exc.value.status_code == 409
+    assert "no restorable tag" in exc.value.detail["message"]
+    assert "ps" in exc.value.detail["inspection_command"]
+    assert "--force-recreate" not in exc.value.detail["inspection_command"]
+    assert "image" in exc.value.detail["remediation"]
     previous.image.tag.assert_not_called()
     run_updater.assert_not_called()
 
@@ -543,7 +547,7 @@ async def test_deleted_override_after_failed_replacement_never_falls_back_to_bas
 
     def execute(*args, **kwargs):
         override.unlink()
-        return 1, "synthetic failure after replacement"
+        return 1, "synthetic-private-key-canary"
 
     with patch.object(
         system, "_project_host_root_from_admin_ui_container", return_value="/srv/aava"
@@ -562,6 +566,11 @@ async def test_deleted_override_after_failed_replacement_never_falls_back_to_bas
     assert run.call_count == 1
     assert result["recovery_status"] == "failed"
     assert result["service_available"] is False
+    assert result["settings_pending"] is None
+    assert not result.get("host_command")
+    assert "ps" in result["inspection_command"]
+    assert "--force-recreate" not in result["inspection_command"]
+    assert "synthetic-private-key-canary" not in __import__("json").dumps(result)
     assert "missing or unreadable" in result["recovery_reason"]
     client.images.get.assert_not_called()
 

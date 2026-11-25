@@ -379,6 +379,8 @@ def _compose_recovery_files(
                 info.st_mode,
                 info.st_uid,
                 info.st_gid,
+                info.st_mtime_ns,
+                info.st_ctime_ns,
                 hashlib.sha256(data).hexdigest(),
             )
         )
@@ -469,6 +471,76 @@ except Exception:
 """
 
 
+def _compose_inspection_command(
+    binding: dict, service: Optional[str] = None, *, metadata_only: bool = False
+) -> str:
+    """An observation command, never a retry of possibly failing settings."""
+    selected = service or binding.get("service")
+    if metadata_only:
+        command = [
+            "docker",
+            "ps",
+            "-a",
+            "--filter",
+            "label=com.docker.compose.project=" + binding["project"],
+        ]
+        if selected:
+            command.extend(["--filter", "label=com.docker.compose.service=" + selected])
+        command.extend(["--format", "table {{.Names}}\t{{.Status}}\t{{.Image}}"])
+        return shlex.join(command)
+    command = [
+        "docker",
+        "compose",
+        *shlex.split(binding["files"]),
+        *shlex.split(binding["environment"]),
+        "-p",
+        binding["project"],
+        "ps",
+        "--all",
+    ]
+    if selected:
+        command.append(selected)
+    return "cd " + shlex.quote(binding["host_root"]) + " && " + shlex.join(command)
+
+
+def _normalize_group_gpu_files(flags: str) -> str:
+    paths = shlex.split(flags)[1::2]
+    standard = {
+        "docker-compose.yml",
+        "docker-compose.override.yml",
+        "docker-compose.override.yaml",
+        "docker-compose.gpu.yml",
+    }
+    if paths and paths[0] == "docker-compose.yml" and set(paths) <= standard:
+        paths = [path for path in paths if path != "docker-compose.gpu.yml"]
+    return shlex.join([value for path in paths for value in ("-f", path)])
+
+
+def _compose_group_files(
+    labels: dict, project_root: str, host_root: str
+) -> tuple[str, tuple]:
+    flags, signatures = _compose_recovery_files(
+        "admin_ui", labels, project_root, host_root
+    )
+    normalized = _normalize_group_gpu_files(flags)
+    paths = shlex.split(normalized)[1::2]
+    standard = {
+        "docker-compose.yml",
+        "docker-compose.override.yml",
+        "docker-compose.override.yaml",
+    }
+    if not paths or paths[0] != "docker-compose.yml" or not set(paths) <= standard:
+        return flags, signatures
+    selected = dict(labels)
+    selected.pop(_RECREATE_PROVENANCE_LABEL, None)
+    selected["com.docker.compose.service"] = "local_ai_server"
+    selected["com.docker.compose.project.config_files"] = ",".join(
+        os.path.join(host_root, path) for path in paths
+    )
+    # The group uses one canonical GPU suffix selected from the bound env file.
+    return _compose_recreate_files("local_ai_server", selected, project_root, host_root)
+
+
 def _compose_host_command(binding: dict, service: Optional[str] = None) -> str:
     options = (
         shlex.split(binding["files"])
@@ -556,13 +628,21 @@ def _compose_operation_binding(
             observed_env, _ = _compose_environment_files(
                 sibling_role, sibling_labels, project_root, host_root
             )
-            if observed_files != stack_files or observed_env != stack_env:
+            if (
+                _normalize_group_gpu_files(observed_files)
+                != _normalize_group_gpu_files(stack_files)
+                or observed_env != stack_env
+            ):
                 raise HTTPException(
                     409,
                     "This project's running services use different Compose or environment files. AVA did not choose one for all services. Restart them individually after reviewing their recorded commands. On the host run: docker compose "
                     + shlex.join(["-p", project, "ps"]),
                 )
-    files, signatures = _compose_recreate_files(role, labels, project_root, host_root)
+    files, signatures = (
+        _compose_group_files(labels, project_root, host_root)
+        if service_name is None
+        else _compose_recreate_files(role, labels, project_root, host_root)
+    )
     environment, env_signatures = _compose_environment_files(
         role, labels, project_root, host_root
     )
@@ -612,6 +692,7 @@ def _compose_operation_binding(
         "signatures": signatures,
         "environment_signatures": env_signatures,
         "container": container,
+        "selection": "group" if service_name is None else "current",
         "_client": client,
     }
 
@@ -623,8 +704,14 @@ def _verify_compose_operation_binding(binding: dict) -> None:
         if binding.get("selection") == "recovery"
         else _compose_recreate_files
     )
-    files, signatures = select(
-        role, binding["labels"], binding["project_root"], binding["host_root"]
+    files, signatures = (
+        _compose_group_files(
+            binding["labels"], binding["project_root"], binding["host_root"]
+        )
+        if binding.get("selection") == "group"
+        else select(
+            role, binding["labels"], binding["project_root"], binding["host_root"]
+        )
     )
     environment, env_signatures = _compose_environment_files(
         role, binding["labels"], binding["project_root"], binding["host_root"]
@@ -637,8 +724,8 @@ def _verify_compose_operation_binding(binding: dict) -> None:
     ):
         raise HTTPException(
             409,
-            "The selected Compose or environment files changed. AVA sent no further command. Review the files, then run on the host: "
-            + _compose_host_command(binding),
+            "The selected Compose or environment files changed. AVA sent no further command. Review the saved settings. Inspect the service on the host: "
+            + _compose_inspection_command(binding, metadata_only=True),
         )
 
 
@@ -735,12 +822,20 @@ def _compose_recreate_files(
     selected = [path for path in paths if path != "docker-compose.gpu.yml"]
     from dotenv import dotenv_values
 
-    environment_flags, _ = _compose_environment_files(
+    environment_flags, environment_before = _compose_environment_files(
         service_name, previous_labels, project_root, host_root
     )
     environment_values = {}
     for name in shlex.split(environment_flags)[1::2]:
         environment_values.update(dotenv_values(os.path.join(project_root, name)))
+    _, environment_after = _compose_environment_files(
+        service_name, previous_labels, project_root, host_root
+    )
+    if environment_after != environment_before:
+        raise HTTPException(
+            409,
+            "The selected environment file changed while checking GPU availability. No command was sent. Review the saved setting and retry.",
+        )
     if _is_truthy_env(environment_values.get("GPU_AVAILABLE")):
         selected = (
             paths
@@ -1811,12 +1906,16 @@ async def _recreate_via_compose(
                 or "@" in previous_image_ref
             ):
                 raise HTTPException(
-                    status_code=500,
-                    detail=(
-                        "Cannot safely recreate the service because its current "
-                        "image has no restorable tag; service was not changed"
-                    ),
+                    status_code=409,
+                    detail={
+                        "message": "AVA cannot safely recreate this service because its current image has no restorable tag. Nothing was recreated.",
+                        "inspection_command": _compose_inspection_command(
+                            binding, service_name
+                        ),
+                        "remediation": "Inspect the current image and review a verified image recovery plan before retrying. Do not reapply saved settings blindly.",
+                    },
                 )
+
             previous_image_id = (getattr(previous, "attrs", None) or {}).get(
                 "Image"
             ) or getattr(previous_image, "id", None)
@@ -2085,7 +2184,7 @@ async def _recreate_via_compose(
             except Exception as recovery_error:
                 recovery_status = "failed"
                 recovery_reason = (
-                    recovery_error.detail
+                    recovery_error.detail.split(" On the host run:",1)[0]
                     if isinstance(recovery_error, HTTPException)
                     and isinstance(recovery_error.detail, str)
                     else "The recovery could not be verified. Keep calls paused."
@@ -2125,13 +2224,25 @@ async def _recreate_via_compose(
             },
         )
         restored = recovery_status == "recovered"
+        settings_pending = None
+        try:
+            _verify_compose_operation_binding(binding)
+            settings_pending = True
+        except HTTPException:
+            pass
+        inspection = _compose_inspection_command(
+            binding, service_name, metadata_only=settings_pending is not True
+        )
         detail.update(
             {
                 "status": "warning",
                 "success": False,
                 "method": "docker-compose",
                 "health_status": health_status or "not_checked",
-                "host_command": _compose_host_command(binding, service_name),
+                "host_command": "",
+                "inspection_command": inspection,
+                "settings_pending": settings_pending,
+                "remediation": "Before another settings-loading restart, undo the recent edits in the same settings page and save, or review and correct them. Keep calls paused until Connection Check and the service state have been checked.",
             }
         )
         if restored:
@@ -2145,13 +2256,13 @@ async def _recreate_via_compose(
             )
         elif recovery_status == "failed":
             detail["message"] = (
-                "AVA could not put the previous service back. Keep calls paused and run the provided command on the server after checking its configuration."
+                "AVA could not verify that the previous service was put back. Keep calls paused. Inspect the service before taking another action."
             )
         else:
             detail["message"] = (
                 "AVA could not apply the new configuration. The existing service is still running."
                 if service_available
-                else "AVA could not start this service. Check its configuration and run the provided command on the server."
+                else "AVA could not start this service. Inspect its state and review the saved settings before retrying."
             )
         return detail
 
@@ -3937,6 +4048,14 @@ def _check_port(port: int, is_own_port: bool = False) -> dict:
     return result
 
 
+def _preflight_admin_inspection() -> str:
+    # These checks run precisely when Docker authority may be unavailable.
+    # Inspect recorded metadata first; never manufacture a replacement command.
+    return _compose_labels_host_command(
+        "admin_ui", {}, os.getenv("PROJECT_ROOT", "/app/project")
+    )
+
+
 def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, asterisk_info, platform_cfg: Optional[dict]) -> List[dict]:
     """Build list of checks with status and actions."""
     checks = []
@@ -3944,7 +4063,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
     compose_cfg = (platform_cfg or {}).get("compose", {}) if isinstance(platform_cfg, dict) else {}
     selinux_cfg = (platform_cfg or {}).get("selinux", {}) if isinstance(platform_cfg, dict) else {}
     firewall_cfg = (platform_cfg or {}).get("firewall", {}) if isinstance(platform_cfg, dict) else {}
-    
+
     # Architecture check
     if os_info["arch"] != "x86_64":
         if docker_info.get("is_docker_desktop"):
@@ -3985,7 +4104,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
                 "value": _github_docs_url("docs/TROUBLESHOOTING_GUIDE.md"),
             }
         })
-    
+
     # OS EOL check
     if os_info["is_eol"]:
         checks.append({
@@ -3999,7 +4118,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
                 "value": "https://docs.docker.com/engine/install/"
             }
         })
-    
+
     # Docker check
     if not docker_info["installed"]:
         docs_url = _github_docs_url(docker_cfg.get("aava_docs")) or "https://docs.docker.com/engine/install/"
@@ -4008,81 +4127,74 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
             checks.append({
                 "id": "docker_socket",
                 "status": "error",
-                "message": "Docker socket not accessible to Admin UI (rootless Docker likely)",
+                "message": "Docker socket is not accessible to Admin UI. Inspect the recorded stack and selected environment file on the host before correcting DOCKER_SOCK and recreating Admin.",
                 "blocking": True,
                 "action": {
                     "type": "command",
-                    "label": "Set DOCKER_SOCK and restart admin_ui",
-                    "value": "export DOCKER_SOCK=/run/user/$(id -u)/docker.sock && docker compose -p asterisk-ai-voice-agent up -d --force-recreate admin_ui",
+                    "label": "Inspect the recorded Admin stack",
+                    "value": _preflight_admin_inspection(),
                     "docs_url": _github_docs_url(docker_cfg.get("rootless_docs")) or _github_docs_url("docs/contributing/references/CROSS_PLATFORM_PLAN.md"),
                     "docs_label": "Rootless Docker docs",
                 }
             })
         else:
             install_cmd = (docker_cfg.get("install_cmd") or "curl -fsSL https://get.docker.com | sh").strip()
-            checks.append({
-                "id": "docker_installed",
-                "status": "error",
-                "message": "Docker not detected by Admin UI",
-                "blocking": True,
-                "action": {
-                    "type": "command",
-                    "label": "Install Docker",
-                    "value": install_cmd,
-                    "docs_url": docs_url,
-                    "docs_label": "AAVA installation docs",
+            checks.append(
+                {
+                    "id": "docker_installed",
+                    "status": "error",
+                    "message": "Docker not detected by Admin UI",
+                    "blocking": True,
+                    "action": {
+                        "type": "command",
+                        "label": "Install Docker",
+                        "value": install_cmd,
+                        "docs_url": docs_url,
+                        "docs_label": "AAVA installation docs",
+                    },
                 }
-            })
+            )
     elif docker_info.get("permission_denied"):
         socket_path = docker_info.get("socket_path")
         quoted_socket_path = shlex.quote(str(socket_path)) if socket_path else None
         socket_gid = docker_info.get("socket_gid")
-        if quoted_socket_path:
-            gid_assignment = (
-                f"DOCKER_GID={shlex.quote(str(socket_gid))}"
-                if socket_gid is not None
-                else f"DOCKER_GID=$(stat -c '%g' -- {quoted_socket_path})"
-            )
-            permission_commands = [
+        permission_commands = (
+            [
                 f"ls -ln -- {quoted_socket_path}",
-                gid_assignment,
-                "grep -qE '^[# ]*DOCKER_GID=' .env && sed -i.bak -E \"s/^[# ]*DOCKER_GID=.*/DOCKER_GID=$DOCKER_GID/\" .env || echo \"DOCKER_GID=$DOCKER_GID\" >> .env",
-                "docker compose -p asterisk-ai-voice-agent up -d --force-recreate admin_ui",
+                f"stat -c '%g' -- {quoted_socket_path}",
             ]
-        else:
-            permission_commands = [
-                "Review the configured DOCKER_HOST permissions and credentials",
-            ]
-        checks.append({
-            "id": "docker_socket_perms",
-            "status": "error",
-            "message": (
-                "Admin UI cannot access Docker socket (permission denied). "
-                f"Socket gid={docker_info.get('socket_gid')}, process groups={docker_info.get('process_groups')}"
-            ),
-            "blocking": True,
-            "action": {
-                "type": "command",
-                "label": "Set DOCKER_GID and recreate admin_ui",
-                "value": "\n".join(permission_commands),
-                "docs_url": _github_docs_url("docs/TROUBLESHOOTING_GUIDE.md"),
-                "docs_label": "Troubleshooting guide",
-            },
-        })
+            if quoted_socket_path
+            else []
+        ) + [_preflight_admin_inspection()]
+        checks.append(
+            {
+                "id": "docker_socket_perms",
+                "status": "error",
+                "message": (
+                    "Admin UI cannot access Docker socket (permission denied). "
+                    f"Socket gid={docker_info.get('socket_gid')}, process groups={docker_info.get('process_groups')}. "
+                    f"After inspecting the recorded environment file, review DOCKER_GID={docker_info.get('socket_gid')} there. Restore Docker access before requesting a verified recreation."
+                ),
+                "blocking": True,
+                "action": {
+                    "type": "command",
+                    "label": "Inspect socket and Admin stack",
+                    "value": "\n".join(permission_commands),
+                    "docs_url": _github_docs_url("docs/TROUBLESHOOTING_GUIDE.md"),
+                    "docs_label": "Troubleshooting guide",
+                },
+            }
+        )
     elif docker_info.get("client_adapter_error"):
         checks.append({
             "id": "docker_client_adapter",
             "status": "error",
-            "message": docker_info["message"],
+            "message": docker_info["message"] + ". Inspect the recorded stack before rebuilding; AVA cannot verify its project, files or environment while Docker access is unavailable.",
             "blocking": True,
             "action": {
                 "type": "command",
-                "label": "Rebuild Admin UI",
-                "value": (
-                    "./scripts/compose-build.sh -p asterisk-ai-voice-agent admin_ui && "
-                    "docker compose -p asterisk-ai-voice-agent up -d "
-                    "--no-build --pull never --force-recreate admin_ui"
-                ),
+                "label": "Inspect Admin stack before rebuilding",
+                "value": _preflight_admin_inspection(),
                 "docs_url": _github_docs_url("docs/INSTALLATION.md"),
                 "docs_label": "AAVA installation docs",
             },
@@ -4121,7 +4233,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
             "blocking": False,
             "action": None
         })
-    
+
     # Compose check
     if not compose_info["installed"]:
         docs_url = _github_docs_url(compose_cfg.get("aava_docs")) or "https://docs.docker.com/compose/install/"
@@ -4171,7 +4283,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
             "blocking": False,
             "action": None
         })
-    
+
     # Media directory check
     media = dir_info["media"]
     if not media["exists"]:
@@ -4212,7 +4324,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
             "blocking": False,
             "action": None
         })
-    
+
     # SELinux check
     if selinux_info["present"] and selinux_info["mode"] == "enforcing":
         if not selinux_info["tools_installed"]:
@@ -4258,7 +4370,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
             "blocking": False,
             "action": None
         })
-    
+
     # Port check - port 3003 is admin-ui's own port, so it's expected to be in use
     port_check = _check_port(3003, is_own_port=True)
     # Only show port check if it's NOT in use (which would be unexpected for admin-ui)
@@ -4271,7 +4383,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
         "blocking": False,
         "action": None
     })
-    
+
     # Asterisk check
     if asterisk_info["detected"]:
         checks.append({
@@ -4289,7 +4401,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
                 "blocking": False,
                 "action": None
             })
-    
+
     return checks
 
 
