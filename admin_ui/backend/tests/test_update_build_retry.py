@@ -45,7 +45,12 @@ def fixture(tmp_path):
         "checkout": True,
         "local_changes": "abort",
         "plan": {"new_sha": "b" * 40},
-        "build_failure": {k: v for k, v in binding.items() if k != "source_job_id"},
+        "build_failure": {
+            **{k: v for k, v in binding.items() if k != "source_job_id"},
+            "old_services_healthy": True,
+            "settings_match": True,
+            "target_on_disk": True,
+        },
     }
     (jobs / ("1" * 32 + ".json")).write_text(json.dumps(job))
     return jobs, journal, binding, job
@@ -450,3 +455,30 @@ def test_retry_helper_create_never_pulls_and_never_starts_wrong_image(
     start.assert_not_called()
     pull.assert_not_called()
     run.assert_not_called()
+
+
+def test_retry_stops_after_three_failed_descendants(tmp_path):
+    jobs, _, binding, job = fixture(tmp_path)
+    from copy import deepcopy
+
+    original_id = job["job_id"]
+    for n in range(1, 4):
+        child = deepcopy(job)
+        child_id = str(n + 2) * 32
+        child["job_id"] = child_id
+        child["started_at"] = f"2026-01-01T01:0{n}:00Z"
+        child["retry"] = {**binding, "source_job_id": original_id}
+        (jobs / (child_id + ".json")).write_text(json.dumps(child))
+        original_id = child_id
+    latest = {**binding, "source_job_id": original_id}
+    with pytest.raises(retry.Refusal, match="Three failed"):
+        retry.validate(str(tmp_path), retry.RetryBinding(**latest), "b" * 40)
+
+
+def test_changed_or_unhealthy_runtime_cannot_supply_build_retry(tmp_path):
+    jobs, _, binding, job = fixture(tmp_path)
+    job["build_failure"]["old_services_healthy"] = False
+    (jobs / (job["job_id"] + ".json")).write_text(json.dumps(job))
+    assert (
+        retry.availability(str(tmp_path), job["job_id"], "b" * 40)["available"] is False
+    )

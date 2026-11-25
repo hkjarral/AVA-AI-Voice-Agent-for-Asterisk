@@ -788,7 +788,7 @@ it('can select an interrupted stale job from history after browser state was los
   expect(axios.post).not.toHaveBeenCalled();
 });
 const retryBinding = { source_job_id: '1'.repeat(32), target_sha: 'b'.repeat(40), checkout_sha: 'b'.repeat(40), pending_sha256: 'd'.repeat(64), services_rebuild: ['ai_engine'], services_restart: [] };
-const retryJob = { ...failedJob, job_id: retryBinding.source_job_id, ref: 'main', include_ui: false, build_retry: { available: true, binding: retryBinding } };
+const retryJob = { ...failedJob, build_failure: {old_services_healthy:true,settings_match:true,target_on_disk:true}, job_id: retryBinding.source_job_id, ref: 'main', include_ui: false, build_retry: { available: true, binding: retryBinding } };
 const retryPlan = () => ({ ...((plan('main').data as { plan: object }).plan), old_sha: retryBinding.checkout_sha, new_sha: retryBinding.target_sha, services_rebuild: ['ai_engine'], services_restart: [], retry_binding: retryBinding });
 
 describe('explicit failed build retry', () => {

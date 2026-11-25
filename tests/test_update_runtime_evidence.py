@@ -81,3 +81,87 @@ def test_retry_binding_requires_the_original_journal_and_current_checkout(tmp_pa
     path.unlink()
     path.symlink_to(tmp_path / "missing")
     assert not evidence.journal_binding(tmp_path, before, target, target)
+
+
+def test_post_start_state_needs_changed_container_and_image_and_positive_unhealthy():
+    old = {
+        "head": "a" * 40,
+        "settings_hash": "c" * 64,
+        "services": {
+            "ai_engine": {
+                "container": "1" * 64,
+                "image": "sha256:" + "2" * 64,
+                "health": "healthy",
+            }
+        },
+    }
+    new = {
+        "head": "b" * 40,
+        "settings_hash": "c" * 64,
+        "services": {
+            "ai_engine": {
+                "container": "3" * 64,
+                "image": "sha256:" + "4" * 64,
+                "health": "unhealthy",
+            }
+        },
+    }
+    report = evidence.post_start(old, new, "b" * 40)
+    assert report["state"] == "started_unhealthy"
+    assert report["unhealthy_services"] == ["ai_engine"]
+    for row in [
+        old["services"]["ai_engine"],
+        {
+            **new["services"]["ai_engine"],
+            "image": old["services"]["ai_engine"]["image"],
+        },
+        {**new["services"]["ai_engine"], "health": "unknown"},
+    ]:
+        assert (
+            evidence.post_start(old, {**new, "services": {"ai_engine": row}}, "b" * 40)[
+                "state"
+            ]
+            == "uncertain"
+        )
+    assert evidence.post_start(old, new, "d" * 40)["state"] == "uncertain"
+
+
+def test_repeated_retry_capture_keeps_only_exact_approved_journal(
+    tmp_path, monkeypatch
+):
+    import json
+
+    base, target = "a" * 40, "b" * 40
+    path = tmp_path / ".agent/updates/pending-docker.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "base_sha": base,
+                "target_sha": target,
+                "rebuild": ["ai_engine"],
+                "restart": [],
+            }
+        )
+    )
+    bound = evidence.journal_binding(tmp_path, base, target, target)
+    assert bound
+    for attempt in range(3):
+        monkeypatch.setenv(
+            "AAVA_UPDATE_RETRY_BINDING",
+            json.dumps({**bound, "source_job_id": str(attempt + 1) * 32}),
+        )
+        assert evidence.journal_binding(tmp_path, target, target, target) == bound
+        assert evidence.compare({"head": target}, {"head": target}, target)[
+            "target_on_disk"
+        ]
+    monkeypatch.setenv(
+        "AAVA_UPDATE_RETRY_BINDING", json.dumps({**bound, "pending_sha256": "0" * 64})
+    )
+    assert evidence.journal_binding(tmp_path, target, target, target) == {}
+    monkeypatch.setenv(
+        "AAVA_UPDATE_RETRY_BINDING",
+        json.dumps({**bound, "services_rebuild": ["admin_ui"]}),
+    )
+    assert evidence.journal_binding(tmp_path, target, target, target) == {}

@@ -1218,7 +1218,8 @@ const UpdatesPage = () => {
           )}
 
           {job?.failure_reason && (
-            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure}
+            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
+              onReviewUpdate={() => checkUpdates()}
               onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
           )}
 

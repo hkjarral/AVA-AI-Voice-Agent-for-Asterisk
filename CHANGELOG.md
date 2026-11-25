@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Administrators can release a stalled **Starting** update after ten quiet minutes once AVA checks the exact job, Docker containers and both updater locks. Disk warnings identify which disk is short and give operator-controlled recovery steps.
 
 ### Added
+- Updates show whether a replacement service started and failed its health check. Retrying a failed build checks the running services again and stops after three failed retries.
 - The call export form now walks operators through database permissions, privacy choices, the saved connection probe, queue status and UTC backfill.
 
 - Complete the call-history schema read before competing startup migrations open their write transactions.

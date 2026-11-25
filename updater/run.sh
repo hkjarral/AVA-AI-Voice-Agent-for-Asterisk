@@ -750,7 +750,7 @@ run_update() {
     # Earlier warnings can be recovered. The CLI prints the terminal error last.
     local terminal_error
     terminal_error="$(tail -c 8192 "${JOB_LOG_PATH}" | awk 'NF { last=$0 } END { print last }')"
-    local build_failure=null
+    local build_failure=null runtime_failure=null
     if [[ "${terminal_error}" == "Update resource check refused before checkout: "* ]]; then
       failure_stage="resource_preflight"
       failure_reason="${terminal_error#Update resource check refused before checkout: }"
@@ -785,11 +785,25 @@ run_update() {
       failure_stage="docker_failure"
       failure_reason="docker compose operation failed"
     fi
+    # Capture a separate post-start outcome. A compose error alone never proves
+    # that a new runtime started, and cannot grant failed-build Retry authority.
+    if [ "${failure_stage}" = "post_update_check" ] || { [ "${failure_stage}" = "docker_failure" ] && [ "${build_failure}" = null ]; }; then
+      runtime_failure="$(jq -cn --argjson before "${before_build}" --argjson plan "${plan_json:-null}" \
+        '[$before, ($plan.new_sha // null)]' | read_update_runtime_snapshot post-start)" || runtime_failure=null
+      if [ "$(jq -r '.state // "uncertain"' <<<"${runtime_failure:-null}")" = "started_unhealthy" ]; then
+        failure_stage="started_unhealthy"
+        failure_reason="New containers and images were observed, but a service was unhealthy. This is not a failed-build Retry."
+      else
+        failure_stage="runtime_uncertain"
+        failure_reason="AVA could not verify whether the replacement services started successfully. Inspect the update log and host before choosing recovery."
+      fi
+    fi
     failure_patch="$(jq -n \
       --argjson build_failure "${build_failure:-null}" \
+      --argjson runtime_failure "${runtime_failure:-null}" \
       --arg failed_stage "${failure_stage}" \
       --arg failure_reason "${failure_reason}" \
-      '{failed_stage: $failed_stage, failure_reason: $failure_reason} + (if $build_failure == null then {} else {build_failure: $build_failure} end)')"
+      '{failed_stage: $failed_stage, failure_reason: $failure_reason} + (if $build_failure == null then {} else {build_failure: $build_failure} end) + (if $runtime_failure == null then {} else {runtime_failure: $runtime_failure} end)')"
     jq -s '.[0] * .[1]' "${JOBS_DIR}/${JOB_ID}.json" <(echo "${failure_patch}") > "${JOBS_DIR}/${JOB_ID}.json.tmp" \
       && mv "${JOBS_DIR}/${JOB_ID}.json.tmp" "${JOBS_DIR}/${JOB_ID}.json" 2>/dev/null || true
     write_job_state "${failure_status}" "${code}"

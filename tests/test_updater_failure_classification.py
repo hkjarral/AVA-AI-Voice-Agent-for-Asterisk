@@ -45,6 +45,7 @@ def function(runner, name, following):
     return runner[start:end]
 
 
+@pytest.mark.parametrize("runtime_state", ["uncertain", "started_unhealthy"])
 @pytest.mark.parametrize("bundled", [True, False])
 @pytest.mark.parametrize(
     "output,exit_code,status,stage,reason",
@@ -76,8 +77,8 @@ def function(runner, name, following):
             RESTORED + "docker compose up after build failed: exit status 1\n",
             7,
             "failed",
-            "docker_failure",
-            "docker compose operation failed",
+            "runtime_uncertain",
+            "AVA could not verify whether the replacement services started successfully. Inspect the update log and host before choosing recovery.",
         ),
         (
             WARNING + UNRESOLVED,
@@ -97,8 +98,8 @@ def function(runner, name, following):
             RESTORED + "Check: FAIL\n",
             7,
             "validation_failed",
-            "post_update_check",
-            "post-update agent check failed",
+            "runtime_uncertain",
+            "AVA could not verify whether the replacement services started successfully. Inspect the update log and host before choosing recovery.",
         ),
         (
             RESTORED + "c++: fatal error: Killed signal terminated program cc1plus\n",
@@ -115,13 +116,18 @@ def function(runner, name, following):
             "update command failed",
         ),
         ("synthetic unknown failure\n", 7, "failed", "update", "update command failed"),
-        ("Update resource check refused before checkout: available 1 GiB; required 8 GiB\n",
-         2, "failed", "resource_preflight", "available 1 GiB; required 8 GiB"),
+        (
+            "Update resource check refused before checkout: available 1 GiB; required 8 GiB\n",
+            2,
+            "failed",
+            "resource_preflight",
+            "available 1 GiB; required 8 GiB",
+        ),
         (RESTORED + "Check: OK\n", 0, "success", None, None),
     ],
 )
 def test_recorded_failure_tracks_terminal_error_not_recovered_warning(
-    tmp_path, bundled, output, exit_code, status, stage, reason
+    tmp_path, bundled, output, exit_code, status, stage, reason, runtime_state
 ):
     if not shutil.which("bash") or not shutil.which("jq"):
         pytest.skip("runner classification fixture requires Bash and jq")
@@ -145,7 +151,7 @@ exit "$SYNTHETIC_EXIT"
     script = """set -euo pipefail
 acquire_job_control() { :; }
 read_update_runtime_snapshot() {
-  if [ "$1" = before ]; then echo '{}'; else cat >/dev/null; echo '{"settings_match":false}'; fi
+  if [ "$1" = before ]; then echo '{}'; elif [ "$1" = post-start ]; then cat >/dev/null; printf '{"state":"%s"}\\n' "$SYNTHETIC_RUNTIME_STATE"; else cat >/dev/null; echo '{"settings_match":false}'; fi
 }
 now_iso() { printf '2026-01-01T00:00:00Z'; }
 git() {
@@ -178,6 +184,7 @@ prune_job_logs() { :; }
         AGENT_BIN=str(agent),
         SYNTHETIC_LOG=str(log),
         SYNTHETIC_EXIT=str(exit_code),
+        SYNTHETIC_RUNTIME_STATE=runtime_state,
     )
     result = subprocess.run(
         ["bash", "-c", script], env=env, text=True, capture_output=True, timeout=15
@@ -185,6 +192,9 @@ prune_job_logs() { :; }
     assert result.returncode == exit_code, result.stdout + result.stderr
     saved = json.loads((jobs / "fixture-job.json").read_text())
     assert saved["status"] == status and saved["exit_code"] == exit_code
+    if stage == "runtime_uncertain" and runtime_state == "started_unhealthy":
+        stage = "started_unhealthy"
+        reason = "New containers and images were observed, but a service was unhealthy. This is not a failed-build Retry."
     assert saved.get("failed_stage") == stage
     assert saved.get("failure_reason") == reason
     if reason in (BUILD_REASON, COMPILER_REASON):

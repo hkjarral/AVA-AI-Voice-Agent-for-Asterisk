@@ -61,6 +61,48 @@ def validate(root, binding, head, *, current_job_id=None):
     evidence = job.get("build_failure")
     if not isinstance(evidence, dict):
         raise Refusal("This failure has no verified image-build evidence.")
+    if any(
+        evidence.get(key) is not True
+        for key in ("old_services_healthy", "settings_match", "target_on_disk")
+    ):
+        raise Refusal(
+            "The unchanged healthy installation was not verified. Build Retry is unavailable; inspect host recovery and the saved rollback source."
+        )
+    ancestor = job
+    visited = {binding.source_job_id}
+    failed_retries = 0
+    while ancestor.get("retry") is not None:
+        failed_retries += 1
+        if failed_retries >= 3:
+            raise Refusal(
+                "Three failed build retries have been recorded. Stop retrying and inspect the update log; use Rollback only if its saved source is available."
+            )
+        try:
+            prior = RetryBinding(**ancestor["retry"])
+        except (ValueError, TypeError) as error:
+            raise Refusal("The retry lineage cannot be verified.") from error
+        if prior.source_job_id in visited or any(
+            getattr(prior, key) != getattr(binding, key)
+            for key in RetryBinding.model_fields
+            if key != "source_job_id"
+        ):
+            raise Refusal("The retry lineage changed or is ambiguous.")
+        visited.add(prior.source_job_id)
+        _, ancestor = _read(jobs / (prior.source_job_id + ".json"), 256 * 1024)
+        if (
+            not isinstance(ancestor, dict)
+            or ancestor.get("job_id") != prior.source_job_id
+            or ancestor.get("status") != "failed"
+            or ancestor.get("type") != "update"
+        ):
+            raise Refusal("The retry lineage is unavailable.")
+        ancestor_evidence = ancestor.get("build_failure")
+        if not isinstance(ancestor_evidence, dict) or any(
+            ancestor_evidence.get(key) != getattr(binding, key)
+            for key in RetryBinding.model_fields
+            if key != "source_job_id"
+        ):
+            raise Refusal("The prior failed-build evidence changed.")
     expected = {
         key: evidence.get(key)
         for key in RetryBinding.model_fields

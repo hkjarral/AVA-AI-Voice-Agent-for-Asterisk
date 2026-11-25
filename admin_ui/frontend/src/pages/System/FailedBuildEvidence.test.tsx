@@ -20,7 +20,7 @@ it('distinguishes a refused preflight from an image build that reached the targe
     expect(screen.getByText(/operator configuration matched/i)).toBeVisible();
     expect(screen.getByText('ai_engine')).toBeVisible();
     expect(screen.getByText(/roll back/i)).toBeVisible();
-    expect(screen.getByText(/retry the build/i)).toBeVisible();
+    expect(screen.getByText(/Build Retry is unavailable/i)).toBeVisible();
 });
 it('shows unavailable evidence for older jobs and does not assert the running version', () => {
     render(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." />);
@@ -35,4 +35,21 @@ it('wires the offered evidence action and disables it during another mutation', 
     expect(retry).toHaveBeenCalledTimes(1);
     rerender(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." evidence={proof} onRetry={retry} retryDisabled />);
     expect(screen.getByRole('button', {name: 'Retry the build'})).toBeDisabled();
+});
+
+it('keeps changed unhealthy and ambiguous runtime separate from failed-build Retry',()=>{
+ const retry=vi.fn(),review=vi.fn();
+ const {rerender}=render(<FailedBuildEvidence stage="started_unhealthy" reason="Service health failed" runtimeEvidence={{...proof,state:'started_unhealthy'}} evidence={proof} onRetry={retry} onReviewUpdate={review}/>);
+ expect(screen.getByText(/New containers started, but a service was unhealthy/)).toBeVisible();
+ expect(screen.queryByRole('button',{name:'Retry the build'})).toBeNull();
+ fireEvent.click(screen.getByRole('button',{name:'Review a normal update'}));expect(review).toHaveBeenCalledOnce();
+ rerender(<FailedBuildEvidence stage="runtime_uncertain" reason="Uncertain" runtimeEvidence={{state:'uncertain'}}/>);
+ expect(screen.getByText('The replacement runtime could not be verified.')).toBeVisible();
+ expect(screen.queryByText(/New containers started/)).toBeNull();
+});
+
+it('shows the server retry limit without suggesting another bound Retry',()=>{
+ render(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." evidence={proof} retryReason="Three failed build retries have been recorded. Stop retrying."/>);
+ expect(screen.getByText(/Three failed build retries/)).toBeVisible();
+ expect(screen.queryByRole('button',{name:'Retry the build'})).toBeNull();
 });

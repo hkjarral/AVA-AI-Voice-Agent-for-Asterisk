@@ -85,6 +85,70 @@ func readBuildRetryFile(path string, limit int64) ([]byte, error) {
 	}
 	return raw, nil
 }
+
+type retryRuntimeService struct {
+	Container string `json:"container"`
+	Image     string `json:"image"`
+	Health    string `json:"health"`
+}
+
+const retryHealthProbe = "\nimport http.client, json, os, sys\nport = int(os.environ.get(sys.argv[1]) or sys.argv[2])\nconn = http.client.HTTPConnection('127.0.0.1', port, timeout=2)\nconn.request('GET', '/health')\nresponse = conn.getresponse()\npayload = json.loads(response.read(131073))\nprint('healthy' if response.status == 200 and payload.get('status') == 'healthy' else 'unhealthy')\n"
+
+var checkRetryRuntime = verifyRetryRuntime
+
+func verifyRetryRuntime(root string, expected map[string]*retryRuntimeService) error {
+	if expected["ai_engine"] == nil || len(expected) > 3 {
+		return errors.New("retry refused: prior runtime identity unavailable")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	read := func(args ...string) (string, error) {
+		cmd := exec.CommandContext(ctx, "docker", args...)
+		cmd.Dir = root
+		out, err := cmd.Output()
+		if len(out) > 4096 {
+			return "", errors.New("runtime observation exceeds limit")
+		}
+		return strings.TrimSpace(string(out)), err
+	}
+	names, err := read("compose", "ps", "--status", "running", "--services")
+	if err != nil {
+		return errors.New("retry refused: running services cannot be verified")
+	}
+	present := map[string]bool{}
+	for _, name := range strings.Fields(names) {
+		if name == "ai_engine" || name == "admin_ui" || name == "local_ai_server" {
+			present[name] = true
+		}
+	}
+	if len(present) != len(expected) {
+		return errors.New("retry refused: running service set changed")
+	}
+	for name, want := range expected {
+		if !present[name] || want == nil || !retryHash.MatchString(want.Container) || !regexp.MustCompile(`^sha256:[0-9a-f]{64}$`).MatchString(want.Image) || want.Health != "healthy" {
+			return errors.New("retry refused: prior runtime was not verified healthy")
+		}
+		id, e := read("compose", "ps", "-q", name)
+		if e != nil || id != want.Container {
+			return errors.New("retry refused: running container changed")
+		}
+		actual, e := read("inspect", "--format", `{{.Image}} {{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}unknown{{end}}`, id)
+		if e == nil && actual == want.Image+" true unknown" && (name == "ai_engine" || name == "admin_ui") {
+			envName, defaultPort := "HEALTH_BIND_PORT", "15000"
+			if name == "admin_ui" {
+				envName, defaultPort = "UVICORN_PORT", "3003"
+			}
+			health, probeErr := read("exec", id, "python3", "-c", retryHealthProbe, envName, defaultPort)
+			if probeErr == nil && health == "healthy" {
+				actual = want.Image + " true healthy"
+			}
+		}
+		if e != nil || actual != want.Image+" true healthy" {
+			return errors.New("retry refused: image or health changed or is unknown; inspect recovery")
+		}
+	}
+	return nil
+}
 func validateBuildRetry(root string, b *buildRetryBinding, head, ref, currentJobID string) error {
 	if b == nil {
 		return nil
@@ -106,6 +170,63 @@ func validateBuildRetry(root string, b *buildRetryBinding, head, ref, currentJob
 	var job buildRetryJob
 	if json.Unmarshal(raw, &job) != nil || job.JobID != b.SourceJobID || job.Type != "update" || job.Status != "failed" || job.BuildFailure == nil || job.Ref != ref || job.Plan.NewSHA != b.TargetSHA {
 		return errors.New("retry refused: source is not the recorded failed image build")
+	}
+	// Decode positive runtime evidence separately from the exact public binding.
+	var recorded struct {
+		BuildFailure struct {
+			OldHealthy    bool `json:"old_services_healthy"`
+			SettingsMatch bool `json:"settings_match"`
+			TargetOnDisk  bool `json:"target_on_disk"`
+		} `json:"build_failure"`
+	}
+	if json.Unmarshal(raw, &recorded) != nil || !recorded.BuildFailure.OldHealthy || !recorded.BuildFailure.SettingsMatch || !recorded.BuildFailure.TargetOnDisk {
+		return errors.New("retry refused: unchanged healthy installation was not verified; inspect recovery")
+	}
+	ancestor := job
+	visited := map[string]bool{b.SourceJobID: true}
+	for failed := 1; ancestor.Retry != nil; failed++ {
+		if failed >= 3 {
+			return errors.New("Three failed build retries have been recorded. Stop retrying; inspect the log and use Rollback only if its saved source is available")
+		}
+		prior := *ancestor.Retry
+		if !retryJobID.MatchString(prior.SourceJobID) || visited[prior.SourceJobID] {
+			return errors.New("retry refused: ambiguous retry lineage")
+		}
+		visited[prior.SourceJobID] = true
+		identity := prior.SourceJobID
+		prior.SourceJobID = b.SourceJobID
+		if !reflect.DeepEqual(prior, *b) {
+			return errors.New("retry refused: changed retry lineage")
+		}
+		previous, err := readBuildRetryFile(filepath.Join(jobs, identity+".json"), 256*1024)
+		if err != nil {
+			return err
+		}
+		ancestor = buildRetryJob{}
+		if json.Unmarshal(previous, &ancestor) != nil || ancestor.JobID != identity || ancestor.Type != "update" || ancestor.Status != "failed" {
+			return errors.New("retry refused: missing failed ancestor")
+		}
+		if ancestor.BuildFailure == nil {
+			return errors.New("retry refused: ancestor build evidence unavailable")
+		}
+		priorEvidence := *ancestor.BuildFailure
+		priorEvidence.SourceJobID = b.SourceJobID
+		if !reflect.DeepEqual(priorEvidence, *b) {
+			return errors.New("retry refused: ancestor build evidence changed")
+		}
+	}
+	var runtime struct {
+		BuildFailure struct {
+			After struct {
+				Services map[string]*retryRuntimeService `json:"services"`
+			} `json:"after"`
+		} `json:"build_failure"`
+	}
+	if json.Unmarshal(raw, &runtime) != nil {
+		return errors.New("retry refused: runtime evidence unavailable")
+	}
+	if err := checkRetryRuntime(root, runtime.BuildFailure.After.Services); err != nil {
+		return err
 	}
 	evidence := *job.BuildFailure
 	evidence.SourceJobID = b.SourceJobID

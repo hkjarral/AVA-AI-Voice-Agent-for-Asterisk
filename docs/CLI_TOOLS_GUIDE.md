@@ -424,3 +424,13 @@ agent rca --call <call_id> --no-llm
 For local inference problems, insert `agent check --local`. Attach JSON output from `agent check` and `agent rca` when opening an issue.
 
 Build and development details are in [`cli/README.md`](../cli/README.md).
+
+
+### Failed builds and unhealthy replacement services
+
+1. Open the failed run and its update log. “New containers started, but a service was unhealthy” requires recorded changes to both container and image identities plus a positive unhealthy result. “The replacement runtime could not be verified” means the observations were incomplete; it does not confirm that the new services started or that calls are ready.
+2. Use **Retry the build** only when Updates offers it for the same verified failed build, checkout, pending journal and healthy unchanged runtime. AVA checks the current target, idle calls and capacity again. Three failed retries in that lineage stop this action; investigate the build error rather than repeating it. The CLI's ordinary `agent update --plan` is a new review, not an override of that bound Web retry.
+3. For unhealthy or uncertain replacement services, inspect the service health and log on the Docker host. **Review a normal update** opens a separate preview with the normal authorization, target, idle-call and capacity checks; it does not automatically apply or resume the failed build. Do not start another update while a runner or installation state remains uncertain.
+4. Use **Rollback** only for a run whose saved source is verified and whose existing rollback action is available. If unavailable, preserve the log and recovery metadata and follow host recovery guidance with the installation supervisor. Do not delete running or rollback images to make room, reset source refs, or remove updater locks.
+
+Before a new normal review, run `agent update --plan` from the installation directory. With a current CLI, `agent update-preflight --services ai_engine,admin_ui` checks that exact selected rebuild set without modifying source or images; include `local_ai_server` only if the preview selects it. Use the actual preview's set rather than this example. This check neither repairs permissions nor authorizes an update, and an older CLI may not have the command.

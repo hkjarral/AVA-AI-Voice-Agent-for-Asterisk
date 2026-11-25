@@ -110,46 +110,132 @@ def capture(root):
 
 def compare(before, after, target):
     previous, current = before.get("services", {}), after.get("services", {})
-    old_healthy = "ai_engine" in previous and previous.keys() == current.keys() and all(
-        row and current[name] and row["image"] == current[name]["image"]
-        and row["container"] == current[name]["container"] and current[name]["health"] == "healthy"
-        for name, row in previous.items()
+    old_healthy = (
+        "ai_engine" in previous
+        and previous.keys() == current.keys()
+        and all(
+            row
+            and current[name]
+            and row["image"] == current[name]["image"]
+            and row["container"] == current[name]["container"]
+            and current[name]["health"] == "healthy"
+            for name, row in previous.items()
+        )
     )
     return {
-        "before": before, "after": after,
-        "target_on_disk": bool(SHA.fullmatch(target or "") and before.get("head") and target != before["head"] and after.get("head") == target),
-        "settings_match": bool(before.get("settings_hash") and before["settings_hash"] == after.get("settings_hash")),
+        "before": before,
+        "after": after,
+        "target_on_disk": bool(
+            SHA.fullmatch(target or "")
+            and before.get("head")
+            and after.get("head") == target
+        ),
+        "settings_match": bool(
+            before.get("settings_hash")
+            and before["settings_hash"] == after.get("settings_hash")
+        ),
         "old_services_healthy": bool(old_healthy),
+    }
+
+
+def post_start(before, after, target):
+    """A changed running container AND image with positive bad health only.
+
+    A failed compose invocation, missing observation or unchanged image is not
+    proof that the new version started. This is recorded evidence, not readiness.
+    """
+    report = compare(before, after, target)
+    bad = []
+    for name in SERVICES:
+        old = (before.get("services") or {}).get(name)
+        new = (after.get("services") or {}).get(name)
+        if not isinstance(old, dict) or not isinstance(new, dict):
+            continue
+        if (
+            CONTAINER.fullmatch(str(old.get("container", "")))
+            and CONTAINER.fullmatch(str(new.get("container", "")))
+            and IMAGE.fullmatch(str(old.get("image", "")))
+            and IMAGE.fullmatch(str(new.get("image", "")))
+            and old["container"] != new["container"]
+            and old["image"] != new["image"]
+            and new.get("health") == "unhealthy"
+        ):
+            bad.append(name)
+    confirmed = report["target_on_disk"] and bool(bad)
+    return {
+        **report,
+        "state": "started_unhealthy" if confirmed else "uncertain",
+        "unhealthy_services": bad if confirmed else [],
     }
 
 
 def journal_binding(root, before, target, checkout):
     """Only bind the exact bounded pending journal observed at failure."""
-    if any(not isinstance(value, str) or not SHA.fullmatch(value) for value in (before, target, checkout)):
+    if any(
+        not isinstance(value, str) or not SHA.fullmatch(value)
+        for value in (before, target, checkout)
+    ):
         return {}
     folder = root / ".agent/updates"
     if folder.is_symlink() or folder.parent.is_symlink():
         return {}
     path = folder / "pending-docker.json"
     try:
-        with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
+        with os.fdopen(
+            os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb"
+        ) as stream:
             if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
                 return {}
             data = stream.read(16385)
         if len(data) > 16384:
             return {}
         value = json.loads(data)
-        if (not isinstance(value, dict) or type(value.get("version")) is not int or value["version"] != 1
-                or value.get("base_sha") != before or value.get("target_sha") != target
-                or checkout != (value.get("checkout_sha") or target)):
+        # A bound Retry retains the original journal base while HEAD already
+        # equals the target. Continuity needs the exact previously reviewed
+        # digest and component identity; an arbitrary same-target journal fails.
+        retry_continuity = False
+        encoded = os.environ.get("AAVA_UPDATE_RETRY_BINDING", "")
+        if encoded and len(encoded) <= 4096:
+            try:
+                binding = json.loads(encoded)
+                retry_continuity = (
+                    before == target == checkout
+                    and isinstance(binding, dict)
+                    and binding.get("target_sha") == target
+                    and binding.get("checkout_sha") == checkout
+                    and binding.get("pending_sha256")
+                    == hashlib.sha256(data).hexdigest()
+                    and binding.get("services_rebuild") == value.get("rebuild")
+                    and binding.get("services_restart") == value.get("restart")
+                    and SHA.fullmatch(str(value.get("base_sha", ""))) is not None
+                )
+            except (ValueError, TypeError, AttributeError):
+                pass
+        if (
+            not isinstance(value, dict)
+            or type(value.get("version")) is not int
+            or value["version"] != 1
+            or (value.get("base_sha") != before and not retry_continuity)
+            or value.get("target_sha") != target
+            or checkout != (value.get("checkout_sha") or target)
+        ):
             return {}
         rebuild, restart = value.get("rebuild") or [], value.get("restart") or []
-        if not rebuild or not all(isinstance(group, list) and len(group) <= len(SERVICES)
-                                  and all(item in SERVICES for item in group) and len(set(group)) == len(group)
-                                  for group in (rebuild, restart)):
+        if not rebuild or not all(
+            isinstance(group, list)
+            and len(group) <= len(SERVICES)
+            and all(item in SERVICES for item in group)
+            and len(set(group)) == len(group)
+            for group in (rebuild, restart)
+        ):
             return {}
-        return {"pending_sha256": hashlib.sha256(data).hexdigest(), "target_sha": target,
-                "checkout_sha": checkout, "services_rebuild": sorted(rebuild), "services_restart": sorted(restart)}
+        return {
+            "pending_sha256": hashlib.sha256(data).hexdigest(),
+            "target_sha": target,
+            "checkout_sha": checkout,
+            "services_rebuild": sorted(rebuild),
+            "services_restart": sorted(restart),
+        }
     except (OSError, TypeError, ValueError):
         return {}
 
@@ -157,7 +243,10 @@ def journal_binding(root, before, target, checkout):
 if __name__ == "__main__":
     project = Path(sys.argv[2])
     result = capture(project)
-    if sys.argv[1] == "after":
+    if sys.argv[1] == "post-start":
+        before, target = json.load(sys.stdin)
+        result = post_start(before, result, target)
+    elif sys.argv[1] == "after":
         before, target = json.load(sys.stdin)
         result = {
             **compare(before, result, target),

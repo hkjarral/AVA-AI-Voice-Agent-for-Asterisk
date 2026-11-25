@@ -185,3 +185,11 @@ Call AVA also requires the engine and Admin to share the host loopback interface
 ### Agent file import clients
 
 Inspect the JSON document with `POST /api/agents/import/inspect`. After reviewing the proposed identity, settings and missing tools, submit the same document to `POST /api/agents/import` with the quoted inspection `ETag` as `If-Match`. The server returns HTTP 428 for an absent header and HTTP 412 if the review has changed. Inspect the document again before retrying. The Agent editor sends the header automatically.
+
+
+### Failed builds and unhealthy replacement services
+
+1. Open the failed run and its update log. “New containers started, but a service was unhealthy” requires recorded changes to both container and image identities plus a positive unhealthy result. “The replacement runtime could not be verified” means the observations were incomplete; it does not confirm that the new services started or that calls are ready.
+2. Use **Retry the build** only when Updates offers it for the same verified failed build, checkout, pending journal and healthy unchanged runtime. AVA checks the current target, idle calls and capacity again. Three failed retries in that lineage stop this action; investigate the build error rather than repeating it. The CLI's ordinary `agent update --plan` is a new review, not an override of that bound Web retry.
+3. For unhealthy or uncertain replacement services, inspect the service health and log on the Docker host. **Review a normal update** opens a separate preview with the normal authorization, target, idle-call and capacity checks; it does not automatically apply or resume the failed build. Do not start another update while a runner or installation state remains uncertain.
+4. Use **Rollback** only for a run whose saved source is verified and whose existing rollback action is available. If unavailable, preserve the log and recovery metadata and follow host recovery guidance with the installation supervisor. Do not delete running or rollback images to make room, reset source refs, or remove updater locks.
