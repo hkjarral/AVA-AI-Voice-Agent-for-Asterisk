@@ -405,6 +405,18 @@ class WriteVisitor(ast.NodeVisitor):
                             {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())
                 if ast.unparse(node) not in approved:
                     problem = 'unreviewed PBX target write'
+            elif destinations and self.file == "api/system.py" and scope == "_restart_claim":
+                directory = self.bindings.get("directory")
+                if not (
+                    isinstance(directory, ast.Call)
+                    and self.name(directory.func) == "services.admin_state.validate_admin_state"
+                    and not directory.args and not directory.keywords
+                    and ast.unparse(node) == (
+                        "os.open(directory / f'.chat-restart-{container_name}.lock', "
+                        "os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 384)"
+                    )
+                ):
+                    problem = "unreviewed chat restart lock destination"
             elif destinations and self.file == "services/chat_action_dispatch.py":
                 directory = self.bindings.get("directory")
                 if not (

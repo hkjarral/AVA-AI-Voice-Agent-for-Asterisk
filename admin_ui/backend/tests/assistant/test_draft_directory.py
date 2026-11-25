@@ -135,8 +135,9 @@ def test_current_target_longest_alias_and_literal_value_span(words, expected):
     from assistant.draft_directory import matches, target
     directory = [{"slug":"desk","display_name":"Desk"}, {"slug":"sales","display_name":"Sales"},
                  {"slug":"front","display_name":"Front Desk"}]
-    assert [a["slug"] for a in matches(words, directory)] == [expected]
-    assert target(words, expected, directory)
+    values={"greeting":"Thanks for calling Sales"} if "Thanks for calling" in words[-1] else {}
+    assert [a["slug"] for a in matches(words, directory,values=values)] == [expected]
+    assert target(words, expected, directory,values=values)
 
 
 @pytest.mark.asyncio

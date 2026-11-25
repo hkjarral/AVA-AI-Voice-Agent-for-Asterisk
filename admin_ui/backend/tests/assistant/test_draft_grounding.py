@@ -6,7 +6,10 @@ from assistant.draft_grounding import grounded as _grounded
 
 def grounded(*args, **kwargs):
     kwargs.setdefault("directory", [{"slug":"desk", "display_name":"Desk"}])
-    return _grounded(*args, **kwargs)
+    from draft_quote_fixtures import quotations
+    name,arguments,words=args
+    arguments={**arguments,"operator_quotes":quotations(name,arguments,words,kwargs["directory"])}
+    return _grounded(name,arguments,words,**kwargs)
 from services import chat_authority, chat_conversation, chat_memory
 from admin_ui.backend.tests.chat.test_authority import site, source
 

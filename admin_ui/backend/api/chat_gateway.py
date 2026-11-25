@@ -216,7 +216,15 @@ async def handle_message(payload):
                 native_ref=event.native_ref,
             )
         )
-        return {"accepted":accepted}
+        response={"accepted":accepted}
+        if accepted and event.kind == "delivered":
+            from services.chat_call_pages import advance,receipt_response
+            import hashlib
+            offered=await asyncio.to_thread(advance,sender,event.delivery_room,hashlib.sha256(event.receipt.encode()).hexdigest())
+            if offered:
+                following=await asyncio.to_thread(receipt_response,sender,event.delivery_room,offered)
+                if following:response["next"]=following
+        return response
     try:
         body = Message.model_validate(payload)
     except ValidationError:
@@ -240,6 +248,7 @@ async def handle_message(payload):
     feed_action = call_feed_actions.is_command(body.text)
     command = chat_conversation.memory_command(body.text)
     conversation = None
+    private_call = False
 
     async def finish(result, text, card=None):
         receipt = None
@@ -261,6 +270,7 @@ async def handle_message(payload):
                 privacy_notice=privacy_notice,
                 feed_protection=feed_protection,
                 feed_welcome=feed_welcome, memory=memory, memory_welcome=memory_welcome,
+                call_page=card.pop("_call_page",None) if isinstance(card,dict) else None,
             )
             if receipt is None:
                 result, text, card = "withheld", TRY_AGAIN if decision else UNLINKED, None
@@ -277,7 +287,8 @@ async def handle_message(payload):
         await asyncio.to_thread(
             assistant_actions.record, account_id=account_id, channel=body.channel,
             kind="message", result=result,
-            message_text=body.text if result == "completed" and not feed_action and not command and not memory_welcome else None,
+            message_text=body.text if result == "completed" and not feed_action and not command and not memory_welcome
+                and not private_call and not (conversation and conversation.action_name == "call.place") else None,
         )
         response = card if card is not None else reply(text)
         if receipt:
@@ -295,6 +306,20 @@ async def handle_message(payload):
         return await finish("rate_limited", SLOW)
     card = None
     try:
+        from services import chat_call_flow
+        from services import chat_call_pages
+        edited=await asyncio.to_thread(chat_call_pages.typed,principal,body.delivery_room,body.text) if body.want_receipt else None
+        if not edited:
+            edited=await asyncio.to_thread(chat_call_flow.accept_edit,principal,body.delivery_room,body.text,body.reply_to) if body.want_receipt else None
+        if not edited and body.want_receipt:
+            edited=await asyncio.to_thread(chat_call_flow.review_existing,principal,body.delivery_room,body.text)
+        if not edited and body.want_receipt:
+            from services.chat_call_request import fast_request
+            edited=await fast_request(principal,body.conversation_id,body.text,body.thread_ts)
+        if edited:
+            private_call = True
+            card,decision=edited
+            return await finish("completed",card.get("text", ""),card=card if card["kind"] == "card" else None)
         question = _question(body.text)
         memory_welcome = await asyncio.to_thread(chat_conversation.first_use, principal)
         if memory_welcome and question != "/feed welcome" and not (command and command[0] in {"forget", "delete"}):
@@ -385,6 +410,9 @@ async def handle_message(payload):
                         answer = await ask(principal, body.text)
                     card = lookup.card()
                     if conversation.action_offer:
+                        if conversation.action_name == "call.place":
+                            conversation.private = True
+                            conversation.call_content_observed = True
                         conversation.retain_operator_request = True
                         card, decision = conversation.action_offer
                         privacy_notice = conversation.action_name == "proposal.apply" and card["kind"] == "text"

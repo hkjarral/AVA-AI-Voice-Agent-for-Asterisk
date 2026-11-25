@@ -816,50 +816,9 @@ async def restart_container(container_id: str, force: bool = False, recreate: bo
         logger.info("Using force-recreate for %s to apply env changes", safe_container_name)
         return await _recreate_via_compose(container_name, health_check=True)
 
-    # Special-case: Restarting admin-ui from inside admin-ui is inherently racy if we try to
-    # force-recreate it (the API process is the one being replaced). Use a scheduled Docker-SDK
-    # restart which is significantly more reliable from within the container itself.
-    if container_name == "admin_ui":
-        async def _restart_admin_ui_later():
-            try:
-                await asyncio.sleep(0.75)
-                client = docker.from_env()
-                client.containers.get("admin_ui").restart(timeout=10)
-            except Exception as e:
-                logger.error("Failed to restart admin_ui via Docker SDK: %s", e)
-
-        asyncio.create_task(_restart_admin_ui_later())
-        return {
-            "status": "success",
-            "method": "docker-sdk",
-            "output": "Admin UI restart scheduled (page will reload shortly)",
-            "note": (
-                "If you need admin_ui env_file changes to apply, run on the host: "
-                "`docker compose -p asterisk-ai-voice-agent up -d --force-recreate admin_ui`."
-            ),
-        }
-    
     try:
-        # A5: Use Docker SDK for cleaner restart (no stop/rm/up)
-        client = docker.from_env()
-        container = client.containers.get(container_name)
-        
-        # Restart with 10 second timeout for graceful stop
-        container.restart(timeout=10)
-        
-        logger.info("Container %s restarted successfully via Docker SDK", safe_container_name)
-        payload = {
-            "status": "success", 
-            "method": "docker-sdk",
-            "output": f"Container {safe_container_name} restarted"
-        }
-        if container_name in ("ai_engine", "local_ai_server"):
-            payload["note"] = (
-                "Restart does not reload env_file (.env) changes. "
-                "If you changed .env, use a recreate/force-recreate for this service."
-            )
-        return payload
-        
+        return _restart_via_sdk(container_name)
+
     except docker.errors.NotFound:
         # Container doesn't exist. Only allow compose-based start for known AAVA services.
         logger.warning("Container %s not found", safe_container_name)
@@ -878,6 +837,111 @@ async def restart_container(container_id: str, force: bool = False, recreate: bo
     except Exception as e:
         logger.error("Error restarting container %s", safe_container_name, exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to restart container")
+
+
+def _restart_claim(container_name, identity):
+    """Serialize chat effects across workers; retain uncertain incarnation claims."""
+    if container_name not in {"ai_engine", "admin_ui", "local_ai_server"}:
+        raise ValueError("Unsupported service")
+    import fcntl
+    import hashlib
+    from services.admin_state import validate_admin_state
+    directory = validate_admin_state()
+    if directory is None:
+        raise ValueError("Private Admin storage is required for a restart")
+    digest = hashlib.sha256(repr(identity).encode()).hexdigest().encode()
+    fd = os.open(directory / f".chat-restart-{container_name}.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.read(fd, 128) == digest:
+            raise ValueError("This service incarnation already has a dispatched restart")
+        return fd, digest
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def _restart_via_sdk(container_name: str, *, expected_identity=None, before_restart=None):
+    """Shared restart operation; chat binds an existing container and never recovers via Compose."""
+    if container_name not in {"ai_engine", "admin_ui", "local_ai_server"} and expected_identity is not None:
+        raise ValueError("Unsupported service")
+    claim = _restart_claim(container_name, expected_identity) if expected_identity is not None else None
+
+    def release():
+        if claim is not None:
+            os.close(claim[0])
+
+    def restart_now():
+        client = docker.from_env(timeout=15)
+        try:
+            container = client.containers.get(container_name)
+            if expected_identity is not None:
+                state = container.attrs.get("State", {})
+                if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
+                    raise ValueError("Service changed before restart")
+            if before_restart is not None:
+                before_restart()
+            if expected_identity is not None:
+                # Safety probes can take seconds. Refresh this exact Docker
+                # object after them so a concurrent manual restart is detected.
+                container.reload()
+                state = container.attrs.get("State", {})
+                if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
+                    raise ValueError("Service changed during restart checks")
+            if claim is not None:
+                fd, digest = claim
+                os.lseek(fd, 0, os.SEEK_SET)
+                os.write(fd, digest)
+                os.ftruncate(fd, len(digest))
+                os.fsync(fd)
+            container.restart(timeout=10)
+        finally:
+            client.close()
+
+    if container_name == "admin_ui":
+        # Check the bound incarnation before scheduling, and again in the timer.
+        if expected_identity is not None:
+            try:
+                with docker.from_env(timeout=5) as client:
+                    container = client.containers.get(container_name)
+                    state = container.attrs.get("State", {})
+                    if (container.id, state.get("StartedAt")) != expected_identity or state.get("Running") is not True:
+                        raise ValueError("Service changed before restart")
+            except BaseException:
+                release()
+                raise
+
+        def delayed():
+            try:
+                restart_now()
+            except Exception:
+                logger.error("Failed to restart admin_ui via Docker SDK", exc_info=True)
+            finally:
+                release()
+
+        # A process timer survives the dispatch worker's temporary loop closing.
+        timer = threading.Timer(0.75, delayed)
+        timer.daemon = True
+        try:
+            timer.start()
+        except BaseException:
+            release()
+            raise
+        return {"status": "success", "method": "docker-sdk",
+                "output": "Admin UI restart scheduled (page will reload shortly)",
+                "note": ("If you need admin_ui env_file changes to apply, run on the host: "
+                         "`docker compose -p asterisk-ai-voice-agent up -d --force-recreate admin_ui`.")}
+
+    try:
+        restart_now()
+    finally:
+        release()
+    payload = {"status": "success", "method": "docker-sdk",
+               "output": f"Container {_sanitize_for_log(container_name)} restarted"}
+    if container_name in {"ai_engine", "local_ai_server"}:
+        payload["note"] = ("Restart does not reload env_file (.env) changes. "
+                           "If you changed .env, use a recreate/force-recreate for this service.")
+    return payload
 
 
 async def _start_via_compose(container_id: str, service_map: dict):

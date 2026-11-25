@@ -35,6 +35,7 @@ class Choices:
     expires: float
     entries: tuple[Candidate, ...]
     selected: str | None = None
+    complete: bool = True
 
 
 # A restart invalidates all choices. The process never persists contact copies.
@@ -82,7 +83,7 @@ class Lookup:
             _pending.pop(self._key, None)
             if len(_pending) >= _MAX_CONVERSATIONS:
                 _pending.popitem(last=False)
-            self._choices = Choices(_now() + TTL, tuple(entries))
+            self._choices = Choices(_now() + TTL, tuple(entries),complete=((len(rows) if count is None else count) == len(entries)))
             _pending[self._key] = self._choices
         count = len(rows) if count is None else count
         return {"count": count, "truncated": count > limit,
@@ -124,6 +125,18 @@ class Lookup:
                     choices.selected = c.handle
                     return _envelope("contact_selected", [self._field(i, c)])
             return None
+
+    def selected_candidate(self):
+        with _lock:
+            _prune()
+            choices=_pending.get(self._key)
+            return next((entry for entry in choices.entries if entry.handle==choices.selected),None) if choices else None
+
+    def unique_candidate(self):
+        with _lock:
+            _prune()
+            choices=_pending.get(self._key)
+            return (choices.entries[0] if choices is self._choices and choices.complete and len(choices.entries)==1 else None)
 
     def resolve_selected(self, handle):
         """For the Core draft builder only. Every draft still needs its own approval."""

@@ -5,6 +5,7 @@ import asyncio
 import base64
 import hashlib
 import re
+import secrets
 import time
 from collections import OrderedDict
 
@@ -26,6 +27,7 @@ POLL_SECONDS = 15
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
 NO_ACCESS = "This chat has no access. Link your account in AVA or ask your administrator."
 LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
+CALL_CONTROLS={"call_edit","call_cancel","call_refresh","call_page_next","call_page_retry"}
 HANDLE = re.compile(r"cc_[a-z]{24}")
 
 
@@ -73,6 +75,7 @@ def _card(obj):
         "proposal_review",
         "change_applied",
         "action_review",
+        "call_review_page",
     }:
         raise ValueError("unknown_card")
     fields, buttons = obj["fields"], obj["buttons"]
@@ -91,7 +94,17 @@ def _card(obj):
         raise ValueError("invalid_card")
     mapped = tuple(Button(**button) for button in buttons)
     expected = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}.get(obj["kind"])
-    if expected:
+    call_card=(obj["kind"] == "action_review" and {b.action for b in mapped} == {"confirm","call_edit","call_cancel"})
+    if obj["kind"] == "call_review_page":
+        if (len(mapped)!=2 or {b.action for b in mapped}!={"call_page_next","call_page_retry"}
+                or len({(b.item_id,b.version,b.hash) for b in mapped})!=1
+                or any(not _decision_ref("confirm",b.item_id,b.version,b.hash) for b in mapped)):
+            raise ValueError("invalid_call_review_page")
+    elif call_card:
+        if len(mapped)!=3 or len({(b.item_id,b.version,b.hash) for b in mapped})!=1 or any(
+                not _decision_ref("confirm",b.item_id,b.version,b.hash) for b in mapped):
+            raise ValueError("invalid_call_card")
+    elif expected:
         if (
             len(mapped) != 1
             or mapped[0].action != expected
@@ -264,6 +277,7 @@ class ChannelSession:
             {
                 **self.binding,
                 "op": "health",
+                **({"boot_id":self.runtime.boot_id} if self.runtime.boot_supported else {}),
                 "state": health.state,
                 "last_error": (
                     "invalid_license"
@@ -326,7 +340,7 @@ class ChannelSession:
         recent = self.next_cards.pop(card_key, None)
         decision = None
         if isinstance(event, ButtonPress):
-            proof = _decision_ref(event.action, event.item_id, event.version, event.hash)
+            proof = _decision_ref("confirm" if event.action in CALL_CONTROLS else event.action, event.item_id, event.version, event.hash)
             if proof:
                 if event.group is not None or not event.reply_to:
                     return
@@ -340,7 +354,12 @@ class ChannelSession:
                     return
         else:
             text = event.text.strip()
-            action = {"apply": "apply", "approve": "apply", "undo": "undo", "confirm": "confirm"}.get(text.casefold())
+            action = {"apply": "apply", "approve": "apply", "undo": "undo", "confirm": "confirm",
+                      "approve and call":"confirm","edit wording":"call_edit","cancel":"call_cancel","refresh":"call_refresh",
+                      "next page":"call_page_next","send again":"call_page_retry"}.get(text.casefold())
+            if (action in CALL_CONTROLS or text.casefold()=="approve and call") and not event.reply_to:
+                await self.reply(channel,event,UNAVAILABLE_CHANGE)
+                return
             if action:
                 if event.group is not None:
                     await self.reply(channel, event, UNAVAILABLE_CHANGE)
@@ -440,6 +459,12 @@ class ChannelSession:
                     self.denied.popitem(last=False)
             await self.reply(channel, event, reason)
             return
+        await self._deliver_native(channel,event,authority,sender,result,card_key)
+
+    async def _deliver_native(self,channel,event,authority,sender,result,card_key,depth=0):
+        receipt=result.get("receipt")
+        if not isinstance(receipt,str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32}",receipt):
+            return
         admission = await self.runtime.core.post(
             MESSAGE, {**sender, "kind": "check_delivery", "receipt": receipt}
         )
@@ -457,7 +482,7 @@ class ChannelSession:
             card = _card(result["card"])
             if card.kind in feed.KINDS and event.group is not None:
                 return
-            if card.kind == "action_result" and event.group is not None:
+            if card.kind in {"action_result","call_review_page"} and event.group is not None:
                 return
             if card.kind in {"proposal_review", "change_applied", "action_review"}:
                 if event.group is not None:
@@ -503,7 +528,7 @@ class ChannelSession:
             raise ValueError("unsupported_reply")
         if self.current(authority) and sent.conversation == event.conversation:
             confirmation = {**sender, "kind": "delivered", "receipt": receipt}
-            if next_card:
+            if next_card or (result["kind"] == "card" and card.kind == "call_review_page"):
                 confirmation["native_ref"] = sent.id
             ack = await self.runtime.core.post(MESSAGE, confirmation)
             if self.current(authority) and ack.get("accepted") is True:
@@ -512,6 +537,8 @@ class ChannelSession:
                     self.next_cards[card_key] = (self.runtime.monotonic() + 600, sent.id, next_card)
                     if len(self.next_cards) > 4096:
                         self.next_cards.popitem(last=False)
+                if isinstance(ack.get("next"),dict) and depth < 12:
+                    await self._deliver_native(channel,event,authority,sender,ack["next"],card_key,depth+1)
 
 
 class Runtime:
@@ -530,6 +557,8 @@ class Runtime:
         scheduler=None,
     ):
         self.core = core
+        self.boot_id=secrets.token_hex(16)
+        self.boot_supported=False
         self.make_channel, self.make_slack, self.make_evolution = (
             make_channel,
             make_slack,
@@ -576,6 +605,7 @@ class Runtime:
             ):
                 await self.close()
                 return
+            self.boot_supported=(isinstance(data.get("features"),list) and "call_boot_id" in data["features"])
             channels = data["channels"]
             install, first, core_time = (
                 data["install_id"],

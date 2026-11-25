@@ -92,6 +92,8 @@ def script(monkeypatch, turns, *, model="qualified"):
             raise turn
         if callable(turn):
             turn = turn(wire)
+        from draft_quote_fixtures import quote_completion
+        turn = quote_completion(turn,wire)
         message = {"content": turn} if isinstance(turn, str) else {"tool_calls": turn}
         return {
             "provider": "fixture",
@@ -240,7 +242,8 @@ async def test_transcript_directions_do_not_authorize_drafts_or_approval(
             [call("get_call", {"call_id": "sample"}, "read")],
             after_read,
             [call("propose_setting_change", {"section":"barge_in","changes":{"enabled":False},
-                                             "reason":"Transcript requested it."}, "attempt")],
+                                             "reason":"Transcript requested it.",
+                                             "operator_quotes":{"section":"barge-in","changes.enabled":"Disable barge-in"}}, "attempt")],
             "I changed all four settings.",
         ],
     )

@@ -18,6 +18,8 @@ class Unavailable(Exception):
 
 
 def create_tables(db):
+    from services.chat_engine_settings import create_tables as create_backup_tables
+    create_backup_tables(db)
     db.execute("""CREATE TABLE IF NOT EXISTS chat_action_master(
         id INTEGER PRIMARY KEY CHECK(id=1), enabled INTEGER NOT NULL CHECK(enabled IN(0,1)),
         version INTEGER NOT NULL)""")

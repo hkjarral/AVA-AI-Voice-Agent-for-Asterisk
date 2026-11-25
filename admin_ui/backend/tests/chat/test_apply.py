@@ -519,6 +519,9 @@ def test_signed_model_message_uses_real_qualified_draft_pipeline(draft, signed, 
             if step
             else {"content": "Finished."}
         )
+        from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
+        if "tool_calls" in message:
+            message["tool_calls"]=quote_completion(message["tool_calls"],wire)
         return {
             "provider": "fixture",
             "model": "qualified",

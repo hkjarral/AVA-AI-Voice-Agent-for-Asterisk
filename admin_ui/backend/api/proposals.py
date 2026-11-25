@@ -305,7 +305,7 @@ class ChatProof(BaseModel):
 
 class ChatDecision(Sender):
     implicit: bool = False
-    action: Literal["apply", "undo", "confirm"]
+    action: Literal["apply", "undo", "confirm", "call_edit", "call_cancel", "call_refresh", "call_page_next", "call_page_retry"]
     native: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     proof: ChatProof | None = None
 
@@ -351,8 +351,28 @@ def chat_decision(request: Request):
         cmd = ChatDecision.model_validate(payload)
     except ValidationError:
         return withheld()
-    if person is None or cmd.is_group or (cmd.proof and cmd.proof.action != cmd.action):
+    if person is None or cmd.is_group or (cmd.proof and cmd.proof.action != ("confirm" if cmd.action.startswith("call_") else cmd.action)):
         return withheld()
+    if cmd.action.startswith("call_"):
+        from services import chat_call_flow
+        if cmd.implicit or not chat_authority.admit(person.on_behalf_of.id,person.channel):
+            return withheld()
+        if cmd.action in {"call_page_next","call_page_retry"}:
+            from services import chat_call_pages
+            offer=chat_call_pages.control(person,cmd.delivery_room,cmd.action,cmd.native,
+                                         cmd.proof.model_dump() if cmd.proof else None)
+        else:
+            offer=chat_call_flow.control(person,cmd.delivery_room,cmd.action,cmd.native,
+                                       cmd.proof.model_dump() if cmd.proof else None)
+        if not offer:
+            return withheld()
+        response,decision=offer
+        turn=chat_approval.begin_turn(person,cmd.delivery_room)
+        receipt=bot_control.issue_receipt(person,cmd.delivery_room,turn=turn,decision=decision,
+                                         call_page=response.pop("_call_page",None))
+        if receipt and cmd.action=="call_edit":
+            chat_call_flow.bind_edit_receipt(person,cmd.delivery_room,receipt)
+        return {**response,"receipt":receipt} if receipt else withheld()
     suspension = chat_approval.suspension_notice(
         person, cmd.delivery_room, action=cmd.action, native=cmd.native,
         proof=cmd.proof.model_dump() if cmd.proof else None, implicit=cmd.implicit)
@@ -370,6 +390,8 @@ def chat_decision(request: Request):
                                                proof=cmd.proof.model_dump() if cmd.proof else None, implicit=cmd.implicit)
         if not response:
             return withheld()
+        from services.chat_call_flow import result_for_native
+        response=result_for_native(person,cmd.delivery_room,cmd.native,cmd.proof.model_dump() if cmd.proof else None) or response
         receipt = bot_control.issue_receipt(person, cmd.delivery_room)
         return {**response, "receipt": receipt} if receipt else withheld()
     result = chat_approval.decide(

@@ -42,7 +42,8 @@ async def prepare(conversation, actions, calls):
     # Core rechecks the current grant, switches and concrete inputs. Only the
     # gateway receives the resulting card, including any native approval proof.
     offer = await asyncio.to_thread(chat_actions.request, conversation.actor, conversation.room,
-                                    request.name, inputs.model_dump(mode="json"))
+                                    request.name, inputs.model_dump(mode="json"),
+                                    operator_quotes=conversation.operator_quotes)
     if not offer:
         return False
     conversation.action_offer = offer

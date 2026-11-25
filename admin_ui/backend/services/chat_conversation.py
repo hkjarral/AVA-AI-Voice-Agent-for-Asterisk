@@ -164,6 +164,7 @@ class Conversation:
     action_name: str | None = None
     retain_operator_request: bool = False
     call_content_observed: bool = False
+    operator_quotes: dict[str, str] = field(default_factory=dict)
 
     def operator_messages(self, current) -> tuple[str, ...]:
         """Only this sender's confirmed ordinary questions, never model context.

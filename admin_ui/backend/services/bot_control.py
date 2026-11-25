@@ -84,6 +84,7 @@ class EvolutionConnected(Active):
 
 
 class Health(Active):
+    boot_id: str | None = Field(None,pattern=r"^[a-f0-9]{32}$")
     qr_png: str | None = Field(None, max_length=120 * 1024)
     op: Literal["health"]
     state: Literal["stopped","connecting","ready","degraded","reconnecting"]
@@ -221,7 +222,7 @@ def control(payload):
             compatible = cmd.api_version == API_VERSION
             result = {"compatible":compatible, "api_version":API_VERSION, "core_version":__version__,
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
-                      "first_connected_at":row["first_connected_at"], "core_time":core_time}
+                      "first_connected_at":row["first_connected_at"], "core_time":core_time, "features":["call_boot_id"]}
             if not compatible:
                 return result
             supported = cmd.supported_channels or ["telegram"]
@@ -237,7 +238,13 @@ def control(payload):
             raise Stale
         if cmd.channel != "telegram":
             from services import chat_channels
-            return chat_channels.observe(db, cmd, row, now, core_time)
+            result=chat_channels.observe(db, cmd, row, now, core_time)
+            if isinstance(cmd,Health) and cmd.boot_id:
+                installation=chat_links.active(db,cmd.channel,generation=cmd.generation)
+                if installation:
+                    from services.chat_call_flow import observe_boot_in
+                    observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready")
+            return result
         if isinstance(cmd, Health) and "qr_png" in cmd.model_fields_set:
             raise ValueError("Invalid Telegram health report.")
         if cmd.generation != row["generation"]:
@@ -251,12 +258,17 @@ def control(payload):
             return {"installation_binding":binding, "first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else core_time}
         if cmd.state == "ready" and not chat_links.active(db, cmd.channel):
             raise Stale
+        if cmd.boot_id:
+            installation=chat_links.active(db,cmd.channel,generation=cmd.generation)
+            if installation:
+                from services.chat_call_flow import observe_boot_in
+                observe_boot_in(db,cmd.channel,cmd.generation,installation["binding"],cmd.boot_id,now,cmd.state=="ready")
         health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
         db.execute("UPDATE bot_install SET health=?,last_seen_at=? WHERE id=1",(json.dumps(health),now))
         return {"ok":True}
 
 
-def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False, feed_protection=None, feed_welcome=False, memory=None, memory_welcome=False):
+def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False, feed_protection=None, feed_welcome=False, memory=None, memory_welcome=False,call_page=None):
     now = int(_now())
     token = secrets.token_urlsafe(24)
     store = chat_links._store()
@@ -287,6 +299,11 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
             from services.call_feed_actions import stage_reply
 
             stage_reply(db, principal, hashlib.sha256(token.encode()).hexdigest(), feed_protection, now)
+        if call_page is not None:
+            from services.chat_call_pages import stage_in
+            if not stage_in(db,principal,conversation,hashlib.sha256(token.encode()).hexdigest(),call_page):
+                db.rollback()
+                return None
         if decision is not None:
             from services.chat_approval import stage
 
@@ -324,6 +341,9 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
             return False
         if not chat_memory.check_delivery_in(db, store, principal, conversation, digest, delivered=not check_delivery):
             return False
+        from services.chat_call_pages import check_in as check_call_page
+        if not check_call_page(db,principal,conversation,digest,delivered=not check_delivery,native=native_ref):
+            return False
         if not check_delivery:
             check_reply(db, principal, digest, delivered=True)
         if check_delivery:
@@ -338,6 +358,8 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
                          VALUES(?,?,?)""",(principal.link_id,principal.account_version,principal.generation))
         from services.chat_approval import displayed
         displayed(db, principal, conversation, token, native_ref)
+        from services.chat_call_flow import edit_delivered_in
+        edit_delivered_in(db,principal,conversation,digest,native_ref)
         db.execute("DELETE FROM bot_exchange_receipts WHERE receipt=?", (digest,))
         db.execute("INSERT INTO bot_exchange_counts VALUES(?,?,1,?) ON CONFLICT(account_id,installation_binding) DO UPDATE SET "
                    "delivered=delivered+1,tests_delivered=tests_delivered+excluded.tests_delivered",

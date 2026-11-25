@@ -181,7 +181,9 @@ def stage(db, person, room, receipt, turn, ref):
     if not admitted:
         raise ValueError("invalid_approval_card")
     now = int(_now())
-    db.execute("DELETE FROM chat_decision_cards WHERE expires<=?", (now,))
+    db.execute("""DELETE FROM chat_decision_cards WHERE expires<=? AND NOT EXISTS (
+        SELECT 1 FROM chat_action_intents i WHERE i.id=chat_decision_cards.item AND i.name='call.place'
+        AND i.state='draft' AND chat_decision_cards.used=0 AND i.created+1800>?)""", (now,now))
     db.execute(
         """INSERT INTO chat_decision_cards(receipt,scope,turn,action,item,version,digest,expires)
                   VALUES(?,?,?,?,?,?,?,?)""",
@@ -817,6 +819,8 @@ def _render(item):
         fields.append([path, f"{before} → {after}"])
         if item["reasons"].get(path):
             fields.append(["Reason", item["reasons"][path]])
+    from assistant.review_quotes import fields_for_chat
+    fields.extend(fields_for_chat(item.get("operator_quotes", {})))
     if len(fields) > 24 or sum(len(k) + len(v) + 4 for k, v in fields) > 3000:
         return None
     bound = {

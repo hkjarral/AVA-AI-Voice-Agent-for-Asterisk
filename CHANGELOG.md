@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Linked administrators can enable reviewed chat actions for service restarts, backup-engine switches, agent availability and outbound calls. Each confirmation rechecks current permissions and the exact draft. Long call instructions can be reviewed page by page in chat or in full on the Calling page. Web and chat approvals share one dispatch and one quota charge.
+
 - Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.
 
 - AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.

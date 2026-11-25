@@ -1,7 +1,7 @@
-"""Validate schema, live identities and typed literal operands after resolution.
+"""Verify typed quotations for each operand of the isolated builder's candidate.
 
-The isolated builder resolves fields; Core independently checks typed operands,
-including the direction and setting of boolean and clearing requests.
+Core checks provenance, literal values and live identities. The clean builder
+interprets ordinary-language intent; review cards expose its exact source words.
 """
 import re
 import unicodedata
@@ -9,158 +9,145 @@ import unicodedata
 from pydantic import ValidationError
 
 
-def _normalized(text):
-    return unicodedata.normalize("NFKC", text).casefold().replace("_", " ").replace("-", " ")
+_NULLABLE_AGENT_FIELDS = {"display_name", "voice", "greeting", "prompt", "advanced.role_label", "advanced.audio_profile"}
+_ACK = re.compile(r"(?:yes|yeah|yep|ok|okay|sure|please|thanks|thank you|agreed|confirm|confirmed|approve|approved|apply|do it|go ahead|that one|this one|sí|si|oui|vale|no)(?:[ ,]+(?:yes|ok|okay|please|do it|go ahead|that one|this one|thanks|confirm|approve|apply))*[.!? ]*", re.I)
 
 
-_BOOLEAN_SUBJECTS = {
-    "barge_in.enabled": r"barge[ .]+in(?:[ .]+enabled)?|(?:callers?\s+)?interrupt(?:ions?|ing)?",
-    "barge_in.pipeline_talk_detect_enabled": r"(?:barge[ .]+in[ .]+)?pipeline[ .]+talk[ .]+detect(?:[ .]+enabled)?",
-    "barge_in.provider_fallback_enabled": r"(?:barge[ .]+in[ .]+)?provider[ .]+fallback(?:[ .]+enabled)?(?:\s+for\s+barge[ .]+in)?",
-    "vad.enhanced_enabled": r"(?:vad[ .]+enhanced(?:[ .]+enabled)?|enhanced\s+(?:vad|voice\s+activity\s+detection))",
-    "vad.adaptive_threshold_enabled": r"(?:vad[ .]+)?adaptive[ .]+threshold(?:[ .]+enabled)?",
-    "vad.fallback_enabled": r"(?:vad[ .]+fallback(?:[ .]+enabled)?|fallback\s+(?:vad|for\s+vad))",
-    "vad.upstream_squelch_enabled": r"(?:vad[ .]+)?upstream[ .]+squelch(?:[ .]+enabled)?",
-}
-_ON = r"\b(?:enable|allow|let|letting|permit|activate|on|true)\b"
-_OFF = r"\b(?:disable|stop|prevent|disallow|deactivate|off|false)\b"
+def normalize(text):
+    return " ".join(unicodedata.normalize("NFKC",text).casefold().split())
 
 
-def _clauses(message):
-    return re.split(r"[,;!?\n]|\.(?!\w)|\b(?:and|but|then)\b", _normalized(message))
+def substantive(quote):
+    return isinstance(quote,str) and bool(normalize(quote)) and not _ACK.fullmatch(normalize(quote))
 
 
-def _boolean(message, path, value):
-    if path not in _BOOLEAN_SUBJECTS:
-        return False
-    intent = set()
-    for clause in _clauses(message):
-        # Negating permission expresses off intent; negating the change itself
-        # ("don't disable", "don't change") supplies no operand authority.
-        clause = re.sub(r"\b(?:do\s+not|don['’]t|never)\s+(?:let|allow|permit)\b",
-                        "prevent", clause)
-        if re.search(r"\b(?:not|never|don['’]t|cannot|can['’]t)\b", clause):
-            continue
-        # The longest subject owns its words: provider fallback for barge-in
-        # cannot also authorize the main interruption switch.
-        subjects = [(match.start(), match.end(), key)
-                    for key, pattern in _BOOLEAN_SUBJECTS.items()
-                    for match in re.finditer(r"(?<!\w)(?:" + pattern + r")(?!\w)", clause)]
-        subjects = [item for item in subjects if not any(
-            other[0] <= item[0] and item[1] <= other[1] and other[1]-other[0] > item[1]-item[0]
-            for other in subjects)]
-        if not any(key == path for _, _, key in subjects):
-            continue
-        # More than one subject in a clause needs a separate, explicit request.
-        if {key for _, _, key in subjects} != {path}:
-            continue
-        off = bool(re.search(_OFF, clause))
-        on = bool(re.search(_ON, clause))
-        if off and re.search(r"\bstop\s+(?:letting|allowing|permitting)\b", clause):
-            on = False
-        if off != on:
-            intent.add(not off)
-    return intent == {value}
+def _leaves(value, path):
+    if isinstance(value,dict) and value:
+        return {key:item for name,child in value.items() for key,item in _leaves(child,path + "." + name).items()}
+    if isinstance(value,list) and value:
+        return {key:item for index,child in enumerate(value) for key,item in _leaves(child,path + "." + str(index)).items()}
+    return {path:value}
 
 
-_CLEAR_SUBJECTS = {
-    "display_name": r"display\s+name|name", "voice": r"voice",
-    "greeting": r"greeting|opening", "prompt": r"prompt|instructions",
-    "advanced.role_label": r"role\s+label", "advanced.audio_profile": r"audio\s+profile",
-}
+def _literal(quote,value):
+    if isinstance(value,bool) or value is None or value == []:
+        return True
+    if isinstance(value,(int,float)):
+        return str(value) in re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?!\w)",quote)
+    return isinstance(value,str) and bool(value) and bool(re.search(r"(?<!\w)" + re.escape(normalize(value)) + r"(?!\w)",normalize(quote)))
 
 
-def _clearing(messages, path):
-    if path not in _CLEAR_SUBJECTS:
-        return False
-    for message in messages:
-        for clause in _clauses(message):
-            if re.search(r"\b(?:not|never|don['’]t)\b", clause):
-                continue
-            subjects = sorted((match.start(), match.end(), key)
-                              for key, pattern in _CLEAR_SUBJECTS.items()
-                              for match in re.finditer(r"\b(?:" + pattern + r")\b", clause))
-            for verb in re.finditer(r"\b(?:remove|clear|delete|no)\b", clause):
-                after = [subject for subject in subjects if subject[0] >= verb.end()]
-                if after and after[0][2] == path:
-                    return True
-            for literal in re.finditer(r"\bnull\b", clause):
-                before = [subject for subject in subjects if subject[1] <= literal.start()]
-                if before and before[-1][2] == path:
-                    return True
-    return False
-
-
-def _value(messages, value, path="", *, evidence=None):
-    if isinstance(value, bool):
-        return evidence is not None and _boolean(evidence, path, value)
-    if isinstance(value, (int, float)):
-        return any(str(value) in re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?!\w)", message)
-                   for message in messages)
-    if value is None:
-        return _clearing(messages, path)
-    if isinstance(value, str):
-        literal = unicodedata.normalize("NFKC", value).casefold()
-        return bool(literal and any(re.search(r"(?<!\w)" + re.escape(literal) + r"(?!\w)",
-                   unicodedata.normalize("NFKC", message).casefold()) for message in messages))
-    if isinstance(value, list):
-        return bool(value) and all(_value(messages, item, path, evidence=evidence) for item in value)
-    if isinstance(value, dict):
-        return bool(value) and all(_value(messages, item, f"{path}.{key}" if path else key,
-                                         evidence=evidence) for key, item in value.items())
-    return False
-
-
-def grounded(tool_name, arguments, operator_messages, *, review=None, directory=None) -> bool:
-    """Core validates concrete operands; resolution is the clean builder's job."""
-    from assistant import draft_directory
-    from assistant.tools.propose import CreateArgs, SettingArgs, UpdateArgs
-    from services.chat_conversation import ordinary_operator_text
-
-    if not isinstance(operator_messages, (tuple, list)) or not operator_messages:
-        return False
-    if not all(ordinary_operator_text(message) for message in operator_messages):
-        return False
-    words = tuple(operator_messages)
-    if not isinstance(arguments, dict):
-        return False
-    arguments = dict(arguments)
-    evidence = arguments.pop("operator_evidence", None)
-    if evidence is not None and (not isinstance(evidence, str) or evidence not in words):
-        return False
-    source = evidence or arguments.get("reason")
-    source = source if source in words else None
-    models = {"propose_agent_create":CreateArgs, "propose_agent_update":UpdateArgs,
-              "propose_setting_change":SettingArgs}
-    try:
-        if tool_name == "prepare_agent_text_update":
-            from assistant.tools.text_rewrite import RewriteArgs
-            parsed = RewriteArgs.model_validate(arguments)
-            directory = draft_directory.read(words) if directory is None else directory
-            return (draft_directory.target(words, parsed.slug, directory)
-                    and parsed.instruction in words)
-        if tool_name == "request_action":
-            from assistant.tools.actions import CardRequest
-            from services.chat_actions import ACTIONS
-            request = CardRequest.model_validate(arguments)
-            action = ACTIONS.get(request.name)
-            if action is None:
-                return False
-            inputs = action.inputs.model_validate(request.inputs, strict=True, extra="forbid")
-            values = inputs.model_dump(exclude_unset=True)
-            return bool(values) and all(_value(words, value) for value in values.values())
-        if tool_name not in models:
-            return False
-        parsed = models[tool_name].model_validate(arguments)
-        if tool_name == "propose_agent_update":
-            directory = draft_directory.read(words) if directory is None else directory
-            return (draft_directory.target(words, parsed.slug, directory,
-                                           values=parsed.changes.model_dump(exclude_unset=True))
-                    and _value(words, parsed.changes.model_dump(exclude_unset=True)))
-        if tool_name == "propose_agent_create":
-            return _value(words, parsed.draft.model_dump(exclude_unset=True))
+def _candidate(tool_name,arguments):
+    from assistant.tools.propose import CreateArgs,SettingArgs,UpdateArgs
+    if tool_name == "prepare_agent_text_update":
+        from assistant.tools.text_rewrite import RewriteArgs
+        parsed=RewriteArgs.model_validate(arguments)
+        return parsed,{"slug":parsed.slug,"field":parsed.field,"instruction":parsed.instruction},{"field"}
+    if tool_name == "request_action":
+        from assistant.tools.actions import CardRequest
+        from services.chat_actions import ACTIONS
+        request=CardRequest.model_validate(arguments)
+        action=ACTIONS.get(request.name)
+        if action is None:
+            raise ValueError("unknown action")
+        parsed=action.inputs.model_validate(request.inputs,strict=True,extra="forbid")
+        values=parsed.model_dump(exclude_unset=True)
+        semantic={"name"}
+        if request.name in {"engine.switch","engine.switch_back"}:
+            semantic.update({"inputs.failing_engine","inputs.all_agents_on"})
+        return (request,parsed),{"name":request.name,**_leaves(values,"inputs")},semantic
+    if tool_name == "propose_setting_change":
+        parsed=SettingArgs.model_validate(arguments)
         from assistant.proposals import SETTING_PATHS
-        return (all(f"{parsed.section}.{key}" in SETTING_PATHS for key in parsed.changes)
-                and _value(words, parsed.changes, parsed.section, evidence=source))
-    except (ValidationError, TypeError, ValueError):
-        return False
+        if not all(f"{parsed.section}.{key}" in SETTING_PATHS for key in parsed.changes):
+            raise ValueError("unknown setting")
+        return parsed,{"section":parsed.section,**_leaves(parsed.changes,"changes")},{"section"}
+    if tool_name in {"propose_agent_update","propose_agent_create"}:
+        parsed=(UpdateArgs if tool_name == "propose_agent_update" else CreateArgs).model_validate(arguments)
+        values=(parsed.changes if tool_name == "propose_agent_update" else parsed.draft).model_dump(exclude_unset=True)
+        if not values:
+            raise ValueError("missing field")
+        leaves=_leaves(values,"changes" if tool_name == "propose_agent_update" else "draft")
+        if any(value is None and path.partition(".")[2] not in _NULLABLE_AGENT_FIELDS for path,value in leaves.items()):
+            raise ValueError("field cannot be cleared")
+        if tool_name == "propose_agent_update":
+            leaves={"slug":parsed.slug,**leaves}
+        return parsed,leaves,set()
+    raise ValueError("not a change")
+
+
+def verified_quotes(tool_name,arguments,operator_messages,*,directory=None):
+    from assistant import draft_directory
+    from services.chat_conversation import ordinary_operator_text
+    if (not isinstance(operator_messages,(tuple,list)) or not operator_messages
+            or not all(ordinary_operator_text(message) for message in operator_messages)
+            or not isinstance(arguments,dict)):
+        return None
+    words=tuple(operator_messages)
+    args=dict(arguments)
+    quotes=args.pop("operator_quotes",None)
+    args.pop("operator_evidence",None)  # legacy metadata is never operand authority
+    if not isinstance(quotes,dict):
+        return None
+    try:
+        parsed,operands,semantic=_candidate(tool_name,args)
+        if set(quotes) != set(operands):
+            return None
+        for path,value in operands.items():
+            quote=quotes[path]
+            if not isinstance(quote,str):
+                return None
+            sources=[message for message in words if normalize(quote) in normalize(message)]
+            literal_ack = isinstance(value,str) and path not in semantic and any(substantive(message) for message in sources)
+            if ((not substantive(quote) and not literal_ack) or not quote.strip() or len(quote)>4096 or not sources or not any(substantive(message) for message in sources)):
+                return None
+            # Fixed-schema enum meanings are interpreted by the isolated builder.
+            # Live identities are verified separately, rather than as literals.
+            if path in semantic or path == "slug" or path in {"inputs.slug","inputs.service"} or path.startswith("inputs.agents."):
+                continue
+            if not _literal(quote,value) or not any(_literal(message,value) for message in sources):
+                return None
+        directory=draft_directory.read(words) if directory is None else directory
+        def exact_target(quote,slug):
+            aliases=[agent for agent in directory if any(normalize(alias)==normalize(quote) for alias in
+                     (agent["slug"],agent["slug"].replace("_"," "),agent["display_name"]))]
+            return len(aliases)==1 and aliases[0]["slug"]==slug
+        if tool_name == "prepare_agent_text_update" and normalize(quotes["instruction"]) == normalize(quotes["slug"]):
+            return None
+        if tool_name in {"prepare_agent_text_update","propose_agent_update"}:
+            values={path:value for path,value in operands.items() if path.startswith("changes.") and isinstance(value,str)}
+            if (not exact_target(quotes["slug"],parsed.slug)
+                    or not draft_directory.target(words,parsed.slug,directory,values=values)):
+                return None
+        if tool_name == "request_action":
+            request,inputs=parsed
+            identity_quotes=[quote for path,quote in quotes.items() if path in {"inputs.slug","inputs.service"} or path.startswith("inputs.agents.")]
+            if any(normalize(quotes["name"]) == normalize(quote) for quote in identity_quotes):
+                return None
+            if request.name in {"agent.set_enabled","agent.set_default"}:
+                if (not exact_target(quotes["inputs.slug"],inputs.slug)
+                        or not draft_directory.target(words,inputs.slug,directory)):
+                    return None
+            if request.name == "service.restart":
+                from services.chat_service_restart import LABELS,SERVICE_ALIASES
+                aliases={**SERVICE_ALIASES,**{name:name for name in LABELS}}
+                if aliases.get(normalize(quotes["inputs.service"])) != inputs.service:
+                    return None
+                for message in reversed(words):
+                    named={service for alias,service in aliases.items() if re.search(
+                        r"(?<![\w.-])" + re.escape(alias) + r"(?![\w.-])",normalize(message))}
+                    if named:
+                        if named != {inputs.service}:
+                            return None
+                        break
+            if request.name in {"engine.switch","engine.switch_back"}:
+                from services.chat_engine_switch import quoted_targets
+                if not quoted_targets(request.name,inputs,quotes,words,directory):
+                    return None
+        return {path:quotes[path] for path in operands}
+    except (ValidationError,TypeError,ValueError,KeyError):
+        return None
+
+
+def grounded(tool_name,arguments,operator_messages,*,review=None,directory=None):
+    return verified_quotes(tool_name,arguments,operator_messages,directory=directory) is not None

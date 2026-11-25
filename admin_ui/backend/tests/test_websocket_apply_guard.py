@@ -72,7 +72,7 @@ async def test_missing_container_validates_compose_env_before_recovery(monkeypat
     monkeypatch.setattr(system, "_dotenv_value", lambda key: secret)
     client = Mock()
     client.containers.get.side_effect = system.docker.errors.NotFound("missing")
-    monkeypatch.setattr(system.docker, "from_env", lambda: client)
+    monkeypatch.setattr(system.docker, "from_env", lambda **kwargs: client)
     monkeypatch.setattr(system, "_check_active_calls", AsyncMock(return_value={"active_calls": 0}))
     start = AsyncMock(return_value={"status": "success"})
     monkeypatch.setattr(system, "_start_via_compose", start)
@@ -85,7 +85,7 @@ async def test_missing_container_validates_compose_env_before_recovery(monkeypat
         assert exc.value.status_code == 409
         assert "project .env file" in exc.value.detail
         start.assert_not_awaited()
-    client.close.assert_called_once_with()
+    assert client.close.call_count == (2 if secret else 1)
 
 
 def test_docker_access_failure_does_not_use_compose_secret(monkeypatch):

@@ -309,7 +309,7 @@ class ProposalTargetChanged(ValueError):
 
 
 def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None, undo_of=None, publish=None, require_history=False, group_id=None, affected_slugs=None,
-                   expected_rev=None, precondition=None):
+                   expected_rev=None, precondition=None, postcondition=None):
     """Commit the Agent transaction once, including when audit storage is unavailable."""
     from services.config_writers import _confirmed_unrecorded, _history_gap, record_writes, writer_lock
     from services.config_state import observe
@@ -361,6 +361,8 @@ def audit_mutation(store, mutate, *, actor, summary, slug=None, approved_by=None
                 raise ProposalTargetChanged()
 
             result = mutate()
+            if postcondition is not None and not postcondition():
+                raise ProposalTargetChanged()
             def persist():
                 nonlocal committed
                 store.conn.commit()
@@ -435,7 +437,7 @@ _SUMMARIES = {"create": "Agent created", "update": "Agent updated", "delete": "A
 
 
 def store_operation(store, op, slug, fields, *, actor=None, summary=None, approved_by=None, return_row=False, preserve_default=False,
-                    group_id=None, require_history=False, expected_rev=None, precondition=None):
+                    group_id=None, require_history=False, expected_rev=None, precondition=None, postcondition=None):
     if op not in _SUMMARIES:
         raise ValueError("unknown agent operation")
     if op == "create":
@@ -466,8 +468,25 @@ def store_operation(store, op, slug, fields, *, actor=None, summary=None, approv
     result, revisions = audit_mutation(store, mutate, slug=slug, actor=actor or current_actor(),
                                        summary=summary or _SUMMARIES[op], approved_by=approved_by,
                                        group_id=group_id, require_history=require_history,
-                                       expected_rev=expected_rev, precondition=precondition)
+                                       expected_rev=expected_rev, precondition=precondition, postcondition=postcondition)
     return result, revisions.get(f"agent:{slug}", 0)
+
+
+def update_agents_group(updates, *, actor, summary, group_id, approved_by=None,
+                        precondition=None, postcondition=None, agent_store=None):
+    """Apply exact routed-agent updates in one audited, conflict-checked transaction."""
+    if not isinstance(updates, dict) or not updates:
+        raise ValueError("agent update group is empty")
+    with nullcontext(agent_store) if agent_store is not None else AgentsStore() as store:
+        def mutate():
+            if any(store.get_by_slug(slug) is None for slug in updates):
+                raise ProposalTargetChanged()
+            for slug, fields in updates.items():
+                store._update(slug, preserve_default=True, **fields)
+        return audit_mutation(store, mutate, actor=actor, summary=summary,
+                              approved_by=approved_by, group_id=group_id,
+                              require_history=True, affected_slugs=set(updates),
+                              precondition=precondition, postcondition=postcondition)[1]
 
 
 def write_agent(op, slug, fields, *, actor, summary, approved_by=None, agent_store=None):

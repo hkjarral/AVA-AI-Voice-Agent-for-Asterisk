@@ -19,9 +19,11 @@ def model(monkeypatch, arguments):
     async def complete(body):
         _validate(body)
         wires.append(body)
+        from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
+        scripted=quote_completion([{ "id":"request", "name":"request_action", "arguments":arguments}],body)
         return {"provider": "fixture", "model": "local-test", "model_binding": "a" * 64,
                 "message": {"role": "assistant", "tool_calls": [
-                    {"id": "request", "name": "request_action", "arguments": arguments}
+                    scripted[0]
                 ]}}
 
     monkeypatch.setattr(runtime, "_complete", complete)

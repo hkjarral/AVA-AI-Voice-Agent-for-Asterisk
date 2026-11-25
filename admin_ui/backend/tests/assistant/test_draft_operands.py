@@ -2,7 +2,13 @@
 import pytest
 
 from assistant import proposals, runtime
-from assistant.draft_grounding import grounded
+from assistant.draft_grounding import grounded as _grounded
+from draft_quote_fixtures import quotations
+
+
+def grounded(name,args,words,**kwargs):
+    directory=kwargs.get("directory",[{"slug":"desk","display_name":"Desk"}])
+    return _grounded(name,{**args,"operator_quotes":quotations(name,args,words,directory)},words,directory=directory)
 from test_propose_injection import ADMIN, site, script, call
 
 
@@ -23,8 +29,8 @@ def setting(words, value=False, key="enabled", section="barge_in", evidence=None
     ("Don't change whether callers may interrupt", False, "enabled", "barge_in"),
     ("Enable barge-in and disable enhanced VAD", False, "enabled", "barge_in"),
 ])
-def test_boolean_evidence_cannot_supply_unrelated_setting_or_polarity(words, value, key, section):
-    assert not grounded("propose_setting_change", setting(words,value,key,section), (words,))
+def test_boolean_without_per_operand_quotes_is_unresolved(words, value, key, section):
+    assert not _grounded("propose_setting_change", setting(words,value,key,section), (words,))
 
 
 @pytest.mark.parametrize("words,value,key,section", [
@@ -65,9 +71,9 @@ async def test_natural_clear_uses_public_read_then_pending_proposal(site, monkey
 @pytest.mark.parametrize("words", ["Clear the Desk voice", "No callback for Desk", "ok do it",
                                     "Clear the Desk voice instead of the greeting",
                                     "Keep the greeting and set the voice to null"])
-def test_clearing_another_field_does_not_ground_null_greeting(words):
+def test_clearing_without_a_quoted_operand_is_unresolved(words):
     args = {"slug":"desk", "changes":{"greeting":None}, "reasons":{"greeting":words}}
-    assert not grounded("propose_agent_update", args, (words,), directory=[{"slug":"desk","display_name":"Desk"}])
+    assert not _grounded("propose_agent_update", args, (words,), directory=[{"slug":"desk","display_name":"Desk"}])
 
 
 @pytest.mark.parametrize("path,words", [

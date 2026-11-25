@@ -496,14 +496,25 @@ class EvolutionChannel(ManagedChannel):
             return await self._publish_card(room, card)
 
     async def _publish_card(self, room, card):
+        if card.kind == "call_review_page":
+            if {button.action for button in card.buttons}!={"call_page_next","call_page_retry"}:
+                raise ValueError("invalid_call_review_page")
+            self._peer.choices.pop(room,None)
+            lines=[f"{label}: {value}" for label,value in card.fields]
+            lines.append('If the next page is missing, reply directly to this message with "Send again" or "Next page".')
+            return await super().send_text(room,"\n".join(lines))
         decision_actions = {"proposal_review": "apply", "change_applied": "undo", "action_review": "confirm"}
         if card.kind in decision_actions:
             action = decision_actions[card.kind]
-            if len(card.buttons) != 1 or card.buttons[0].action != action:
+            call_card=(card.kind=="action_review" and len(card.buttons)==3
+                       and {button.action for button in card.buttons}=={"confirm","call_edit","call_cancel"}
+                       and len({(button.item_id,button.version,button.hash) for button in card.buttons})==1)
+            if not call_card and (len(card.buttons) != 1 or card.buttons[0].action != action):
                 raise ValueError("invalid_decision_card")
             self._peer.choices.pop(room, None)
             lines = [f"{label}: {value}" for label, value in card.fields]
-            lines.append(f'Reply directly to this message with "{action}".')
+            lines.append('Reply directly to this message with "Approve and call", "Edit wording" or "Cancel". After confirmation expiry reply "Refresh".'
+                         if call_card else f'Reply directly to this message with "{action}".')
             return await super().send_text(room, "\n".join(lines))
         if len(card.buttons) > 24 or any(
             b.action != "pick_contact" and (card.kind not in feed.KINDS or not feed.command_for(b))

@@ -23,6 +23,9 @@ def install_model(monkeypatch, reply):
         _validate(body)
         wires.append(copy.deepcopy(body))
         message = reply(body, len(wires))
+        from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
+        if "tool_calls" in message:
+            message["tool_calls"]=quote_completion(message["tool_calls"],body)
         return {"provider":"fixture","model":"local-test","model_binding":"a"*64,
                 "message":{"role":"assistant", **message}}
 

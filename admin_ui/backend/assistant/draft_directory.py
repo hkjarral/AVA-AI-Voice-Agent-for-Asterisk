@@ -54,26 +54,19 @@ def _literal_values(values):
         for value in values:
             yield from _literal_values(value)
     elif isinstance(values, str) and values:
-        yield unicodedata.normalize("NFKC", values).casefold()
+        yield " ".join(unicodedata.normalize("NFKC", values).casefold().split())
 
 
 def _identity_text(message, values=()):
     # Assignment operands are content, not identities. Keep the target clause.
-    text = unicodedata.normalize("NFKC", message).casefold()
-    assignment = re.search(
-        r"\b(?:greeting|prompt|voice|display[ _]name|role[ _]label|audio[ _]profile|engine|tools)\b"
-        r"[^;\n]*?\s(?:to|as|with)\s+|\b(?:greeting|prompt|voice)\s*[:=]\s*", text)
-    if assignment is not None:
-        text = text[:assignment.start()] + re.split(r"\s(?:to|as|with)\s+|[:=]", assignment.group(0), maxsplit=1)[0]
-    # Concrete operands also cover ordinary phrasings without field labels.
-    # Only mask an operand after an assignment separator, so a repeated name in
-    # the target clause (or a one-word clarification) retains its identity.
-    for value in sorted(_literal_values(values), key=len, reverse=True):
-        spans = list(re.finditer(r"(?<!\w)" + re.escape(value) + r"(?!\w)", text))
+    text = " ".join(unicodedata.normalize("NFKC", message).casefold().split())
+    # Literal values have already been quoted from typed messages by Core.
+    # Exclude their last occurrence without requiring any command vocabulary.
+    for value in sorted(_literal_values(values),key=len,reverse=True):
+        spans=list(re.finditer(r"(?<!\w)" + re.escape(value) + r"(?!\w)",text))
         if spans:
-            span = spans[-1]
-            if re.search(r"\b(?:to|as|with)\s+|[:=]\s*", text[:span.start()]):
-                text = text[:span.start()] + " " * len(span.group()) + text[span.end():]
+            span=spans[-1]
+            text=text[:span.start()] + " "*len(span.group()) + text[span.end():]
     return text
 
 
@@ -82,7 +75,7 @@ def _mentions(message, directory, values=()):
     found = []
     for agent in directory:
         for alias in {agent["slug"], agent["slug"].replace("_", " "), agent["display_name"]}:
-            alias = unicodedata.normalize("NFKC", alias).casefold()
+            alias = " ".join(unicodedata.normalize("NFKC", alias).casefold().split())
             if not alias:
                 continue
             for match in re.finditer(r"(?<![\w.-])" + re.escape(alias) + r"(?![\w-]|\.\w)", text):
@@ -127,12 +120,20 @@ def clarification(words, directory, *, values=()):
 
 def missing_detail(words, directory, calls=()):
     """Ask for one missing operand after a rejected clean-builder candidate."""
-    agent_calls = [call for call in calls if call.name in {"prepare_agent_text_update", "propose_agent_update"}]
+    agent_calls = [call for call in calls if call.name in {"prepare_agent_text_update", "propose_agent_update"}
+                   or (call.name == "request_action" and call.arguments.get("name") in {"agent.set_enabled", "agent.set_default"})]
     if agent_calls:
         named = matches(words, directory)
         if len(named) != 1:
             return _question(named or directory)
         for call in agent_calls:
+            proposed = call.arguments.get("inputs",{}).get("slug") if call.name == "request_action" else call.arguments.get("slug")
+            if proposed and proposed != named[0]["slug"]:
+                candidates=[agent for agent in directory if agent["slug"] in {proposed,named[0]["slug"]}]
+                return _question(candidates)
+            if call.name == "request_action":
+                return ("Should I enable or disable that agent?" if call.arguments.get("name") == "agent.set_enabled"
+                        else "Which agent should become the default?")
             if call.name == "prepare_agent_text_update":
                 field = call.arguments.get("field")
                 if field not in {"greeting", "prompt"}:

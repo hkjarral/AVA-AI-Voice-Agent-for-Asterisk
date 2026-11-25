@@ -88,3 +88,24 @@ def test_installation_master_blocks_existing_result_card_and_keeps_web_undo(draf
     assert undo_revision(undo["version"], Actor(actor.name, "user", actor.id)).ok
     with AgentsStore() as agents:
         assert agents.get_by_slug("desk")["greeting"] == "Welcome"
+
+
+def test_service_and_agent_controls_require_explicit_enablement_and_current_admin(people):
+    from services import chat_actions, chat_action_settings
+
+    store, (admin, _, viewer) = people
+    operations = {"service.restart", "agent.set_enabled", "agent.set_default",
+                  "engine.switch", "engine.switch_back"}
+    for name in sorted(operations):
+        action = chat_actions.ACTIONS[name]
+        assert not action.default_enabled and action.daily_ceiling > 0
+        with store.transaction() as db:
+            assert not chat_actions.permitted_in(db, admin, action, approve=True)
+        chat_action_settings.configure_action(name, True, expected=1, actor=admin.on_behalf_of)
+        with store.transaction() as db:
+            assert chat_actions.permitted_in(db, admin, action, approve=True)
+            for principal in (viewer, None, admin.on_behalf_of, replace(admin, audience="counts", group_id="crew"),
+                              replace(admin, generation=admin.generation + 1), replace(admin, link_id="old")):
+                assert not chat_actions.permitted_in(db, principal, action, approve=True)
+    chat_action_settings.configure_master(False, expected=1, actor=admin.on_behalf_of)
+    assert not chat_actions.offered(admin, admin.external_id)

@@ -129,6 +129,9 @@ def test_signed_rewrite_receipt_preserves_typed_target_for_translation_followup(
         else:
             message = {"tool_calls":[{"id":"rewrite","name":"prepare_agent_text_update","arguments":{
                 "slug":"desk","field":"greeting","instruction":current["question"]}}]}
+        from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
+        if "tool_calls" in message:
+            message["tool_calls"]=quote_completion(message["tool_calls"],body)
         return {"provider":"fixture","model":"qualified","qualification":"c"*64,
                 "model_binding":"a"*64,"message":{"role":"assistant",**message}}
     monkeypatch.setattr(runtime,"_complete",complete)
@@ -218,19 +221,23 @@ def test_signed_rewrite_changes_current_agent_and_accepts_clarification(draft, s
         wires.append(body)
         message = {"content":"Hi."} if not body["tools"] else {"tool_calls":[{
             "id":"rewrite", "name":"prepare_agent_text_update", "arguments":{
-                "slug":current["slug"], "field":"greeting", "instruction":current["question"]}}]}
+                "slug":current["slug"], "field":"greeting", "instruction":current.get("instruction",current["question"])}}]}
+        from admin_ui.backend.tests.assistant.draft_quote_fixtures import quote_completion
+        if "tool_calls" in message:
+            message["tool_calls"]=quote_completion(message["tool_calls"],body)
         return {"provider":"fixture","model":"qualified","qualification":"c"*64,
                 "model_binding":"a"*64,"message":{"role":"assistant",**message}}
     monkeypatch.setattr(runtime,"_complete",complete)
     for question, slug in (("Shorten the Desk greeting.","desk"),
                            ("Now shorten the Sales greeting.","sales"),
                            ("Shorten the Desk or Sales greeting.","sales"), ("Sales","sales")):
-        current.update(question=question, slug=slug)
+        current.update(question=question, slug=slug, instruction="Shorten the Desk or Sales greeting." if question == "Sales" else question)
         response = signed(MESSAGE,{**wire(owner),"text":question,"want_receipt":True}).json()
         if " or " in question:
             assert not response.get("card") and "Desk" in response["text"] and "Sales" in response["text"]
+            acknowledge(signed,wire(owner),response)
         else:
-            assert response["card"]["kind"] == "proposal_review"
+            assert response.get("card",{}).get("kind") == "proposal_review", (question,response)
             acknowledge(signed,wire(owner),response)
     clean = next(body for body in reversed(wires) if not body["tools"])
     assert json.loads(clean["messages"][-1]["content"])["operator_messages"][-1] == "Sales"

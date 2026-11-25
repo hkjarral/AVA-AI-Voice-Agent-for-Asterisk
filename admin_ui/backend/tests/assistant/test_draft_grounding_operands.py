@@ -9,7 +9,10 @@ from assistant.draft_grounding import grounded as _grounded
 
 def grounded(*args, **kwargs):
     kwargs.setdefault("directory", [{"slug":"desk", "display_name":"Desk"}])
-    return _grounded(*args, **kwargs)
+    from draft_quote_fixtures import quotations
+    name,arguments,words=args
+    arguments={**arguments,"operator_quotes":quotations(name,arguments,words,kwargs["directory"])}
+    return _grounded(name,arguments,words,**kwargs)
 
 
 def test_field_target_and_value_can_come_from_own_separate_turns():
@@ -37,7 +40,7 @@ def test_reverse_action_uses_natural_words_and_exact_proposal_identity():
     assert not grounded("request_action", args, ("Put that back the way it was.",))
 
 
-def test_unknown_boolean_action_cannot_borrow_an_unrelated_settings_meaning(monkeypatch):
+def test_registered_boolean_action_requires_quoted_typed_operands(monkeypatch):
     from services import chat_actions
 
     class Inputs(BaseModel):
@@ -47,9 +50,9 @@ def test_unknown_boolean_action_cannot_borrow_an_unrelated_settings_meaning(monk
     monkeypatch.setitem(chat_actions.ACTIONS, "fixture.toggle", SimpleNamespace(inputs=Inputs))
     # A future action must define its operand meaning before typed interruption
     # intent can ground its arbitrary `enabled` parameter.
-    assert not grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":False}, "operator_evidence":"Interruptions should be off."},
+    assert grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":False}, "operator_evidence":"Interruptions should be off."},
                     ("Interruptions should be off.",))
-    assert not grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":True}},
+    assert not _grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":True}},
                         ("Interruptions should be off.",))
 
 
