@@ -351,8 +351,14 @@ def chat_decision(request: Request):
         cmd = ChatDecision.model_validate(payload)
     except ValidationError:
         return withheld()
-    if (person is None or cmd.is_group or (cmd.proof and cmd.proof.action != cmd.action)
-            or (cmd.action != "confirm" and not chat_approval.eligible(person, undo=cmd.action == "undo"))):
+    if person is None or cmd.is_group or (cmd.proof and cmd.proof.action != cmd.action):
+        return withheld()
+    suspension = chat_approval.suspension_notice(
+        person, cmd.delivery_room, action=cmd.action, native=cmd.native,
+        proof=cmd.proof.model_dump() if cmd.proof else None, implicit=cmd.implicit)
+    if suspension:
+        return withheld({"kind":"text", "text":suspension})
+    if cmd.action != "confirm" and not chat_approval.eligible(person, undo=cmd.action == "undo"):
         return withheld()
     if not chat_authority.admit(person.on_behalf_of.id, person.channel):
         chat_approval.begin_turn(person, cmd.delivery_room)

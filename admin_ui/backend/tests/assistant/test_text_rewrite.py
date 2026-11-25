@@ -66,7 +66,6 @@ async def test_stale_current_field_never_saves_rewrite(site, monkeypatch):
 @pytest.mark.parametrize("args,question", [
     ({"slug":"desk","field":"engine","instruction":"Shorten the Desk engine."}, "Shorten the Desk engine."),
     ({"slug":"desk","field":"greeting","instruction":"Shorten the greeting."}, "Shorten the greeting."),
-    ({"slug":"desk","field":"greeting","instruction":"Shorten the Desk greeting and prompt."}, "Shorten the Desk greeting and prompt."),
 ])
 async def test_nontext_or_ambiguous_scope_does_not_read_or_draft(site, monkeypatch, args, question):
     wires = script(monkeypatch, [[call("prepare_agent_text_update",args,"recognize")],

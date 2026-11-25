@@ -111,8 +111,8 @@ def direct(person):
             and person.on_behalf_of is not None and person.on_behalf_of.kind == "user")
 
 
-def permitted_in(db, person, action, *, approve=False):
-    from services import chat_action_settings
+def authorized_in(db, person, action, *, approve=False):
+    """Current identity and capability only; never sufficient to issue or execute."""
     if not direct(person):
         return False
     capability = action.approve_capability if approve else action.request_capability
@@ -121,9 +121,13 @@ def permitted_in(db, person, action, *, approve=False):
         return False
     if (approve or action.name in {"proposal.apply", "proposal.undo"}) and not actor.is_admin:
         return False
-    if not chat_authority.current_in(db, AccountStore, person):
-        return False
-    return chat_action_settings.master_enabled(db) and chat_action_settings.policy_in(db, action.name)[0]
+    return chat_authority.current_in(db, AccountStore, person)
+
+
+def permitted_in(db, person, action, *, approve=False):
+    from services import chat_action_settings
+    return (authorized_in(db, person, action, approve=approve)
+            and chat_action_settings.master_enabled(db) and chat_action_settings.policy_in(db, action.name)[0])
 
 
 def _available(db, person, action, room):
@@ -154,6 +158,19 @@ def request(person, room, name, inputs):
     with closing(chat_links._store()._connect()) as db:
         if not _available(db, person, action, room):
             return None
+        can_approve = permitted_in(db, person, action, approve=True)
+    if not can_approve:
+        # A direct-chat card cannot be handed to somebody else. Validate the
+        # request before offering generic guidance; never echo resource details.
+        try:
+            check = action.precheck(person, checked)
+        except Exception:
+            return None
+        if check is not None and not isinstance(check, chat_action_dispatch.Defer):
+            return None
+        return {"kind":"text", "text":
+                "An administrator authorized to approve this action can approve it. "
+                "Ask them to request it from their own linked direct chat and review its confirmation card."}, None
     if name in {"proposal.apply", "proposal.undo"}:
         return action.preview(person, room, checked)
     fields = [["Action", action.title], *action.preview(checked), ["Risk", action.risk]]

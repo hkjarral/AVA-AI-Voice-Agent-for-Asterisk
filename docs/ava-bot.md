@@ -292,11 +292,11 @@ Checked November 25, 2026 against the AVA settings and proposal review flows. Ch
 
 ### Suspend chat actions and check their limits
 
-Open **AVA Bot → Operations**. Each action shows its risk, who can approve it, and this installation’s use since 00:00 UTC. **Refresh operations** reads the current switches and usage. Review the individual switches before resuming actions on an installation.
+Open **AVA Bot → Operations**. Each action shows its risk, who can approve it, and this installation’s use since 00:00 UTC. An action card belongs to the requester’s direct chat. If you may request an action but cannot approve it, AVA explains which administrator should request and review it from their own linked direct chat. **Refresh operations** reads the current switches and usage. Review the individual switches before resuming actions on an installation.
 
 - **Apply proposal** uses the same switch as **Overview → Chat approval**. A linked administrator can apply up to five proposals per installation per UTC day. Turning it off or using the fifth slot leaves an already issued Undo available while the master switch is on.
 - **Undo proposal** has no daily ceiling. Only the original approver may use their eligible result card within ten minutes.
-- **Suspend chat actions** stops all chat actions across channels, including Undo. Web Change History still offers Undo for eligible revisions. Suspending and resuming actions each create a Home item and a Change History entry. **Resume chat actions** restores the individual switch choices.
+- **Suspend chat actions** stops all chat actions across channels, including Undo. Pressing an authentic card while actions are suspended explains the suspension and points you to web Change History. Web Change History still offers Undo for eligible revisions. Suspending and resuming actions each create a Home item and a Change History entry. **Resume chat actions** restores the individual switch choices.
 
 ## Follow calls from chat
 
@@ -319,3 +319,5 @@ Choose **Full summary and transcript** to view what was recorded. AVA explains w
 Listen requires call content access and a recording for the selected call. In a private Telegram chat, AVA can send a PCM WAV of up to 64 KiB as a document named `call.wav`. Larger recordings, other playback formats, and recordings on Slack, WhatsApp or in shared chats open in AVA. A recording link expires after ten minutes or when Admin restarts. Open it while signed in with the AVA account linked to that chat. If it expires, ask for Listen again.
 
 Set `AVA_UI_BASE_URL` in Admin’s environment to the HTTPS origin operators use for AVA, such as `https://ava.example.org`, to send a clickable link. Without it, the chat supplies the path to append to the operator’s own AVA address. A local development install may use HTTP on a numeric loopback address.
+
+The isolated change builder receives Core’s fixed field definitions and a directory containing only agent slugs and display names. Operators may use ordinary language or an agent’s display name. If names match several agents, AVA asks which one and shows literal, safely escaped names and IDs. Directory names never supply replacement text. Core checks the chosen identity again before writing a draft; a changed or deleted identity requires a fresh request. Boolean meanings are interpreted from the sender’s verbatim typed request, while replacement text and numbers must occur in that sender’s words. Large installations send only mentioned identities once the full directory would exceed its bounded context.

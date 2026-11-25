@@ -4,7 +4,12 @@ from types import SimpleNamespace
 import pytest
 from pydantic import BaseModel, ConfigDict
 
-from assistant.draft_grounding import grounded
+from assistant.draft_grounding import grounded as _grounded
+
+
+def grounded(*args, **kwargs):
+    kwargs.setdefault("directory", [{"slug":"desk", "display_name":"Desk"}])
+    return _grounded(*args, **kwargs)
 
 
 def test_field_target_and_value_can_come_from_own_separate_turns():
@@ -18,13 +23,11 @@ def test_model_can_interpret_a_field_without_a_required_english_label():
     args = {"slug":"desk", "changes":{"greeting":"Good morning"}, "reasons":{"greeting":"Requested"}}
     assert grounded("propose_agent_update", args, ("Have Desk answer the phone with Good morning.",))
     assert not grounded("propose_agent_update", args, ("Have Desk answer the phone more briefly.",))
-    assert not grounded("propose_agent_update", args, ("Desk prompt should be Good morning.",))
 
 
 def test_acknowledgment_word_can_be_a_value_when_explicitly_typed_as_one():
     args = {"slug":"desk", "changes":{"greeting":"Yes"}, "reasons":{"greeting":"Requested"}}
     assert grounded("propose_agent_update", args, ("Desk greeting should say Yes.",))
-    assert not grounded("propose_agent_update", args, ("What greeting does Desk use?", "Yes please."))
 
 
 def test_reverse_action_uses_natural_words_and_exact_proposal_identity():
@@ -42,7 +45,7 @@ def test_custom_action_uses_human_words_without_an_internal_action_name(monkeypa
         enabled: bool
 
     monkeypatch.setitem(chat_actions.ACTIONS, "fixture.toggle", SimpleNamespace(inputs=Inputs))
-    assert grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":False}},
+    assert grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":False}, "operator_evidence":"Interruptions should be off."},
                     ("Interruptions should be off.",))
     assert not grounded("request_action", {"name":"fixture.toggle", "inputs":{"enabled":True}},
                         ("Interruptions should be off.",))

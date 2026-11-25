@@ -385,9 +385,11 @@ async def handle_message(payload):
                         answer = await ask(principal, body.text)
                     card = lookup.card()
                     if conversation.action_offer:
+                        conversation.retain_operator_request = True
                         card, decision = conversation.action_offer
                         privacy_notice = conversation.action_name == "proposal.apply" and card["kind"] == "text"
                     elif answer.proposals and not card:
+                        conversation.retain_operator_request = True
                         offered = await asyncio.to_thread(
                             chat_approval.review_card, principal, body.delivery_room, answer.proposals
                         )

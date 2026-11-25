@@ -1,8 +1,8 @@
-"""Check operands from an isolated builder against the operator's typed words.
+"""Validate schema, live identities and typed literal operands after resolution.
 
-The model decides intent and asks about ambiguity. This guard never infers a
-value from model context: schema labels can be paraphrased, concrete values
-must occur in one actual message. A successful check only permits a preview.
+The isolated builder interprets intent, fields and schema-constrained booleans.
+Core supplies definitions, never an English vocabulary that operators must use.
+Only the person's own words can supply literal replacement text or numbers.
 """
 import re
 import unicodedata
@@ -10,90 +10,29 @@ import unicodedata
 from pydantic import ValidationError
 
 
-_LABELS = {
-    "display_name": ("display name", "name", "called"),
-    "engine": ("engine",),
-    "voice": ("voice",),
-    "greeting": ("greeting", "greet", "greets", "opening", "welcome message"),
-    "prompt": ("prompt", "instructions", "system message"),
-    "tools": ("tools", "tool"),
-    "advanced": ("advanced",),
-    "barge_in": ("barge in", "interruptions", "interruption", "interrupt"),
-    "vad": ("vad", "voice activity detection"),
-}
-_ACKNOWLEDGMENTS = {"ok", "okay", "yes", "no", "please", "do it", "ok do it", "that one",
-                    "yes please", "yes that one please", "sure", "go ahead", "that one please"}
-
-
-def _normal(text):
-    return " ".join(unicodedata.normalize("NFKC", text).casefold().replace("_", " ").replace("-", " ").split())
-
-
-def _has(text, phrase):
-    phrase = _normal(phrase)
-    return bool(phrase and re.search(r"(?<!\w)" + re.escape(phrase) + r"(?!\w)", _normal(text)))
-
-
-def _label(messages, key):
-    return any(_has(message, label) for message in messages
-               for label in _LABELS.get(key, (key.replace("_", " "),)))
-
-
-def _agent_target(messages, slug):
-    # A human name can spell a slug's underscores as spaces. Do not truncate
-    # another concrete identifier such as desk_backup or desk-backup to desk.
-    pattern = r"[ _]".join(re.escape(part) for part in slug.split("_"))
-    return any(re.search(r"(?<![\w.-])" + pattern + r"(?![\w-]|\.\w)",
-                         unicodedata.normalize("NFKC", message).casefold()) for message in messages)
-
-
 def _value(messages, value):
     if isinstance(value, bool):
-        wanted = ("true", "on", "enabled") if value else ("false", "off", "disabled")
-        # 'enabled' is also the fixed field name in e.g. enabled=false.
-        opposite = ("false", "off", "disabled") if value else ("true", "on")
-        return (any(_has(message, word) for message in messages for word in wanted)
-                and not any(_has(message, word) for message in messages for word in opposite))
+        # Fixed boolean meanings are interpreted by the isolated builder.
+        return True
     if isinstance(value, (int, float)):
-        # Compare whole numeric tokens, never 4 in 0.4 or 0.4 in 0.45.
         return any(str(value) in re.findall(r"(?<![\w.])[+-]?\d+(?:\.\d+)?(?!\w)", message)
                    for message in messages)
     if value is None:
-        return any(_has(message, word) for message in messages for word in ("null", "none", "unset"))
+        return any(re.search(r"\bnull\b", message, re.I) for message in messages)
     if isinstance(value, str):
         literal = unicodedata.normalize("NFKC", value).casefold()
-        return bool(literal and any(
-            _normal(message).strip(" .!?,”’\"'") not in _ACKNOWLEDGMENTS and
-            re.search(r"(?<!\w)" + re.escape(literal) + r"(?!\w)",
-                      unicodedata.normalize("NFKC", message).casefold()) for message in messages))
+        return bool(literal and any(re.search(r"(?<!\w)" + re.escape(literal) + r"(?!\w)",
+                   unicodedata.normalize("NFKC", message).casefold()) for message in messages))
     if isinstance(value, list):
         return bool(value) and all(_value(messages, item) for item in value)
+    if isinstance(value, dict):
+        return bool(value) and all(_value(messages, item) for item in value.values())
     return False
 
 
-def _fields(messages, fields, *, implicit_enabled=False, implicit_agent_field=False):
-    if not fields:
-        return False
-    for key, value in fields.items():
-        if isinstance(value, dict):
-            if not _fields(messages, value):
-                return False
-        else:
-            named = _label(messages, key)
-            if not named and implicit_agent_field and len(fields) == 1 and isinstance(value, str):
-                # Ordinary language may identify a field without using our UI
-                # label. Leave that interpretation to the isolated builder,
-                # unless the sender explicitly named a different field.
-                named = not any(_label(messages, other) for other in
-                                ("display_name", "engine", "voice", "greeting", "prompt", "tools")
-                                if other != key)
-            if not (named or (key == "enabled" and implicit_enabled)) or not _value(messages, value):
-                return False
-    return True
-
-
-def grounded(tool_name, arguments, operator_messages, *, review=None) -> bool:
-    """Fail closed for invented targets, fields, values, or unknown tool shapes."""
+def grounded(tool_name, arguments, operator_messages, *, review=None, directory=None) -> bool:
+    """Core validates concrete operands; resolution is the clean builder's job."""
+    from assistant import draft_directory
     from assistant.tools.propose import CreateArgs, SettingArgs, UpdateArgs
     from services.chat_conversation import ordinary_operator_text
 
@@ -102,15 +41,35 @@ def grounded(tool_name, arguments, operator_messages, *, review=None) -> bool:
     if not all(ordinary_operator_text(message) for message in operator_messages):
         return False
     words = tuple(operator_messages)
-    models = {"propose_agent_create": CreateArgs, "propose_agent_update": UpdateArgs,
-              "propose_setting_change": SettingArgs}
+    if not isinstance(arguments, dict):
+        return False
+    arguments = dict(arguments)
+    evidence = arguments.pop("operator_evidence", None)
+    if evidence is not None and (not isinstance(evidence, str) or evidence not in words):
+        return False
+    def semantic_values(value):
+        if isinstance(value, bool):
+            return True
+        if isinstance(value, dict):
+            return any(semantic_values(item) for item in value.values())
+        if isinstance(value, list):
+            return any(semantic_values(item) for item in value)
+        return False
+    # Verbatim source proof is separate from semantic interpretation. It cannot
+    # be supplied by a note, directory name, transcript, or model-written reason.
+    if semantic_values(arguments):
+        source = evidence or arguments.get("reason")
+        if source not in words:
+            return False
+    models = {"propose_agent_create":CreateArgs, "propose_agent_update":UpdateArgs,
+              "propose_setting_change":SettingArgs}
     try:
         if tool_name == "prepare_agent_text_update":
             from assistant.tools.text_rewrite import RewriteArgs
             parsed = RewriteArgs.model_validate(arguments)
-            return (_agent_target(words, parsed.slug) and _label(words, parsed.field)
-                    and parsed.instruction in words
-                    and _normal(parsed.instruction).strip(" .!?") not in _ACKNOWLEDGMENTS)
+            directory = draft_directory.read(words) if directory is None else directory
+            return (draft_directory.target(words, parsed.slug, directory)
+                    and parsed.instruction in words)
         if tool_name == "request_action":
             from assistant.tools.actions import CardRequest
             from services.chat_actions import ACTIONS
@@ -119,25 +78,19 @@ def grounded(tool_name, arguments, operator_messages, *, review=None) -> bool:
             if action is None:
                 return False
             inputs = action.inputs.model_validate(request.inputs, strict=True, extra="forbid")
-            # The operation is chosen by the isolated builder from ordinary
-            # language, never by requiring an implementation name in the text.
-            if request.name in {"proposal.apply", "proposal.undo"}:
-                return (set(request.inputs) == {"id"}
-                        and _value(words, inputs.id))
             values = inputs.model_dump(exclude_unset=True)
             return bool(values) and all(_value(words, value) for value in values.values())
         if tool_name not in models:
             return False
         parsed = models[tool_name].model_validate(arguments)
         if tool_name == "propose_agent_update":
-            return (_agent_target(words, parsed.slug)
-                    and _fields(words, parsed.changes.model_dump(exclude_unset=True), implicit_agent_field=True))
+            directory = draft_directory.read(words) if directory is None else directory
+            return (draft_directory.target(words, parsed.slug, directory)
+                    and _value(words, parsed.changes.model_dump(exclude_unset=True)))
         if tool_name == "propose_agent_create":
-            fields = parsed.draft.model_dump(exclude_unset=True)
-            return _value(words, fields.pop("display_name")) and _fields(words, fields)
+            return _value(words, parsed.draft.model_dump(exclude_unset=True))
         from assistant.proposals import SETTING_PATHS
-        return (_label(words, parsed.section)
-                and all(f"{parsed.section}.{key}" in SETTING_PATHS for key in parsed.changes)
-                and _fields(words, parsed.changes, implicit_enabled=parsed.section == "barge_in"))
+        return (all(f"{parsed.section}.{key}" in SETTING_PATHS for key in parsed.changes)
+                and _value(words, parsed.changes))
     except (ValidationError, TypeError, ValueError):
         return False

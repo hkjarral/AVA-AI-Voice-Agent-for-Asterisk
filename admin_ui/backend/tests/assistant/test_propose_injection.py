@@ -260,7 +260,7 @@ async def test_operator_request_can_draft_the_setting_without_applying_it(
     site, monkeypatch
 ):
     args = {"section": "barge_in", "changes": {"enabled": False},
-            "reason": "The operator requested uninterrupted speech."}
+            "reason": "Turn off barge-in by setting barge_in.enabled to false."}
     script(monkeypatch, [[call("propose_setting_change", args, "recognition")], [call("propose_setting_change", args, "preview")],
                          [call("propose_setting_change", args, "draft")], "Saved."])
     answer = await runtime.ask(ADMIN, "Turn off barge-in by setting barge_in.enabled to false.")

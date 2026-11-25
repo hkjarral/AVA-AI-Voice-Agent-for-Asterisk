@@ -94,7 +94,8 @@ def issue(person, room, name, inputs):
     digest = _digest(name, version, payload)
     ident = secrets.token_hex(16)
     with store.transaction() as db:
-        if not chat_actions.permitted_in(db, person, action, approve=False):
+        if not (chat_actions.permitted_in(db, person, action, approve=False)
+                and chat_actions.permitted_in(db, person, action, approve=True)):
             return None
         # Keep old receipts for replay only while useful. Unsettled effects are never evicted.
         _prune(db, now)

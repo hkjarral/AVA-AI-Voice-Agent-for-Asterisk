@@ -175,7 +175,7 @@ def stage(db, person, room, receipt, turn, ref):
         raise ValueError("invalid_approval_card")
     if ref["action"] == "confirm":
         from services import chat_action_dispatch
-        admitted = chat_action_dispatch.load_in(db, person, room, ref, approve=False)
+        admitted = chat_action_dispatch.load_in(db, person, room, ref, approve=True)
     else:
         admitted = eligible(person, db, undo=ref["action"] == "undo")
     if not admitted:
@@ -281,6 +281,53 @@ def take(db, store, person, room, *, action, native, proof, implicit=False, for_
         return bound, row["receipt"]
     db.execute("UPDATE chat_decision_cards SET used=1 WHERE receipt=?", (row["receipt"],))
     return bound
+
+
+SUSPENDED_GUIDANCE = (
+    "Chat actions are suspended by the administrator. "
+    "Undo remains available in web Change History for eligible changes."
+)
+
+
+def suspension_notice(person, room, *, action, native, proof, implicit=False):
+    """Explain only an authentic, still-owned card; confer no approval authority."""
+    from services import chat_actions, chat_action_dispatch, chat_action_settings
+    if not chat_actions.direct(person) or action not in {"confirm", "apply", "undo"}:
+        return None
+    if not isinstance(native, str) or not NATIVE.fullmatch(native):
+        return None
+    if proof is not None and (not _valid(proof) or proof["action"] != action):
+        return None
+    store = chat_links._store()
+    with store.transaction() as db:
+        # Missing/corrupt policy fails closed without pretending an admin suspended it.
+        master = db.execute("SELECT enabled FROM chat_action_master WHERE id=1").fetchone()
+        if master is None or master[0] != 0 or not chat_authority.current_in(db, store, person):
+            return None
+        scope, now = _scope(person, room), int(_now())
+        rows = db.execute("""SELECT * FROM chat_decision_cards WHERE scope=? AND action=?
+            AND native=? AND expires>? LIMIT 2""", (scope, action, native, now)).fetchall()
+        if len(rows) != 1:
+            return None
+        row = rows[0]
+        bound = {"action":action, "id":row["item"], "version":row["version"], "hash":row["digest"]}
+        if proof is not None and proof != bound:
+            return None
+        if implicit:
+            turn = db.execute("SELECT turn FROM chat_decision_turns WHERE scope=? AND expires>?", (scope, now)).fetchone()
+            if proof is None or turn is None or row["turn"] != turn[0] or row["used"]:
+                return None
+        if action == "confirm":
+            loaded = chat_action_dispatch._bound(db, person, room, bound)
+            if loaded is None:
+                return None
+            _, entry, _ = loaded
+        else:
+            entry = chat_actions.ACTIONS["proposal." + action]
+        if (not chat_actions.authorized_in(db, person, entry, approve=True)
+                or not chat_action_settings._switch(db, entry)["enabled"]):
+            return None
+        return SUSPENDED_GUIDANCE
 
 
 _decision = ContextVar("bound_chat_decision", default=None)

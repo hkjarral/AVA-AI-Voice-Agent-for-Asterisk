@@ -162,6 +162,8 @@ class Conversation:
     allow_action_requests: bool = False
     action_offer: tuple | None = None
     action_name: str | None = None
+    retain_operator_request: bool = False
+    call_content_observed: bool = False
 
     def operator_messages(self, current) -> tuple[str, ...]:
         """Only this sender's confirmed ordinary questions, never model context.
@@ -175,7 +177,7 @@ class Conversation:
         prior = ()
         if self.actor.group_id is None and chat_memory.is_current(self.actor, self.room, self.state.epoch):
             prior = tuple(turn["question"] for turn in self.state.turns
-                          if not turn.get("refs") and not turn.get("from_feed")
+                          if all(ref.get("kind") == "proposal" for ref in turn.get("refs", ())) and not turn.get("from_feed")
                           and ordinary_operator_text(turn.get("question")))
         return (*prior, current)
 
@@ -191,6 +193,9 @@ class Conversation:
         for shown, ref in self.shown_ids.items():
             if shown in reply or shown in question:
                 self.remember_ref(ref["kind"], ref["id"])
+        if (self.retain_operator_request and not self.call_content_observed and ordinary_operator_text(question)
+                and all(ref["kind"] == "proposal" for ref in self.refs)):
+            return question, "Showed the requested information."
         if card is not None or self.private or self.refs:
             return "", "Showed the requested information."
         return question, reply
@@ -199,11 +204,13 @@ class Conversation:
         # Values reaching this hook already passed the dispatcher's capability and
         # projection checks. Persist only verified identifiers or neutral receipts.
         if name in {"list_calls", "list_active_calls"}:
+            self.call_content_observed = True
             key = "calls" if name == "list_calls" else "sessions"
             for item in value.get(key, []):
                 self.remember_ref("call", item.get("call_id"))
             self.private = True
         elif name in {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}:
+            self.call_content_observed = True
             if value.get("found"):
                 self.remember_ref("call", args.get("call_id"))
                 self.remember_ref("call", value.get("other_call_id"))

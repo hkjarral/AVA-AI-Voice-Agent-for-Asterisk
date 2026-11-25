@@ -198,7 +198,10 @@ def _safe_turn(question, reply, refs):
             return None
         references.append({"kind": ref["kind"], "id": item_id})
     if references:
-        question, reply = "", "Showed referenced items."
+        from services.chat_conversation import ordinary_operator_text
+        keep_question = (all(ref["kind"] == "proposal" for ref in references)
+                         and ordinary_operator_text(question))
+        question, reply = question if keep_question else "", "Showed referenced items."
     elif contains_sensitive_text(question) or contains_sensitive_text(reply):
         return None
     return question[:4000], reply[:8000], json.dumps(references, separators=(",", ":"))

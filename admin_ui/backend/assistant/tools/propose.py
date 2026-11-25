@@ -158,6 +158,10 @@ def _create(principal, kind, target, requested, reasons, summary, *, expected_te
                 raise ToolError("superseded")
         try:
             session = active_session.get()
+            if session and session.directory is not None:
+                from assistant.draft_directory import read as current_directory
+                if current_directory(session.directory_words) != session.directory:
+                    raise ToolError("superseded")
             review = session.review if session else None
             if review and not review.permits(kind, target, requested):
                 raise ToolError("forbidden")

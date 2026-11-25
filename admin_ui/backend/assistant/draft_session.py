@@ -15,6 +15,8 @@ class DraftSession:
     created: dict[str, str] = field(default_factory=dict)
 
     review: ReviewSetting | None = None
+    directory: list[dict] | None = None
+    directory_words: tuple[str, ...] = ()
     seen: set[str] = field(default_factory=set)
     pending: set[str] = field(default_factory=set)
     scoped_fields: set[tuple] = field(default_factory=set)

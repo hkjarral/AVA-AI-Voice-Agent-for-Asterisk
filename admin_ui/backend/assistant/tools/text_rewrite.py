@@ -74,13 +74,3 @@ async def prepare(principal, raw_args):
     authorize(principal)
     args = RewriteArgs.model_validate(raw_args)
     return await asyncio.to_thread(_read, principal, args)
-
-
-def unique_scope(words, slug, field):
-    """Resolve ambiguity using trusted identities without giving a directory to the model."""
-    from assistant.draft_grounding import _agent_target, _label
-    if any(_label(words, other) for other in ("greeting", "prompt") if other != field):
-        return False
-    with AgentsStore() as store:
-        named = {agent["slug"] for agent in store.list_all() if _agent_target(words, agent["slug"])}
-    return named == {slug}

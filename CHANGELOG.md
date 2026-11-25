@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Direct-chat action requests explain when an authorized administrator must request the card. Suspended cards give their original approver web Undo guidance, and safe operator-typed draft requests remain available for follow-ups while bot replies stay neutral.
+
 - Operators can shorten or translate a named Agent greeting or prompt without typing its replacement. AVA reads only the named current text, isolates the rewrite from other context and tools, and checks the field is still current before saving a draft for human approval. These drafts use the same reviewed proposal writer as other agent edits.
 
 - Operators can ask for changes in their own words in Ask AVA and direct chat. AVA prepares the draft or confirmation card from the operator’s typed messages and asks for missing details. Personal notes, business profiles, call content and previous bot replies can inform discussion without supplying a change’s target or values.
