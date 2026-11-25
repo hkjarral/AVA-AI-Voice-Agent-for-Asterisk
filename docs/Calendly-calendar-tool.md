@@ -1,5 +1,7 @@
 # Calendly appointment booking
 
+For the portal setup and the matching AVA controls, see [Connect Calendly](tool-integration-setup.md#connect-calendly).
+
 Calendly is an optional provider adapter for installations that already use
 Calendly. It is not Ava's generic appointment-booking layer and it is not
 required for booking. Direct API booking requires a paid Calendly plan. For a

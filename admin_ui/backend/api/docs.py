@@ -23,7 +23,7 @@ DOC_CATEGORIES = {
             {"file": "Configuration-Reference.md", "title": "Configuration Reference", "description": "All YAML settings explained"},
             {"file": "TOOL_CALLING_GUIDE.md", "title": "Tool Calling Guide", "description": "AI-powered actions and integrations"},
             {"file": "HTTP-Tool-Templates.md", "title": "HTTP Tool Templates", "description": "Phase-aware validation, synthetic previews and transcripts"},
-            {"file": "tool-integration-setup.md", "title": "Set Up External Tool Services", "description": "Connect Pushover, SMTP and Resend for tool notifications"},
+            {"file": "tool-integration-setup.md", "title": "Set Up External Tool Services", "description": "Connect Pushover, email services, Google Calendar, Microsoft Calendar and Calendly"},
             {"file": "Pushover.md", "title": "Pushover Tool", "description": "Named notifications, recipients/groups, summaries and testing"},
             {"file": "Appointment-booking-providers.md", "title": "Appointment Booking Providers", "description": "Self-hosted MCP booking and optional provider adapters"},
             {"file": "Calendly-calendar-tool.md", "title": "Optional Calendly Adapter", "description": "Paid-provider booking, confirmation and uncertain outcomes"},

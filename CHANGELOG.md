@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The calendar tool editors now guide Google Calendar sharing, Microsoft Entra device sign-in and Calendly token setup through a read-only access check and an optional test booking.
+
 - Pushover and both email tools include setup steps for recipient keys, SMTP relays and Resend sender domains. Each guide explains how to verify delivery with a designated recipient. Existing mail configurations now display their environment selector or the engine’s Resend default.
 
 - Modular speech and local server fields now show service-specific credential instructions, including CAMB AI, Google Cloud Text-to-Speech and the shared Local AI Server token.

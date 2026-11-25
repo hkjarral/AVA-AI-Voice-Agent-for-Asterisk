@@ -1,5 +1,5 @@
 import { Field, Select, TextArea, TextInput } from '@/components/ui';
-import { EmailProviderSettings } from './ExternalToolSetupGuide';
+import { EmailProviderSettings, ExternalToolSetupGuide } from './ExternalToolSetupGuide';
 import { ToolSection } from './toolSections';
 import TransferHandoffFields from './TransferHandoffFields';
 import EndpointDiscoveryModal from './EndpointDiscoveryModal';
@@ -3308,6 +3308,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                         onChange={(e) => updateNestedConfig('google_calendar', 'enabled', e.target.checked)}
                         className="mb-0 border-0 p-0 bg-transparent"
                     />
+                    {(section === undefined || section === 'google_calendar') && <ExternalToolSetupGuide title="Connect Google Calendar"/>}
                     {config.google_calendar?.enabled && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 space-y-4">
                             {/* Tool-level defaults applied to get_free_slots when the LLM doesn't override per-call.
@@ -3845,6 +3846,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                         onChange={(e) => updateNestedConfig('microsoft_calendar', 'enabled', e.target.checked)}
                         className="mb-0 border-0 p-0 bg-transparent"
                     />
+                    {(section === undefined || section === 'microsoft_calendar') && <ExternalToolSetupGuide title="Connect Microsoft Calendar"/>}
                     {config.microsoft_calendar?.enabled && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 space-y-4">
                             <div>

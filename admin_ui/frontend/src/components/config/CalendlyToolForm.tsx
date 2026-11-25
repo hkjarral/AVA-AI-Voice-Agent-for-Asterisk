@@ -1,3 +1,4 @@
+import { ExternalToolSetupGuide } from './ExternalToolSetupGuide';
 import { Select, TextInput, Toggle } from '@/components/ui';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -98,6 +99,7 @@ export default function CalendlyToolForm({ config, onChange, onSave }: { config:
             <p>{connection.id ? `${connection.name} · ${connection.timezone} · ${connection.enabled ? 'Scheduling enabled' : 'Scheduling paused'}` : 'Not connected'}</p>
             <a href="https://calendly.com/integrations/api_webhooks" target="_blank" rel="noopener noreferrer" className="text-primary underline">Open Calendly to create a personal access token</a>
             <p className="text-xs text-muted-foreground">Scopes: users:read, event_types:read, availability:read, scheduled_events:write. Saved tokens are never displayed.</p>
+            <ExternalToolSetupGuide title="Connect Calendly"/>
             <label className="block text-sm">{connection.id ? 'Replace saved token' : 'Personal access token'}<TextInput className={input} type="password" autoComplete="off" value={candidate} onChange={e => changeCandidate(e.target.value)} /></label>
             {!connection.id && <p className="text-xs text-muted-foreground">Enter a token to verify your connection. Booking stays paused when you save it.</p>}
             <div className="flex flex-wrap gap-2">

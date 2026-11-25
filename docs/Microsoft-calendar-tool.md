@@ -1,5 +1,7 @@
 # Microsoft Calendar booking and invitations
 
+For the portal setup and the matching AVA controls, see [Connect Microsoft Calendar](tool-integration-setup.md#connect-microsoft-calendar).
+
 `microsoft_calendar` books appointments in a configured Microsoft 365 calendar,
 optionally includes caller-confirmed attendees, and can cancel or reschedule a
 booking created during the **same call**. Changes to bookings from earlier calls
