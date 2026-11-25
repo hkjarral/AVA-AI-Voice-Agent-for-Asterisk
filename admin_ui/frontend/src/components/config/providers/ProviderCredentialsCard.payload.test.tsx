@@ -40,3 +40,30 @@ it.each([
     if (title === 'your inference endpoint' || title === 'Google Cloud Speech-to-Text')
         expect(guide?.querySelector('a[href*="aistudio"], a[href*="platform.openai.com"]')).toBeNull();
 });
+
+it.each([
+    ['stt','groq','Groq'],
+    ['stt','azure','Azure Speech'],
+    ['stt','openai','OpenAI'],
+    ['tts','openai','OpenAI'],
+    ['tts','elevenlabs','ElevenLabs'],
+    ['tts','deepgram','Deepgram'],
+    ['tts','google','Google Cloud Text-to-Speech'],
+    ['tts','cambai','CAMB AI'],
+    ['llm','local','Local AI Server'],
+])('shows the matching setup beside the modular %s/%s secret input', (capability,type,title) => {
+    render(<MemoryRouter><GenericProviderForm config={{type,name:'custom_'+capability,capabilities:[capability]}} isNew onChange={vi.fn()}/></MemoryRouter>);
+    const details=screen.getByText('Set up '+title+' credentials',{selector:'summary'}).closest('details');
+    expect(details?.parentElement?.querySelector('input[type=password]')).toBeTruthy();
+    expect(details?.querySelectorAll('li').length).toBeGreaterThanOrEqual(4);
+});
+
+it.each([
+    ['stt',{stt_base_url:'https://operator.example.com/v1/audio/transcriptions'}],
+    ['tts',{tts_base_url:'https://operator.example.com/v1/audio/speech'}],
+    ['tts',{tts_realtime_base_url:'wss://operator.example.com/v1/realtime'}],
+])('uses the endpoint operator guide for custom %s audio addresses', (capability,override) => {
+    render(<MemoryRouter><GenericProviderForm config={{type:'openai',name:'custom_'+capability,capabilities:[capability],...override}} isNew onChange={vi.fn()}/></MemoryRouter>);
+    expect(screen.getByText('Set up your inference endpoint credentials',{selector:'summary'})).toBeTruthy();
+    expect(screen.queryByText('Set up OpenAI credentials',{selector:'summary'})).toBeNull();
+});

@@ -129,11 +129,32 @@ Checked on November 24, 2026 against the provider documentation and the AVA cred
 3. In the modular provider choose **Google Cloud STT**, confirm the speech endpoint and language, then use **Additional Configuration Fields → Add Field** to set `credentials_path` to the absolute path inside the engine. The path is stored in configuration. Clear any explicit API key for this provider when using service-account authentication.
 4. Save and apply the provider, then test recognition with a short synthetic phrase. If access is denied, confirm the engine can read the mounted file, the account can recognize speech and the Speech-to-Text API is enabled in that account's project. [Google speech access roles](https://docs.cloud.google.com/speech-to-text/docs/v1/iam)
 
+## Google Cloud Text-to-Speech
+
+1. In Google Cloud Console select the project for synthesized speech. Enable **Cloud Text-to-Speech API** in **APIs & Services → Library**. Ask the project administrator to confirm billing and access to the intended voice. [Google Cloud Text-to-Speech authentication](https://docs.cloud.google.com/text-to-speech/docs/authentication)
+2. Ask the project administrator to supply an approved service account for AVA. Provision its JSON credential as a protected, read-only file at a path available inside the engine. Keep the contents out of the provider form. [Google service account keys](https://docs.cloud.google.com/iam/docs/keys-create-delete)
+3. In **Providers**, choose the **Google Cloud TTS** subtype, select the voice, and use **Additional Configuration Fields → Add Field** to set `credentials_path` to the file's absolute engine-side path. Clear any explicit **API Key** on this instance when using a service account.
+4. Save and apply the provider. Try a short synthetic phrase through the selected pipeline. For a permission error, verify the enabled API, project and engine file access. For a voice error, confirm the voice name and language with the Google Cloud operator.
+
+## CAMB AI
+
+1. Sign in to CAMB.AI Studio using the account with access to the intended model. Open **Account settings** and find the API key controls. [CAMB.AI authentication](https://docs.camb.ai/getting-started/authentication)
+2. Generate the key and copy its value into your password manager. Confirm which numeric voice ID and MARS speech model the account can use. [CAMB streaming speech](https://docs.camb.ai/api-reference/endpoint/create-tts-stream)
+3. In AVA **Environment** set `CAMB_API_KEY`, save the change and apply it to the engine in a safe window. In **Providers → CAMB AI** enter `${CAMB_API_KEY}` in **API Key** and select the voice ID, speech model and language.
+4. Save the provider and test a short synthetic phrase. For rejected credentials check the account and key. For a permission or voice error check the account's access to that model and numeric voice ID.
+
+## Local AI Server
+
+1. Ask the operator of the local inference server for its WebSocket address and whether it requires a token. For a separate server the operator sets `LOCAL_WS_AUTH_TOKEN` in that server's protected environment before restarting it.
+2. Exchange the installation token through the organization's secret manager. Configure the matching `LOCAL_WS_AUTH_TOKEN` on the engine. A server listening beyond loopback requires authentication and restricted network access.
+3. In the local modular provider enter the server's **WebSocket URL** and the environment reference `${LOCAL_WS_AUTH_TOKEN}` under **Auth Token**. For an intentionally unauthenticated loopback server leave the token empty. Save and apply the settings.
+4. Run the installation's local speech or model test. For a connection failure check the address and route from the engine. For a rejected handshake ask the server operator to check that both sides loaded the same current token. The installation guide in `docs/LOCAL_ONLY_SETUP.md` includes the two-server configuration and the WebSocket test.
+
 ## your inference endpoint
 
 1. Check the configured API address and identify the operator responsible for that host. Ask them for the permitted API base URL, a supported model ID and the authentication method used for AVA.
 2. Obtain any required credential from that operator's portal or deployment administrator. Confirm that the supplied key is intended for the configured hostname. Store it in your password manager.
-3. Select the correct provider type and set its base URL and model. Save the provider and attach its key in the credential card. For an intentionally unauthenticated, trusted self-hosted OpenAI-compatible LLM, the AVA card documents the literal placeholder `not-needed`.
+3. Select the correct provider type and set its base URL and model. Save the provider and attach its key in the credential card where offered. For a modular audio field using an environment reference, enter that reference in **API Key** and store the endpoint's actual key in **Environment**. Check each configured audio endpoint before using its transport. For an intentionally unauthenticated, trusted self-hosted OpenAI-compatible LLM, the AVA card documents the literal placeholder `not-needed`.
 4. Run a short synthetic request against the selected endpoint. For a connection failure, check the address and network route from the engine. If authentication or model selection fails, confirm the key, permissions and model ID with the endpoint operator.
 
 ## Save and verify in AVA

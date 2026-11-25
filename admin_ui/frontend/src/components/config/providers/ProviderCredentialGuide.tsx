@@ -11,12 +11,14 @@ const names = new Map(Object.entries({
     elevenlabs_key: 'ElevenLabs', ELEVENLABS_API_KEY: 'ElevenLabs',
     xai_key: 'xAI', XAI_API_KEY: 'xAI',
     DEEPSEEK_API_KEY: 'DeepSeek', TELNYX_API_KEY: 'Telnyx', MINIMAX_API_KEY: 'MiniMax',
+    CAMB_API_KEY: 'CAMB AI', LOCAL_WS_AUTH_TOKEN: 'Local AI Server',
     GOOGLE_APPLICATION_CREDENTIALS: 'Vertex AI', AZURE_SPEECH_KEY: 'Azure Speech',
     FISH_AUDIO_API_KEY: 'Fish Audio', kroko_api_key: 'Kroko Cloud', KROKO_API_KEY: 'Kroko Cloud',
     kokoro_api_key: 'Kokoro API', KOKORO_API_KEY: 'Kokoro API',
 }));
 const issuerByOrigin = new Map(Object.entries({
     'https://api.openai.com': 'OpenAI',
+    'wss://api.openai.com': 'OpenAI',
     'https://api.deepseek.com': 'DeepSeek',
     'https://api.groq.com': 'Groq',
     'https://api.telnyx.com': 'Telnyx',
@@ -36,7 +38,7 @@ export function endpointCredentialProcedure(address: unknown) {
     }
 }
 
-const completeProcedures = new Set(['Vertex AI','Azure Speech','Fish Audio','Kroko Cloud','Kokoro API', 'Google Cloud Speech-to-Text', 'your inference endpoint']);
+const completeProcedures = new Set(['Vertex AI','Azure Speech','Fish Audio','Kroko Cloud','Kokoro API', 'Google Cloud Speech-to-Text', 'Google Cloud Text-to-Speech', 'CAMB AI', 'Local AI Server', 'your inference endpoint']);
 
 const [introduction, ...parts] = manual.trim().split(/^## /m);
 const checked = introduction.split('\n').find(line => line.startsWith('Checked on'));
