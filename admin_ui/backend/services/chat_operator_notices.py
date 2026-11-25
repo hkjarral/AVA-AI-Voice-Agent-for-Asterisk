@@ -13,7 +13,7 @@ from services import alerts, chat_alert_facts, chat_authority, chat_links
 KIND = "operator_notice"
 LABELS = {
     "phone_line_down": "Phone line needs checking",
-    "extension_offline": "Transfer endpoint offline",
+    "extension_offline": "Extension phone offline",
     "agent_failing": "Agent calls failing",
     "unanswered_transfer": "Transfer unanswered",
     "caller_waiting": "Caller waiting",
@@ -274,28 +274,85 @@ def _scan(db, row, now, occurrence=None):
                     "UPDATE chat_operator_notice_cursor SET source_id=?,seq=?,anchor=? WHERE link_id=? AND kind=?",
                     (identity, cursor, _anchor(prior), row["link_id"], kind),
                 )
-            condition = "t.seq=?" if occurrence is not None else "t.seq>?"
-            has_facts = any(col[1] == "facts" for col in source.execute("PRAGMA table_info(chat_alert_transitions)"))
-            facts_column = "CASE WHEN length(t.facts)<=256 THEN t.facts END" if has_facts else "NULL"
-            item = source.execute(
-                f"""SELECT t.seq,t.alert_id,t.phase,t.at,a.kind,{facts_column} AS facts
-                FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id
-                WHERE {condition} AND a.kind=? AND t.at>=? AND t.at>=? AND t.at<=?
-                  AND (a.kind!='daily_all_is_well' OR t.phase='opened')
-                ORDER BY t.seq LIMIT 1""",
-                (
-                    occurrence if occurrence is not None else cursor,
-                    kind,
-                    state["started"],
-                    now - RETENTION,
-                    now,
-                ),
-            ).fetchone()
-            if not item or _anchor(item) is None:
+            skipped = json.loads(row["event_spec"]).get("_summary_skip", [])
+            if not isinstance(skipped, list) or len(skipped) > 500:
                 return None
+            suppressed = {
+                item.get("seq"): item.get("anchor")
+                for item in skipped
+                if isinstance(item, dict)
+                and item.get("source_id") == identity
+                and type(item.get("seq")) is int
+            }
+            has_facts = any(
+                col[1] == "facts"
+                for col in source.execute("PRAGMA table_info(chat_alert_transitions)")
+            )
+            facts_column = (
+                "CASE WHEN length(t.facts)<=256 THEN t.facts END"
+                if has_facts
+                else "NULL"
+            )
+            for _ in range(501):
+                condition = "t.seq=?" if occurrence is not None else "t.seq>?"
+                item = source.execute(
+                    f"""SELECT t.seq,t.alert_id,t.phase,t.at,a.kind,{facts_column} AS facts
+                    FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id
+                    WHERE {condition} AND a.kind=? AND t.at>=? AND t.at>=? AND t.at<=?
+                      AND (a.kind!='daily_all_is_well' OR t.phase='opened')
+                    ORDER BY t.seq LIMIT 1""",
+                    (
+                        occurrence if occurrence is not None else cursor,
+                        kind,
+                        state["started"],
+                        now - RETENTION,
+                        now,
+                    ),
+                ).fetchone()
+                if not item or _anchor(item) is None:
+                    return None
+                if item["phase"] != "resolved" or suppressed.get(
+                    item["seq"]
+                ) != _anchor(item):
+                    break
+                # This close was already included in a consumed two-ended summary.
+                # Advance only this exact row; interleaved episodes remain eligible.
+                if occurrence is not None:
+                    return None
+                cursor = item["seq"]
+                db.execute(
+                    "UPDATE chat_operator_notice_cursor SET seq=?,anchor=? WHERE link_id=? AND kind=?",
+                    (cursor, _anchor(item), row["link_id"], kind),
+                )
+            else:
+                return None
+            pair = None
+            if (
+                item["phase"] == "opened"
+                and item["seq"] > cursor
+                and kind in RECOVERY
+                and len([seq for seq in suppressed if seq > cursor]) < 500
+            ):
+                pair = source.execute(
+                    f"""SELECT t.seq,t.alert_id,t.phase,t.at,{facts_column} AS facts FROM chat_alert_transitions t
+                    WHERE t.alert_id=? AND t.phase='resolved' AND t.seq>? AND t.at>=? AND t.at<=?""",
+                    (item["alert_id"], item["seq"], item["at"], now),
+                ).fetchone()
             measurements = chat_alert_facts.read(item["facts"], kind, item["phase"])
             return {
                 **({"facts": measurements} if measurements else {}),
+                **(
+                    {
+                        "ended_seq": pair["seq"],
+                        "ended_anchor": _anchor(pair),
+                        "ended_at": pair["at"],
+                        "ended_facts": chat_alert_facts.read(
+                            pair["facts"], kind, "resolved"
+                        ),
+                    }
+                    if pair
+                    else {}
+                ),
                 "source_id": identity,
                 "seq": item["seq"],
                 "anchor": _anchor(item),
@@ -341,6 +398,30 @@ def authorize(db, store, row, actor, occurrence, now, zone, *, consume=False):
     if state is None or occurrence <= state[0]:
         return False
     if consume:
+        spec = json.loads(row["event_spec"])
+        skip = [
+            item
+            for item in spec.get("_summary_skip", [])
+            if isinstance(item, dict)
+            and item.get("source_id") == proof["source_id"]
+            and type(item.get("seq")) is int
+            and item["seq"] > state[0]
+        ]
+        if "ended_seq" in proof:
+            entry = {
+                "source_id": proof["source_id"],
+                "seq": proof["ended_seq"],
+                "anchor": proof["ended_anchor"],
+            }
+            if entry not in skip:
+                skip.append(entry)
+        if len(skip) > 500:
+            return False
+        spec["_summary_skip"] = skip
+        db.execute(
+            "UPDATE chat_subscriptions SET event_spec=? WHERE handle=?",
+            (json.dumps(spec), row["handle"]),
+        )
         # Commit this fence before releasing text to the native sender. A killed
         # process or uncertain native finish can lose a notice, never replay it.
         db.execute(
@@ -396,20 +477,68 @@ def release_held(db, row):
     )
 
 
+RECOVERY = {
+    "phone_line_down": "The phone line check is passing again",
+    "extension_offline": "The selected extension's phone is reachable again",
+    "agent_failing": "A new successful processing step was recorded for the agent's calls",
+    "caller_waiting": "The observed wait ended",
+    "unusual_activity": "Recorded call activity is below the configured threshold again",
+}
+NEXT_STEP = {
+    "phone_line_down": "Check the phone line in Asterisk. This check does not confirm incoming calls or count missed calls.",
+    "extension_offline": "Check the selected extension and its phone. Reachability does not show whether a person is available.",
+    "agent_failing": "Open AVA Call History to review the recorded processing steps.",
+    "caller_waiting": "Check active calls and the waiting caller's current status. An ended wait does not prove that anyone answered.",
+    "unusual_activity": "Open AVA Call History to review the recorded call counts.",
+}
+
+
+def local_stamp(value):
+    from api.calls import _get_server_timezone
+
+    return datetime.fromtimestamp(value, _get_server_timezone()).strftime(
+        "%Y-%m-%d %H:%M %Z"
+    )
+
+
 def text(spec, actor=None, *, db=None):
     proof = spec.get("notice") or {}
     label = LABELS.get(proof.get("alert_kind"))
     if label is None or proof.get("phase") not in {"opened", "resolved"}:
         return None
-    if proof["alert_kind"] in {"unanswered_transfer", "callback_requested"} and proof["phase"] == "resolved":
+    if (
+        proof["alert_kind"] in {"unanswered_transfer", "callback_requested"}
+        and proof["phase"] == "resolved"
+    ):
         from services.chat_alert_history_details import completion_text
+
         return completion_text(proof, actor, db=db)
-    stamp = datetime.fromtimestamp(proof["at"], timezone.utc).strftime(
-        "%Y-%m-%d %H:%M UTC"
+    stamp = local_stamp(proof["at"])
+    if "ended_seq" in proof and proof["alert_kind"] in RECOVERY:
+        opening_scope = chat_alert_facts.describe(
+            proof.get("facts"), proof["alert_kind"], "opened"
+        )
+        closing_scope = chat_alert_facts.describe(
+            proof.get("ended_facts"), proof["alert_kind"], "resolved"
+        )
+        return (
+            f"Earlier: {label}. Recorded at {stamp}. "
+            + opening_scope
+            + f"{RECOVERY[proof['alert_kind']]}. Recorded at {local_stamp(proof['ended_at'])}. "
+            + closing_scope
+            + NEXT_STEP[proof["alert_kind"]]
+        )
+    scope = chat_alert_facts.describe(
+        proof.get("facts"), proof["alert_kind"], proof["phase"]
     )
-    scope = chat_alert_facts.describe(proof.get("facts"), proof["alert_kind"], proof["phase"])
-    if proof["alert_kind"] == "phone_line_down" and proof["phase"] == "resolved" and not scope:
-        scope = "A complete outage duration and missed-call count could not be verified. "
+    if (
+        proof["alert_kind"] == "phone_line_down"
+        and proof["phase"] == "resolved"
+        and not scope
+    ):
+        scope = (
+            "A complete outage duration and missed-call count could not be verified. "
+        )
     if proof["alert_kind"] == "daily_all_is_well":
         scope = (
             "At the recorded check time, fresh evidence covered the engine and PBX, "
@@ -418,12 +547,20 @@ def text(spec, actor=None, *, db=None):
         )
     return (
         ("Resolved: " if proof["phase"] == "resolved" else "Observed: ")
-        + label
+        + (
+            RECOVERY.get(proof["alert_kind"], label)
+            if proof["phase"] == "resolved"
+            else label
+        )
         + f". Recorded at {stamp}. "
         + scope
-        + ("Open AVA Call History to review the follow-up. Acknowledging this notice does not complete it."
-           if proof["alert_kind"] in {"unanswered_transfer", "callback_requested"}
-           else "Open AVA Home to check the evidence.")
+        + (
+            "Open AVA Call History to review the follow-up. Acknowledging this notice does not complete it."
+            if proof["alert_kind"] in {"unanswered_transfer", "callback_requested"}
+            else NEXT_STEP.get(
+                proof["alert_kind"], "Open AVA Home to check the evidence."
+            )
+        )
     )
 
 

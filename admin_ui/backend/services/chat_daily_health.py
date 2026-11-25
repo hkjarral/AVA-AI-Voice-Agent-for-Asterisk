@@ -506,3 +506,98 @@ async def collect(*, now, policy, pbx, targets, clock=None):
         )
     except Exception:
         return None
+
+
+def status(*, now=None):
+    """Read why a daily notice is withheld; a single healthy source is no all-clear."""
+    import time, json, sqlite3
+    from services import alerts, pbx_commands, pbx_registration_monitor
+    from services.chat_report_events import _reader
+    from services.chat_alert_sources import reference
+
+    stamp = float(time.time() if now is None else now)
+    unknown = {
+        "state": "withheld",
+        "reason": "line_evidence_unknown",
+        "message": "Daily checks are withheld until current phone-line evidence can be verified.",
+    }
+    if not pbx_commands.registration_reads_enabled():
+        return {
+            "state": "withheld",
+            "reason": "line_checks_disabled",
+            "message": "Daily checks are withheld while local phone-line checks are disabled. Enable them to verify the outgoing line.",
+        }
+    try:
+        with _reader(alerts._path()) as db:
+            if db is None:
+                return unknown
+            row = db.execute(
+                "SELECT sample FROM registration_poll WHERE id=1"
+            ).fetchone()
+            key = db.execute(
+                "SELECT value FROM chat_alert_meta WHERE name='private_key'"
+            ).fetchone()
+            if not row or not row[0] or not key or not isinstance(key[0], bytes):
+                return unknown
+            sample = pbx_commands.RegistrationObservation.model_validate_json(row[0])
+            if (
+                sample.coverage != "known"
+                or not stamp - pbx_registration_monitor.MAX_AGE
+                <= sample.observed_at
+                <= stamp
+                or not sample.registrations
+            ):
+                return unknown
+            if any(r.status == "stopped" for r in sample.registrations):
+                return unknown
+            bad = [
+                r
+                for r in sample.registrations
+                if r.status in {"unregistered", "rejected"}
+            ]
+            if not bad:
+                return {
+                    "state": "checking",
+                    "reason": "other_checks_required",
+                    "message": "The outgoing line check is current. A daily notice still requires fresh evidence for every applicable check.",
+                }
+            unseen = False
+            for line in bad:
+                subject = reference(key[0], "trunk", line.registration_id)
+                prior = db.execute(
+                    "SELECT memory FROM chat_alert_rule_memory WHERE kind='phone_line_down' AND subject=?",
+                    (subject,),
+                ).fetchone()
+                if not prior:
+                    return unknown
+                memory = json.loads(prior[0])
+                if (
+                    memory.get("last_sample") != sample.observed_at
+                    or memory.get("unknown_since") is not None
+                ):
+                    return unknown
+                seen = db.execute(
+                    "SELECT value FROM chat_alert_meta WHERE name=?",
+                    ("line_seen:" + subject,),
+                ).fetchone()
+                if not seen and not memory.get("was_online"):
+                    unseen = True
+            if unseen:
+                line = (
+                    "The main phone line has"
+                    if len(sample.registrations) == 1
+                    else "One or more phone lines have"
+                )
+                return {
+                    "state": "withheld",
+                    "reason": "line_not_seen_working",
+                    "message": line
+                    + " not been seen working since AVA started. Daily checks are withheld; check the line in Asterisk. AVA has not measured incoming calls.",
+                }
+            return {
+                "state": "withheld",
+                "reason": "line_not_currently_working",
+                "message": "The outgoing phone-line check is not currently passing. Daily checks are withheld; check the line in Asterisk.",
+            }
+    except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, KeyError):
+        return unknown

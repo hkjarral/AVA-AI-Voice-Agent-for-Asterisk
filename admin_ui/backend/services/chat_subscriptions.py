@@ -628,7 +628,9 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                 if not chat_operator_notices.authorize(db,store,row,actor,occurrence,now,_zone(),consume=True):
                     return _held(db,row,now,"operator_notice_changed")
                 from services import chat_notice_actions, chat_wait_details
-                if (spec["notice"]["alert_kind"] == "caller_waiting"
+                if "ended_seq" in spec["notice"]:
+                    card=None
+                elif (spec["notice"]["alert_kind"] == "caller_waiting"
                         and spec["notice"]["phase"] == "opened"):
                     card = chat_wait_details.card(actor, spec["notice"], text)
                     if (card is not None
@@ -706,7 +708,8 @@ async def exchange(payload):
             text = chat_operator_notices.text(spec, actor)
             if (cmd.op == "attempt"
                     and spec["notice"].get("alert_kind") == "caller_waiting"
-                    and spec["notice"].get("phase") == "opened"):
+                    and spec["notice"].get("phase") == "opened"
+                    and "ended_seq" not in spec["notice"]):
                 from services import chat_wait_details
                 wait_text = await chat_wait_details.private_text(actor, spec["notice"])
         elif kind == chat_call_feed.EVENT_KIND:

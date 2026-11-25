@@ -33,7 +33,7 @@ const thresholdHelp: Record<Threshold, [string,string]> = {
     repeat_count: ['calls', 'How many calls from the same known number trigger a warning.'],
     repeat_window: ['seconds', 'How far back to count calls from the same number.'],
 };
-type Snapshot={daily_time?:string|null;daily_timezone?:string;version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
+type Snapshot={daily_status?:{state:string;reason:string;message:string};daily_time?:string|null;daily_timezone?:string;version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
     kinds:{id:string;label:string;available:boolean;guidance:string}[];eligible_extensions:{id:string;label:string}[];extensions_available:boolean};
 function valid(value:Snapshot){return (!value.enabled.daily_all_is_well||/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.daily_time??''))&&(!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id)))&&limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));}
 
@@ -71,14 +71,16 @@ export default function AlertSettings(){
         {value&&<>
             <div>
                 <label className="flex items-center gap-2">
-                    <Toggle aria-label="Read local Asterisk registrations" checked={value.registration_reads === true}
+                    <Toggle aria-label="Check outgoing phone lines" checked={value.registration_reads === true}
                         disabled={form.saving} onChange={event=>{
                             const enabled=event.target.checked;
                             form.setValue(old=>({...old,registration_reads:enabled}));
-                        }}/>Read local Asterisk registrations
+                        }}/>Check outgoing phone lines
                 </label>
+                <HelpTooltip ariaLabel="About outgoing phone line checks" content="Checks the configured outgoing connection. This does not test incoming calls. Default off unless installation setup enabled it."/>
                 <p className="text-sm text-muted-foreground">Allow AVA to check whether this phone system’s outgoing lines are connected. Authorized operators can ask for the result in chat. Turn this on to supply evidence for line alerts and the daily check.</p>
             </div>
+            {value.enabled.daily_all_is_well&&value.daily_status&&<p role="status" className="text-sm text-muted-foreground">{value.daily_status.message}</p>}
             <fieldset className="space-y-3" disabled={form.saving}>
                 <legend className="font-semibold">Alert kinds</legend>
                 {value.kinds.map(kind=><div key={kind.id}>

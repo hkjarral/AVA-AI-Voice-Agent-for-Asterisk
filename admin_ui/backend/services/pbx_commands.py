@@ -49,6 +49,14 @@ class RegistrationObservation(BaseModel):
         return self
 
 
+class NamedRegistration(Registration):
+    default_name: str = Field(strict=True, min_length=1, max_length=128)
+
+
+class RegistrationDirectory(RegistrationObservation):
+    registrations: list[NamedRegistration] = Field(default_factory=list, max_length=500)
+
+
 def _unknown(reason):
     return RegistrationObservation(
         observed_at=time.time(), coverage="unknown", reason=reason
@@ -77,7 +85,7 @@ async def _probe_identity(paths):
     return pbx_launcher.HostIds(identity["socket_uid"], identity["socket_gid"])
 
 
-async def _observe(*, monitoring):
+async def _observe(*, monitoring, identities=False):
     global _monitor_identity
     try:
         if not await _local():
@@ -93,7 +101,7 @@ async def _observe(*, monitoring):
             # Cache only a successfully used identity and drop it on any failure.
             _monitor_identity = None
         reply = await pbx_launcher.run_helper(
-            {"op": "registrations"},
+            {"op": "registrations", **({"identity_schema": 2} if identities else {})},
             paths=paths,
             ids=identity,
             read_only=True,
@@ -107,7 +115,7 @@ async def _observe(*, monitoring):
             or not isinstance(data["registrations"], list)
         ):
             return _unknown("invalid_evidence")
-        result = RegistrationObservation(
+        result = (RegistrationDirectory if identities else RegistrationObservation)(
             observed_at=time.time(),
             coverage="known",
             registrations=data["registrations"],
@@ -123,6 +131,7 @@ async def _observe(*, monitoring):
 
 
 _pending = None
+_identity_pending = None
 
 
 async def read_registrations(principal):
@@ -144,14 +153,43 @@ async def monitor_registrations():
     return await _read_enabled(monitoring=True)
 
 
-async def _read_enabled(*, monitoring):
-    global _pending
+async def _read_enabled(*, monitoring, identities=False):
+    global _pending, _identity_pending
     if not await asyncio.to_thread(registration_reads_enabled):
         return _unknown("disabled")
-    # One bounded helper sequence per process, with no queued requests. Keep it
-    # owned after caller cancellation because a launcher thread can still run.
-    if _pending is not None and not _pending.done():
+    # Two bounded, unqueued read lanes: private naming must not make the
+    # periodic line monitor report a spurious unavailable sample. Each owns
+    # its task after caller cancellation while its launcher thread can run.
+    pending = _identity_pending if identities else _pending
+    if pending is not None and not pending.done():
         return _unknown("busy")
-    _pending = asyncio.create_task(_observe(monitoring=monitoring), name="pbx-registration-read")
-    result = await asyncio.shield(_pending)
-    return result if await asyncio.to_thread(registration_reads_enabled) else _unknown("disabled")
+    pending = asyncio.create_task(
+        (
+            _observe(monitoring=monitoring, identities=True)
+            if identities
+            else _observe(monitoring=monitoring)
+        ),
+        name="pbx-registration-read",
+    )
+    if identities:
+        _identity_pending = pending
+    else:
+        _pending = pending
+    result = await asyncio.shield(pending)
+    return (
+        result
+        if await asyncio.to_thread(registration_reads_enabled)
+        else _unknown("disabled")
+    )
+
+
+async def read_registration_directory(principal):
+    if (
+        principal.kind != "user"
+        or not principal.is_admin
+        or not principal.has("config.read")
+    ):
+        raise HTTPException(
+            403, "A named administrator with configuration read access is required."
+        )
+    return await _read_enabled(monitoring=False, identities=True)

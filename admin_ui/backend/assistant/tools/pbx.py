@@ -10,20 +10,20 @@ import hashlib
 import math
 import time
 from typing import Annotated, Literal
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 from assistant.registry import tool
 from services.pbx_state import PBXStateClient
 
 NAMES = frozenset(
     {"pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose"}
 )
-SOURCE = "Cached signed AI engine ARI observation."
-LIMITS = "Endpoint roles are not classified by this source. Endpoint reachability is not registration or proof that calls can arrive. Trunk registration is unknown. Only engine-observed queue waits are available; other PBX queues and ring groups may be invisible."
+SOURCE = "Current phone-system observation from the AI engine."
+LIMITS = "These observations do not identify device roles. A reachable device is not proof that an outgoing line is connected or calls can arrive. Outgoing line state is unknown without the separate line check. Only observed queue waits are available; other phone-system queues and ring groups may be invisible."
 DIAGNOSIS = "The underlying cause is not established by this observation."
-REGISTRATION_SOURCE = "Curated read-only PJSIP registration observation; endpoint rows are cached signed ARI observations."
+REGISTRATION_SOURCE = "Read-only outgoing phone-line connection check; device observations come from the AI engine."
 REGISTRATION_LIMITS = (
-    "Registration state is not endpoint reachability or proof that calls can arrive. "
-    "Unregistered or stopped registrations may be intentional. Endpoint roles are not classified by the ARI source."
+    "This outgoing connection check is not a test of an extension phone or proof that calls can arrive. "
+    "An outgoing line that is not registered, or is stopped, may be intentional. These observations do not identify device roles."
 )
 _now = time.time
 _client = PBXStateClient()
@@ -45,7 +45,32 @@ class NoArgs(BaseModel):
 
 
 class Selection(NoArgs):
-    resource: Identifier | None = None
+    resource: Identifier | None = Field(
+        default=None,
+        description="Only an identifier supplied by the operator or a verified scoped lookup. Never guess a person's extension or a registration object.",
+    )
+    name: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=80,
+        description="The configured destination or phone-line display name. Unknown or ambiguous names require clarification.",
+    )
+    agent: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=160,
+        description="Configured agent display name to scope its effective transfer destinations; this does not identify a person's own phone.",
+    )
+
+    @model_validator(mode="after")
+    def one_selector(self):
+        if self.resource is not None and (
+            self.name is not None or self.agent is not None
+        ):
+            raise ValueError(
+                "Choose an explicit identifier or a configured name, not both."
+            )
+        return self
 
     @field_validator("resource")
     @classmethod
@@ -100,6 +125,8 @@ class Result(BaseModel):
     queued_callers: int | None = None
     waits: list[Wait] = Field(default_factory=list, max_length=50)
     cause: str = DIAGNOSIS
+    clarification: str | None = Field(default=None, max_length=1000)
+    choices: list[str] = Field(default_factory=list, max_length=20)
 
 
 def _identifier(value):
@@ -147,6 +174,11 @@ def _base(snapshot, state):
 
 async def health_word(name, args):
     # Audience projection occurs before any detail is returned to dispatcher/model.
+    if (
+        getattr(args, "name", None) is not None
+        or getattr(args, "agent", None) is not None
+    ):
+        return {"state": "unknown"}
     snapshot = await _read()
     if (
         name == "pbx_trunk_status"
@@ -173,12 +205,13 @@ async def health_word(name, args):
     return {"state": state}
 
 
-async def _endpoints(args, trunk=False):
+async def _endpoints(args, trunk=False, technology=None):
     snapshot = await _read()
     rows = [
         e
         for e in snapshot.endpoints
-        if args.resource is None or e.resource == args.resource
+        if (args.resource is None or e.resource == args.resource)
+        and (technology is None or e.technology == technology)
     ]
     safe = [e for e in rows if _identifier(e.resource) and _identifier(e.technology)]
     return {
@@ -259,6 +292,12 @@ async def _registration(principal, resource):
         rows = [row for row in rows if row.registration_id == wanted]
     if not rows:
         return {**unknown, "observed_at": sample.observed_at}
+    if resource is None and len(rows) > 1:
+        return {
+            **unknown,
+            "observed_at": sample.observed_at,
+            "clarification": "Which phone line do you mean? More than one outgoing registration is configured; choose its verified name in a direct administrator chat.",
+        }
     statuses = {row.status for row in rows}
     registration = next(iter(statuses)) if len(statuses) == 1 else "mixed"
     return {
@@ -274,9 +313,38 @@ async def _registration(principal, resource):
     capability="config.read",
     args=Selection,
     returns=Result,
-    summary="Read bounded registration evidence when enabled, optionally for one public registration object identifier; otherwise unknown.",
+    summary="Read one verified outgoing phone line by its configured display name. The main line resolves only with exactly one current registration; multiple or missing matches require the returned clarification. Never infer a trunk from endpoint state or invent a registration identifier.",
 )
 async def trunk_status(principal, args):
+    if (
+        args.name is not None
+        or args.resource is None
+        and (
+            getattr(principal, "is_admin", False)
+            or getattr(getattr(principal, "on_behalf_of", None), "is_admin", False)
+        )
+    ):
+        from services import chat_phone_lines
+
+        snapshot = await chat_phone_lines.view(principal)
+        resolved = chat_phone_lines.resolve(snapshot, args.name)
+        if resolved["state"] != "resolved":
+            return {
+                "state": "unknown",
+                "source": REGISTRATION_SOURCE,
+                "limitations": REGISTRATION_LIMITS,
+                "clarification": resolved["question"],
+                "choices": resolved["choices"],
+                "observed_at": snapshot["observed_at"],
+            }
+        line = resolved["line"]
+        return {
+            "state": "healthy" if line["status"] == "registered" else "not_healthy",
+            "source": REGISTRATION_SOURCE,
+            "limitations": REGISTRATION_LIMITS,
+            "observed_at": snapshot["observed_at"],
+            "registration": line["status"],
+        }
     try:
         result = await _endpoints(args, True)
     except Exception:
@@ -298,9 +366,38 @@ async def trunk_status(principal, args):
     capability="config.read",
     args=Selection,
     returns=Result,
-    summary="Read bounded observed endpoint reachability, optionally for one public extension identifier.",
+    summary="Read a configured transfer phone by name/agent scope, or a user-supplied public endpoint identifier. Resolve names from current aliases; never guess a person's extension. If missing or ambiguous, ask the returned one question.",
 )
 async def extension_status(principal, args):
+    if args.name is not None or args.agent is not None:
+        from services import chat_pbx_names
+
+        resolved = await asyncio.to_thread(
+            chat_pbx_names.resolve_extension, principal, args.name, args.agent
+        )
+        if resolved["state"] != "resolved":
+            return {
+                "state": "unknown",
+                "clarification": resolved["question"],
+                "choices": resolved["choices"],
+            }
+        result = await _endpoints(
+            Selection(resource=resolved["resource"]), technology=resolved["technology"]
+        )
+        current = await asyncio.to_thread(
+            chat_pbx_names.resolve_extension, principal, args.name, args.agent
+        )
+        if current != resolved:
+            return {
+                "state": "unknown",
+                "clarification": "Which extension phone do you mean? Its current transfer configuration changed; check it before trying again.",
+            }
+        result["endpoints"] = [
+            e for e in result["endpoints"] if e["technology"] == resolved["technology"]
+        ]
+        if not result["endpoints"]:
+            result["state"] = "unknown"
+        return result
     return await _endpoints(args)
 
 

@@ -300,3 +300,49 @@ def test_planted_auth_password_and_uri_credentials_are_discarded():
     result = ctl.parse_registrations(text)
     assert result[0]["status"] == "registered"
     assert "synthetic-private" not in repr(result) and "user" not in repr(result)
+
+
+def test_explicit_identity_projection_uses_only_registration_object_name():
+    text=listing().replace('synthetic/','callcentric_out/')
+    rows=ctl.parse_registrations(text,include_names=True)
+    assert rows[0]['default_name']=='Callcentric out'
+    assert set(rows[0])=={'registration_id','status','default_name'}
+    assert 'provider.invalid' not in str(rows) and 'hidden-auth' not in str(rows)
+    assert 'default_name' not in ctl.parse_registrations(text)[0]
+    ops._validate({'op':'registrations','identity_schema':2})
+    for value in [True,1,3,'2']:
+        with pytest.raises(ops.OperationError):ops._validate({'op':'registrations','identity_schema':value})
+
+
+@pytest.mark.asyncio
+async def test_private_directory_uses_same_fixed_socket_read_with_explicit_schema(site):
+    site.side_effect=[{'ok':True,'result':{'socket_uid':1000,'socket_gid':1000,'socket_mode':0o755}},
+        {'ok':True,'result':{'registrations':ctl.parse_registrations(listing().replace('synthetic/','callcentric_out/'),include_names=True)}}]
+    admin=Principal('user','synthetic-user','Operator',frozenset({'config.read'}),True)
+    result=await pbx_commands.read_registration_directory(admin)
+    assert isinstance(result,pbx_commands.RegistrationDirectory) and result.coverage=='known'
+    assert result.registrations[0].default_name=='Callcentric out'
+    args=site.await_args_list[1]
+    assert args.args==({'op':'registrations','identity_schema':2},)
+    assert args.kwargs['paths'].config is None and args.kwargs['read_only'] is True
+    assert 'provider.invalid' not in result.model_dump_json() and 'hidden-auth' not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_private_name_read_does_not_make_periodic_line_check_busy(monkeypatch):
+    import asyncio,time
+    monkeypatch.setattr(pbx_commands,'registration_reads_enabled',lambda:True)
+    monkeypatch.setattr(pbx_commands,'_pending',None)
+    monkeypatch.setattr(pbx_commands,'_identity_pending',None,raising=False)
+    entered=asyncio.Event();release=asyncio.Event()
+    async def observe(*,monitoring,identities=False):
+        if identities:
+            entered.set();await release.wait()
+            return pbx_commands.RegistrationDirectory(observed_at=time.time(),coverage='known',registrations=[])
+        return pbx_commands.RegistrationObservation(observed_at=time.time(),coverage='known',registrations=[])
+    monkeypatch.setattr(pbx_commands,'_observe',observe)
+    admin=Principal('user','synthetic-user','Operator',frozenset({'config.read'}),True)
+    task=asyncio.create_task(pbx_commands.read_registration_directory(admin))
+    await entered.wait()
+    try:assert (await pbx_commands.monitor_registrations()).coverage=='known'
+    finally:release.set();await task

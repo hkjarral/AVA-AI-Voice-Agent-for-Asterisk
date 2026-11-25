@@ -97,6 +97,13 @@ def _apply_one(db,observation,now,thresholds):
         return
     result=rules.evaluate(evidence,now=now,previous=previous,thresholds=thresholds)
     _save(db,result.memory,observation.driver,now)
+    if (observation.driver == "pjsip_registration" and isinstance(evidence,rules.Line)
+            and evidence.known and evidence.state == "good" and result.memory.unknown_since is None
+            and result.memory.last_sample == evidence.observed_at):
+        # A separate bounded receipt survives observation gaps without changing
+        # old Memory JSON or the storm-prevention was_online rule.
+        db.execute("INSERT INTO chat_alert_meta VALUES(?,?) ON CONFLICT(name) DO UPDATE SET value=excluded.value",
+                   ("line_seen:"+subject,evidence.observed_at))
     if result.condition.active is None:return
     alerts._episode(db,kind,subject,result.condition.active,now,reason='followup_completed' if kind in {'unanswered_transfer','callback_requested'} else 'verified_recovery')
     new=db.execute('SELECT * FROM alerts WHERE kind=? AND subject=? ORDER BY first_seen DESC,rowid DESC LIMIT 1',(kind,subject)).fetchone()
@@ -133,10 +140,10 @@ def _apply_one(db,observation,now,thresholds):
         ))
     if observation.driver == "pjsip_registration":
         detail = (
-            "A previously registered outbound line lost its PJSIP registration. "
+            "The previously passing outgoing phone-line check is now failing. "
             "Check its registration in Asterisk. AVA cannot count calls that never reached it."
             if phase == "opened" else
-            "Asterisk reports that the outbound line regained its PJSIP registration. "
+            "Asterisk reports that the outgoing phone-line check is passing again. "
             "Incoming calls and missed calls were not measured by this check."
         )
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (detail, new["id"]))
@@ -144,16 +151,16 @@ def _apply_one(db,observation,now,thresholds):
         reason = getattr(evidence, "reason", "")
         duration = result.condition.duration_seconds
         if phase == "resolved":
-            detail = "The observed AVA transfer wait or destination condition ended. This does not establish that a person is available."
+            detail = "The observed transfer wait or destination condition ended. This does not show that a person is available."
         elif reason == "no_destination_configured":
             detail = "A caller requested a live agent, but no default live-agent destination is configured in this call's allowed tool scope. Configure the destination; AVA has not measured whether people are available."
         elif reason == "destination_busy":
-            detail = "A caller requested a live agent and a fresh scoped native Asterisk device-state check reports the selected extension busy or in use. This does not establish that all people or alternative routes are unavailable."
+            detail = "A caller asked for a person and the selected phone reports busy or in use. This does not show that all people or other routes are unavailable."
         elif reason == "destination_offline":
-            detail = "A caller requested a live agent and ARI reports the selected configured endpoint offline. This is endpoint reachability evidence, not proof that all people are unavailable."
+            detail = "A caller asked for a person and the selected extension's phone is offline. This checks the phone's reachability; it does not show that all people are unavailable."
         else:
             seconds = int(duration) if duration is not None else 0
-            detail = f"An AVA-owned transfer has been continuously observed {('ringing' if reason=='ringing' else 'awaiting handoff' if reason=='awaiting_handoff' else 'awaiting acceptance')} for {seconds} seconds. Check the active transfer. Caller identity is not included."
+            detail = f"A transfer has been continuously observed {('ringing' if reason=='ringing' else 'awaiting handoff' if reason=='awaiting_handoff' else 'awaiting acceptance')} for {seconds} seconds. Check the active transfer. Caller identity is not included."
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (detail, new["id"]))
     if kind=='agent_failing':
         db.execute('UPDATE alerts SET detail=? WHERE id=?',(f'Distinct failed calls at one recorded stage met the configured threshold ({(thresholds or rules.Thresholds()).failure_count} in {(thresholds or rules.Thresholds()).failure_window} seconds). Check Call History. Recovery requires a new positive stage observation.',new['id']))

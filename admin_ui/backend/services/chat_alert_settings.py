@@ -85,7 +85,8 @@ def view():
     try:extensions=eligible_extensions()
     except (Unavailable,sqlite3.Error,OSError,ValueError,TypeError):extensions=[];available=False
     from api.calls import _get_server_timezone
-    return {**value,'daily_timezone':str(_get_server_timezone()),'kinds':[{'id':k,'label':v[0],'available':v[1],'guidance':v[2]} for k,v in KINDS.items()],
+    from services.chat_daily_health import status as daily_status
+    return {**value,'daily_status':daily_status(),'daily_timezone':str(_get_server_timezone()),'kinds':[{'id':k,'label':v[0],'available':v[1],'guidance':v[2]} for k,v in KINDS.items()],
             'eligible_extensions':extensions,'extensions_available':available}
 
 

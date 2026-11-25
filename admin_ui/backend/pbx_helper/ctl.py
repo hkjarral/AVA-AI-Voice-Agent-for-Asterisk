@@ -246,7 +246,7 @@ def parse_config_directory(text: str) -> str:
     return matches[0]
 
 
-def parse_registrations(text: str) -> list[dict]:
+def parse_registrations(text: str, *, include_names: bool = False) -> list[dict]:
     """Only the evidenced table shape; URI/Auth/raw text never leave this parser."""
     if (
         not isinstance(text, str)
@@ -283,6 +283,7 @@ def parse_registrations(text: str) -> list[dict]:
             {
                 "registration_id": hashlib.sha256(match[1].encode()).hexdigest()[:24],
                 "status": match[2].lower(),
+                **({"default_name": match[1].replace("_", " ").replace("-", " ")[:1].upper() + match[1].replace("_", " ").replace("-", " ")[1:]} if include_names else {}),
             }
         )
     return records

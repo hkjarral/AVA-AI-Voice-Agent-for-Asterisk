@@ -309,6 +309,6 @@ def completion_text(proof, actor=None, *, db=None):
             stamp = datetime.fromisoformat(
                 note["done_at"].replace("Z", "+00:00")
             ).astimezone(timezone.utc)
-            return f"Follow-up completed by {name}. Completed at {stamp:%Y-%m-%d %H:%M UTC}. Open Call History to review the work item."
+            return f"Follow-up completed by {name}. Completed at {notices.local_stamp(stamp.timestamp())}. Open Call History to review the work item."
     except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
         return fallback

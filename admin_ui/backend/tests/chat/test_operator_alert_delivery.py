@@ -45,7 +45,7 @@ async def test_episodes_reach_only_linked_admin_once_in_order_without_private_da
     record("caller_waiting", start + 1, resolve=True)
     for _ in range(2):
         notices.stage(start + 5)
-    for label in ("Caller waiting", "Resolved"):
+    for label in ("Caller waiting",):
         listing = await exchange("list")
         assert len(listing["items"]) == 1
         claim = await exchange("claim", handle=listing["items"][0]["handle"])
@@ -110,13 +110,10 @@ async def test_same_second_phases_and_uncertain_finish_are_not_replayed(
     record("caller_waiting", now - 1)
     record("caller_waiting", now - 1, resolve=True)
     claim = await claim_one()
-    assert "Observed:" in (await exchange("attempt", receipt=claim["receipt"]))["text"]
+    assert "Earlier:" in (await exchange("attempt", receipt=claim["receipt"]))["text"]
     assert await exchange("finish", receipt=claim["receipt"], outcome="uncertain") == {
         "state": "uncertain"
     }
-    claim = await claim_one()
-    assert "Resolved:" in (await exchange("attempt", receipt=claim["receipt"]))["text"]
-    await exchange("finish", receipt=claim["receipt"], outcome="sent")
     assert await exchange("list") == {"items": []}
 
 

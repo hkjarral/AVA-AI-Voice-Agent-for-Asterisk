@@ -53,12 +53,12 @@ ALERT_TYPES = {
 }
 
 WAIT_REASONS = {
-    "queue": "The caller was waiting in a PBX queue",
+    "queue": "The caller was waiting in a phone-system queue",
     "ringing": "The transfer was ringing",
     "awaiting_acceptance": "The transfer was waiting for acceptance",
     "awaiting_handoff": "The transfer was waiting for handoff",
     "no_destination_configured": "The caller asked for a person. No live-agent destination was configured for this call",
-    "destination_offline": "The caller asked for a person. The selected endpoint was offline",
+    "destination_offline": "The caller asked for a person. The phone for the selected extension was offline",
     "destination_busy": "The caller asked for a person. The selected device reported that it was busy",
 }
 
@@ -141,9 +141,9 @@ def describe(raw, alert_kind, phase):
         return WAIT_REASONS[facts["reason"]] + duration + ". "
     if facts["kind"] == "line":
         if phase == "resolved":
-            return f"During continuous monitoring, {facts['seconds']} seconds elapsed from the first observed registration loss in the last down interval to the first observed recovery. Calls that never reached the PBX cannot be counted. "
+            return f"During continuous monitoring, {facts['seconds']} seconds elapsed from the first observed phone-line check failure in the last failed-check interval to the first observed recovery. Calls that never reached the phone system cannot be counted. "
 
-        return f"Registration was continuously down for {facts['seconds']} seconds at this check. Calls that never reached the PBX cannot be counted. "
+        return f"The outgoing phone-line check had been failing for {facts['seconds']} seconds at this check. Calls that never reached the phone system cannot be counted. "
     if facts["kind"] == "repeat":
         return f"One number appeared in at least {facts['count']} distinct saved calls in {facts['window_seconds']} seconds. "
     return f"AVA saved {facts['count']} calls in the last closed hour. The median for that hour across {facts['days']} comparable days was {facts['baseline']:g}. "

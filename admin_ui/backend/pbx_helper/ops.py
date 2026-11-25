@@ -63,6 +63,10 @@ def _validate(req):
         keys = _KEYS[op]
     else:
         raise OperationError("invalid_request")
+    if op == "registrations" and "identity_schema" in req:
+        keys = keys | {"identity_schema"}
+        if type(req["identity_schema"]) is not int or req["identity_schema"] != 2:
+            raise OperationError("invalid_request")
     if op == "catalog_read" and req.get("check") == "installed_display":
         from .installed_displays import eligible
         keys = keys | {"form"}
@@ -514,7 +518,7 @@ def dispatch(req):
                 error.observed_version = exc.observed_version
                 raise error from None
         if op == "registrations":
-            return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS))}
+            return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS), include_names=req.get("identity_schema") == 2)}
         if op == "probe_socket":
             info = os.lstat(ctl.SOCKET_PATH)
             if not stat.S_ISSOCK(info.st_mode):

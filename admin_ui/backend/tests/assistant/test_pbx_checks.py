@@ -255,7 +255,7 @@ def viewer():
 async def test_trunk_uses_typed_helper_evidence_without_raw_cli(evidence, registration):
     result = await call_tool(viewer(), "pbx_trunk_status", {"resource": "carrier"})
     assert result["state"] == "healthy" and result["registration"] == "registered"
-    assert "registration" in result["source"].lower()
+    assert "phone-line connection check" in result["source"].lower()
     assert "proof that calls can arrive" in result["limitations"]
     text = json.dumps(result)
     assert "registration_id" not in text and "sip:" not in text and "Auth" not in text
@@ -405,7 +405,8 @@ async def test_mixed_registration_states_do_not_claim_all_registered(
         }
     )
     result = await call_tool(viewer(), "pbx_trunk_status", {})
-    assert result["state"] == "not_healthy" and result["registration"] == "mixed"
+    assert result["state"] == "unknown" and result["registration"] == "unknown"
+    assert "Which phone line" in result["clarification"]
 
 
 @pytest.mark.asyncio

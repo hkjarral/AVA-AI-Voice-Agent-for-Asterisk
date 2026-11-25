@@ -76,7 +76,8 @@
     "GET /api/v1/changes",
     "GET /api/v1/changes/{rev}",
     "GET /api/v1/health",
-    "POST /api/pbx/catalog/read"
+    "POST /api/pbx/catalog/read",
+    "GET /api/chat/phone-lines"
   ],
   "credential(engine-phone)": [
     "POST /internal/call-ava/revoke",
@@ -158,7 +159,8 @@
     "PUT /api/chat/groups",
     "PUT /api/pbx/catalog/settings",
     "WS /api/agents/test/audio",
-    "WS /api/agents/{slug}/test/audio"
+    "WS /api/agents/{slug}/test/audio",
+    "PUT /api/chat/phone-lines/{line_id}/name"
   ],
   "token(mcp)": [
     "POST /api/v1/mcp"

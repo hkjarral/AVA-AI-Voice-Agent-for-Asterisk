@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Operator notices use installation-local time, plain check-specific opening/recovery guidance, and one bound summary for held closed episodes without replaying interleaved or later events. Alerts explains a never-seen-working outgoing line instead of issuing an all-clear. Direct administrators can name verified phone lines; scoped checks resolve current transfer/line aliases and ask when names are missing or ambiguous.
+
 - Transfer follow-ups preserve the order of the recorded outcomes when a call contains multiple attempts.
 - New installations enable all operator alert rules and schedule the daily check at 09:00 local time. Alerts follow the active agents’ transfer phones automatically unless an administrator selects specific phones. Local phone-system access remains a separate setting. Each threshold explains its default and unit.
 - Asterisk monitoring now refreshes its extension and channel inventory while calls are active. A bounded event replay keeps overlapping channel changes, and lost connections or a full replay buffer still mark coverage unknown.

@@ -52,7 +52,7 @@ it('keeps the alert preference independent of local phone-system access', async(
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,
         kinds:[{id:'phone_line_down',label:'Phone line down',available:true,guidance:'Checks the local Asterisk registration.'}]}});
     show();
-    const read=await screen.findByRole('switch',{name:'Read local Asterisk registrations'});
+    const read=await screen.findByRole('switch',{name:'Check outgoing phone lines'});
     const alert=screen.getByRole('switch',{name:'Phone line down'});
     expect(alert).toBeEnabled();
     fireEvent.click(read);
@@ -79,4 +79,14 @@ it('requires an explicit local daily time and explains withheld checks',async()=
     fireEvent.change(input,{target:{value:'09:15'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/alert-settings',expect.objectContaining({daily_time:'09:15',expected:1})));
+});
+
+it('shows the truthful withheld startup reason and a plain phone-line check control',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,enabled:{...snapshot.enabled,daily_all_is_well:true},daily_time:'09:00',
+        daily_status:{state:'withheld',reason:'line_not_seen_working',message:'The main phone line has not been seen working since AVA started. Daily checks are withheld.'}}});
+    show();
+    expect(await screen.findByText(/main phone line has not been seen working since AVA started/)).toBeVisible();
+    expect(screen.getByRole('switch',{name:'Check outgoing phone lines'})).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'About outgoing phone line checks'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/does not test incoming calls/i);
 });

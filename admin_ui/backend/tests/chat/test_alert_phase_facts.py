@@ -35,15 +35,12 @@ async def test_wait_notice_survives_recovery_before_delivery(site, monkeypatch):
         )
     with alerts._db() as db:
         db.execute("UPDATE alerts SET detail='private-edit-canary'")
-    for expected in ("83 seconds", "Resolved: Caller waiting"):
+    for expected in ("83 seconds",):
         claim = await claim_one()
         attempted = await exchange("attempt", receipt=claim["receipt"])
         assert expected in attempted["text"]
         assert "private" not in str(attempted)
-        if expected == "83 seconds":
-            assert "ringing" in attempted["text"]
-        else:
-            assert "83 seconds" not in attempted["text"]
+        assert "ringing" in attempted["text"] and "observed wait ended" in attempted["text"]
         await exchange("finish", receipt=claim["receipt"], outcome="sent")
 
 
