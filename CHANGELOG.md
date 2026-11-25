@@ -18,6 +18,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Local PBX hangup reviews now show the observed connection state, age and masked caller. Every connected call whose time since answer is unverified requires the operator's exact risk confirmation before the ordinary approved card; changed evidence refuses execution. Ambiguous caller punctuation blocks only that target while preserving duplicate detection. Actions accept Asterisk 20 only with verified output shapes, give numbered Connection Check guidance and distinguish saved PBX files from unpublished FreePBX GUI edits.
+
 - The AVA Bot Alerts tab shows verified phone lines and lets an authorized administrator name a line or restore its default name.
 - Add a separate default-off dialplan application registration check with bounded aggregate counts or exact operator-selected status, without sharing native help or claiming call readiness.
 - Administrators can opt into counts from reviewed bridge membership and technology displays. Counts cover displayed rows only, omit bridge/channel identities, and do not claim complete inventory or call health. Active membership reads recheck current configuration-read and call-read access before disclosure.
@@ -249,8 +251,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit tool restrictions, and all 54 Kokoro voice/language choices.
 
 ### Changed
-
-- Local PBX hangup reviews now show the observed connection state, age and masked caller. Every connected call whose time since answer is unverified requires the operator's exact risk confirmation before the ordinary approved card; changed evidence refuses execution. Ambiguous caller punctuation blocks only that target while preserving duplicate detection. Actions accept Asterisk 20 only with verified output shapes, give numbered Connection Check guidance and distinguish saved PBX files from unpublished FreePBX GUI edits.
 
 - Document where operators enable application and bridge checks, the exact requests, required read permissions and the limits of their results.
 

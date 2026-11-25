@@ -142,10 +142,10 @@ def test_signed_qualify_real_helper_protocol_dispatches_exactly_once_without_cla
                     ).fetchone()
                 assert result["state"] == "unknown"
                 assert (
-                    "not verified" in result["result"]
-                    and "available" in result["result"]
+                    "has not confirmed whether it accepted or completed it" in result["result"]
+                    and "appears reachable" in result["result"]
                 )
-                assert "may predate" in result["result"]
+                assert "may be from before this request" in result["result"]
                 assert seen.count("cli quit after pjsip qualify desk-01\0") == 1
             finally:
                 stop.set()
