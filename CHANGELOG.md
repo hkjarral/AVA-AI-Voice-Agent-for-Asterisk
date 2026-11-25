@@ -7,30 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
-
-- Checking Home for a completed call creates the completion record only after AVA finds a successful call.
-
-- The FreePBX connector identifies unreadable certificates and explains where to check settings, how to look up ring-group members and why changes require manual confirmation in FreePBX.
-
-- Assistant lookups retain Knowledge and read-only FreePBX tools together, including the restrictions on mixed requests and follow-up actions. Both API regression suites run together in the Admin test job.
-
-- CLI update plans preserve local filenames on older Git versions. Home now dates its upgrade checklist from a detected 7.x Agent database migration and hides completed tasks. Fresh or partly migrated 8.0 schemas do not start a new upgrade window.
-- Unset protected credentials now offer **Add**, while saved credentials retain **Replace**. The setup wizard explains its provider recommendation and uses factual Google/OpenAI descriptions without competing setup-speed claims.
-
-- Update previews now list the full names of edited files, including names with spaces and both paths of a staged rename.
-- Integration checks cover the retired gateway credential, the current assistant tool set, and both services reporting the same call-history database.
-- Knowledge search results cannot authorize a change. When a request combines a lookup with a proposed change, AVA asks the operator to request the change separately.
-- Local AI build checks now show available memory and the next steps. Stopped update runners point operators to their saved recovery point.
-- Administrators can release a stalled **Starting** update after ten quiet minutes once AVA checks the exact job, Docker containers and both updater locks. Disk warnings identify which disk is short and give operator-controlled recovery steps.
-- Engine pairing shows the same-host trust requirements, Compose and native ownership checks, and confirmed key-replacement steps at the point of repair.
-- Guided Asterisk setup and the handset audio check show numbered operator instructions shared with the setup manual.
-
-- Home keeps the last PBX checklist observations visible for up to a minute while it refreshes an expired sample.
-
-- Asterisk connection checks use verified setup and self-test results. Home refreshes those checks in the background, and the host CLI exits nonzero when a check fails. Self-test and human audio confirmation require the administrator’s own session. Asterisk also expires diagnostic media channels if the engine exits during testing.
-
-- Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
 ### Added
 
 - My Chat now explains how an eligible linked operator chooses personal completed-call messages in their direct chat, with clear next steps for missing access or an unready link and a check in Call History. Administrator monitoring remains separate.
@@ -51,7 +27,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
 
-### Added
 - Updates show whether a replacement service started and failed its health check. Retrying a failed build checks the running services again and stops after three failed retries.
 - The call export form now walks operators through database permissions, privacy choices, the saved connection probe, queue status and UTC backfill.
 
@@ -81,7 +56,112 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The phone-line directory now declares its administrator access requirement at the route entrance as well as checking the current named account.
 
+### Changed
+
+- Web updates and rollback now require Docker 23 or later and refuse older or unverified versions before helper or update work. The refusal names a verified installed version and offers Docker upgrade or the guarded host CLI, which remains supported on older daemons whose checks pass.
+- Document where operators enable application and bridge checks, the exact requests, required read permissions and the limits of their results.
+
+- Requesting a backup-engine switch in chat now checks the configured provider during card preparation. The card says which connection, model or account check passed, and an expired or failed check prevents the switch.
+
+- Chat reviews show the exact words cited for a proposed change. A model-prepared call can use a formatted phone number when its digits and leading plus match the operator’s message.
+
+- Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.
+- Chat action recovery uses sixteen fixed lock files on the validated private Admin volume.
+- Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
+- The chat memory notice explains when AVA shares recent context and personal notes with the configured assistant model.
+- Call cards and transcript replies distinguish the recorded outcome from the AI-written summary. New recipients see how to read both fields.
+- If Asterisk greeting playback evidence cannot be read, the engine warns once per connection. Diagnostic logs identify the failing code without including call content.
+- Viewers with an explicit call content grant can choose to receive the feed from their direct chat. Losing that grant cancels the opt-in. Telegram also gives the Call History playback path if an audio upload cannot be confirmed.
+- Scheduled chat reports include call counts by Agent. Named operators can open their own held WhatsApp Cloud report from Reports while the delivery window is closed.
+- AVA Bot explains when a contact card expired or a name search requires call-content permission.
+- The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
+- Chat adapters now serve up to four distinct senders concurrently, retain order per sender, and briefly suppress repeated direct requests from an unlinked sender.
+- The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
+- Call History labels built-in phone assistant calls in both the list and the call detail.
+- Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
+- Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
+- The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.
+- The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
+- The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.
+- The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.
+- Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
+- Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.
+- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
+- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
+- Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
+- Proposal approval regression coverage now exercises issued credentials, competing server processes, and restart after the agent write commits.
+- Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
+- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
+- Portable agent files, typed tests and model checks respect administrator and viewer permissions.
+- OpenAI gpt-6-luna is available for call explanations and reviewable assistant proposals on the qualified provider configuration.
+- Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
+- Show the full dotted setting name when an agent overrides a legacy configuration value.
+- Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
+- Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
+- Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
+- Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
+- Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
+- Report deprecated call configuration at engine startup, preserve legacy provider VAD and Telnyx alias behavior, and remove obsolete settings guidance.
+- Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
+- Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
+- Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.
+- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
+- Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
+- Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
+- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
+- Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
+- Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
+- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
+- Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
+- Frontend lint checks cover the settings action inventory and MCP status refresh.
+- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
+- Regression checks inventory the settings editors and their separate apply, create and account actions.
+- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
+- Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
+- Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
+- Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
+- Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
+- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.
+- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
+- LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
+- Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
+- Use shared form controls in Tool settings, HTTP tools, Calendly, remote agent tools, Pushover, transfer announcements and the setup wizard.
+- The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
+- Use shared labelled controls for provider settings including Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama, OpenAI, OpenAI Realtime, Telnyx, connection recovery, output resampling, provider credentials.
+- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
+- Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
+- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
+- Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
+- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
+- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
+- Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
+- Admin tests isolate generated first-run passwords and local account state in a disposable directory.
+- Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
+
 ### Fixed
+
+- Checking Home for a completed call creates the completion record only after AVA finds a successful call.
+
+- The FreePBX connector identifies unreadable certificates and explains where to check settings, how to look up ring-group members and why changes require manual confirmation in FreePBX.
+
+- Assistant lookups retain Knowledge and read-only FreePBX tools together, including the restrictions on mixed requests and follow-up actions.
+
+- CLI update plans preserve local filenames on older Git versions. Home now dates its upgrade checklist from a detected 7.x Agent database migration and hides completed tasks. Fresh or partly migrated 8.0 schemas do not start a new upgrade window.
+- Unset protected credentials now offer **Add**, while saved credentials retain **Replace**. The setup wizard explains its provider recommendation and uses factual Google/OpenAI descriptions without competing setup-speed claims.
+
+- Update previews now list the full names of edited files, including names with spaces and both paths of a staged rename.
+- Integration checks cover the retired gateway credential, the current assistant tool set, and both services reporting the same call-history database.
+- Knowledge search results cannot authorize a change. When a request combines a lookup with a proposed change, AVA asks the operator to request the change separately.
+- Local AI build checks now show available memory and the next steps. Stopped update runners point operators to their saved recovery point.
+- Administrators can release a stalled **Starting** update after ten quiet minutes once AVA checks the exact job, Docker containers and both updater locks. Disk warnings identify which disk is short and give operator-controlled recovery steps.
+- Engine pairing shows the same-host trust requirements, Compose and native ownership checks, and confirmed key-replacement steps at the point of repair.
+- Guided Asterisk setup and the handset audio check show numbered operator instructions shared with the setup manual.
+
+- Home keeps the last PBX checklist observations visible for up to a minute while it refreshes an expired sample.
+
+- Asterisk connection checks use verified setup and self-test results. Home refreshes those checks in the background, and the host CLI exits nonzero when a check fails. Self-test and human audio confirmation require the administrator’s own session. Asterisk also expires diagnostic media channels if the engine exits during testing.
+
+- Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
 
 - The daily subscription sends one scheduled, neutral “Line not verified” notice per local day when fresh outgoing-line checks have never been observed working. Later exact-line verification uses the ordinary recovery hold and sends one check-passing notice, without claiming a historical outage or successful incoming calls. Disabled subscriptions do not replay an obsolete notice.
 
@@ -346,88 +426,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Queue versioned call-history changes and deletions for opt-in database export, with resumable replay, gap reporting and re-export when privacy settings tighten.
 - Record bounded per-turn call timings and track revisions to call history as post-call results arrive.
 - Call history now records observed call stages, including validated caller audio, attributed output writes, tool results, PBX transfer acknowledgements, and hangup evidence when available.
-### Changed
-
-- Web updates and rollback now require Docker 23 or later and refuse older or unverified versions before helper or update work. The refusal names a verified installed version and offers Docker upgrade or the guarded host CLI, which remains supported on older daemons whose checks pass.
-- Document where operators enable application and bridge checks, the exact requests, required read permissions and the limits of their results.
-
-- Requesting a backup-engine switch in chat now checks the configured provider during card preparation. The card says which connection, model or account check passed, and an expired or failed check prevents the switch.
-
-- Chat reviews show the exact words cited for a proposed change. A model-prepared call can use a formatted phone number when its digits and leading plus match the operator’s message.
-
-- Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.
-- Chat action recovery uses sixteen fixed lock files on the validated private Admin volume.
-- Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
-- The chat memory notice explains when AVA shares recent context and personal notes with the configured assistant model.
-- Call cards and transcript replies distinguish the recorded outcome from the AI-written summary. New recipients see how to read both fields.
-- If Asterisk greeting playback evidence cannot be read, the engine warns once per connection. Diagnostic logs identify the failing code without including call content.
-- Viewers with an explicit call content grant can choose to receive the feed from their direct chat. Losing that grant cancels the opt-in. Telegram also gives the Call History playback path if an audio upload cannot be confirmed.
-- Scheduled chat reports include call counts by Agent. Named operators can open their own held WhatsApp Cloud report from Reports while the delivery window is closed.
-- AVA Bot explains when a contact card expired or a name search requires call-content permission.
-- The bot retains the latest local or signed Core time in private storage for each installation, so clock rollback and process restart cannot reopen an expired trial or grace period.
-- Chat adapters now serve up to four distinct senders concurrently, retain order per sender, and briefly suppress repeated direct requests from an unlinked sender.
-- The Admin write audit covers the optional installation retry lock and distinguishes removing a chat account link from deleting a file.
-- Call History labels built-in phone assistant calls in both the list and the call detail.
-- Browser tests drive private realtime and modular pipeline adapters with 16 kHz microphone audio, simulated tools, setup timeouts and playback interruption.
-- Browser Agent audio tests reserve a single-use, short-lived slot on the engine’s existing loopback control interface. Each test owns its own audio buffers and closes them on disconnect.
-- The default engine test suite collects without Admin or Docker dependencies, while explicitly selected Asterisk integration runs still exercise the complete fixture.
-- The Admin response privacy check exercises per-Agent audio confirmation for both administrator and viewer sessions.
-- The Asterisk diagnostics API separates the internal echo test from an administrator’s recorded handset confirmation.
-- The disposable Asterisk 20 fixture now exercises managed setup, audio verification, failure recovery and byte-identical undo.
-- Change History distinguishes a recovered interrupted setup from an administrator-requested undo and records only verified file hashes for recovery.
-- Asterisk setup checks live call counts, compares saved engine bindings, and journals conditional environment changes without creating additional plaintext backups.
-- The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
-- The updater carries Admin and engine together when crossing the engine-pairing migration, including a retry from a pending update.
-- Assistant qualification now binds the provider kind, model and canonical endpoint to the evaluated configuration. Changing a destination closes the proposal gate until that configuration qualifies.
-- Proposal approval regression coverage now exercises issued credentials, competing server processes, and restart after the agent write commits.
-- Exclude reserved .invalid fixture domains from live link checks while retaining production documentation and provider URLs.
-- Link upcoming migration notes from the guide introduction and verify the Admin API’s shared version against the latest released changelog.
-- Portable agent files, typed tests and model checks respect administrator and viewer permissions.
-- OpenAI gpt-6-luna is available for call explanations and reviewable assistant proposals on the qualified provider configuration.
-- Exercise creating an inheriting agent in the current release and reopening that agent in the previous release.
-- Show the full dotted setting name when an agent overrides a legacy configuration value.
-- Report explicitly configured retired keys without changing equality of otherwise identical effective configurations.
-- Extend the configuration disclosure inventory to cover resolved agent identifiers and text ownership timestamps.
-- Select the amd64 image when rehearsing upgrades on development machines with a different native architecture.
-- Add an opt-in isolated Docker rehearsal for upgrade, rollback and re-upgrade, including old-writer edits and grouped audit history.
-- Tell operators that configuration ZIPs may contain agent data while import preserves the target installation’s agent database.
-- Report deprecated call configuration at engine startup, preserve legacy provider VAD and Telnyx alias behavior, and remove obsolete settings guidance.
-- Record compatible inherited greetings and prompts as an atomic agent migration on startup and import, preserving prior routing, rollback access, and ambiguous text.
-- Simplify the shipped base and example configurations while retaining environment precedence, provider routes, and loaded values.
-- Share call routing and persona selection with an offline resolution snapshot that checks agent selection and inherited greetings across configuration changes.
-- Assistant settings use the shared editor save flow. Home alerts respect scoped health access, follow Admin state relocation, and stay outside Docker build contexts. Session changes in another tab protect the new login during password renewal.
-- Getting started appears only for confirmed setup work. Successful calls and current credential checks establish provider readiness across active routes and restarts.
-- Editor test fixtures are type-checked so a missing provider recording fails the frontend build.
-- Provider editor regression tests now compare edited, cleared and default values with callbacks recorded from the previous controls.
-- Settings saves display a plain connection error and keep the draft for retry. The upgrade guide explains staged pipeline activation, reset, and applying pending environment changes.
-- Home gives the priority alert description a full row on a phone so an operator can read the problem beside its action.
-- The v1 fixture stays pinned to its original bytes while the Admin schema test compares generated documentation against current additive fields.
-- Administrative tests keep local account and alert data in temporary storage, and the direct-install alert database is excluded from Git.
-- Frontend lint checks cover the settings action inventory and MCP status refresh.
-- Load syntax highlighting locally and retain a keyboard-editable plain text draft when it is unavailable.
-- Regression checks inventory the settings editors and their separate apply, create and account actions.
-- Tool settings share the save bar and keyboard shortcut, preserve focused edits and keep the last successful catalog visible during refresh.
-- Switching pages now preserves the healthy route boundary while resetting a failed route on navigation.
-- Agent filters, settings help and tool assignments now use consistent operator-facing names. Dialplan contexts, model context windows and legacy configuration keys retain their technical names.
-- Pipeline settings now share the save, discard and retry behaviour of the other resource editors.
-- Resource editors can show save actions in their dialog header and keep the confirmed Change History link visible after the dialog closes.
-- Apply shared accessible controls to compact checkbox selection, VAD settings, MCP server settings, call history filters and recordings, setup handoff, tool template editors, endpoint discovery, operator access forms, change history filters, documentation search, terminal command entry, system updates, pipeline component selection and agent search and access editors.
-- Environment Variables now tracks changed fields and credential replacements in one draft. Confirmation, masked readback and cumulative service-apply checks remain part of the save flow.
-- LLM Defaults tracks YAML and environment settings in one draft. A partial write keeps unsaved work available for retry and preserves credential masking.
-- Raw Configuration now tracks unsaved YAML edits, confirms repairs, and replaces edited secrets with the server’s masked representation on save.
-- Use shared form controls in Tool settings, HTTP tools, Calendly, remote agent tools, Pushover, transfer announcements and the setup wizard.
-- The agent editor tracks staged images and unsaved settings together. Creating an agent opens its edit URL, and subsequent saves show its change-history revision.
-- Use shared labelled controls for provider settings including Azure, Deepgram, ElevenLabs, Generic, Google Live, Grok, Local, Ollama, OpenAI, OpenAI Realtime, Telnyx, connection recovery, output resampling, provider credentials.
-- MCP settings use shared change tracking while retaining the engine reload and status refresh after a successful save.
-- Streaming Settings uses the shared save bar. Invalid greeting limits prevent submission by button or keyboard, and reopening an unchanged page avoids another write.
-- Voice Activity Detection now confirms navigation away from unsaved settings and links a successful save to its revision.
-- Barge-in Settings uses the shared save and reset controls while preserving its YAML request and separate engine-apply action.
-- Successful YAML, environment and agent settings writes can report the revisions created by that request, their apply advice and any history outage. Repeating a save leaves unrelated revisions out of the response.
-- Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
-- Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
-- Admin tests isolate generated first-run passwords and local account state in a disposable directory.
-- Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
-### Fixed
 
 - Update previews reuse successful capacity measurements for less than one minute and describe refusals as forecasts; every write still checks fresh. Missing Buildx has its own installation guidance. Web checks require Docker 23 or later; older daemons can use the guarded host CLI when its native checks pass. Recorded image sizes are distinguished from planning allowances and unmeasured build peaks.
 
@@ -561,6 +559,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve the operator identity when setup and repair jobs write configuration from worker threads. Configuration reads and writes no longer block the asynchronous Admin handlers on their journal lock.
 - Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.
 - Call export quarantines individual invalid records, bounds database waits, and preserves call history during queue failures. MCP subprocesses inherit launch settings and explicitly configured variables. Masked reporting retains at most two digits of short telephone numbers.
+
 ### Security
 
 - Setting changes show the operator’s quoted words on the review card. Operators can ask to clear an optional field before applying the change.
@@ -612,6 +611,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
 - Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
 - Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
+
 ## [7.7.5] - 2026-11-25
 
 Prepared from verified main `408407d4`, covering nine merged PRs after v7.7.4:

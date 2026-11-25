@@ -1,7 +1,7 @@
-"""Exercise Knowledge and read-only PBX lookups through the same assistant request.
+"""Exercise Knowledge and read-only PBX tools through the assistant request path.
 
-Only the model and upstream HTTP are synthetic. The stores, dispatcher, model
-tool schemas, projections and per-request action checks use their normal paths.
+Tests use temporary stores, scripted model replies and a simulated PBX transport.
+They trace the real dispatcher and fail if a read reaches the draft builder.
 """
 
 import json
@@ -360,7 +360,7 @@ async def test_members_are_direct_response_without_model_synthesis(site, monkeyp
 async def test_members_mixed_batch_refuses_all_before_any_read(
     site, monkeypatch, order
 ):
-    """A mixed lookup must stop before the first tool in either ordering runs."""
+    """Neither the PBX nor Knowledge dispatcher runs for a mixed member lookup."""
     from assistant import runtime
 
     principal, calls, native = site
