@@ -72,6 +72,21 @@ def test_public_writer_and_read_only_handle_are_allowed(tmp_path):
     assert inspect_writes(path, tmp_path) == []
 
 
+@pytest.mark.parametrize('source', [
+    "import os\ndef file_lock(path):\n os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o660)",
+    "import os\ndef _atomic_write(path, value):\n os.unlink(path)",
+    "import os\ndef _atomic_write(path, value):\n os.replace(temporary, another_target)",
+    "def cancel_stopped_job(root, job_id):\n directory = root / '.agent/updates'\n path = directory / 'jobs' / (job_id + '.json')\n file_lock(directory / 'other.lock', 'refuse', create=True)",
+    "def cancel_stopped_job(root, job_id):\n directory = root / 'config'\n path = directory / 'jobs' / (job_id + '.json')\n _atomic_write(path, {})",
+    "def cancel_stopped_job(root, job_id):\n directory = root / '.agent/updates'\n path = root / '.env'\n _atomic_write(path, {})",
+])
+def test_updater_control_review_does_not_allow_other_modes_or_targets(tmp_path, source):
+    path = tmp_path / 'services' / 'update_job_control.py'
+    path.parent.mkdir()
+    path.write_text(source)
+    assert inspect_writes(path, tmp_path)
+
+
 def test_admin_writes_use_audited_boundaries():
     issues = []
     for path in sorted(BACKEND.rglob('*.py')):
@@ -204,6 +219,14 @@ _PBX_JOURNAL_OPS = {
     "_settle": {"(folder / (kind + '.before')).unlink(missing_ok=True)", "pending.unlink()"},
 }
 _PATH_HELPER_CALLS = {
+    # Only fixed updater leases and this validated job record may enter these
+    # private helpers. Their low-level write operations are separately reviewed.
+    "file_lock": {
+        ("services/update_job_control.py", "serialized_submission.wrapped", "root / '.agent/updates/control.lock'"),
+        ("services/update_job_control.py", "cancel_stopped_job", "directory / 'control.lock'"),
+        ("services/update_job_control.py", "cancel_stopped_job", "directory / 'update.lock'"),
+    },
+    "_atomic_write": {("services/update_job_control.py", "cancel_stopped_job", "path")},
     "_pbx_publish": {("services/pbx_journal.py", "_pbx_json", "path"),
                      ("services/pbx_journal.py", "save_preimage", "_folder(row['run_id']) / file_name")},
     "_pbx_json": {("services/pbx_journal.py", "save", "_folder(row['run_id']) / 'journal.json'"),
@@ -240,6 +263,15 @@ _IMPORT_RECOVERY_OPS = {
     "recover": {"path.unlink()", "_key_path(path, group).unlink(missing_ok=True)",
                 "_key_path(path, orphan).unlink(missing_ok=True)"},
 }
+# Exact modes, operands and cleanup for cancellation only: create the shared
+# lease exclusively; write a unique adjacent staging file; replace one existing
+# job after two held leases, identity CAS and stopped-runner proof. Never remove
+# a job, lock, source file or backup as cleanup.
+_UPDATE_CONTROL_OPS = {
+    "file_lock": {"os.open(path, os.O_RDONLY | os.O_CREAT | os.O_EXCL, 432)"},
+    "_atomic_write": {"os.fdopen(fd, 'w')", "os.replace(temporary, path)", "os.unlink(temporary)"},
+}
+
 _PBX_WRITE_OPS = {
     "os.open(stage_name, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 384, dir_fd=parent_fd)",
     "os.fdopen(stage_fd, 'wb')",
@@ -388,6 +420,13 @@ class WriteVisitor(ast.NodeVisitor):
             path = _arg(node, 0, 'base_path' if method == '_rotate_backups' else 'path')
             if path is None or (self.file, scope, ast.unparse(path)) not in _PATH_HELPER_CALLS[method]:
                 problem = 'private helper must receive the journal-owned target'
+            elif self.file == 'services/update_job_control.py' and method in {'file_lock', '_atomic_write'}:
+                required = ({"root": "Path(os.getenv('PROJECT_ROOT', '/app/project'))"}
+                            if scope == 'serialized_submission.wrapped' else
+                            {"directory": "root / '.agent/updates'", "path": "directory / 'jobs' / (job_id + '.json')"})
+                if any(name not in self.bindings or ast.unparse(self.bindings[name]) != expected
+                       for name, expected in required.items()):
+                    problem = 'updater control target must stay in its fixed job directory'
         elif method in _RESOURCE_HELPERS and any(self.live(arg) for arg in [*node.args, *(kw.value for kw in node.keywords)]):
             problem = 'file helper cannot receive the live configuration path'
         elif method in _PRIVATE_AGENT or (method in {'execute', 'executemany', 'executescript'} and
@@ -406,6 +445,9 @@ class WriteVisitor(ast.NodeVisitor):
             elif destinations and self.file == 'services/pbx_journal.py':
                 if ast.unparse(node) not in _PBX_JOURNAL_OPS.get(scope, ()):
                     problem = 'unreviewed PBX journal operation'
+            elif destinations and self.file == 'services/update_job_control.py':
+                if ast.unparse(node) not in _UPDATE_CONTROL_OPS.get(scope, ()):
+                    problem = 'unreviewed updater control operation'
             elif destinations and self.file == 'pbx_helper/blocks.py':
                 approved = (_PBX_WRITE_OPS if scope == 'write_target' else
                             {"os.unlink(name, dir_fd=parent_fd)"} if scope == '_remove_stage' else set())

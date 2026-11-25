@@ -353,12 +353,30 @@ async def _scan_docker_success(app, token, client, report):
                 if path.endswith("/branches") or path.endswith("/plan"):
                     output = f"abc\trefs/heads/{PUBLIC}" if path.endswith("/branches") else json.dumps({"target": PUBLIC})
                     boundaries.enter_context(patch("api.system._run_updater_ephemeral", return_value=(0, output)))
+                if path.endswith("/plan"):
+                    # Keep the real preflight adapter and response scanning;
+                    # only its isolated host probe returns a supported fixture.
+                    boundaries.enter_context(patch("services.update_preflight.subprocess.run", return_value=
+                        subprocess.CompletedProcess([PUBLIC], 0, stdout=json.dumps({
+                            "ok": True, "measured": {"fixture": PUBLIC}}))))
                 status, body = await _request(app, path, token)
             _assert_clean(body)
             assert status == 200 and verify(json.loads(body))
         except Exception as exc:
             report["errors"].append(f"GET {path} (configured): HTTP {status}, {type(exc).__name__}")
-    return len(samples)
+    try:
+        # Raw host exceptions can contain credentials. The actual adapter must
+        # return its fixed refusal while this same authenticated response scan
+        # remains active; do not exempt the failure response from redaction.
+        with patch("docker.from_env", return_value=client), patch(
+            "services.update_preflight.subprocess.run", side_effect=OSError("CANARY-preflight-private-control")
+        ):
+            status, body = await _request(app, "/api/system/updates/plan", token)
+        _assert_clean(body)
+        assert status == 409 and "refused before it started" in json.loads(body)["detail"]
+    except Exception as exc:
+        report["errors"].append(f"GET /api/system/updates/plan (preflight refusal): HTTP {status}, {type(exc).__name__}")
+    return len(samples) + 1
 
 
 async def _scan_configuration_actions(app, token, root, report):
