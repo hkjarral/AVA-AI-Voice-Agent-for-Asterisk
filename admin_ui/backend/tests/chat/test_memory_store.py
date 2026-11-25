@@ -300,8 +300,8 @@ def test_explicit_command_preserves_the_note_payload(command, expected):
 
 @pytest.mark.parametrize("secret", [
     "voicemail PIN 4821", "pw invented-pass for the portal", "login admin / invented-pass",
-    "user: desk / sample-pass", "GB00 DEMO 0000 0000 0000 00", "GB00DEMO00000000000000",
-    "000-00-0000", "SSN is 000000000", "pw=fixture",
+    "user: desk / sample-pass", "GB46 DEMO 0000 0000 0000 00", "GB46DEMO00000000000000",
+    "social security number 000-00-0000", "SSN is 000000000", "pw=fixture",
 ])
 def test_private_credentials_and_account_numbers_never_enter_notes_or_turns(site, secret):
     person = actor()
@@ -317,7 +317,9 @@ def test_private_credentials_and_account_numbers_never_enter_notes_or_turns(site
 
 def test_keep_dispatch_language_and_reference_codes():
     for text in ("Pin the pickup notice on the board", "The login page is down",
-                 "Order AB12 was picked up", "Schedule 123-45 for tomorrow"):
+                 "Order AB12 was picked up", "Schedule 123-45 for tomorrow",
+                 "flight BA12 goes from gate 5", "room NW10 last week door stuck",
+                 "PO12345678901234 is the purchase order", "ref 123-45-6789 for parts"):
         assert not memory.contains_sensitive_text(text)
 
 

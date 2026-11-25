@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Operators can save flight, room and parts references in chat notes. AVA checks IBAN check digits and recognizes labeled Social Security numbers.
+
 - Incoming call cards keep a separate bounded history, so a burst of calls leaves the operator’s last ten typed exchanges available. AVA protects credential-like notes and lists older sensitive notes under their original deletion numbers.
 - Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
 

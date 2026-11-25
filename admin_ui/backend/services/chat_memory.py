@@ -25,7 +25,7 @@ _BARE_CREDENTIAL = re.compile(
     r"\b(?:pin\s+(?:number\s+)?\d{3,12}\b|pw(?:\s*[:=]\s*|\s+)\S+|"
     r"(?:login|user(?:name)?)\s*[:=]?\s+[\w.@+-]+\s*/\s*\S+)", re.I | re.ASCII,
 )
-_SSN = re.compile(r"\b(?:\d{3}-\d{2}-\d{4}|(?:SSN|social security number)\s*(?:[:=#]|\bis\b)?\s*\d{9})\b", re.I | re.ASCII)
+_SSN = re.compile(r"\b(?:SSN|social security(?: number)?)\s*(?:[:=#]|\bis\b)?\s*(?:\d{9}|\d{3}-\d{2}-\d{4})\b", re.I | re.ASCII)
 _IBAN = re.compile(
     r"\b[A-Z]{2}\d{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7} [A-Z0-9]{1,4})\b",
     re.I | re.ASCII,
@@ -288,7 +288,20 @@ def _card(text):
 
 
 def _private_identifier_or_credential(text):
-    return _BARE_CREDENTIAL.search(text) or _SSN.search(text) or _IBAN.search(text)
+    if _BARE_CREDENTIAL.search(text) or _SSN.search(text):
+        return True
+    for match in _IBAN.finditer(text):
+        # A following word can look like another four-character account group.
+        groups = match.group().upper().split()
+        while groups:
+            candidate = "".join(groups)
+            if len(candidate) < 15:
+                break
+            rotated = candidate[4:] + candidate[:4]
+            if int("".join(str(int(c, 36)) for c in rotated)) % 97 == 1:
+                return True
+            groups.pop()
+    return False
 
 
 def contains_sensitive_text(text):
