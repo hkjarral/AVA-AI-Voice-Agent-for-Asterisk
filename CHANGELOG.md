@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A linked administrator can open caller details from callback and unanswered-transfer notices. AVA checks the current record and sharing permission before sending the details.
+
 - Local Asterisk checks can also summarize queue, endpoint and contact listings. The new groups begin disabled on existing installations and use the shared settings switches.
 
 - Administrators can enable local Asterisk uptime, channel-count and PJSIP module checks in Asterisk settings or AVA Bot Operations. Authorized direct chats share the same controls.

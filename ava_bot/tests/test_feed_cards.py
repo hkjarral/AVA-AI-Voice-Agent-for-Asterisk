@@ -28,6 +28,7 @@ def button(action, handle=HANDLE):
     ("feed_list", f"/call list {HANDLE}"),
     ("alert_restart", f"/alertreview restart {HANDLE}"),
     ("alert_switch", f"/alertreview switch {HANDLE}"),
+    ("call_alert_details", f"/call details {HANDLE}"),
     ("feed_digest", "/feed digest only"),
 ])
 def test_feed_button_builds_only_fixed_command(action, expected):

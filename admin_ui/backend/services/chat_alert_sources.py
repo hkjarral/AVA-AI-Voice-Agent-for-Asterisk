@@ -19,6 +19,7 @@ _io=threading.BoundedSemaphore(1)
 class Observation:
     evidence:object
     driver:str
+    history_record: str | None = None
 
 @dataclass(frozen=True)
 class Batch:
@@ -74,7 +75,7 @@ def _stamp(value):
     except (TypeError,ValueError,OverflowError,AttributeError):return None
 
 
-def transfer_observations(transfer, call_id, key, now):
+def transfer_observations(transfer, call_id, key, now, record_id=None):
     """Read correlated transfer outcomes without looking at tool or dialplan text."""
     if not isinstance(transfer, dict):
         return []
@@ -108,7 +109,7 @@ def transfer_observations(transfer, call_id, key, now):
     for (kind, attempt), outcome in terminal.items():
         subject = reference(key, "transfer", f"{call_id}\0{kind}\0{attempt}")
         evidence = rules.Transfer(subject=subject, observed_at=now, known=True, outcome=outcome)
-        result.append(Observation(evidence, "history_transfer"))
+        result.append(Observation(evidence, "history_transfer", record_id))
     return result
 
 
@@ -144,17 +145,17 @@ def _history(now,roster,key,failure_window=300):
                     if not start<=at<=end:continue
                     grouped[agent].append(rules.Call(id=reference(key,'call',row['call_id']),at=at,stage=stage.name,outcome='failed' if stage.status=='failed' else 'succeeded',verified=True))
                 observations.extend(transfer_observations(
-                    snapshot["stage_events"].get("transfer"), row["call_id"], key, now
+                    snapshot["stage_events"].get("transfer"), row["call_id"], key, now, row["id"]
                 ))
         note_columns={r[1] for r in db.execute("PRAGMA table_info(call_notes)")}
         if {"id","record_id","done","kind","origin","follow_up"}<=note_columns:
             cutoff=datetime.fromtimestamp(now-7*86400,timezone.utc).isoformat()
-            notes=db.execute(f'''SELECT n.id,n.done FROM call_notes n JOIN call_records c ON c.id=n.record_id
+            notes=db.execute(f'''SELECT n.id,n.done,n.record_id FROM call_notes n JOIN call_records c ON c.id=n.record_id
                 WHERE n.kind='call_back' AND n.origin='agent' AND n.follow_up=1
                 AND c.routing_method IS NOT 'system_phone' AND julianday(c.start_time)>=julianday(?)
                 ORDER BY n.id LIMIT 501''',(cutoff,)).fetchall()
             if len(notes)<=MAX_ROWS:
-                observations += [Observation(rules.Callback(subject=reference(key,'callback',r['id']),observed_at=now,known=True,source='agent_callback_note',completed=bool(r['done'])),'callback_note') for r in notes if r['done'] in (0,1)]
+                observations += [Observation(rules.Callback(subject=reference(key,'callback',r['id']),observed_at=now,known=True,source='agent_callback_note',completed=bool(r['done'])),'callback_note',r['record_id']) for r in notes if r['done'] in (0,1)]
     if roster is not None:
         observations += [Observation(rules.Failures(subject=slug,observed_at=now,known=complete and len(grouped[slug])<=500,calls=tuple(grouped[slug]) if len(grouped[slug])<=500 else ()),'history_agent') for slug in sorted(slugs)]
     return tuple(observations),complete

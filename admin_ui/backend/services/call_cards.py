@@ -204,12 +204,19 @@ def _tool_warning(record, viewer):
     return f"{label}{detail}. Open Call History for details."
 
 
-def _private_projection(record, viewer):
+def caller_label(record, viewer):
+    if not _has_content(viewer):
+        return ""
     source = {k: v for k, v in record.items() if k in _PRIVATE and k != "caller_name"}
     name = _safe_field(
         viewer, record.get("caller_name"), source, r"[^\W\d_](?:[^\W\d_]|[ .’'-]){0,63}"
     )
     number = _safe_field(viewer, record.get("caller_number"), source, r"\+?[0-9][0-9 ()-]{0,30}")
+    return " · ".join(v for v in (name, number) if v)
+
+
+def _private_projection(record, viewer):
+    source = {k: v for k, v in record.items() if k in _PRIVATE and k != "caller_name"}
     destination = _safe_field(
         viewer, record.get("transfer_destination"), source, r"[\w+][\w .+-]{0,47}"
     )
@@ -224,7 +231,7 @@ def _private_projection(record, viewer):
     lines = [f"{turn['role']}: {text}" for turn, text in zip(turns, safe)]
     transcript = "\n".join(lines)
     return {
-        "caller": " · ".join(v for v in (name, number) if v),
+        "caller": caller_label(record, viewer),
         "destination": destination,
         "transcript": transcript,
         "empty_summary": _empty_summary(record),

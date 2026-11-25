@@ -33,6 +33,8 @@ def _tables(db):
         db.execute("DROP TABLE chat_alert_transitions_legacy")
     if "facts" not in {col[1] for col in db.execute("PRAGMA table_info(chat_alert_transitions)")}:
         db.execute("ALTER TABLE chat_alert_transitions ADD COLUMN facts TEXT")
+    if "record_ref" not in {col[1] for col in db.execute("PRAGMA table_info(chat_alert_transitions)")}:
+        db.execute("ALTER TABLE chat_alert_transitions ADD COLUMN record_ref TEXT")
     db.execute(
         "CREATE TABLE IF NOT EXISTS chat_alert_meta(name TEXT PRIMARY KEY,value BLOB)"
     )
@@ -96,7 +98,9 @@ def _apply_one(db,observation,now,thresholds):
     else:return
     # The episode and unique transition commit in the same SQLite transaction.
     facts = chat_alert_facts.capture(observation, result, phase, thresholds or rules.Thresholds(), now)
-    db.execute('INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at,facts) VALUES(?,?,?,?)',(new['id'],phase,now,facts))
+    from services.chat_alert_history_details import record_reference
+    pointer = record_reference(observation, phase)
+    db.execute('INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at,facts,record_ref) VALUES(?,?,?,?,?)',(new['id'],phase,now,facts,pointer))
     if observation.driver == "history_saved_volume":
         from statistics import median
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (

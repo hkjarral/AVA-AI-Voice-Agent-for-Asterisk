@@ -56,6 +56,9 @@ def _subject(source_id, sequence, anchor, now):
 
 
 def card(db, actor, proof, now, text):
+    if proof["alert_kind"] in {"callback_requested", "unanswered_transfer"}:
+        from services import chat_alert_history_details
+        return chat_alert_history_details.offer(db, actor, proof, now, text)
     if proof["alert_kind"] != "agent_failing" or proof["phase"] != "opened":
         return None
     options = [
