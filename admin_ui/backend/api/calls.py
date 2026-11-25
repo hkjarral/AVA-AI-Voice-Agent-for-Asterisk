@@ -43,7 +43,10 @@ if project_root not in sys.path:
 
 logger = logging.getLogger(__name__)
 
+from api.call_notes import router as notes_router
+
 router = APIRouter()
+router.include_router(notes_router)
 
 
 def _get_server_timezone():

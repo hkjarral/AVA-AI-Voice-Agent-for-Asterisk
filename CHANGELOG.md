@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Operators with call content access can add notes and track follow-ups on ordinary calls. Authors and named administrators can edit notes, and call retention removes them with the parent record.
+
 - Call History now retains a durable feed reference for each new completed ordinary call. Calls ending in the same second remain individually available to the feed.
 
 - Call History shows operator notes on each call. Named accounts with call-content access can add notes, track open follow-ups and edit notes Core permits. Conflicting edits keep the local draft for comparison.
