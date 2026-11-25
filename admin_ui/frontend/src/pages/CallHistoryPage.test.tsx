@@ -9,8 +9,8 @@ import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import AskAvaDrawer from '../components/assistant/AskAvaDrawer';
 import CallHistoryPage from './CallHistoryPage';
 
-const mocks = vi.hoisted(() => ({ confirm: vi.fn(), admin:true, content:false }));
-vi.mock('../auth/AuthContext', () => ({useAuth:()=>({isAdmin:mocks.admin,capabilities:mocks.admin ? ['calls.read','config.read','calls.content'] : ['calls.read','config.read', ...(mocks.content ? ['calls.content'] : [])]})}));
+const mocks = vi.hoisted(() => ({ confirm: vi.fn(), admin:true, content:false, recovery:false }));
+vi.mock('../auth/AuthContext', () => ({useAuth:()=>({user:{username:"operator",is_recovery:mocks.recovery},isAdmin:mocks.admin,capabilities:mocks.admin ? ['calls.read','config.read','calls.content'] : ['calls.read','config.read', ...(mocks.content ? ['calls.content'] : [])]})}));
 
 vi.mock('axios');
 vi.mock('sonner', () => ({ toast: { error: vi.fn() } }));
@@ -82,6 +82,7 @@ describe('CallHistoryPage deep links', () => {
         vi.clearAllMocks();
         mocks.admin = true;
         mocks.content = false;
+        mocks.recovery = false;
         mocks.confirm.mockResolvedValue(false);
         vi.mocked(axios.get).mockImplementation(async url => {
             if (url === '/api/calls') {
@@ -123,6 +124,7 @@ describe('CallHistoryPage deep links', () => {
             }
             if (url === '/api/agents') return { data: [] };
             if (url === '/api/calls/record-1') return { data: callDetail };
+            if (url === '/api/calls/record-1/notes') return {data:{notes:[]}};
             if (url === '/api/calls/record-1/recording') {
                 return {
                     data: {
@@ -137,6 +139,28 @@ describe('CallHistoryPage deep links', () => {
             throw new Error(`Unexpected GET ${url}`);
         });
     });
+
+    it.each([['/history', true], ['/history?id=record-1', false]] as const)(
+        'opens operator notes at the normal call detail entry %s', async (url, clickRow) => {
+            mocks.admin = clickRow;
+            mocks.content = true;
+            render(<MemoryRouter initialEntries={[url]}><CallHistoryPage /></MemoryRouter>);
+            if (clickRow) fireEvent.click(await screen.findByText('Alice'));
+            expect(await screen.findByRole('heading', { name: 'Call notes' })).toBeVisible();
+            expect(await screen.findByText('No notes on this call yet.')).toBeVisible();
+        }
+    );
+
+    it.each([[true, true], [false, false]])(
+        'does not load call notes without a named content session (admin %s, recovery %s)', async (admin, recovery) => {
+            mocks.admin = admin;
+            mocks.recovery = recovery;
+            render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
+            expect(await screen.findByRole('heading', {name:'What happened'})).toBeVisible();
+            expect(screen.queryByRole('heading', {name:'Call notes'})).toBeNull();
+            expect(vi.mocked(axios.get).mock.calls.some(([path]) => path.endsWith('/notes'))).toBe(false);
+        }
+    );
 
     it('identifies a system phone call in the history row and its details', async () => {
         const originalGet = vi.mocked(axios.get).getMockImplementation()!;
@@ -284,7 +308,10 @@ describe('CallHistoryPage deep links', () => {
         await waitFor(() => expect(dialog).toHaveFocus());
 
         await screen.findByRole('link', { name: /Provider setting updated/ });
-        const controls = dialog.querySelectorAll<HTMLElement>('button:not([disabled]), a[href], summary');
+        await screen.findByLabelText('New note');
+        const controls = dialog.querySelectorAll<HTMLElement>(
+            'button:not([disabled]), a[href], summary, input:not([disabled]), textarea:not([disabled])'
+        );
         const firstButton = controls[0];
         const lastButton = controls[controls.length - 1];
 

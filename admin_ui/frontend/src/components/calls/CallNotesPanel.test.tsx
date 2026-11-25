@@ -1,0 +1,102 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import axios from 'axios';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { CallNotesPanel } from './CallNotesPanel';
+
+vi.mock('axios');
+const url = '/api/calls/record-1/notes';
+const original = {
+    id: 'n1', author: 'Alex', text: 'Check opening hours', follow_up: true, done: false,
+    created_at: '2026-11-25T01:00:00Z', updated_at: '2026-11-25T01:00:00Z', can_edit: true, version: 1,
+};
+
+describe('Call notes for a named operator', () => {
+    beforeEach(() => vi.resetAllMocks());
+
+    it('adds a trimmed note and open follow-up, and marks it done or reopens it against the current version', async () => {
+        vi.mocked(axios.get).mockResolvedValue({data:{notes:[]}});
+        vi.mocked(axios.post).mockResolvedValue({data:{notes:[original]}});
+        vi.mocked(axios.patch).mockResolvedValueOnce({data:{notes:[{...original, done:true, version:2}]}})
+            .mockResolvedValueOnce({data:{notes:[{...original, version:3}]}});
+        render(<CallNotesPanel recordId="record-1"/>);
+        await screen.findByText('No notes on this call yet.');
+        const input = screen.getByLabelText('New note');
+        expect(input).toHaveAttribute('maxlength', '2000');
+        fireEvent.change(input, {target:{value:'  '}});
+        expect(screen.getByRole('button', {name:'Add note'})).toBeDisabled();
+        fireEvent.change(input, {target:{value:'  Check opening hours  '}});
+        fireEvent.click(screen.getByRole('checkbox', {name:'Needs follow-up'}));
+        fireEvent.click(screen.getByRole('button', {name:'Add note'}));
+        expect(await screen.findByText('Open follow-up')).toBeVisible();
+        expect(axios.post).toHaveBeenCalledWith(url,{text:original.text, follow_up:true},expect.anything());
+        expect(input).toHaveValue('');
+        fireEvent.click(screen.getByRole('button', {name:'Mark done'}));
+        expect(await screen.findByText('Follow-up complete')).toBeVisible();
+        expect(axios.patch).toHaveBeenCalledWith(url+'/n1',{done:true, expected_version:1},expect.anything());
+        fireEvent.click(screen.getByRole('button', {name:'Reopen'}));
+        expect(await screen.findByText('Open follow-up')).toBeVisible();
+        expect(axios.patch).toHaveBeenCalledWith(url+'/n1',{done:false, expected_version:2},expect.anything());
+    });
+
+    it('displays text literally and provides edit controls only when Core permits', async () => {
+        const text = '<a href="https://example.invalid">Private note</a>';
+        vi.mocked(axios.get).mockResolvedValue({data:{notes:[{...original,text,can_edit:false}]}});
+        render(<CallNotesPanel recordId="record-1"/>);
+        expect(await screen.findByText(text)).toBeVisible();
+        expect(screen.getByText('Alex')).toBeVisible();
+        expect(screen.queryByRole('link')).toBeNull();
+        expect(screen.queryByRole('button',{name:'Edit'})).toBeNull();
+        expect(screen.queryByRole('button',{name:'Mark done'})).toBeNull();
+    });
+
+    it('keeps the draft on a stale edit and makes the operator review the refreshed version before saving', async () => {
+        const latest = {...original, text:'Updated in chat', version:2};
+        vi.mocked(axios.get).mockResolvedValueOnce({data:{notes:[original]}})
+            .mockResolvedValueOnce({data:{notes:[latest]}});
+        vi.mocked(axios.patch).mockRejectedValueOnce({response:{status:409}})
+            .mockResolvedValueOnce({data:{notes:[{...latest,text:'My draft',version:3}]}});
+        render(<CallNotesPanel recordId="record-1"/>);
+        fireEvent.click(await screen.findByRole('button',{name:'Edit'}));
+        const input = screen.getByLabelText('Edit note');
+        fireEvent.change(input, {target:{value:'My draft'}});
+        fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent('Refresh notes');
+        expect(input).toHaveValue('My draft');
+        expect(screen.getByRole('button',{name:'Save changes'})).toBeDisabled();
+        fireEvent.click(screen.getByRole('button',{name:'Refresh notes'}));
+        expect(await screen.findByText(latest.text)).toBeVisible();
+        expect(input).toHaveValue('My draft');
+        fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
+        expect(await screen.findByText('My draft')).toBeVisible();
+        expect(axios.patch).toHaveBeenLastCalledWith(url+'/n1',
+            {expected_version:2,text:'My draft',follow_up:true},expect.anything());
+    });
+
+    it('removes private data and editing controls when the server revokes access', async () => {
+        vi.mocked(axios.get).mockResolvedValue({data:{notes:[original]}});
+        vi.mocked(axios.patch).mockRejectedValue({response:{status:403,data:{detail:'private diagnostic'}}});
+        render(<CallNotesPanel recordId="record-1"/>);
+        fireEvent.click(await screen.findByRole('button',{name:'Edit'}));
+        fireEvent.change(screen.getByLabelText('Edit note'),{target:{value:'New draft'}});
+        fireEvent.click(screen.getByRole('button',{name:'Save changes'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent(/permission/);
+        expect(screen.queryByText(original.text)).toBeNull();
+        expect(screen.queryByDisplayValue('New draft')).toBeNull();
+        expect(screen.queryByText(/private diagnostic/)).toBeNull();
+    });
+
+    it('keeps errors and retry within the call and cancels the load when its detail closes', async () => {
+        vi.mocked(axios.get).mockRejectedValueOnce({response:{status:503}})
+            .mockResolvedValueOnce({data:{notes:[original]}});
+        const {unmount} = render(<CallNotesPanel recordId="record-1"/>);
+        const panel = screen.getByRole('region',{name:'Call notes'});
+        fireEvent.click(await within(panel).findByRole('button',{name:'Refresh notes'}));
+        expect(await within(panel).findByText(original.text)).toBeVisible();
+        const reads = vi.mocked(axios.get).mock.calls;
+        const signal = reads[reads.length - 1][1]?.signal;
+        unmount();
+        await waitFor(()=>expect(signal?.aborted).toBe(true));
+    });
+});

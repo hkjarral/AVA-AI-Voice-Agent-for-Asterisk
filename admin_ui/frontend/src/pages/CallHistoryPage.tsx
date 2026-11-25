@@ -14,6 +14,7 @@ import axios from 'axios';
 import { toast } from 'sonner';
 import { CallComparison, CallStages } from '../components/calls/CallStages';
 import ScopedCallLogs from '../components/calls/ScopedCallLogs';
+import { CallNotesPanel } from '../components/calls/CallNotesPanel';
 import { CallRecordingPlayer } from '../components/calls/CallRecordingPlayer';
 import { EmptyState } from '../components/ui/EmptyState';
 
@@ -249,7 +250,7 @@ const RoutingBadge = ({ method }: { method: string | null }) => {
 };
 
 const CallHistoryPage = () => {
-    const {isAdmin, capabilities} = useAuth();
+    const {isAdmin, capabilities, user} = useAuth();
     const canContent = capabilities.includes('calls.content');
     const canConfig = capabilities.includes('config.read');
     const { confirm } = useConfirmDialog();
@@ -1174,6 +1175,9 @@ return (
                                 <CallStages callId={modalCall.call_id} />
                                 <CallComparison callId={modalCall.call_id} />
                             </div>
+                            {selectedCall && canContent && user && !user.is_recovery && (
+                                <CallNotesPanel key={selectedCall.id} recordId={selectedCall.id} />
+                            )}
                             {/* Overview */}
                             <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-4">
                                 <div>
