@@ -5,6 +5,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import AvaBotPage from './AvaBotPage';
 
+const confirmLeave=vi.hoisted(()=>vi.fn(async()=>false));
+vi.mock('../hooks/useConfirmDialog',()=>({useConfirmDialog:()=>({confirm:confirmLeave})}));
 vi.mock('axios');
 vi.mock('../components/avabot/BotPeople', () => ({default:()=> <p>Linked operator accounts</p>}));
 vi.mock('../components/avabot/ReportsPanel', () => ({default:()=> <p>My report schedules</p>}));
@@ -48,4 +50,17 @@ it('places the numbered extension and verification guide by the installation lic
     const steps=(await screen.findByText('Enter an AVA Bot license',{selector:'summary'})).closest('details')!;
     expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
     expect(steps).toHaveTextContent('Save license key');
+});
+
+it('keeps a profile draft while an operator reviews a tab change',async()=>{
+    const profile={bot_name:'',business_name:'',description:'',hours:'',time_zone:'',escalation_contact:'',escalation_method:'',tone:'',language:''};
+    const templates={neutral:['Hello from {name}.','Hello from {name} for {business}.']};
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/business-profile'
+        ? {version:'first',profile,templates} : {generation:1,channel_state:'ready'}}));
+    render(<AvaBotPage named/>);
+    fireEvent.click(screen.getByRole('tab',{name:'Profile'}));
+    fireEvent.change(await screen.findByLabelText('Bot name'),{target:{value:'Pip'}});
+    fireEvent.click(screen.getByRole('tab',{name:'Channels'}));
+    expect(confirmLeave).toHaveBeenCalled();
+    expect(screen.getByLabelText('Bot name')).toHaveValue('Pip');
 });

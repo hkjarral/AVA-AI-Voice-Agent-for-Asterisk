@@ -2,6 +2,25 @@
 
 An administrator connects a chat service in **AVA Bot → Channels**. Each operator then links their own chat account. Chat services store the messages that pass through them. Use a direct conversation when linking an account.
 
+## Follow up in the same chat
+
+Ask “How many calls today?” and then “And yesterday?” to compare two calendar days in the installation’s time zone. When Ask AVA is enabled, you can also ask about an item in the most recent list, such as “the second one.” Core checks that you can still open the item before using its reference.
+
+Core keeps up to ten recent exchanges per conversation. After 24 hours without a message, the next conversation starts fresh. Changing a role, grant or group audience clears the affected history. A shared group has its own context. Use a direct message for personal information.
+
+## Save or forget a personal note
+
+1. In your linked direct chat, send `remember that I prefer the morning digest`. Check the text AVA repeats back. A note records a preference. To change the actual delivery schedule, use the feed or report settings.
+2. Send `list notes` to see your saved notes and their numbers. You can keep up to 50 notes of 300 characters each.
+3. Send `forget note 3` to remove note 3. In the web UI, open **My Chat → Show my saved notes** or **AVA Bot → People** to review and delete your own notes. Deleting a note also clears your recent direct-chat context so an earlier reply cannot repeat the deleted text.
+4. Send `forget this conversation` to clear the recent exchange. Saved notes have their own delete command. Unlinking a chat or deleting your account clears your notes.
+
+When Ask AVA uses a model, relevant conversation context, saved notes from your direct chat and the business profile can be sent to the configured provider. Keep credentials out of chat. Your chat service keeps its own copy of messages you send and receive. Core includes local memory and notes in the private Admin volume backup. [Backup and recovery](INTEGRATION_BACKUPS.md#operator-chat-memory)
+
+## Set the bot’s name and business profile
+
+Open **AVA Bot → Profile** as an administrator. Leave fields blank to use AVA’s defaults, or supply a name, business details, opening hours, time zone, escalation contact, tone and preferred language. Check the greeting preview and select **Save Changes**. Use **Recorded in Change History** to review the edit or undo it. The profile guides wording for the bot and Ask AVA. Access and approval still follow the signed-in operator’s grants.
+
 ## Create and connect a Telegram bot
 
 Checked on November 24, 2026 against Telegram's published instructions and the AVA controls.

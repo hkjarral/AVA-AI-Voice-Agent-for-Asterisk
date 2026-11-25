@@ -1,3 +1,4 @@
+import SavedChatNotes from './SavedChatNotes';
 import ExternalSetupGuide from '../avabot/ExternalSetupGuide';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
@@ -300,6 +301,7 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                             ))}
                         </ul>
                     )}
+                    {!telegramOnly && <SavedChatNotes key={revision}/>}
                 </>
             )}
         </section>

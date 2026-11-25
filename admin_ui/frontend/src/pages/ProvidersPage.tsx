@@ -1033,7 +1033,7 @@ const ProvidersPage: React.FC = () => {
                 <p className="text-sm text-muted-foreground">Choose a text provider for operator questions and call explanations.</p>
             </ConfigCard>
             {assistantDocument && <AssistantSettings onClose={()=>setAssistantDocument(null)} onSave={async selection=>{
-                const next = {...assistantDocument, operator_assistant: selection};
+                const next = {...assistantDocument, operator_assistant: {...assistantDocument.operator_assistant, ...selection}};
                 const result = await directory.write(next, assistantDocument, {preserveLegacyPipelineTools:true});
                 // This editor can save again without closing. Advance only after the checked write succeeds.
                 setAssistantDocument(next);

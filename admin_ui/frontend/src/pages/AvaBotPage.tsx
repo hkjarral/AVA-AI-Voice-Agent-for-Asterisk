@@ -1,7 +1,10 @@
+import BusinessProfile from '../components/avabot/BusinessProfile';
 import ChatApprovalSettings from '../components/avabot/ChatApprovalSettings';
 import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
 import axios from 'axios';
 import { useState } from 'react';
+import { useConfirmDialog } from '../hooks/useConfirmDialog';
+import { hasActiveSave, hasPendingSettings } from '../hooks/settingsNavigation';
 import AssistantActivity from '../components/chat/AssistantActivity';
 import ReportsPanel from '../components/avabot/ReportsPanel';
 import NativeChannelSettings from '../components/avabot/NativeChannelSettings';
@@ -11,7 +14,7 @@ import { TelegramSettings, TestChat, useBotStatus, type BotStatus } from '../com
 import { Button, PageHeader, Tabs } from '../components/ui';
 import { SecretInput } from '../components/ui/SecretInput';
 
-const tabs = ['Overview','Channels','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
+const tabs = ['Overview','Channels','Profile','People','Activity','Reports','Calling'].map(label=>({id:label,label}));
 
 function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) {
     const [key,setKey]=useState('');
@@ -42,6 +45,17 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
 
 export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
     const [tab,setTab]=useState('Overview');
+    const {confirm}=useConfirmDialog();
+    async function selectTab(next:string) {
+        if (next===tab) return;
+        if (tab==='Profile' && hasPendingSettings()) {
+            if (hasActiveSave()) return;
+            const discard=await confirm({title:'Discard unsaved changes?',description:'Your business profile has unsaved edits.',
+                confirmText:'Discard changes',cancelText:'Keep editing',variant:'destructive'});
+            if (!discard || hasActiveSave()) return;
+        }
+        setTab(next);
+    }
     const [retrying,setRetrying]=useState(false);
     const [installResult,setInstallResult]=useState('');
     const {status,error,saved,refresh}=useBotStatus();
@@ -57,7 +71,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     }
     return <div className="space-y-5">
         <PageHeader title="AVA Bot" description="Chat with AVA from a linked account. The separately licensed bot runs by default on this installation. Each chat service stores the messages you send to it."/>
-        <Tabs tabs={tabs} value={tab} onChange={setTab} label="AVA Bot">
+        <Tabs tabs={tabs} value={tab} onChange={next=>void selectTab(next)} label="AVA Bot">
             <div className="space-y-4 pt-4">
                 {error && <p role="alert">{error}</p>}
                 {tab === 'Overview' && <>
@@ -79,6 +93,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                         {channel==='slack' && status.channels!.slack.installation_epoch!=null &&
                             <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
                     </div>)}</>}
+                {tab === 'Profile' && <BusinessProfile/>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
                 {tab === 'Reports' && <ReportsPanel named={named} admin capabilities={capabilities}/>}

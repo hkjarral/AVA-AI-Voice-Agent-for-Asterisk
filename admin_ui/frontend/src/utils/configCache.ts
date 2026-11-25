@@ -76,10 +76,10 @@ export function invalidateConfigYaml(): void {
 }
 
 // Backend endpoints that rewrite the merged config file (ai-agent.local.yaml):
-// the normal save, the config import, and the Setup Wizard's save. A write to any
+// This includes dedicated editors that update one part of the document. A write to any
 // of them must drop the cache, or a cached page could reopen with stale config and
 // overwrite those changes on its next save.
-const CONFIG_WRITE_PATHS = ['/api/config/yaml', '/api/config/import', '/api/wizard/save'];
+const CONFIG_WRITE_PATHS = ['/api/config/yaml', '/api/config/import', '/api/wizard/save', '/api/chat/business-profile'];
 const CONFIG_AUDIO_RESET_PATH = /^\/api\/config\/(providers|profiles|pipelines)\/[^/]+\/audio\/reset$/;
 
 /** Invalidate when a response is a successful write to the shared config document. */

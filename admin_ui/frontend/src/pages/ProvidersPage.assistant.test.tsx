@@ -30,6 +30,7 @@ async function open() {
     return {d,checkbox,field:within(d).getByRole('combobox',{name:'Text provider'}),save:within(d).getByRole('button',{name:'Save Changes'})};
 }
 it('requires a deliberate provider choice and opt-in confirmation, then records only the assistant selection on Ctrl+S',async()=>{
+    f.config.operator_assistant={business_profile:{bot_name:'Pip'}};
     const {d,checkbox,field,save}=await open();
     expect(document.querySelectorAll('[data-settings-save]')).toHaveLength(1);
     expect(save).toBeDisabled();fireEvent.click(checkbox);
@@ -44,7 +45,7 @@ it('requires a deliberate provider choice and opt-in confirmation, then records 
     await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
     const [url,body]=vi.mocked(axios.post).mock.calls[0];
     expect(url).toBe('/api/config/yaml');
-    expect(yaml.load((body as {content:string}).content)).toEqual({...f.config,operator_assistant:{enabled:true,provider:'example_llm'}});
+    expect(yaml.load((body as {content:string}).content)).toEqual({...f.config,operator_assistant:{business_profile:{bot_name:'Pip'},enabled:true,provider:'example_llm'}});
     expect(await within(d).findByRole('link',{name:'Recorded in Change History'})).toHaveAttribute('href','/changes?rev=82');
     expect(within(d).getByText('Restart needed, waits for active calls')).toBeVisible();
     expect(hasPendingSettings()).toBe(false);
