@@ -72,3 +72,32 @@ async def test_core_transport_forwards_exact_signed_bytes_and_bounds_responses(
     import hashlib
 
     assert opts["headers"]["X-AVA-Content-SHA256"] == hashlib.sha256(opts["data"]).hexdigest()
+
+
+async def test_slow_business_requests_reserve_one_signed_slot_for_control():
+    import asyncio
+
+    client = core_client.CoreClient(Mock(), host="172.31.248.1")
+    entered = []
+    release = asyncio.Event()
+
+    async def exchange(path, body):
+        entered.append(path)
+        await release.wait()
+        return {"ok": True}
+
+    client._post = exchange
+    business = [asyncio.create_task(client.post("/internal/chat/message", {})) for _ in range(8)]
+    control = None
+    try:
+        async with asyncio.timeout(0.3):
+            while len(entered) < 3:
+                await asyncio.sleep(0)
+        control = asyncio.create_task(client.post("/internal/chat/control", {}))
+        async with asyncio.timeout(0.3):
+            while "/internal/chat/control" not in entered:
+                await asyncio.sleep(0)
+        assert len(entered) == 4
+    finally:
+        release.set()
+        await asyncio.gather(*business, *((control,) if control else ()), return_exceptions=True)

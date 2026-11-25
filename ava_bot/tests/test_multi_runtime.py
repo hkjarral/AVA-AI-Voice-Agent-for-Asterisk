@@ -1,0 +1,238 @@
+# SPDX-License-Identifier: Elastic-2.0
+import asyncio
+from dataclasses import dataclass
+from types import SimpleNamespace
+
+import pytest
+
+from ava_bot.channels.base import ChannelHealth, Message, SentRef
+from ava_bot.runtime import Runtime
+
+TELEGRAM = {"token": "fixture"}
+SLACK = {
+    "generation": 7,
+    "team_id": "T123",
+    "app_id": "A123",
+    "bot_user_id": "U123",
+    "app_token": "xapp-test",
+    "bot_token": "xoxb-test",
+}
+EVOLUTION = {
+    "generation": 8,
+    "mode": "WHATSAPP-BUSINESS",
+    "url": "https://example.invalid",
+    "api_key": "fixture",
+    "instance": "fixture",
+    "sending_number": "5551001",
+}
+
+
+class Core:
+    def __init__(self):
+        self.channels = {"telegram": TELEGRAM, "slack": SLACK, "whatsapp": EVOLUTION}
+        self.posts = []
+        self.scope = {"telegram": "a" * 32, "slack": "b" * 32, "whatsapp": "c" * 32}
+        self.first = None
+
+    async def post(self, path, payload):
+        self.posts.append((path, payload))
+        op = payload.get("op")
+        if op == "handshake":
+            return dict(
+                api_version=2,
+                core_time=100,
+                compatible=True,
+                install_id="9" * 32,
+                generation=3,
+                channels=self.channels,
+                first_connected_at=self.first,
+            )
+        if op == "connected":
+            self.first = 100
+            return dict(installation_binding=self.scope[payload["channel"]], first_connected_at=100)
+        if op == "health":
+            return {"ok": True}
+        if payload.get("kind") in {"check_delivery", "delivered"}:
+            return {"accepted": True}
+        return {"kind": "text", "text": "scoped reply", "receipt": "r" * 32}
+
+
+class Native:
+    def __init__(self):
+        self.stopped = False
+        self.sent = []
+
+    async def start(self, handler):
+        self.handler = handler
+
+    async def stop(self):
+        self.stopped = True
+
+    def health(self):
+        return ChannelHealth("ready")
+
+    async def reply(self, event, value):
+        self.sent.append((event.conversation, value, event.thread_ts))
+        return SentRef(event.conversation, "one")
+
+    async def send_text(self, room, value):
+        self.sent.append((room, value, None))
+        return SentRef(room, "one")
+
+
+class Builder:
+    def __init__(self):
+        self.adapters = {}
+
+    def telegram(self, token, on_connected):
+        n = self.adapters["telegram"] = Native()
+        n.connect = lambda: on_connected("examplebot", 1234)
+        return n
+
+    def slack(self, *, installation, on_verified, **kwargs):
+        n = self.adapters["slack"] = Native()
+        n.connect = lambda: on_verified(installation, True)
+        return n
+
+    def whatsapp(self, *, on_verified, on_qr, **kwargs):
+        n = self.adapters["whatsapp"] = Native()
+        identity = SimpleNamespace(
+            origin=kwargs["url"],
+            instance=kwargs["instance"],
+            instance_id="00000000-0000-4000-8000-000000000001",
+            mode=kwargs["mode"],
+            sending_number=kwargs["sending_number"],
+        )
+        n.connect = lambda: on_verified(identity)
+        n.qr = on_qr
+        return n
+
+
+@pytest.mark.asyncio
+async def test_normal_runtime_keeps_simultaneous_installations_and_thread_authority_separate():
+    core = Core()
+    b = Builder()
+    r = Runtime(
+        core,
+        make_channel=b.telegram,
+        make_slack=b.slack,
+        make_evolution=b.whatsapp,
+        clock=lambda: 100,
+    )
+    await r.refresh()
+    try:
+        assert set(b.adapters) == {"telegram", "slack", "whatsapp"}
+        assert set(core.posts[0][1]["supported_channels"]) == set(b.adapters)
+        s = b.adapters["slack"]
+        w = b.adapters["whatsapp"]
+        t = b.adapters["telegram"]
+        await s.handler(Message("U222", "C123", "C123", "wait"))
+        assert not s.sent
+        for native in (t, s, w):
+            await native.connect()
+        verified = {p["channel"]: p for _, p in core.posts if p.get("op") == "connected"}
+        assert (
+            verified["whatsapp"]["evidence"] == "inbound_customer"
+            and verified["slack"]["proactive"] is True
+        )
+        threaded = Message("U222", "C123", "C123", "how many?", thread_ts="100.000001")
+        for native, event in (
+            (s, threaded),
+            (w, Message("111@s.whatsapp.net", "111@s.whatsapp.net", None, "hello")),
+            (t, Message("123", "123", None, "hi")),
+        ):
+            await native.handler(event)
+        requests = {p["channel"]: p for _, p in core.posts if "text" in p}
+        assert requests["slack"]["thread_ts"] == threaded.thread_ts
+        assert s.sent == [("C123", "scoped reply", threaded.thread_ts)]
+        for name, expected_gen in (("telegram", 3), ("slack", 7), ("whatsapp", 8)):
+            assert requests[name]["generation"] == expected_gen
+            assert requests[name]["installation_binding"] == core.scope[name]
+        core.channels = dict(core.channels, slack={**SLACK, "generation": 9})
+        del core.channels["whatsapp"]
+        await r.refresh()
+        assert s.stopped and w.stopped and not t.stopped
+        count = len(core.posts)
+        await s.handler(threaded)
+        await w.handler(Message("id", "id", None, "old"))
+        assert len(core.posts) == count
+    finally:
+        await r.close()
+    assert all(native.stopped for native in b.adapters.values())
+
+
+@pytest.mark.asyncio
+async def test_only_current_linked_device_can_publish_transient_qr():
+    core = Core()
+    b = Builder()
+    core.channels = {"whatsapp": {**EVOLUTION, "mode": "WHATSAPP-BAILEYS"}}
+    r = Runtime(
+        core,
+        make_channel=b.telegram,
+        make_slack=b.slack,
+        make_evolution=b.whatsapp,
+        clock=lambda: 100,
+    )
+    await r.refresh()
+    wa = b.adapters["whatsapp"]
+    png = b"\x89PNG\r\n\x1a\nfixture"
+    await wa.qr(png)
+    await wa.qr(None)
+    qrs = [p for _, p in core.posts if "qr_png" in p]
+    assert qrs[-2]["qr_png"] == "iVBORw0KGgpmaXh0dXJl" and qrs[-1]["qr_png"] is None
+    assert all(p["generation"] == 8 and p["channel"] == "whatsapp" for p in qrs)
+    core.channels = {}
+    await r.refresh()
+    count = len(core.posts)
+    await wa.qr(png)
+    assert len(core.posts) == count
+
+
+async def test_normal_run_polls_verified_installations_independently_and_cancels_workers():
+    core = Core()
+    b = Builder()
+    entered = {}
+    cancellations = set()
+    release = asyncio.Event()
+
+    class Scheduler:
+        async def poll(self, channel, authority, *, current, licensed):
+            name = authority["channel"]
+            assert current()
+            entered[name] = (authority, licensed())
+            try:
+                await release.wait()
+            except asyncio.CancelledError:
+                cancellations.add(name)
+                raise
+
+    r = Runtime(
+        core,
+        make_channel=b.telegram,
+        make_slack=b.slack,
+        make_evolution=b.whatsapp,
+        scheduler=Scheduler(),
+        clock=lambda: 100,
+    )
+    stop = asyncio.Event()
+    running = asyncio.create_task(r.run(stop))
+    try:
+        async with asyncio.timeout(1):
+            while len(b.adapters) != 3:
+                await asyncio.sleep(0)
+        assert not entered
+        for adapter in b.adapters.values():
+            await adapter.connect()
+        async with asyncio.timeout(1):
+            while len(entered) != 3:
+                await asyncio.sleep(0)
+        for name, (scope, licensed) in entered.items():
+            assert set(scope) == {"channel", "generation", "installation_binding"}
+            assert scope["installation_binding"] == core.scope[name] and licensed
+        del core.channels["slack"]
+        await r.refresh()
+        assert cancellations == {"slack"}
+    finally:
+        stop.set()
+        await asyncio.wait_for(running, 1)
+    assert cancellations == {"slack", "whatsapp", "telegram"}

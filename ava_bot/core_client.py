@@ -29,11 +29,22 @@ class CoreClient:
         self._origin = f"http://{host}:{port}"
         self._pairing = pairing
         self._session = None
+        self._requests = asyncio.Semaphore(4)
+        self._business = asyncio.Semaphore(3)
 
     def observe_time(self, install, timestamp):
         return self._pairing.observe_time(install, timestamp)
 
     async def post(self, path, body):
+        # Core checks four signatures concurrently. Reserve admission for control
+        # even if report delivery or long-running messages occupy the business lanes.
+        if path == "/internal/chat/control":
+            async with self._requests:
+                return await self._post(path, body)
+        async with self._business, self._requests:
+            return await self._post(path, body)
+
+    async def _post(self, path, body):
         raw, headers = await asyncio.to_thread(self._pairing.signed_json, "POST", path, body)
         if self._session is None:
             self._session = aiohttp.ClientSession(

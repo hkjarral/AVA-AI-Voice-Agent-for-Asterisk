@@ -16,7 +16,7 @@ async def test_unconfigured_main_pairs_and_polls_only_core(monkeypatch):
     core = AsyncMock()
 
     async def reply(path, body):
-        assert path == "/internal/chat/control" and body == {"op": "handshake", "api_version": 2}
+        assert path == "/internal/chat/control" and body == {"op": "handshake", "api_version": 2, "supported_channels":["telegram","slack","whatsapp"]}
         stop.set()
         return {"compatible": True, "api_version": 2, "channels": {}}
 

@@ -59,8 +59,9 @@ class BoundButton:
 
 
 class SlackPeer:
-    def __init__(self, installation, clients, clock, capabilities):
+    def __init__(self, installation, clients, clock, capabilities, on_verified):
         self.install = installation
+        self.on_verified = on_verified
         self.clients = clients
         self.clock = clock
         self.capabilities = capabilities
@@ -271,6 +272,8 @@ class SlackPeer:
                     and isinstance(event, Message)
                     and max(self.activation, self.clock() - 86400) <= occurred <= self.clock() + 60
                 ):
+                    if not self.bound and self.on_verified is not None:
+                        await self.on_verified(self.install, self.proactive)
                     self.bound = True
                     self.capabilities(self.proactive)
 
@@ -392,6 +395,7 @@ class SlackChannel(ManagedChannel):
         installation,
         app_token=None,
         bot_token=None,
+        on_verified=None,
         clients=None,
         clock=time.time,
         **kwargs,
@@ -405,7 +409,7 @@ class SlackChannel(ManagedChannel):
             ):
                 raise ValueError("invalid_slack_credentials")
             clients = lambda: sdk_clients(app_token, bot_token)
-        peer = SlackPeer(installation, clients, clock, self._set_proactive)
+        peer = SlackPeer(installation, clients, clock, self._set_proactive, on_verified)
         super().__init__(peer, clock=clock, **kwargs)
 
     def _set_proactive(self, enabled):
