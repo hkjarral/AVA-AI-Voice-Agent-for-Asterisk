@@ -268,6 +268,8 @@ async def dispatch(actor, text):
                 call_notes.add_chat_note, actor, ref.record_id, body,
                 kind=types[kind], request_id=ref.token,
             )
+        except call_notes.ReusedForm:
+            return _text("This form already saved a different entry. Edit it in Call History or open the card to start a new entry.")
         except (call_notes.Forbidden, call_notes.Missing, call_notes.Conflict, call_notes.Invalid):
             return _text("AVA could not save this note. Open the call in AVA to check access, then try a new note.")
         return _text("Saved in Call History. Open the call in AVA to see or edit the entry.")

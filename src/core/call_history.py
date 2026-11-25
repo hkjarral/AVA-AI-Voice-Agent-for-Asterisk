@@ -190,11 +190,16 @@ def _migrate_v10(conn: sqlite3.Connection) -> None:
             END""")
 
 
+def _migrate_v11(conn: sqlite3.Connection) -> None:
+    if "request_fingerprint" not in {row[1] for row in conn.execute("PRAGMA table_info(call_notes)")}:
+        conn.execute("ALTER TABLE call_notes ADD COLUMN request_fingerprint TEXT")
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
     (7, _migrate_v7), (8, _migrate_v8),
-    (9, call_feed_events.migrate), (10, _migrate_v10),
+    (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11),
 ]
 
 

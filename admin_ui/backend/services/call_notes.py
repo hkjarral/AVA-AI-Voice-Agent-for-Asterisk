@@ -3,6 +3,7 @@
 from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import hashlib
+import json
 import os
 import re
 from pathlib import Path
@@ -26,6 +27,10 @@ class Missing(Exception):
 
 
 class Conflict(Exception):
+    pass
+
+
+class ReusedForm(Conflict):
     pass
 
 
@@ -208,24 +213,26 @@ def _add(principal, record_id, text, *, follow_up, kind, callback_number, due_at
     if kind is not None:
         changes["kind"] = kind
     kind, number, due = _fields(changes)
-    key = None
+    key = fingerprint = None
     if isinstance(principal, chat_authority.ChatPrincipal):
         if not isinstance(request_id, str) or not 1 <= len(request_id) <= 200:
             raise Invalid
         key = hashlib.sha256(
             (principal.link_id + "\x00" + request_id).encode()
         ).hexdigest()
+        canonical = json.dumps([record_id, value, kind, number, due], separators=(",", ":"))
+        fingerprint = hashlib.sha256(canonical.encode()).hexdigest()
     elif request_id is not None:
         raise Invalid
     with _authorized(principal, write=True) as actor, _history(write=True) as db:
         _record(db, record_id)
         if key:
             replay = db.execute(
-                "SELECT record_id FROM call_notes WHERE request_key=?", (key,)
+                "SELECT request_fingerprint FROM call_notes WHERE request_key=?", (key,)
             ).fetchone()
             if replay:
-                if replay["record_id"] != record_id:
-                    raise Conflict
+                if replay["request_fingerprint"] != fingerprint:
+                    raise ReusedForm
                 return {"saved": True}
         if (
             db.execute(
@@ -237,8 +244,8 @@ def _add(principal, record_id, text, *, follow_up, kind, callback_number, due_at
         now = datetime.now(timezone.utc).isoformat()
         db.execute(
             """INSERT INTO call_notes(id,record_id,author_id,author_name,text,follow_up,done,
-            created_at,updated_at,version,request_key,kind,origin,callback_number,due_at)
-            VALUES(?,?,?,?,?,?,0,?,?,1,?,?,'operator',?,?)""",
+            created_at,updated_at,version,request_key,kind,origin,callback_number,due_at,request_fingerprint)
+            VALUES(?,?,?,?,?,?,0,?,?,1,?,?,'operator',?,?,?)""",
             (
                 uuid4().hex,
                 record_id,
@@ -248,7 +255,7 @@ def _add(principal, record_id, text, *, follow_up, kind, callback_number, due_at
                 kind != "note",
                 now,
                 now,
-                key, kind, number, due,
+                key, kind, number, due, fingerprint,
             ),
         )
         return {"saved": True} if key else _rows(db, actor, record_id)

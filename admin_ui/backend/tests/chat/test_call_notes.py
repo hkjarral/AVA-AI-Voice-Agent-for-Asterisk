@@ -214,6 +214,14 @@ def test_chat_retries_are_bound_to_link_and_revocation_before_write(notes):
         == one
     )
     with pytest.raises(call_notes.Conflict):
+        call_notes.add_chat_note(p, "one", "corrected note", follow_up=True, request_id="delivery-1")
+    with pytest.raises(call_notes.Conflict):
+        call_notes.add_chat_note(p, "one", "one note", kind="call_back", request_id="delivery-1")
+    item, = call_notes.list_notes(person, "one")["notes"]
+    call_notes.edit_note(person, "one", item["id"], item["version"], {"text": "edited in Call History"})
+    assert call_notes.add_chat_note(p, "one", "one note", follow_up=True, request_id="delivery-1") == one
+    assert call_notes.list_notes(person, "one")["notes"][0]["text"] == "edited in Call History"
+    with pytest.raises(call_notes.Conflict):
         call_notes.add_chat_note(p, "two", "second text", request_id="delivery-1")
     from services import chat_links
 
