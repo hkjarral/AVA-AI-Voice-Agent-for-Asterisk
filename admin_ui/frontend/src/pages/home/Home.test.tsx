@@ -313,7 +313,7 @@ it('lets only an administrator dismiss the optional chat card independently of o
 it('keeps the neutral 8.0 card separate from prior Home dismissals and persists its own explicit dismissal', async () => {
     access.isAdmin = true;
     access.user = {is_recovery: false};
-    data[paths[1]] = {items: [], dismissed: true, show_chat_card: false, whats_new: {available: true, dismissed: false}};
+    data[paths[1]] = {items: [], dismissed: true, show_chat_card: false, whats_new: {available: true, dismissed: false, pending: {agents: true, asterisk: true, chat: true}}};
     vi.mocked(axios.post).mockImplementation(async url => {
         expect(url).toBe('/api/home/checklist/dismiss?item=whats-new-8.0');
         data[paths[1]] = {items: [], dismissed: true, whats_new: {available: true, dismissed: true}};
@@ -325,20 +325,50 @@ it('keeps the neutral 8.0 card separate from prior Home dismissals and persists 
     expect(screen.queryByText('Getting started')).toBeNull();
     expect(screen.getByRole('link', {name: 'Link your own chat'})).toHaveAttribute('href', '/my-chat');
     expect(axios.post).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole('button', {name: "Dismiss what's new"}));
+    fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
     await waitFor(() => expect(screen.queryByText("What's new in 8.0")).toBeNull());
     expect(axios.post).toHaveBeenCalledTimes(1);
 });
 
 it('keeps failed release dismissal visible and never replaces the existing fresh checklist', async () => {
     access.isAdmin = true;
-    data[paths[1]] = {items: [{...item, state: 'todo'}], dismissed: false, whats_new: {available: true, dismissed: false}};
+    data[paths[1]] = {items: [{...item, state: 'todo'}], dismissed: false, whats_new: {available: true, dismissed: false, pending: {agents: true, asterisk: true, chat: true}}};
     vi.mocked(axios.post).mockRejectedValue(new Error('private response'));
     page();
     await screen.findByText("What's new in 8.0");
-    fireEvent.click(screen.getByRole('button', {name: "Dismiss what's new"}));
+    fireEvent.click(screen.getByRole('button', {name: "Hide for all administrators"}));
     await screen.findByText('Could not dismiss the 8.0 card. Try again.');
     expect(screen.getByText("What's new in 8.0")).toBeVisible();
     expect(screen.getByText('Getting started')).toBeVisible();
     expect(screen.queryByText('private response')).toBeNull();
+});
+
+it('keeps agent review pending until the server confirms acknowledgment and refreshes the checklist', async () => {
+    access.isAdmin = true;
+    const value = {available: true, dismissed: false, pending: {agents: true, asterisk: false, chat: false}};
+    data[paths[1]] = {items: [], dismissed: true, whats_new: value};
+    let finish!: () => void;
+    vi.mocked(axios.post).mockImplementation(() => new Promise(resolve => {
+        finish = () => {
+            data[paths[1]] = {items: [], dismissed: true, whats_new: {...value, pending: {...value.pending, agents: false}}};
+            resolve({data: {dismissed: true}});
+        };
+    }));
+    page();
+    fireEvent.click(await screen.findByRole('button', {name: 'I have reviewed the agent settings'}));
+    expect(axios.post).toHaveBeenCalledWith('/api/home/checklist/dismiss?item=agents-reviewed-8.0');
+    expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
+    expect(screen.getByRole('button', {name: 'I have reviewed the agent settings'})).toBeDisabled();
+    await act(async () => finish());
+    await waitFor(() => expect(screen.queryByText("What's new in 8.0")).toBeNull());
+});
+it('retains the agent review row when acknowledgment fails', async () => {
+    access.isAdmin = true;
+    data[paths[1]] = {items: [], dismissed: true, whats_new: {available: true, dismissed: false, pending: {agents: true, asterisk: false, chat: false}}};
+    vi.mocked(axios.post).mockRejectedValue(new Error('private error'));
+    page();
+    fireEvent.click(await screen.findByRole('button', {name: 'I have reviewed the agent settings'}));
+    await screen.findByText('Could not save the agent review acknowledgment. Try again.');
+    expect(screen.getByRole('link', {name: 'Review your agents'})).toBeVisible();
+    expect(screen.queryByText('private error')).toBeNull();
 });

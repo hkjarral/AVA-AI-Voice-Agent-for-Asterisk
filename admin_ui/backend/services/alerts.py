@@ -134,6 +134,10 @@ def _db():
             db.execute("""CREATE UNIQUE INDEX live_alert ON alerts(kind,subject)
                           WHERE state != 'resolved' AND kind != 'service_restarted'""")
             db.execute("PRAGMA user_version=1")
+        if db.execute("PRAGMA user_version").fetchone()[0] < 2:
+            db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
+            db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
+            db.execute("PRAGMA user_version=2")
         db.execute("CREATE INDEX IF NOT EXISTS alert_recency ON alerts(last_seen DESC,id)")
         db.execute("CREATE TABLE IF NOT EXISTS evaluator(id INTEGER PRIMARY KEY,claim TEXT,started REAL,until REAL)")
         db.execute("CREATE TABLE IF NOT EXISTS observations(kind TEXT,subject TEXT,sample TEXT,count INTEGER,PRIMARY KEY(kind,subject))")

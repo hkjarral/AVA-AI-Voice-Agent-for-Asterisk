@@ -3,11 +3,59 @@ package main
 import (
 	"os"
 	"os/exec"
+	"path/filepath"
 	"reflect"
 	"sort"
 	"strings"
 	"testing"
 )
+
+func TestGitDirtyFilesLegacyCompatibleArguments(t *testing.T) {
+	bin := t.TempDir()
+	log := filepath.Join(bin, "arguments")
+	// Model the old Git rejection, and record the exact argv independently of
+	// the filename parser. Real repository coverage below checks Git's output.
+	script := `#!/bin/sh
+for arg do
+    case "$arg" in --porcelain=*) echo "unsupported porcelain version" >&2; exit 129;; esac
+done
+printf '%s\n' "$@" > "$GIT_ARGUMENT_LOG"
+printf ' M tracked\000'
+`
+	if err := os.WriteFile(filepath.Join(bin, "git"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("GIT_ARGUMENT_LOG", log)
+	oldSafeDirectory := gitSafeDirectory
+	t.Cleanup(func() { gitSafeDirectory = oldSafeDirectory })
+	for _, safeDirectory := range []string{"", filepath.Join(bin, "repo with spaces")} {
+		gitSafeDirectory = safeDirectory
+		for _, include := range []bool{false, true} {
+			files, err := gitDirtyFiles(include)
+			if err != nil {
+				t.Fatalf("safeDirectory=%q includeUntracked=%v: %v", safeDirectory, include, err)
+			}
+			if !reflect.DeepEqual(files, []string{"tracked"}) {
+				t.Fatalf("paths: %q", files)
+			}
+			want := []string{"status", "--porcelain", "-z", "--untracked-files=no"}
+			if include {
+				want[3] = "--untracked-files=all"
+			}
+			if safeDirectory != "" {
+				want = append([]string{"-c", "safe.directory=" + safeDirectory}, want...)
+			}
+			got, err := os.ReadFile(log)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != strings.Join(want, "\n")+"\n" {
+				t.Fatalf("argv: got %q, want %q", got, want)
+			}
+		}
+	}
+}
 
 func TestGitDirtyFilesRealRepository(t *testing.T) {
 	chdirTemp(t)
@@ -46,7 +94,7 @@ func TestGitDirtyFilesRealRepository(t *testing.T) {
 	git("mv", "rename source", " rename destination \n")
 	write("untracked\n name ", "note")
 	write("ignored", "private")
-	before := git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+	before := git("status", "--porcelain", "-z", "--untracked-files=all")
 	want := append(names, " rename destination \n")
 	for _, include := range []bool{false, true} {
 		expected := append([]string(nil), want...)
@@ -62,7 +110,7 @@ func TestGitDirtyFilesRealRepository(t *testing.T) {
 			t.Errorf("includeUntracked=%v\ngot %q\nwant %q", include, actual, expected)
 		}
 	}
-	after := git("status", "--porcelain=v1", "-z", "--untracked-files=all")
+	after := git("status", "--porcelain", "-z", "--untracked-files=all")
 	if string(before) != string(after) {
 		t.Fatal("inventory changed index/worktree status")
 	}
@@ -97,7 +145,7 @@ func TestGitDirtyFilesStagedCopy(t *testing.T) {
 		t.Fatal(err)
 	}
 	git("add", "--all")
-	status := git("status", "--porcelain=v1", "-z")
+	status := git("status", "--porcelain", "-z")
 	if !strings.Contains(status, "C  copy destination\x00source\x00") {
 		t.Fatalf("fixture did not produce a copy record: %q", status)
 	}
@@ -108,7 +156,7 @@ func TestGitDirtyFilesStagedCopy(t *testing.T) {
 	if !reflect.DeepEqual(files, []string{"copy destination", "source"}) {
 		t.Fatalf("copy paths: %q", files)
 	}
-	if after := git("status", "--porcelain=v1", "-z"); after != status {
+	if after := git("status", "--porcelain", "-z"); after != status {
 		t.Fatal("inventory changed status")
 	}
 }

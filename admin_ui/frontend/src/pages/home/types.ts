@@ -12,7 +12,7 @@ export type Alert = {
 export type Checklist = {
     dismissed: boolean;
     show_chat_card?: boolean;
-    whats_new?: { available: boolean; dismissed: boolean };
+    whats_new?: { available: boolean; dismissed: boolean; pending?: { agents: boolean; asterisk: boolean; chat: boolean } };
     items: {
         id: string;
         label: string;

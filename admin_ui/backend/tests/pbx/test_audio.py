@@ -554,7 +554,7 @@ async def test_healthy_producers_complete_every_pbx_checklist_item(site, setup_r
     assert set(rows.values()) == {"pass","not_applicable"}, rows
     monkeypatch.setattr(live_status, "get_live_status", AsyncMock(return_value={}))
     monkeypatch.setattr(checklist, "_agents", lambda: True)
-    monkeypatch.setattr(checklist, "_dismissed", lambda: (False, False))
+    monkeypatch.setattr(checklist, "_home_dismissals", set)
     monkeypatch.setattr(checklist, "_setup_progress", lambda local: (True, True))
     first = await checklist.read()
     assert next(item for item in first["items"] if item["id"]=="dialplan")["state"] == "unknown"

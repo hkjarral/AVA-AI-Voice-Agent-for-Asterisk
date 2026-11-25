@@ -1,6 +1,7 @@
 """Compute installation readiness from current observations."""
 import asyncio
 from contextlib import closing
+from datetime import datetime
 import hashlib
 import hmac
 import os
@@ -245,40 +246,59 @@ def _agents():
         return bool(db.execute("SELECT 1 FROM agents WHERE is_active=1 LIMIT 1").fetchone()) if db else None
 
 
-def _dismissed():
-    with _db() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
-        db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
-        return (bool(db.execute("SELECT 1 FROM checklist_dismissal WHERE id=1").fetchone()),
-                bool(db.execute("SELECT 1 FROM home_card_dismissals WHERE card='chat'").fetchone()))
+def _home_dismissals():
+    from services.alerts import _path
+    path = _path()
+    if not path.exists():
+        return set()
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        # Old installations may have dismissed just one of the original cards.
+        db.execute("BEGIN")
+        tables = {row[0] for row in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('checklist_dismissal','home_card_dismissals')"
+        )}
+        hidden = {row[0] for row in db.execute("SELECT card FROM home_card_dismissals")} if "home_card_dismissals" in tables else set()
+        if "checklist_dismissal" in tables and db.execute("SELECT 1 FROM checklist_dismissal WHERE id=1").fetchone():
+            hidden.add("checklist")
+        return hidden
 
 
 def dismiss(item="checklist"):
     with _db() as db:
-        if item in {"chat", "whats-new-8.0"}:
-            db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
+        if item in {"chat", "whats-new-8.0", "agents-reviewed-8.0"}:
             db.execute("INSERT OR IGNORE INTO home_card_dismissals VALUES(?)", (item,))
         elif item == "checklist":
-            db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
             db.execute("INSERT OR IGNORE INTO checklist_dismissal VALUES(1)")
         else:
             raise ValueError("Unknown Home item")
 
 
-def _release_card():
-    """Neutral release help, not evidence that an upgrade was performed.
+def _needs_chat_link(owner):
+    from services.accounts import account_db_path
+    if not owner or owner.startswith("legacy:"):
+        return False
+    path = account_db_path()
+    if not path.exists():
+        return False
+    with closing(sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True)) as db:
+        # Only the authenticated person's current installation bindings matter.
+        return db.execute("""SELECT 1 FROM accounts a WHERE a.id=? AND a.disabled=0
+            AND NOT EXISTS (SELECT 1 FROM chat_links l JOIN active_chat_installations i
+                ON i.channel=l.channel AND i.binding=l.installation_binding WHERE l.account_id=a.id)""",
+            (owner,)).fetchone() is not None
 
-    Reuse the installation's Home dismissal store; never infer personal chat
-    completion from the installation's bot status or another person's link.
-    """
-    from services.onboarding import status
 
-    progress = status()
-    available = progress.get("configured") is True and progress.get("resume_required") is False
-    with _db() as db:
-        db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
-        hidden = db.execute("SELECT 1 FROM home_card_dismissals WHERE card=?", ("whats-new-8.0",)).fetchone()
-    return {"available": available, "dismissed": bool(hidden)}
+def _recent_upgrade():
+    from agents_store import HOME_8_UPGRADE
+    try:
+        with _agent_reader() as db:
+            row = db.execute("SELECT applied_at FROM schema_migrations WHERE version=?", (HOME_8_UPGRADE,)).fetchone() if db else None
+        if not row:
+            return False
+        stamp = datetime.fromisoformat(row[0])
+        return stamp.tzinfo is not None and 0 <= _now() - stamp.timestamp() < 30 * 86400
+    except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError):
+        return False
 
 
 def _chat_progress():
@@ -303,12 +323,12 @@ def _local(component):
     return True if component.get("state")=="ready" and all(v is True for v in loaded) else None
 
 
-async def read():
+async def read(owner=None):
     from api.live_status import get_live_status
     from services.connection_check import cached_checks
     snapshot, agent, dismissed, checks, chat, release = await asyncio.gather(
-        get_live_status(), asyncio.to_thread(_agents), asyncio.to_thread(_dismissed), cached_checks(),
-        asyncio.to_thread(_chat_progress), asyncio.to_thread(_release_card),
+        get_live_status(), asyncio.to_thread(_agents), asyncio.to_thread(_home_dismissals), cached_checks(),
+        asyncio.to_thread(_chat_progress), asyncio.to_thread(_recent_upgrade),
         return_exceptions=True,
     )
     components = snapshot.get("components",{}) if isinstance(snapshot,dict) else {}
@@ -319,11 +339,21 @@ async def read():
     local = _local(components.get("local_ai_server") or {})
     provider, completed = await asyncio.to_thread(_setup_progress, local)
     ever_connected, connected = (None, None) if isinstance(chat, Exception) else chat
-    checklist_hidden, chat_hidden = dismissed
+    release_card = {"available": release is True, "dismissed": "whats-new-8.0" in dismissed}
+    if release is True and not release_card["dismissed"]:
+        try:
+            needs_chat = await asyncio.to_thread(_needs_chat_link, owner)
+        except (OSError, sqlite3.Error):
+            needs_chat = False
+        release_card["pending"] = {
+            "agents": "agents-reviewed-8.0" not in dismissed,
+            "asterisk": not all(observed.get(key) is True for key in ("asterisk_connected", "dialplan_loaded", "test_call")),
+            "chat": needs_chat,
+        }
     facts = {"pbx": observed.get("asterisk_connected"), "dialplan": observed.get("dialplan_loaded"),
              "test_agent": observed.get("test_call"), "provider": provider, "agent": agent,
              "test_call": completed, "chat": connected}
-    return {"whats_new": {"available": False, "dismissed": False} if isinstance(release, Exception) else release,
-            "dismissed":checklist_hidden, "show_chat_card":ever_connected is False and not chat_hidden, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
+    return {"whats_new": release_card,
+            "dismissed":"checklist" in dismissed, "show_chat_card":ever_connected is False and "chat" not in dismissed, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
             "state":"done" if facts[ident] is True else ("todo" if facts[ident] is False else "unknown")}
             for ident,label,detail,href in _ITEMS]}

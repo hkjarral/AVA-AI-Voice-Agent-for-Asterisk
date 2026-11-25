@@ -406,71 +406,96 @@ async def test_explicit_setup_observations_drive_checklist_independently_of_hist
     assert facts["test_agent"] == "todo" and facts["test_call"] == "unknown"
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize('stage,configured,resume,available', [
-    ('not_started', False, False, False),
-    ('in_progress', False, True, False),
-    ('configuration_saved', True, True, False),
-    ('verified', True, False, True),
-    ('manual', True, False, True),
-    ('existing', True, False, True),
-])
-async def test_release_card_is_neutral_configured_help_not_upgrade_evidence(setup, monkeypatch, stage, configured, resume, available):
-    from services import onboarding
-    service, _, _ = setup
-    monkeypatch.setattr(onboarding, 'status', lambda: {'stage': stage, 'configured': configured, 'resume_required': resume})
-    result = await service.read()
-    assert result['whats_new'] == {'available': available, 'dismissed': False}
-    assert 'upgraded' not in result and 'upgrade_complete' not in result
+def release_date(tmp, value):
+    path = tmp / "agents.db"
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("CREATE TABLE IF NOT EXISTS schema_migrations(version INTEGER PRIMARY KEY, applied_at TEXT)")
+        db.execute("INSERT OR REPLACE INTO schema_migrations VALUES(8, ?)", (value,))
 
 
 @pytest.mark.asyncio
-async def test_release_dismissal_is_installation_scoped_persistent_and_independent(setup, monkeypatch):
-    from services import onboarding
-    service, _, _ = setup
-    monkeypatch.setattr(onboarding, 'status', lambda: {'configured': True, 'resume_required': False})
-    service.dismiss('checklist')
-    service.dismiss('chat')
-    assert (await service.read())['whats_new']['dismissed'] is False
-    service.dismiss('whats-new-8.0')
-    assert (await service.read())['whats_new'] == {'available': True, 'dismissed': True}
-    # A new reader sees the stored installation choice; linking another person
-    # or reconnecting a bot is not a completion signal for this neutral card.
-    assert service._release_card()['dismissed'] is True
-    assert (await service.read())['dismissed'] is True
+@pytest.mark.parametrize("age,available", [(None, False), (-1, False), (0, True),
+                                           (30 * 86400 - 1, True), (30 * 86400, False)])
+async def test_only_recent_proven_7x_upgrade_gets_release_card(setup, monkeypatch, age, available):
+    from datetime import datetime, timezone
+    svc, _, tmp = setup
+    now = 1_800_000_000
+    monkeypatch.setattr(svc, "_now", lambda: now)
+    if age is not None:
+        release_date(tmp, datetime.fromtimestamp(now - age, timezone.utc).isoformat())
+    card = (await svc.read())["whats_new"]
+    assert card["available"] is available and not card["dismissed"]
 
 
 @pytest.mark.asyncio
-async def test_release_card_status_failure_does_not_block_existing_home(setup, monkeypatch):
-    from services import onboarding
-    service, _, _ = setup
-    monkeypatch.setattr(onboarding, 'status', lambda: (_ for _ in ()).throw(OSError('private synthetic detail')))
-    result = await service.read()
-    assert result['whats_new'] == {'available': False, 'dismissed': False}
-    assert 'private synthetic detail' not in str(result)
-    assert 'items' in result
+async def test_installation_ack_is_independent_of_personal_chat_and_live_checks(setup, monkeypatch):
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from services import connection_check
+    svc, _, tmp = setup
+    release_date(tmp, datetime.now(timezone.utc).isoformat())
+    monkeypatch.setattr(svc, "_needs_chat_link", lambda account: account == "new-user")
+    monkeypatch.setattr(connection_check, "cached_checks", AsyncMock(return_value=[
+        SimpleNamespace(id=key, status="pass") for key in ("asterisk_connected", "dialplan_loaded", "test_call")
+    ]))
+    svc.dismiss("checklist")
+    svc.dismiss("chat")
+    card = (await svc.read("new-user"))["whats_new"]
+    assert card == {"available": True, "dismissed": False,
+                    "pending": {"agents": True, "asterisk": False, "chat": True}}
+    svc.dismiss("agents-reviewed-8.0")
+    assert (await svc.read("new-user"))["whats_new"]["pending"]["agents"] is False
+    assert (await svc.read("linked-user"))["whats_new"]["pending"]["chat"] is False
+    svc.dismiss("whats-new-8.0")
+    assert (await svc.read("new-user"))["whats_new"]["dismissed"] is True
 
 
-def test_release_dismissal_preserves_home_admin_authority(setup):
+def test_personal_chat_hint_uses_only_the_current_named_accounts_active_links(setup):
+    svc, _, tmp = setup
+    from services.accounts import AccountStore
+    from services import chat_links
+    store = AccountStore()
+    owner = store.create("synthetic-first", "synthetic-setup-password", "admin")
+    other = store.create("synthetic-second", "synthetic-setup-password", "admin")
+    assert svc._needs_chat_link(owner.id)
+    assert not svc._needs_chat_link(None)
+    assert not svc._needs_chat_link("legacy:admin")
+    assert not svc._needs_chat_link("missing-user")
+    with store.transaction() as db:
+        db.execute("UPDATE bot_install SET enabled=1, generation=1 WHERE id=1")
+        chat_links.bind_verified(db, "telegram", "synthetic-channel", 1)
+        binding = db.execute("SELECT binding FROM chat_installations WHERE channel='telegram'").fetchone()[0]
+        db.execute("INSERT INTO chat_links(id,account_id,channel,external_id,linked_at,installation_binding) VALUES(?,?,?,?,?,?)",
+                   ("test-id",owner.id,"telegram","synthetic-reader",123,binding))
+    assert not svc._needs_chat_link(owner.id)
+    assert svc._needs_chat_link(other.id)
+    with store.transaction() as db:
+        db.execute("DELETE FROM chat_links WHERE account_id=?", (owner.id,))
+    assert svc._needs_chat_link(owner.id)
+
+
+@pytest.mark.parametrize("item", ["whats-new-8.0", "agents-reviewed-8.0"])
+def test_release_dismissal_preserves_home_admin_authority(setup, item):
     from api import alerts as routes
     app = FastAPI(dependencies=[Depends(enforce)])
     app.include_router(routes.router, prefix='/api')
     actor = [Principal('user', 'viewer', 'viewer', frozenset({'config.read'}), False)]
     app.dependency_overrides[get_principal] = lambda: actor[0]
     with TestClient(app) as client:
-        assert client.post('/api/home/checklist/dismiss?item=whats-new-8.0').status_code == 403
+        assert client.post('/api/home/checklist/dismiss', params={"item":item}).status_code == 403
         actor[0] = Principal('user', 'admin', 'admin', frozenset({'config.read'}), True)
-        assert client.post('/api/home/checklist/dismiss?item=whats-new-8.0').status_code == 200
+        assert client.post('/api/home/checklist/dismiss', params={"item":item}).status_code == 200
 
 
-def test_release_dismissal_does_not_cross_installations(setup, monkeypatch):
-    from services import onboarding
-    service, _, tmp = setup
-    monkeypatch.setattr(onboarding, 'status', lambda: {'configured': True, 'resume_required': False})
-    service.dismiss('whats-new-8.0')
-    service.dismiss('whats-new-8.0')
-    assert service._release_card()['dismissed'] is True
-    other = tmp / 'other-installation'
-    other.mkdir(mode=0o700)
-    monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(other))
-    assert service._release_card() == {'available': True, 'dismissed': False}
+def test_home_dismissal_read_performs_no_ddl_or_filesystem_creation(setup):
+    from services.alerts import _path
+    svc, _, _ = setup
+    assert not _path().exists()
+    assert svc._home_dismissals() == set()
+    assert not _path().exists()
+    svc.dismiss("chat")
+    with closing(sqlite3.connect(_path())) as db:
+        before = db.execute("PRAGMA schema_version").fetchone()
+    assert svc._home_dismissals() == {"chat"}
+    with closing(sqlite3.connect(_path())) as db:
+        assert db.execute("PRAGMA schema_version").fetchone() == before

@@ -54,7 +54,10 @@ it('saves a configured provider alias from Providers without resending other sha
     render(<MemoryRouter><ConnectionSettings kind="providers" providers={providers}/></MemoryRouter>);
     fireEvent.click(screen.getByRole('button',{name:'Manage provider API keys'}));
     const alias=await screen.findByRole('button',{name:'Replace SALES_PROVIDER_CREDENTIAL'});
-    for(const label of Object.values(providerKeyFields(providers))) expect(screen.getByRole('button',{name:'Replace '+label})).toBeInTheDocument();
+    for (const [key, label] of Object.entries(providerKeyFields(providers))) {
+        const action = key === 'SALES_PROVIDER_CREDENTIAL' ? 'Replace' : 'Add';
+        expect(screen.getByRole('button', {name: action + ' ' + label})).toBeInTheDocument();
+    }
     fireEvent.click(alias);fireEvent.change(screen.getByLabelText('SALES_PROVIDER_CREDENTIAL'),{target:{value:'synthetic-input'}});
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/config/env',{SALES_PROVIDER_CREDENTIAL:'synthetic-input'}));

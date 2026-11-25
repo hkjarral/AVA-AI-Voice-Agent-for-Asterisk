@@ -1607,9 +1607,10 @@ func gitIsDirty(includeUntracked bool) (bool, error) {
 }
 
 func gitDirtyFiles(includeUntracked bool) ([]string, error) {
-	// Porcelain v1 -z preserves filenames verbatim, including whitespace and
-	// newlines. Rename/copy records contain destination NUL source NUL.
-	args := []string{"status", "--porcelain=v1", "-z"}
+	// Versionless --porcelain selects v1 on old and new Git. With -z it
+	// preserves filenames verbatim, including whitespace and newlines.
+	// Rename/copy records contain destination NUL source NUL.
+	args := []string{"status", "--porcelain", "-z"}
 	if includeUntracked {
 		args = append(args, "--untracked-files=all")
 	} else {

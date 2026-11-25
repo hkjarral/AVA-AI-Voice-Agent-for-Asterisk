@@ -32,13 +32,13 @@ async def acknowledge_alert(id: str, principal: Principal = Depends(get_principa
 
 @router.get("/home/checklist")
 @policy(cap("config.read"))
-async def read_checklist():
-    return await checklist.read()
+async def read_checklist(principal: Principal = Depends(get_principal)):
+    return await checklist.read(principal.id if principal.kind == "user" else None)
 
 
 @router.post("/home/checklist/dismiss")
 @policy(ADMIN)
-async def dismiss_checklist(item: Literal["checklist", "chat", "whats-new-8.0"] = "checklist"):
+async def dismiss_checklist(item: Literal["checklist", "chat", "whats-new-8.0", "agents-reviewed-8.0"] = "checklist"):
     await asyncio.to_thread(checklist.dismiss, item)
     return {"dismissed": True}
 

@@ -312,7 +312,7 @@ def test_private_storage_keeps_checklist_and_alert_history(layout, monkeypatch):
     admin_state_migration.migrate_admin_state(private)
     admin_state_migration.migrate_admin_state(private)
     assert not (config / "alerts.db").exists()
-    assert checklist._dismissed()
+    assert "checklist" in checklist._home_dismissals()
     rows = alerts._read("open", 5, False, False, False)
     assert [row["kind"] for row in rows] == ["history_gap"]
     assert (private / "alerts.db").stat().st_mode & 0o777 == 0o600

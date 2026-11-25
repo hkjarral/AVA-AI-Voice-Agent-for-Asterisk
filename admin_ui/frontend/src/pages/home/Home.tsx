@@ -71,7 +71,7 @@ export default function Home() {
         }, 60_000);
         return () => window.clearInterval(timer);
     }, [store]);
-    async function update(kind: 'alerts' | 'checklist' | 'chat' | 'whats-new', url: string) {
+    async function update(kind: 'alerts' | 'checklist' | 'chat' | 'whats-new' | 'agents-reviewed', url: string) {
         if (!isAdmin || job) return;
         setJob(kind);
         setError('');
@@ -85,6 +85,7 @@ export default function Home() {
                 kind === 'alerts'
                     ? 'Could not acknowledge this alert.'
                     : kind === 'chat' ? 'Could not dismiss the chat card.'
+                    : kind === 'agents-reviewed' ? 'Could not save the agent review acknowledgment. Try again.'
                     : kind === 'whats-new' ? 'Could not dismiss the 8.0 card. Try again.' : 'Could not dismiss the checklist.'
             );
         } finally {
@@ -155,7 +156,8 @@ export default function Home() {
             {config && <AttentionBanner alert={alerts.data?.attention} canUndo={isAdmin}/>}
             {config && <WhatsNewCard value={checklist.data?.whats_new} access={{isAdmin, capabilities}}
                 named={user?.is_recovery === false} busy={Boolean(job)}
-                dismiss={() => void update('whats-new', '/api/home/checklist/dismiss?item=whats-new-8.0')}/>}
+                dismiss={() => void update('whats-new', '/api/home/checklist/dismiss?item=whats-new-8.0')}
+                acknowledgeAgents={() => void update('agents-reviewed', '/api/home/checklist/dismiss?item=agents-reviewed-8.0')}/>}
             {isAdmin && checklist.data?.show_chat_card && (
                 <Card title="Put AVA in your chat app" actions={<Button variant="ghost" size="sm" disabled={Boolean(job)}
                     onClick={() => void update('chat', '/api/home/checklist/dismiss?item=chat')}>Dismiss chat card</Button>}>

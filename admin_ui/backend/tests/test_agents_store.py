@@ -167,3 +167,30 @@ def test_create_allows_empty_provider(store):
     row = store.create(display_name="Hybrid", prompt="p",
                        extra_json='{"pipeline": "local_hybrid"}')
     assert row["provider"] == ""
+
+
+@pytest.mark.parametrize("old_admin_schema", [True, False])
+def test_release_marker_requires_the_preexisting_7x_admin_schema(tmp_path, old_admin_schema):
+    import sqlite3
+    from agents_store import AgentsStore, SCHEMA
+
+    path = tmp_path / "agents.db"
+    # Both a 7.x Admin store and a context migration can predate first Admin start.
+    # Only the 7.x Admin store already has avatars but lacks text-ownership fields.
+    omitted = {"greeting_owned_at", "prompt_owned_at", "greeting_owned_hash", "prompt_owned_hash"}
+    if not old_admin_schema:
+        omitted.update({"avatar_preset", "avatar_image"})
+    from contextlib import closing
+    with closing(sqlite3.connect(path)) as conn:
+        conn.executescript("\n".join(line for line in SCHEMA.splitlines()
+                                     if not any(line.strip().startswith(col + " ") for col in omitted)))
+    with AgentsStore(str(path)) as first:
+        found = first.conn.execute("SELECT applied_at FROM schema_migrations WHERE version=8").fetchone()
+    assert bool(found) is old_admin_schema
+    with AgentsStore(str(path)) as restarted:
+        rows = restarted.conn.execute("SELECT applied_at FROM schema_migrations WHERE version=8").fetchall()
+        assert [row[0] for row in rows] == ([found[0]] if found else [])
+
+
+def test_fresh_8_agent_store_never_receives_an_upgrade_date(store):
+    assert store.conn.execute("SELECT 1 FROM schema_migrations WHERE version=8").fetchone() is None
