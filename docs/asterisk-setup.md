@@ -28,6 +28,8 @@ The short-lived helper uses the running Admin image, a fixed set of operations a
 
 Run detection in **System → Asterisk**. When Asterisk answers, **Local Asterisk control access** shows the user ID, group ID and permissions of the socket used by the helper. If detection fails, follow the step for the reported condition. A missing helper image requires an Admin installation check. A separate PBX uses the remote ARI checks.
 
+On Linux hosts where the installer already has host privileges, its preflight checks the default socket against the running nonroot Asterisk process. It reports whether access already works or whether it added the socket owner’s write bit. To run just this check from the AVA checkout, use `python3 scripts/pbx_socket_readiness.py`. An administrator can apply that specific correction with `sudo python3 scripts/pbx_socket_readiness.py --apply-fixes`. The Web updater runs in a container. If the socket needs host preparation after an update, run the host check yourself.
+
 On the PBX host, compare the control socket owner with the running Asterisk service account. If a restart recreates the socket with different permissions, review the host's managed Asterisk configuration. The `[files]` settings `astctlowner`, `astctlgroup` and `astctlpermissions` control how Asterisk creates its socket. Coordinate persistent changes with the PBX administrator. [Asterisk sample configuration](https://github.com/asterisk/asterisk/blob/20/configs/samples/asterisk.conf.sample)
 
 ## Verify audio

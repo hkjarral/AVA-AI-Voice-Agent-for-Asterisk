@@ -36,7 +36,9 @@ function SocketAdvice({result}: {result: SocketDetection}) {
                 <>Check that the configured path <code>{socket}</code> is the running Asterisk instance’s Unix control socket.</>}</li>
             <li>Check the account running Asterisk with <code>ps -C asterisk -o user,group</code>.
                 {hasIdentity && typeof mode === 'number' && (mode & 0o200) === 0 ?
-                    ' If its user ID matches the socket owner, ask the host administrator to grant the owner write access to that socket.' :
+                    socket === defaultSocket ?
+                        <> If the account and socket owner match, run <code>sudo python3 scripts/pbx_socket_readiness.py --apply-fixes</code> from the AVA checkout on that host, then check its report.</> :
+                        ' If the account and socket owner match, ask the host administrator to grant that owner write access to this custom socket.' :
                     ' On hosts using the asterisk account, an administrator can test its access with sudo -u asterisk asterisk -rx "core show version".'}</li>
             <li>Return to Asterisk setup and select <strong>Run detection again</strong>.</li>
         </ol>
