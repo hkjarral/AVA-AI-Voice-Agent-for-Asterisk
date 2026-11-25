@@ -51,7 +51,7 @@ function PairingImage() {
     return <div className="space-y-2">
         <Button variant="secondary" onClick={()=>{setPng('');setVisible(v=>!v);}}>{visible?'Hide pairing image':'Show pairing image'}</Button>
         {visible && (png ? <img src={'data:image/png;base64,'+png} alt="WhatsApp linked-device pairing code" className="max-w-64 bg-white p-2"/> :
-            <p role="status">{failed?'Pairing image unavailable.':'Waiting for the current pairing image.'}</p>)}
+            <p role="status">{failed?'Pairing image unavailable. Check that the Evolution instance is running and waiting for a linked device. AVA checks again automatically.':'Waiting for the current pairing image.'}</p>)}
     </div>;
 }
 
@@ -94,7 +94,7 @@ export default function NativeChannelSettings({channel,status,refresh}:{channel:
             }
             await axios.put('/api/chat/bot/channels/'+channel,data);
             setDraft({});await refresh();
-        } catch {setError('Could not save '+name+' settings. Refresh and check the entered values.');}
+        } catch {setError('Could not save '+name+' settings. Reload Channels, check the current installation and required fields in the setup guide, then save again.');}
         finally {setBusy(false);}
     }
     return <section aria-label={name+' connection'} className="space-y-3 rounded-lg border bg-card p-4">

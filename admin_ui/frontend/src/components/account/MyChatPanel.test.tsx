@@ -57,3 +57,20 @@ it('shows the shared numbered direct-link check next to the named account contro
     expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
     expect(steps).toHaveTextContent('Your AVA account is linked.');
 });
+
+it.each([
+    [403, /Telegram.*verified.*AVA Bot.*Overview.*ready.*Create linking code/i],
+    [429, /ten minutes/i],
+    [503, /storage.*administrator/i],
+    [401, /sign in again/i],
+    [0, /connection.*Create linking code/i],
+])('gives a next step when issuing a code returns %i',async(status,expected)=>{
+    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    vi.mocked(axios.isAxiosError).mockReturnValue(true);
+    vi.mocked(axios.post).mockRejectedValue({response:{status,data:{detail:'private-error-canary'}}});
+    render(<MyChatPanel named/>);
+    await screen.findByText('You have no linked chats.');
+    fireEvent.click(screen.getByRole('button',{name:'Create linking code'}));
+    expect(await screen.findByRole('alert')).toHaveTextContent(expected);
+    expect(screen.getByRole('alert')).not.toHaveTextContent('private-error-canary');
+});

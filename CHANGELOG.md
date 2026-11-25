@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- My Chat now explains how to recover when code creation fails. Telegram setup shows when linking is ready, and chat settings identify the next step when a change cannot be confirmed.
+
 - Administrators can control chat approval on the AVA Bot page, make an exact proposal available to their own linked direct chat, and review chat revisions and Undo from Home.
 
 - Telegram now gives numbered account-linking steps the first time an unlinked operator sends /start in a direct chat.

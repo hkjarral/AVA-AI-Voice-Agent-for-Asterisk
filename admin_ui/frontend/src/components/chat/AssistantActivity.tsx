@@ -42,7 +42,7 @@ export default function AssistantActivity() {
                 }
             })
             .catch(() => {
-                if (current) setError('Could not load assistant activity.');
+                if (current) setError('AVA could not load assistant activity. Check your Admin connection and select Refresh activity.');
             });
         return () => {
             current = false;

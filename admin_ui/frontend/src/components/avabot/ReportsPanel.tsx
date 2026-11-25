@@ -45,7 +45,7 @@ function HeldReport({url}:{url:string}) {
         <Button variant="secondary" aria-expanded={opened} onClick={()=>{
             setText('');setFailed(false);setOpened(!opened);
         }}>{opened?'Close held report':'Open held report'}</Button>
-        {opened && <p role="status" className="whitespace-pre-wrap">{failed?'This held report is no longer available.':text || 'Loading held report…'}</p>}
+        {opened && <p role="status" className="whitespace-pre-wrap">{failed?'AVA could not open the held report. Select Refresh reports and check its current status and your access.':text || 'Loading held report…'}</p>}
     </div>;
 }
 
@@ -73,7 +73,7 @@ export default function ReportsPanel({named,admin,capabilities=[]}:ReportAccess)
             if(control.signal.aborted)return;
             if(!Array.isArray(r.data)||!Array.isArray(l.data)||!Array.isArray(g.data)) throw new Error();
             setRows(r.data);setLinks(l.data);setGroups(g.data);setError('');
-        }).catch(()=>{if(!control.signal.aborted)setError('Could not load report schedules.');});
+        }).catch(()=>{if(!control.signal.aborted)setError('AVA could not load your schedules. Check your Admin connection and select Refresh reports.');});
         return ()=>control.abort();
     },[admin,named,revision]);
     if(!named) return <p>Use a named operator account to manage report schedules.</p>;

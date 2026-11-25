@@ -15,7 +15,7 @@ Checked on November 24, 2026 against Telegram's published instructions and the A
 7. Save the token from BotFather's reply in your password manager. The token is your bot's password. Keep it private, including in screenshots.
 8. In AVA, paste the token into **Telegram bot token** in the setup wizard or under **AVA Bot → Channels → Telegram**.
 9. Turn on **Enable Telegram**.
-10. Select **Save Telegram settings**.
+10. Select **Save Telegram settings**. Wait for **Telegram is ready**, or open **AVA Bot → Overview** and select **Refresh bot status** until it shows **Telegram · ready**. The first connection can take a few moments.
 11. Open **My Chat** using your named AVA account. In the wizard this panel appears below the Telegram settings.
 12. Choose **Telegram** under **Chat app**.
 13. Select **Create linking code**.
@@ -187,7 +187,7 @@ Checked on November 24, 2026 against AVA's account-linking screens. Each operato
 
 1. Open **My Chat** in AVA, or open **AVA Bot → People → My chat** if you are an administrator.
 2. Choose the service you use under **Chat app**.
-3. Select **Create linking code**. The displayed code is private, works once and expires in ten minutes.
+3. Wait for your administrator to confirm the selected channel shows **ready** in AVA Bot, then select **Create linking code**. The displayed code is private, works once and expires in ten minutes.
 4. For Telegram, select **Link in Telegram** and press **Start** in the bot's direct conversation. For Slack, open your installed app's **Messages** tab; for WhatsApp, open a direct chat with the dedicated number. Send the code itself in that direct conversation.
 5. Look for **Your AVA account is linked.**
 6. Return to **My Chat** and select **Done** below the code. Your chat account should appear in the list.

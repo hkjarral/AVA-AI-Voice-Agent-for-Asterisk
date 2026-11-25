@@ -27,7 +27,7 @@ export default function TelegramGroups({epoch,channel="telegram"}: {epoch:number
         try {
             const {data}=await axios.get<Group[]>('/api/chat/groups');
             if (version===request.current) {setGroups(data.filter(row=>row.channel===channel));setError('');}
-        } catch {if(version===request.current) setError('Could not load '+name+' groups.');}
+        } catch {if(version===request.current) setError('Could not load '+name+' groups. Reopen the Channels tab to reload the list.');}
     },[channel,name]);
     useEffect(()=>{void reload();return ()=>{request.current++;};},[reload]);
     async function change(remove?:string) {
@@ -36,7 +36,7 @@ export default function TelegramGroups({epoch,channel="telegram"}: {epoch:number
             if (remove) {await axios.delete('/api/chat/groups/'+channel+'/'+encodeURIComponent(remove),{params:{expected_epoch:epoch}}); setRemoval(null);}
             else {await axios.put('/api/chat/groups',{channel,group_id:id,audience,expected_epoch:epoch});setId('');setAudience('counts');}
             await reload();
-        } catch {setError('Could not update this '+name+' group.');}
+        } catch {setError('Could not update this '+name+' group. Reopen Channels, check the connected installation and group ID, then retry.');}
         finally {setBusy(false);}
     }
     return <section aria-label={'Allowed '+name+' groups'} className="space-y-3 rounded-lg border bg-card p-4">

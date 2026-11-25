@@ -53,7 +53,7 @@ export default function BotPeople({ named }: { named: boolean }) {
                 setRows(links.data.map(row => ({ ...row, account: byId.get(row.account_id) })));
             })
             .catch(() => {
-                if (!controller.signal.aborted) setError('Could not load linked accounts.');
+                if (!controller.signal.aborted) setError('Could not load linked accounts. Check your Admin connection and select Refresh.');
             });
         return () => controller.abort();
     }, [refresh]);
@@ -74,7 +74,7 @@ export default function BotPeople({ named }: { named: boolean }) {
                 setRefresh(n => n + 1);
             }
         } catch {
-            if (!controller.signal.aborted) setError('Could not remove the chat link.');
+            if (!controller.signal.aborted) setError('AVA could not confirm the unlink. Select Refresh and check whether the link is still listed before retrying.');
         } finally {
             if (!controller.signal.aborted) setBusy(false);
             mutation.current = null;

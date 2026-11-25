@@ -27,7 +27,7 @@ export function useBotStatus() {
             const {data} = await axios.get<BotStatus>('/api/chat/bot');
             if (n === sequence.current) { setStatus(data); setError(''); }
         } catch {
-            if (n === sequence.current) setError('Bot status is unavailable.');
+            if (n === sequence.current) setError('AVA could not read the bot status. Check your Admin connection and refresh the status.');
         }
     }, []);
     useEffect(() => {
@@ -51,7 +51,12 @@ export function TelegramSettings({status, saved}: {status: BotStatus; saved: (v:
                 {expected:status.generation, enabled, ...(token ? {telegram_token:token} : {})};
             const {data} = await axios.put<BotStatus>('/api/chat/bot',payload);
             setToken(''); saved(data);
-        } catch { setError('Could not save Telegram settings. Refresh and check the token.'); }
+        } catch (error) {
+            const statusCode = axios.isAxiosError(error) ? error.response?.status : undefined;
+            setError(statusCode === 422 ? 'AVA rejected the Telegram settings. Check the full token from BotFather and save again.' :
+                statusCode === 409 ? 'Telegram settings changed while this form was open. Reload the page and review the current settings.' :
+                'AVA could not confirm the change. Reload the page and check the saved Telegram settings before retrying.');
+        }
         finally { setBusy(false); }
     }
     return <section aria-label="Telegram connection" className="space-y-4 rounded-lg border bg-card p-4">
@@ -63,6 +68,9 @@ export function TelegramSettings({status, saved}: {status: BotStatus; saved: (v:
         <Field label="Enable Telegram" help="The bot picks up saved changes on its next local status check.">
             <Toggle role="checkbox" aria-label="Enable Telegram" checked={enabled} onChange={e => setEnabled(e.target.checked)}/>
         </Field>
+        {status.enabled && <p role="status">{status.installation_epoch != null && status.channel_state === 'ready'
+            ? 'Telegram is ready. Open My Chat and select Create linking code.'
+            : 'Wait for Telegram to show ready before creating a linking code. Check AVA Bot → Overview for the current connection status.'}</p>}
         {error && <p role="alert">{error}</p>}
         <Button disabled={busy || (enabled && !token && !status.telegram_token_set)} onClick={() => void submit()}>Save Telegram settings</Button>
         {status.enabled && <Button variant="secondary" className="ml-2" disabled={busy || !!token || !enabled} onClick={()=>void submit(true)}>Reconnect Telegram</Button>}

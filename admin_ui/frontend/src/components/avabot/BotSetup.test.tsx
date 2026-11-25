@@ -71,3 +71,12 @@ it('includes dated numbered BotFather, linking and delivery instructions in the 
     expect(guide).toHaveTextContent(/password manager/i);
     expect(guide.querySelector('a[href="https://t.me/BotFather"]')).toBeTruthy();
 });
+
+it('keeps linking instructions at the saved Telegram settings until verification finishes',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...status,enabled:true,installation_epoch:null,channel_state:'connecting'}});
+    render(<BotSetup/>);
+    expect(await screen.findByText(/wait for Telegram to show ready/i)).toBeVisible();
+    vi.mocked(axios.get).mockResolvedValue({data:{...status,enabled:true,installation_epoch:1,channel_state:'ready'}});
+    fireEvent.click(screen.getByRole('button',{name:'Refresh chat status'}));
+    expect(await screen.findByText(/Telegram is ready.*My Chat/i)).toBeVisible();
+});

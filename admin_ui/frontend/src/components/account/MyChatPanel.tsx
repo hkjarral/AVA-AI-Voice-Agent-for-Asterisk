@@ -8,6 +8,21 @@ type Channel = keyof typeof apps;
 type Link = { id: string; channel: Channel; external_id: string };
 type Code = { code: string; expires_at: number; start_url?: string };
 
+function linkingError(status: number | undefined, channel: Channel, removing: boolean) {
+    if (status === 401) return 'Your session has expired. Sign in again with your named operator account.';
+    if (status === 503) return 'Chat link storage is unavailable. Ask your administrator to check Admin storage, then retry.';
+    if (removing) {
+        if (status === 404) return 'This link is already gone. Select Refresh links to see your current chats.';
+        return 'AVA could not confirm the unlink. Select Refresh links and check whether the account is still listed before retrying.';
+    }
+    if (status === 403) {
+        const location = channel === 'telegram' ? 'Overview' : 'Channels';
+        return `${apps[channel]} must be verified before AVA can issue a code. Ask an administrator to check AVA Bot → ${location} for the ready status, then select Create linking code again.`;
+    }
+    if (status === 429) return 'Too many linking codes. Use a code you already have or try again in ten minutes.';
+    return 'AVA could not confirm code creation. Check your connection to Admin, then select Create linking code again.';
+}
+
 export default function MyChatPanel({ named, telegramOnly = false }: { named: boolean; telegramOnly?: boolean }) {
     const [channel, setChannel] = useState<Channel>('telegram');
     const [links, setLinks] = useState<Link[] | null>(null);
@@ -31,7 +46,7 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                 }
             })
             .catch(() => {
-                if (!controller.signal.aborted) setError('Could not load your linked chats.');
+                if (!controller.signal.aborted) setError('AVA could not load your linked chats. Check your Admin connection and select Refresh links.');
             });
         return () => controller.abort();
     }, [named, revision]);
@@ -72,11 +87,7 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
             }
         } catch (e) {
             if (!controller.signal.aborted)
-                setError(
-                    axios.isAxiosError(e) && e.response?.status === 429
-                        ? 'Too many linking codes. Try again in ten minutes.'
-                        : 'The chat change could not be completed.'
-                );
+                setError(linkingError(axios.isAxiosError(e) ? e.response?.status : undefined, channel, !!linkId));
         } finally {
             if (!controller.signal.aborted) setBusy(false);
             mutation.current = null;

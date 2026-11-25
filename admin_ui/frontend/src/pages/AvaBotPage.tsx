@@ -22,7 +22,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
         try {
             const {data}=await axios.put<BotStatus>('/api/chat/bot',{expected:status.generation,license_key:key});
             setKey('');saved(data);
-        } catch {setError('Could not save the license key. Refresh the page and try again.');}
+        } catch {setError('AVA could not confirm the license change. Refresh bot status and check the saved key status before re-entering the key for this installation.');}
         finally {setBusy(false);}
     }
     const subject=encodeURIComponent('AVA Bot license extension');
@@ -52,7 +52,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
             setInstallResult(data.status === 'disabled' ? 'The optional service is disabled on this installation.' :
                 'Installation retry completed. Waiting for the bot to report its status.');
             await refresh();
-        } catch {setInstallResult('The optional package could not be started. Check the installation and refresh.');}
+        } catch {setInstallResult('AVA could not confirm the optional service started. Select Refresh bot status. If it stays offline, ask the host operator to check the ava_bot service before retrying.');}
         finally {setRetrying(false);}
     }
     return <div className="space-y-5">
