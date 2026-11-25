@@ -306,7 +306,23 @@ For a restart, AVA checks the AI engine for active calls. If calls are active it
 
 The restart action covers the AI engine, Admin and Local AI. It uses the same Docker restart operation as **Docker Services** and checks call activity for all three. It does not recreate a missing service or apply saved environment-file changes. Local AI needs its Docker health check to verify completion. Two approvals for the same observed service start cannot issue two restarts. A process or connection failure after dispatch can leave the outcome unknown; AVA checks evidence instead of retrying that restart.
 
-To switch engines, first choose a default backup or an agent-specific backup in **Operations → Backup engines**. An agent-specific choice takes priority. Run the destination’s session check before requesting the switch; unsupported or unsuccessful checks refuse the change. The review card freezes the affected agents and destinations. Engine switches are grouped in Change History, where eligible changes can be undone. A switch back checks that later edits have not changed the agents or backup settings.
+To switch engines, first choose a default backup or an agent-specific backup in **Operations → Backup engines**. An agent-specific choice takes priority. Ask for the switch in your linked direct chat: AVA runs the configured backup’s normal check before showing its review card. You do not need a recent check from the web page beforehand. Optional **Check engine** buttons remain available for troubleshooting. The review card freezes the affected agents, destinations and check evidence, and explains what each check proves. A failed, timed-out, unavailable or unsupported check refuses the change and names the provider kind. Changes to configuration or credentials, or a check older than five minutes at approval, require a new review.
+
+The checks use no caller content and generate no answer, speech or call. Their evidence differs:
+
+| Backup kind | Check and evidence | What it does not prove |
+| --- | --- | --- |
+| Local AI (`local`) | The configured server reports speech, language and voice models loaded. | A real call, recognition quality or generated speech. |
+| OpenAI Realtime (`openai_realtime`, GA) | An official Realtime session opens for the configured model. | A generated answer, audio or a real call. |
+| OpenAI Realtime, legacy API mode | The normal OpenAI model-list credential check passes. | The configured Realtime session or model access. |
+| Deepgram (`deepgram`) | The normal projects-list key check passes. | Voice Agent permission, selected models or a call. |
+| Google Live, Developer API (`google_live`) | The normal Google model-list key check passes. | Live model access, billing/quota or a call. |
+| Google Live, Vertex credentials | A bounded Google service-account token exchange succeeds. | Vertex project/region permissions, Live model access or a call. |
+| ElevenLabs Agent (`elevenlabs_agent`) | The normal voices-list check passes and an agent ID is configured. | Access to that particular agent, agent readiness or a call. |
+| xAI (`grok`) | The normal xAI model-list key check passes. | Realtime model access or a call. |
+| Complete pipelines, Google Vertex using only ambient/default credentials, or other kinds | No bounded complete backup check is available; switching refuses. | Individual component checks or a Developer API key do not check the selected pipeline or Vertex identity. |
+
+Cloud checks stay on their supported official endpoints and do not follow redirects. Local checks accept the built-in local hostnames and numeric loopback or private-network addresses; other custom local hostnames and custom cloud destinations refuse rather than validating a different server. Environment references are resolved from the saved settings, and credential/configuration changes during a check discard its result. Engine switches are grouped in Change History, where eligible changes can be undone. A switch back performs the same preparation checks and refuses intervening agent or settings changes. These paths were validated with synthetic transports only; no real provider API or billable inference was used for this change.
 
 ### Configure calls requested from chat
 

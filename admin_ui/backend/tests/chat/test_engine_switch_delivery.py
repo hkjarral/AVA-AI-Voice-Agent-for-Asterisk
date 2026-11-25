@@ -160,5 +160,5 @@ async def test_cloud_check_refuses_incomplete_or_wrong_destination_evidence(monk
     monkeypatch.setattr(websockets,"connect",Socket)
     block={"type":"openai_realtime","api_key":"synthetic","model":"gpt-realtime",
            "base_url":"wss://outside.invalid/v1/realtime" if fault=="unsafe_endpoint" else "wss://api.openai.com/v1/realtime"}
-    if fault=="unsupported": block["type"]="google_live"
+    if fault=="unsupported": block["type"]="unknown_kind"
     assert not await health._probe("backup",{"providers":{"backup":block}})

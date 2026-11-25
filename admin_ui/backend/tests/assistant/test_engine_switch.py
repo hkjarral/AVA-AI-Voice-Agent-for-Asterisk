@@ -19,6 +19,7 @@ def engines(site, monkeypatch):
     Path(settings.CONFIG_PATH).write_text(yaml.safe_dump(cfg))
     monkeypatch.setattr(switch,"_backup",lambda: {"default":"backup","overrides":{},"version":1})
     monkeypatch.setattr(switch,"_healthy",lambda name,cfg: name in {"local","backup"})
+    monkeypatch.setattr(switch,"_prepare_health",lambda names,cfg: None if all(switch._healthy(name,cfg) for name in names) else switch._HEALTH)
     return switch, SimpleNamespace(on_behalf_of=ADMIN)
 
 

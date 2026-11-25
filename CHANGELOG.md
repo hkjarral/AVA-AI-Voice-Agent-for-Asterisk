@@ -173,6 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Requesting a backup-engine switch in chat now checks the configured provider during card preparation. The card says which connection, model or account check passed, and an expired or failed check prevents the switch.
+
 - Chat reviews show the exact words cited for a proposed change. A model-prepared call can use a formatted phone number when its digits and leading plus match the operator’s message.
 
 - Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.

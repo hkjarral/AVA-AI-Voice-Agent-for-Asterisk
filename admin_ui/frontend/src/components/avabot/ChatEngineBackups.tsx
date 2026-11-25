@@ -42,7 +42,7 @@ export default function ChatEngineBackups(){
     return <section className="space-y-3 rounded-lg border bg-card p-4" aria-labelledby="chat-engine-backups">
         <h3 className="font-semibold" id="chat-engine-backups">Backup engines</h3>
         <p>Choose a backup before asking AVA to switch engines. An agent override takes priority over the default. The confirmation card names every affected agent and destination.</p>
-        <p>AVA requires a current check that the configured destination can serve calls. Configuration and credential checks alone are insufficient. Unsupported checks leave routing unchanged.</p>
+        <p>When you ask to switch, AVA checks each configured backup before showing the review. You do not need to run a check here first. The card explains what passed; a key or account check does not prove that a call or the selected model will work.</p>
         {error&&<p role="alert">{error}</p>}
         {status&&<p role="status">{status}</p>}
         {data&&<>
@@ -67,7 +67,7 @@ export default function ChatEngineBackups(){
             <Button variant="secondary" disabled={busy} onClick={()=>void save()}>Save backup engines</Button>
             <p>To restore an engine change, ask AVA in your linked direct chat using its revision. Any administrator with configuration approval can review the switch back. Later edits require a fresh review.</p>
             {data.switch_revisions.map(rev=><p key={rev}>Switch back engine change revision {rev}</p>)}
-            <p>Run a session check for each destination before switching or switching back. Checks use the configured model without sending caller data or generating a response. A successful receipt lasts five minutes. Supported checks: local models and OpenAI Realtime; other engines currently refuse safely.</p>
+            <p>These optional checks use no caller content and generate no answer. Local AI checks its model status; OpenAI Realtime normally opens the configured model’s session. Deepgram, Google, ElevenLabs and xAI use their normal account or key checks. Complete pipelines and unrecognised provider kinds cannot yet be checked. AVA repeats the check when preparing a switch or switch back.</p>
             {data.engines.map(engine=><Button key={engine} variant="secondary" disabled={busy} onClick={()=>void check(engine)}>Check engine {engine}</Button>)}
             <a className="underline" href="/changes">Open Change History</a>
         </>}

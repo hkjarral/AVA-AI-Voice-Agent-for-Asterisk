@@ -2393,7 +2393,11 @@ async def test_provider_connection(request: ProviderTestRequest):
                     return url
 
                 async def _try_connect(url: str):
-                    async with websockets.connect(url, open_timeout=5.0, proxy=None) as ws:
+                    class NoRedirect(websockets.connect):
+                        def process_redirect(self, exc):
+                            return exc
+
+                    async with NoRedirect(url, open_timeout=5.0, proxy=None) as ws:
                         if auth_token:
                             await ws.send(json.dumps({"type": "auth", "auth_token": auth_token}))
                             response = await asyncio.wait_for(ws.recv(), timeout=5.0)
@@ -4146,10 +4150,15 @@ async def delete_provider_credential(provider_key: str, credential_name: str):
 
 @router.post("/providers/{provider_key}/credentials/verify")
 async def verify_provider_credentials(provider_key: str):
+    _merged, provider_cfg, kind = _get_provider_block(provider_key)
+    return await _verify_provider_credentials(provider_key, provider_cfg, kind)
+
+
+async def _verify_provider_credentials(provider_key: str, provider_cfg: Dict[str, Any], kind: str):
+    """Shared normal credential validation, including an already-frozen config."""
     import httpx
     from services.checklist import note_http_verification
 
-    _merged, provider_cfg, kind = _get_provider_block(provider_key)
     helpers = _provider_instances_module()
     if kind in {"openai", "telnyx", "telenyx", "minimax"}:
         effective_config = {**provider_cfg, "type": kind}
@@ -4183,18 +4192,8 @@ async def verify_provider_credentials(provider_key: str):
     )
     try:
         if kind == "google_live" and provider_cfg.get("credentials_path"):
-            from google.oauth2 import service_account
-            from google.auth.transport.requests import Request
-
-            def _refresh_credentials():
-                creds = service_account.Credentials.from_service_account_file(
-                    provider_cfg["credentials_path"],
-                    scopes=["https://www.googleapis.com/auth/cloud-platform"],
-                )
-                creds.refresh(Request())
-                return creds
-
-            credentials = await asyncio.to_thread(_refresh_credentials)
+            from services.google_live_validation import refresh_vertex_credentials
+            credentials = await asyncio.to_thread(refresh_vertex_credentials, provider_cfg["credentials_path"])
             return {
                 "status": "success",
                 "message": "Vertex credentials verified successfully",
@@ -4206,7 +4205,7 @@ async def verify_provider_credentials(provider_key: str):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.openai.com/v1/models", headers={"Authorization": f"Bearer {api_key}"})
             await note_http_verification("openai", api_key, resp.status_code)
-            if resp.status_code >= 400:
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="OpenAI API key verification failed")
             return {"status": "success", "message": "OpenAI API key verified"}
         if kind == "deepgram":
@@ -4215,7 +4214,7 @@ async def verify_provider_credentials(provider_key: str):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.deepgram.com/v1/projects", headers={"Authorization": f"Token {api_key}"})
             await note_http_verification("deepgram", api_key, resp.status_code)
-            if resp.status_code >= 400:
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Deepgram API key verification failed")
             return {"status": "success", "message": "Deepgram API key verified"}
         if kind == "google_live":
@@ -4233,7 +4232,7 @@ async def verify_provider_credentials(provider_key: str):
                     headers={"x-goog-api-key": api_key},
                 )
             await note_http_verification("google", api_key, resp.status_code)
-            if resp.status_code >= 400:
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
             return {"status": "success", "message": "Google Developer API key verified"}
         if kind == "elevenlabs_agent":
@@ -4249,7 +4248,7 @@ async def verify_provider_credentials(provider_key: str):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.elevenlabs.io/v1/voices", headers={"xi-api-key": api_key})
             await note_http_verification("elevenlabs", api_key, resp.status_code, authenticated=False)
-            if resp.status_code >= 400:
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="ElevenLabs API key verification failed")
             return {"status": "success", "message": "ElevenLabs credentials verified"}
         if kind == "grok":
@@ -4259,7 +4258,7 @@ async def verify_provider_credentials(provider_key: str):
             async with httpx.AsyncClient(timeout=10.0) as client:
                 resp = await client.get("https://api.x.ai/v1/models", headers={"Authorization": f"Bearer {api_key}"})
             await note_http_verification("grok", api_key, resp.status_code)
-            if resp.status_code >= 400:
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="xAI API key verification failed")
             return {"status": "success", "message": "xAI API key verified"}
         if kind == "fishaudio":
@@ -4291,7 +4290,7 @@ async def verify_provider_credentials(provider_key: str):
                     headers={"x-goog-api-key": api_key},
                 )
             await note_http_verification("google", api_key, resp.status_code)
-            if resp.status_code >= 400:
+            if resp.status_code != 200:
                 raise HTTPException(status_code=400, detail="Google API key verification failed")
             return {"status": "success", "message": "Google API key verified"}
     except HTTPException:

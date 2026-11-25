@@ -26,11 +26,13 @@ it('requires refresh after an uncertain settings save',async()=>{
     fireEvent.click(await screen.findByRole('button',{name:'Save backup engines'}));
     expect(await screen.findByRole('alert')).toHaveTextContent(/refresh/i);
 });
-it('runs an engine check only after the operator asks and displays its bounded receipt',async()=>{
+it('offers optional checks while explaining that a chat request performs its own check',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data});
     vi.mocked(axios.post).mockResolvedValue({data:{serviceable:true,message:'Session check passed; expires in five minutes.'}});
     render(<ChatEngineBackups/>);
     const check=await screen.findByRole('button',{name:'Check engine backup'});
+    expect(screen.getByText(/You do not need to run a check here first/)).toBeVisible();
+    expect(screen.getByText(/key or account check does not prove/)).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();
     fireEvent.click(check);
     expect(await screen.findByText('Session check passed; expires in five minutes.')).toBeVisible();

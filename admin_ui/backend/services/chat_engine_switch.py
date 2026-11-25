@@ -48,6 +48,7 @@ class TrustedInput(Strict):
     backups_version: int
     group_id: str
     revision: int | None = None
+    validation: dict[str, str] = Field(default_factory=dict)
 
 
 def _config():
@@ -79,7 +80,10 @@ def _config_hash(cfg):
     import re
     import stat
     from services.secret_keys import is_secret_env_value
+    from src.config.loaders import substitute_braced_env_vars
 
+    saved_env = dict(dotenv_values(settings.ENV_PATH))
+    path_env = {**os.environ, **{key:value for key,value in saved_env.items() if value is not None}}
     files = {}
     for name, block in (cfg.get("providers") or {}).items():
         if not isinstance(block, dict):
@@ -87,6 +91,8 @@ def _config_hash(cfg):
         for key, value in block.items():
             if key in {"api_key_file", "agent_id_file", "credentials_path"} and isinstance(value, str):
                 try:
+                    value = substitute_braced_env_vars(value,lambda name,operator,default,original:
+                        str(path_env.get(name) or (default if operator else "")))
                     # Metadata binds safe re-observation; never open arbitrary
                     # configured files during dispatch or block on a FIFO.
                     info = os.stat(value, follow_symlinks=False)
@@ -114,7 +120,7 @@ def _config_hash(cfg):
         for key, value in os.environ.items()
         if key in referenced or is_secret_env_value(key, value)
     }
-    return _digest([cfg, dict(dotenv_values(settings.ENV_PATH)), env, files])
+    return _digest([cfg, saved_env, env, files])
 
 
 def _rows():
@@ -165,7 +171,21 @@ def healthy(name, cfg):
 
 _healthy = healthy
 _CHANGED = "The agents or engine settings changed. Request a fresh engine review."
-_HEALTH = "AVA could not verify the configured destination can serve calls. Open AVA Bot Operations, run its engine session check, then request a fresh review within five minutes. Unsupported or configuration-only checks cannot authorize a switch."
+_HEALTH = "AVA's backup check is no longer current. Ask for the switch again so AVA can check the backup before showing a new review."
+
+
+def _prepare_health(names, cfg):
+    from services.chat_engine_health import prepare_checks,failure
+    try:
+        outcomes = prepare_checks(names,cfg)
+    except Exception:
+        return "AVA could not finish checking the backup. Check Home, then ask for the switch again."
+    return next((failure(name,cfg) for name,ok in outcomes.items() if not ok),None)
+
+
+def _validation(names,cfg):
+    from services.chat_engine_health import description
+    return {name:description(name,cfg) for name in sorted(set(names))}
 
 
 def _actor(person):
@@ -212,8 +232,9 @@ def prepare_switch(person, inputs, *, room=None):
         known = _engines(cfg)
         if any(not name or name not in known or name == source for name in routes.values()):
             return Refuse("Configure a different backup engine in AVA Bot Operations before switching.")
-        if any(not _healthy(name, cfg) for name in set(routes.values())):
-            return Refuse(_HEALTH)
+        failure = _prepare_health(set(routes.values()),cfg)
+        if failure:
+            return Refuse(failure)
         return TrustedInput(
             agents=slugs,
             failing_engine=source,
@@ -224,6 +245,7 @@ def prepare_switch(person, inputs, *, room=None):
             config_hash=_config_hash(cfg),
             backups_version=backups["version"],
             group_id=uuid4().hex,
+            validation=_validation(routes.values(),cfg),
         )
 
 
@@ -264,8 +286,9 @@ def prepare_back(person, inputs, *, room=None):
                 return Refuse(_CHANGED)
             routes[slug] = _route(apply_changes(rows[slug], row.inverse), cfg)
         current = {slug: _route(rows[slug], cfg) for slug in routes}
-        if any(not _healthy(name, cfg) for name in set(routes.values())):
-            return Refuse(_HEALTH)
+        failure = _prepare_health(set(routes.values()),cfg)
+        if failure:
+            return Refuse(failure)
         return TrustedInput(
             agents=sorted(routes),
             failing_engine=next(iter(current.values())),
@@ -276,6 +299,7 @@ def prepare_back(person, inputs, *, room=None):
             backups_version=0,
             group_id=members[0].group_id,
             revision=inputs.revision,
+            validation=_validation(routes.values(),cfg),
         )
 
 
@@ -285,6 +309,7 @@ def preview(inputs):
         ["From engines", "; ".join(f"{slug}: {inputs.source_routes[slug]}" for slug in inputs.agents)],
         ["Destination engines", "; ".join(f"{slug}: {inputs.routes[slug]}" for slug in inputs.agents)],
         ["Calls", "Existing calls keep their current engine; new calls use the reviewed engine."],
+        ["Backup checks", "; ".join(f"{name}: {check}" for name,check in inputs.validation.items())],
     ]
 
 
@@ -397,7 +422,10 @@ def execute(person, inputs):
 
 def quoted_targets(name, inputs, quotes, words, directory):
     """Verify concrete identities in already-checked sender quotations."""
-    from assistant.draft_directory import matches, _matches
+    from assistant.draft_directory import matches
+
+    def engine_matches(quote,engine):
+        return bool(matches((quote,),[{"slug":engine,"display_name":engine}]))
 
     if name == "engine.switch_back":
         quote = quotes.get("inputs.revision", "")
@@ -405,14 +433,14 @@ def quoted_targets(name, inputs, quotes, words, directory):
 
         return bool(re.search(r"(?<!\d)" + str(inputs.revision) + r"(?!\d)", quote))
     if inputs.all_agents_on:
-        return _matches(quotes.get("inputs.all_agents_on", ""), inputs.all_agents_on)
+        return engine_matches(quotes.get("inputs.all_agents_on", ""), inputs.all_agents_on)
     if len(set(inputs.agents)) != len(inputs.agents):
         return False
     for index, slug in enumerate(inputs.agents):
         named = matches((quotes.get(f"inputs.agents.{index}", ""),), directory)
         if len(named) != 1 or named[0]["slug"] != slug:
             return False
-    if inputs.failing_engine and not _matches(quotes.get("inputs.failing_engine", ""), inputs.failing_engine):
+    if inputs.failing_engine and not engine_matches(quotes.get("inputs.failing_engine", ""), inputs.failing_engine):
         return False
     return True
 
@@ -435,6 +463,7 @@ def actions():
             execute,
             prepare=prepare_switch,
             bound_inputs=TrustedInput,
+            version=2,
         ),
         "engine.switch_back": Action(
             "engine.switch_back",
@@ -450,5 +479,6 @@ def actions():
             execute,
             prepare=prepare_back,
             bound_inputs=TrustedInput,
+            version=2,
         ),
     }
