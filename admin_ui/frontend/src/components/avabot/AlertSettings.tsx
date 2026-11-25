@@ -11,7 +11,7 @@ const limits=[
     ['recovery_hold','Healthy recovery hold (seconds)',1,3600,60],
     ['failure_count','Distinct failed calls',1,100,3],
     ['failure_window','Failure window (seconds)',30,3600,300],
-    ['wait_hold','Queue wait (seconds)',1,3600,60],
+    ['wait_hold','Queue or transfer wait (seconds)',1,3600,60],
     ['volume_min','Minimum calls for a volume alert',1,10000,10],
     ['volume_ratio','Volume compared with the usual hour',1,100,3],
     ['baseline_samples','Comparable hours in the baseline',3,30,7],
@@ -51,7 +51,7 @@ export default function AlertSettings(){
     return <section className="space-y-5 rounded-lg border bg-card p-4" aria-labelledby="operator-alert-settings">
         <h2 id="operator-alert-settings" className="text-lg font-semibold">Operator alert rules</h2>
         <p>Choose which conditions AVA monitors. These controls do not place calls or change Asterisk. Recipient and delivery preferences are managed separately.</p>
-        <p>Defaults: 60 seconds before alerting on an offline extension or known queue wait, 60 healthy seconds before resolving an offline extension, and 3 distinct calls failing at one recorded stage in 5 minutes. This holds brief interruptions without treating an idle period as recovery.</p>
+        <p>Defaults: 60 seconds before alerting on an offline extension or known queue or AVA-owned transfer wait, 60 healthy seconds before resolving an offline extension, and 3 distinct calls failing at one recorded stage in 5 minutes. This holds brief interruptions without treating an idle period as recovery.</p>
         <p>Saved choices are read on the next check, about every 10 seconds. No restart is needed.</p>
         <p>Unknown or missing evidence never means all clear. Turning a kind off stops its evaluation and holds any existing episode until fresh evidence is available after it is enabled again.</p>
         {form.loading&&<p role="status">Loading alerts…</p>}

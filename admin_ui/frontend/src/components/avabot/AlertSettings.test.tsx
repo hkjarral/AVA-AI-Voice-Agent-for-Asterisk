@@ -18,8 +18,9 @@ it('explains defaults, unavailable evidence and saves versioned rules with selec
     show();expect(await screen.findByText(/60 seconds before alerting/)).toBeVisible();
     expect(screen.getByRole('switch',{name:'Phone line down'})).toBeDisabled();
     expect(screen.getByText(/No verified trunk monitoring/)).toBeVisible();
-    expect(screen.getByLabelText('Queue wait (seconds)')).toHaveAttribute('max','3600');
-    fireEvent.change(screen.getByLabelText('Queue wait (seconds)'),{target:{value:'90'}});
+    expect(screen.getByText(/known queue or AVA-owned transfer wait/)).toBeVisible();
+    expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveAttribute('max','3600');
+    fireEvent.change(screen.getByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
     fireEvent.click(screen.getByRole('checkbox',{name:'Monitor PJSIP 100'}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     expect(await screen.findByText('Saved.')).toBeVisible();
@@ -28,7 +29,7 @@ it('explains defaults, unavailable evidence and saves versioned rules with selec
 it('blocks invalid ranges and requires refresh after a stale or uncertain save',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:snapshot});
     vi.mocked(axios.put).mockRejectedValue({response:{status:409}});
-    show();const input=await screen.findByLabelText('Queue wait (seconds)');
+    show();const input=await screen.findByLabelText('Queue or transfer wait (seconds)');
     fireEvent.change(input,{target:{value:'0'}});
     expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
     fireEvent.change(input,{target:{value:'90'}});

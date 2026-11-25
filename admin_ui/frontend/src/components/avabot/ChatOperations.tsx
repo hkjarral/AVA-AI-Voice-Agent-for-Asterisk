@@ -54,6 +54,8 @@ export default function ChatOperations() {
 
     return <section aria-labelledby="chat-operations-heading" className="space-y-4">
         <h2 id="chat-operations-heading" className="text-lg font-semibold">Chat operations</h2>
+        <p>AVA can read supported Asterisk status and run the reviewed actions you enable. It cannot create extensions, ring groups or trunks.</p>
+        <p>Create those in your PBX’s administration interface, or ask your PBX administrator to update the configuration files on plain Asterisk.</p>
         {!error && !data && <p role="status">Loading chat operations…</p>}
         {error && <p role="alert">{error}</p>}
         {data && <>

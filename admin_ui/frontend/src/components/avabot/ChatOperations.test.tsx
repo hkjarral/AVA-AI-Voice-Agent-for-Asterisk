@@ -50,3 +50,14 @@ it('sends the action version and requires a refresh after an unconfirmed write',
     fireEvent.click(screen.getByRole('button',{name:'Refresh operations'}));
     expect(await screen.findByText('This changes your live settings.')).toBeVisible();
 });
+
+it('explains supported Asterisk operations and where PBX configuration belongs', async () => {
+    window.history.replaceState(null, '', '/ava-bot#operations');
+    setup();
+    fireEvent.click(screen.getByRole('tab', {name: 'Operations'}));
+    expect(await screen.findByText(/read supported Asterisk status/)).toBeVisible();
+    expect(screen.getByText(/cannot create extensions, ring groups or trunks/)).toBeVisible();
+    expect(screen.getByText(/PBX.*administration interface.*configuration files on plain Asterisk/)).toBeVisible();
+    expect(screen.queryByRole('button', {name: /create (extension|ring group|trunk)/i})).not.toBeInTheDocument();
+    expect(axios.put).not.toHaveBeenCalled();
+});

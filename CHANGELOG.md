@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The Operations and Alerts settings explain where to configure plain Asterisk and how the wait threshold applies to queues and transfers.
+
 - PJSIP display counts distinguish endpoints marked Not in use and contacts marked NonQual, Avail or Unavail without inferring registration, carrier service or call health. An opt-in listing schema preserves older API meanings, with aggregate browser fallback for older servers.
 
 - Administrators can opt into local Asterisk media inventory counts for codec rows, channel drivers and file/image formats. The version group also reports PJPROJECT; these observations do not establish configured codecs or working media.
