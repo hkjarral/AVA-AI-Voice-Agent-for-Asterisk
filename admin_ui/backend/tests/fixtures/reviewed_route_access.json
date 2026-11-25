@@ -96,6 +96,7 @@
     "GET /api/chat/bot",
     "PUT /api/chat/bot",
     "PUT /api/chat/bot/channels/{channel}",
+    "GET /api/chat/bot/channels/whatsapp/qr",
     "GET /api/chat/activity",
     "GET /api/chat/activity/settings",
     "PUT /api/chat/activity/settings",

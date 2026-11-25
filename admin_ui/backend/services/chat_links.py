@@ -50,6 +50,23 @@ def active(db, channel, *, generation=None, installation_binding=None):
     return row
 
 
+def bind_verified(db, channel, identity, generation):
+    prior = db.execute("SELECT * FROM chat_installations WHERE channel=?", (channel,)).fetchone()
+    if prior and prior["identity"] == identity:
+        binding = prior["binding"]
+        db.execute("UPDATE chat_installations SET generation=? WHERE channel=?", (generation,channel))
+    else:
+        binding = secrets.token_hex(16)
+        epoch = prior["epoch"] + 1 if prior else 1
+        for table in ("chat_link_codes", "chat_links", "chat_groups", "bot_exchange_receipts"):
+            db.execute(f"DELETE FROM {table} WHERE channel=?", (channel,))
+        if prior:
+            db.execute("DELETE FROM bot_exchange_counts WHERE installation_binding=?", (prior["binding"],))
+        db.execute("INSERT OR REPLACE INTO chat_installations(channel,identity,binding,generation,epoch) "
+                   "VALUES(?,?,?,?,?)", (channel,identity,binding,generation,epoch))
+    return binding
+
+
 def issue(owner, channel):
     if channel not in CHANNELS:
         raise Refused()
@@ -132,7 +149,7 @@ def resolve_account(channel, external_id):
 
 
 def allow_group(channel, group_id, *, owner, audience="counts", expected_epoch=None):
-    if not _identity(channel, group_id) or audience not in AUDIENCES:
+    if channel == "whatsapp" or not _identity(channel, group_id) or audience not in AUDIENCES:
         raise Refused()
     with _store().transaction() as db:
         install = active(db, channel)

@@ -67,3 +67,93 @@ def test_whatsapp_requires_explicit_pairing_consent_and_preserves_secrets_on_oth
     assert config["channels"] == {} and w["api_key"] not in repr(config)
     with pytest.raises(ValueError):
         chat_channels.configure("whatsapp", {**w,"expected":2,"url":"https://username:fixture@gateway.invalid"}, actor=owner)
+
+
+def bind(channel, generation, **identity):
+    result = bot_control.control({"op":"connected","api_version":2,"channel":channel,
+        "install_id":bot_control.public()["install_id"],"generation":generation, **identity})
+    return {"generation":generation,"installation_binding":result["installation_binding"]}
+
+
+def test_workspace_and_app_bind_links_rooms_and_old_codes_independently_of_telegram(site):
+    from services import chat_channels
+    _, owner = site
+    settings = slack()
+    chat_channels.configure("slack",settings,actor=owner)
+    ident = {k:settings[k] for k in ("team_id","app_id","bot_user_id")}
+    with pytest.raises(bot_control.Stale):
+        bind("slack",1,**{**ident,"team_id":"T999"})
+    origin = bind("slack",1,**ident,proactive=True)
+    code = lambda: chat_links.issue(owner,"slack")["code"]
+    assert chat_links.redeem("slack","U321",code(),**origin)
+    chat_links.allow_group("slack","C321",owner=owner)
+    old = code()
+    chat_channels.configure("slack",{"expected":1,"bot_token":"xoxb-rotated-test-fixture"},actor=owner)
+    assert bind("slack",2,**ident,proactive=False)["installation_binding"] == origin["installation_binding"]
+    assert chat_links.resolve_account("slack","U321") == owner
+    assert not bot_control.public()["channels"]["slack"]["proactive"]
+    chat_channels.configure("slack",{"expected":2,"app_id":"A987"},actor=owner)
+    fresh = bind("slack",3,**{**ident,"app_id":"A987"},proactive=True)
+    assert fresh["installation_binding"] != origin["installation_binding"]
+    assert chat_links.resolve_account("slack","U321") is None and not chat_links.groups()
+    assert not chat_links.redeem("slack","U321",old,**fresh)
+    assert source()["installation_binding"] != fresh["installation_binding"]
+
+
+def test_whatsapp_identity_mode_and_number_require_native_evidence_and_groups_stay_off(site):
+    from services import chat_channels
+    _, owner = site
+    cfg = whatsapp()
+    chat_channels.configure("whatsapp",cfg,actor=owner)
+    identity = {"instance_id":"12345678-1234-4123-8123-123456789abc","origin":cfg["url"],
+                "mode":cfg["mode"],"instance":cfg["instance"],"sending_number":cfg["sending_number"]}
+    with pytest.raises(bot_control.Stale):
+        bind("whatsapp",1,**{**identity,"sending_number":"999999"},evidence="linked_device_open")
+    linked = bind("whatsapp",1,**identity,evidence="linked_device_open")
+    assert chat_links.redeem("whatsapp","account",chat_links.issue(owner,"whatsapp")["code"],**linked)
+    with pytest.raises(chat_links.Refused):
+        chat_links.allow_group("whatsapp","group",owner=owner)
+    chat_channels.configure("whatsapp",{"expected":1,"mode":"WHATSAPP-BUSINESS"},actor=owner)
+    assert bot_control.public()["channels"]["whatsapp"]["installation_epoch"] is None
+    cloud = {**identity,"mode":"WHATSAPP-BUSINESS"}
+    with pytest.raises(bot_control.Stale):
+        bind("whatsapp",2,**cloud,evidence="linked_device_open")
+    assert bind("whatsapp",2,**cloud,evidence="inbound_customer")["installation_binding"] != linked["installation_binding"]
+    assert chat_links.resolve_account("whatsapp","account") is None
+
+
+def test_pairing_image_is_ephemeral_admin_data_bound_to_current_consented_configuration(site,monkeypatch):
+    import base64
+    from services import chat_channels
+    store, owner = site
+    cfg = whatsapp()
+    now = [1000]
+    monkeypatch.setattr(bot_control,"_now",lambda:now[0])
+    chat_channels.configure("whatsapp",cfg,actor=owner)
+    # A small PNG from a synthetic, nonfunctional QR fixture.
+    png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X0QAAAABJRU5ErkJggg=="
+    event = {"op":"health","channel":"whatsapp","api_version":2,"install_id":bot_control.public()["install_id"],
+             "generation":1,"state":"connecting","last_error":None,"count":0,"license_state":"idle","days_remaining":0,"warn":False}
+    assert bot_control.control({**event,"qr_png":png}) == {"ok":True}
+    assert chat_channels.pairing_image()["png"] == png
+    assert png not in repr(bot_control.public()) and base64.b64decode(png) not in store.path.read_bytes()
+    now[0] += 46
+    assert chat_channels.pairing_image() is None
+    bot_control.control({**event,"qr_png":png})
+    chat_channels.configure("whatsapp",{"expected":1,"enabled":False},actor=owner)
+    assert chat_channels.pairing_image() is None
+    with pytest.raises(bot_control.Stale):
+        bot_control.control({**event,"qr_png":png})
+
+
+def test_whatsapp_or_slack_verified_fresh_health_counts_for_home_even_without_telegram(site):
+    from services import chat_channels
+    _, owner = site
+    bot_control.configure({"expected":1,"enabled":False},actor=owner)
+    cfg=slack()
+    chat_channels.configure("slack",cfg,actor=owner)
+    bind("slack",1,**{k:cfg[k] for k in ("team_id","app_id","bot_user_id")},proactive=True)
+    bot_control.control({"op":"health","api_version":2,"install_id":bot_control.public()["install_id"],"channel":"slack",
+        "generation":1,"state":"ready","last_error":None,"count":0,"license_state":"trial","days_remaining":30,"warn":False})
+    assert bot_control.public()["channels"]["slack"]["channel_state"] == "ready"
+    assert bot_control.home_progress() == (True,True)

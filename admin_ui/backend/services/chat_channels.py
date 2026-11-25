@@ -1,17 +1,22 @@
 """Private Slack and Evolution settings for the paired chat service."""
+from contextlib import closing
+import base64
 from ipaddress import ip_address
 import json
+import time
 from typing import Literal
 from urllib.parse import urlsplit
 
 from pydantic import Field, field_validator
 
-from services import chat_links
+from services import bot_control, chat_links
 from services.account_audit import deliver_after_write, enqueue
-from services.bot_control import Count, Stale, Strict
+from services.bot_control import Count, EvolutionConnected, SlackConnected, Stale, Strict
 
 Channel = Literal["slack", "whatsapp"]
 SECRETS = {"app_token", "bot_token", "api_key"}
+# One short-lived image in the Admin process. SQLite, logs and public status never contain its bytes.
+_pairing = None
 
 
 class Update(Strict):
@@ -22,7 +27,7 @@ class Update(Strict):
 class Slack(Update):
     team_id: str | None = Field(None, pattern=r"^T[A-Z0-9]{2,40}$")
     app_id: str | None = Field(None, pattern=r"^A[A-Z0-9]{2,40}$")
-    bot_user_id: str | None = Field(None, pattern=r"^[UW][A-Z0-9]{2,40}$")
+    bot_user_id: str | None = Field(None, pattern=r"^U[A-Z0-9]{2,40}$")
     app_token: str | None = Field(None, min_length=8, max_length=1024, pattern=r"^xapp-[A-Za-z0-9-]+$")
     bot_token: str | None = Field(None, min_length=8, max_length=1024, pattern=r"^xoxb-[A-Za-z0-9-]+$")
 
@@ -71,7 +76,12 @@ def project(db, row):
     active = chat_links.active(db, channel)
     safe = {k: config[k] for k in MODELS[channel].model_fields.keys() - SECRETS if k in config}
     safe.update({f"{k}_set": bool(config.get(k)) for k in REQUIRED[channel] if k in SECRETS})
-    return {**safe, "channel": channel, "generation": row["generation"], "enabled": bool(row["enabled"]),
+    health = json.loads(row["health"] or "{}")
+    seen = row["last_seen_at"]
+    state = "disabled" if not row["enabled"] else "awaiting_connection"
+    if row["enabled"] and seen:
+        state = health.get("state", "awaiting_connection") if bot_control._now() - seen <= 60 else "offline"
+    return {**safe, "channel_state":state, "last_error":health.get("last_error"), "channel": channel, "generation": row["generation"], "enabled": bool(row["enabled"]),
             "installation_epoch": active["epoch"] if active else None,
             "proactive": bool(active and row["proactive"]), "template_verified": bool(active and row["template_verified"]),
             "last_seen_at": row["last_seen_at"]}
@@ -119,3 +129,67 @@ def private(db, supported):
             config.pop("risk_acknowledged", None)
             result[channel] = {**config, "generation":row["generation"]}
     return result
+
+def observe(db, cmd, installation, now, core_time):
+    global _pairing
+    row = db.execute("SELECT * FROM chat_channel_settings WHERE channel=?", (cmd.channel,)).fetchone()
+    if not row or not row["enabled"] or row["generation"] != cmd.generation:
+        raise Stale
+    config = json.loads(row["settings"])
+    if isinstance(cmd, SlackConnected):
+        if any(config[k] != getattr(cmd, k) for k in ("team_id","app_id","bot_user_id")):
+            raise Stale
+        identity = (cmd.team_id, cmd.app_id)
+        proactive = cmd.proactive
+    elif isinstance(cmd, EvolutionConnected):
+        expected = "linked_device_open" if cmd.mode == "WHATSAPP-BAILEYS" else "inbound_customer"
+        if (cmd.evidence != expected or config["url"] != cmd.origin
+                or any(config[k] != getattr(cmd, k) for k in ("instance","mode","sending_number"))):
+            raise Stale
+        identity = (cmd.origin, cmd.instance, cmd.instance_id, cmd.mode, cmd.sending_number)
+        proactive = False
+    else:
+        if cmd.state == "ready" and not chat_links.active(db, cmd.channel):
+            raise Stale
+        if "qr_png" in cmd.model_fields_set:
+            if (cmd.channel != "whatsapp" or config.get("mode") != "WHATSAPP-BAILEYS"
+                    or config.get("risk_acknowledged") is not True):
+                raise Stale
+            if cmd.qr_png is None:
+                _pairing = None
+            else:
+                if cmd.state not in {"connecting", "reconnecting"}:
+                    raise Stale
+                png = base64.b64decode(cmd.qr_png, validate=True)
+                if len(png) < 24 or png[:8] != bytes.fromhex("89504e470d0a1a0a") or png[12:16] != b"IHDR":
+                    raise ValueError("Invalid pairing image.")
+                _pairing = (installation["install_id"], cmd.generation, now + 45, cmd.qr_png, time.monotonic() + 45)
+        health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
+        db.execute("UPDATE chat_channel_settings SET health=?, last_seen_at=? WHERE channel=?",
+                   (json.dumps(health), now, cmd.channel))
+        return {"ok":True}
+
+    if cmd.channel == "whatsapp":
+        _pairing = None
+    binding = chat_links.bind_verified(db, cmd.channel, json.dumps(identity), cmd.generation)
+    db.execute("UPDATE chat_channel_settings SET proactive=?,last_seen_at=? WHERE channel=?",
+               (int(proactive), now, cmd.channel))
+    db.execute("UPDATE bot_install SET first_connected_at=COALESCE(first_connected_at,?) WHERE id=1", (core_time,))
+    first = installation["first_connected_at"]
+    return {"installation_binding":binding,"first_connected_at":core_time if first is None else first}
+
+def pairing_image():
+    global _pairing
+    image = _pairing
+    if not image:
+        return None
+    if image[2] <= bot_control._now() or image[4] <= time.monotonic():
+        if _pairing is image:
+            _pairing = None
+        return None
+    with closing(chat_links._store()._connect()) as db:
+        row = db.execute("""SELECT b.install_id,c.generation FROM chat_channel_settings c
+            JOIN bot_install b ON b.id=1 WHERE c.channel='whatsapp' AND c.enabled=1""").fetchone()
+        if not row or tuple(row) != image[:2]:
+            return None
+    return {"png":image[3], "expires_at":image[2]}

@@ -53,16 +53,38 @@ class Active(Strict):
     api_version: Count
     generation: Count
     install_id: Install
-    channel: Literal["telegram"]
+    channel: Literal["telegram","slack","whatsapp"]
 
 
 class Connected(Active):
+    channel: Literal["telegram"]
     bot_id: str = Field(pattern=r"^[1-9][0-9]{0,15}$")
     bot_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{1,28}[bB][oO][tT]$")
     op: Literal["connected"]
 
 
+class SlackConnected(Active):
+    op: Literal["connected"]
+    channel: Literal["slack"]
+    team_id: str = Field(pattern=r"^T[A-Z0-9]{2,40}$")
+    app_id: str = Field(pattern=r"^A[A-Z0-9]{2,40}$")
+    bot_user_id: str = Field(pattern=r"^U[A-Z0-9]{2,40}$")
+    proactive: bool = False
+
+
+class EvolutionConnected(Active):
+    op: Literal["connected"]
+    channel: Literal["whatsapp"]
+    origin: str = Field(min_length=1, max_length=512)
+    instance: str = Field(pattern=r"^[A-Za-z0-9_-]{1,80}$")
+    instance_id: str = Field(pattern=r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+    mode: Literal["WHATSAPP-BAILEYS","WHATSAPP-BUSINESS"]
+    sending_number: str = Field(pattern=r"^[1-9][0-9]{1,19}$")
+    evidence: Literal["linked_device_open","inbound_customer"]
+
+
 class Health(Active):
+    qr_png: str | None = Field(None, max_length=120 * 1024)
     op: Literal["health"]
     state: Literal["stopped","connecting","ready","degraded","reconnecting"]
     last_error: Literal["connection_failed","disconnect_failed","handler_failed","invalid_license","delivery_failed"] | None
@@ -72,7 +94,8 @@ class Health(Active):
     warn: bool
 
 
-_COMMAND = TypeAdapter(Annotated[Handshake | Connected | Health, Field(discriminator="op")])
+Connection = Annotated[Connected | SlackConnected | EvolutionConnected, Field(discriminator="channel")]
+_COMMAND = TypeAdapter(Annotated[Handshake | Connection | Health, Field(discriminator="op")])
 
 
 def _public(row, total, mine, tests, today, install):
@@ -112,12 +135,23 @@ def home_progress():
             first, enabled, version, last, health = db.execute(
                 "SELECT first_connected_at,enabled,api_version,last_seen_at,health FROM bot_install WHERE id=1"
             ).fetchone()
+            native = []
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chat_channel_settings'").fetchone():
+                native = db.execute("""SELECT c.last_seen_at,c.health,i.binding
+                    FROM chat_channel_settings c LEFT JOIN active_chat_installations i ON i.channel=c.channel
+                    WHERE c.enabled=1""").fetchall()
         ever = first is not None
-        if not enabled:
+        if not enabled and not native:
             return ever, False
-        if not last or _now() - last > 60 or not health:
-            return ever, None
-        return ever, bool(ever and version == API_VERSION and json.loads(health)["state"] == "ready")
+        observations = ([(last, health, ever and version == API_VERSION)] if enabled else [])
+        observations.extend(native)
+        uncertain = False
+        for seen, report, verified in observations:
+            if not seen or _now() - seen > 60 or not report:
+                uncertain = True
+            elif verified and json.loads(report)["state"] == "ready":
+                return ever, True
+        return ever, None if uncertain else False
     except (AdminStateError, OSError, sqlite3.Error, ValueError, TypeError, KeyError):
         return None, None
 
@@ -195,26 +229,20 @@ def control(payload):
             if result["channels"] and row["license_key"]:
                 result["license_key"] = row["license_key"]
             return result
-        if (cmd.api_version != API_VERSION or cmd.install_id != row["install_id"]
-                or cmd.generation != row["generation"]):
+        if cmd.api_version != API_VERSION or cmd.install_id != row["install_id"]:
+            raise Stale
+        if cmd.channel != "telegram":
+            from services import chat_channels
+            return chat_channels.observe(db, cmd, row, now, core_time)
+        if isinstance(cmd, Health) and "qr_png" in cmd.model_fields_set:
+            raise ValueError("Invalid Telegram health report.")
+        if cmd.generation != row["generation"]:
             raise Stale
         if isinstance(cmd, Connected):
             if (not row["enabled"] or not row["telegram_token"] or int(cmd.bot_id) >= 2**52
                     or cmd.bot_id != row["telegram_token"].partition(":")[0]):
                 raise Stale
-            prior = db.execute("SELECT * FROM chat_installations WHERE channel=?", (cmd.channel,)).fetchone()
-            if prior and prior["identity"] == cmd.bot_id:
-                binding = prior["binding"]
-                db.execute("UPDATE chat_installations SET generation=? WHERE channel=?", (cmd.generation,cmd.channel))
-            else:
-                binding = secrets.token_hex(16)
-                epoch = prior["epoch"] + 1 if prior else 1
-                for table in ("chat_link_codes", "chat_links", "chat_groups", "bot_exchange_receipts"):
-                    db.execute(f"DELETE FROM {table} WHERE channel=?", (cmd.channel,))
-                if prior:
-                    db.execute("DELETE FROM bot_exchange_counts WHERE installation_binding=?", (prior["binding"],))
-                db.execute("INSERT OR REPLACE INTO chat_installations(channel,identity,binding,generation,epoch) "
-                           "VALUES(?,?,?,?,?)", (cmd.channel,cmd.bot_id,binding,cmd.generation,epoch))
+            binding = chat_links.bind_verified(db, cmd.channel, cmd.bot_id, cmd.generation)
             db.execute("UPDATE bot_install SET first_connected_at=coalesce(first_connected_at,?),last_seen_at=?,telegram_username=? WHERE id=1",(core_time,now,cmd.bot_username))
             return {"installation_binding":binding, "first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else core_time}
         if cmd.state == "ready" and not chat_links.active(db, cmd.channel):

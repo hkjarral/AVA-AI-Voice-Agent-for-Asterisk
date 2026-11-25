@@ -139,6 +139,14 @@ def update_channel(channel: chat_channels.Channel, body: dict, admin: str = Depe
             raise HTTPException(422, "Invalid channel settings.") from None
 
 
+@router.get("/bot/channels/whatsapp/qr")
+@policy(SESSION_APPROVAL)
+def whatsapp_pairing_image(response: Response, admin: str = Depends(own)):
+    response.headers["Cache-Control"] = "no-store"
+    with storage():
+        return chat_channels.pairing_image()
+
+
 class RetryInput(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
