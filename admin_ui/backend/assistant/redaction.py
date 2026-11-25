@@ -67,7 +67,9 @@ def field_kind(path):
     if key == "name" and any(part in ("components", "providers", "stages") for part in path):
         return "identifier"
     if len(path) == 2 and path[0] == "data" and key in {
-        "uptime_seconds", "reload_seconds", "active_channels", "calls_processed", "use_count"
+        "uptime_seconds", "reload_seconds", "active_channels", "calls_processed", "use_count",
+        "observed_queues", "queued_callers", "observed_members", "observed_endpoints",
+        "unavailable_endpoints", "observed_contacts", "available_contacts", "inventory_complete"
     }:
         return "value"
     if key in _NUMERIC_KEYS or key in _FLAG_KEYS:

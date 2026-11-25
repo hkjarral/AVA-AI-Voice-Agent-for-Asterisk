@@ -15,6 +15,9 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Command(Enum):
+    QUEUES = "queue show"
+    ENDPOINTS = "pjsip show endpoints"
+    CONTACTS = "pjsip show contacts"
     UPTIME = "core show uptime"
     PJSIP_MODULE = "module show like res_pjsip.so"
     REGISTRATIONS = "pjsip show registrations"

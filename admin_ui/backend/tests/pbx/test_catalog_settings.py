@@ -7,11 +7,25 @@ def test_default_off_and_strict():
     db = sqlite3.connect(":memory:")
     assert settings.read_in(db) == {
         "version": 1,
-        "enabled": {"uptime": False, "channels": False, "pjsip_module": False},
+        "enabled": {
+            "uptime": False,
+            "channels": False,
+            "pjsip_module": False,
+            "queues": False,
+            "endpoints": False,
+            "contacts": False,
+        },
     }
     for bad in (
         {"uptime": True},
-        {"uptime": 1, "channels": False, "pjsip_module": False},
+        {
+            "uptime": 1,
+            "channels": False,
+            "pjsip_module": False,
+            "queues": False,
+            "endpoints": False,
+            "contacts": False,
+        },
     ):
         with pytest.raises(ValueError):
             settings.Policy(enabled=bad)

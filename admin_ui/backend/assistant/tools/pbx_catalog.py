@@ -33,14 +33,37 @@ class Module(BaseModel):
     use_count: int = Field(strict=True, ge=0, le=2**31 - 1)
 
 
+class Queues(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_queues: int = Field(strict=True, ge=1, le=500)
+    queued_callers: Literal[0]
+    observed_members: int = Field(strict=True, ge=0, le=500)
+    inventory_complete: Literal[False]
+
+
+class Endpoints(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_endpoints: int = Field(strict=True, ge=1, le=500)
+    unavailable_endpoints: int = Field(strict=True, ge=1, le=500)
+    active_channels: Literal[0]
+    inventory_complete: Literal[False]
+
+
+class Contacts(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_contacts: int = Field(strict=True, ge=0, le=500)
+    available_contacts: int = Field(strict=True, ge=0, le=500)
+    inventory_complete: Literal[True]
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
     observed_at: float | None = None
-    data: Uptime | Channels | Module | None = None
+    data: Uptime | Channels | Module | Queues | Endpoints | Contacts | None = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Counts do not establish call success; res_pjsip status does not establish overall module or phone-line health."
+        "Only the requested reviewed display is observed. Counts do not establish call success; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only zero-caller ringall queues, unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -69,7 +92,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show uptime; core show channels count; module show like res_pjsip.so. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show uptime; core show channels count; module show like res_pjsip.so; queue show; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)
@@ -77,7 +100,7 @@ async def curated_read(principal, args):
         key = resolve(args.command)
     except Refused as error:
         return {"coverage": "unknown", "reason": str(error), "data": None}
-    if key == "channels" and not person.has("calls.read"):
+    if key in {"channels", "queues"} and not person.has("calls.read"):
         raise ToolError("forbidden")
     result = await pbx_catalog.read(person, key)
     # Resolve the exact linked authority again after socket I/O.

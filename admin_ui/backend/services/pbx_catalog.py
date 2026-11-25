@@ -31,6 +31,19 @@ def validate(key, data):
     if type(data) is not dict:
         raise ValueError()
     expected = {
+        "queues": {
+            "observed_queues",
+            "queued_callers",
+            "observed_members",
+            "inventory_complete",
+        },
+        "endpoints": {
+            "observed_endpoints",
+            "unavailable_endpoints",
+            "active_channels",
+            "inventory_complete",
+        },
+        "contacts": {"observed_contacts", "available_contacts", "inventory_complete"},
         "uptime": {"uptime_seconds", "reload_seconds"},
         "channels": {"active_channels", "active_calls", "calls_processed"},
         "pjsip_module": {"state", "use_count"},
@@ -38,7 +51,13 @@ def validate(key, data):
     if set(data) != expected:
         raise ValueError()
     for name, value in data.items():
-        if name == "state":
+        if name == "inventory_complete":
+            if type(value) is not bool or value is not (key == "contacts"):
+                raise ValueError()
+        elif key in {"queues", "endpoints", "contacts"}:
+            if type(value) is not int or not 0 <= value <= 500:
+                raise ValueError()
+        elif name == "state":
             if value not in ("running", "not_loaded"):
                 raise ValueError()
         elif type(value) is not int or not 0 <= value <= (
@@ -51,6 +70,18 @@ def validate(key, data):
         key == "pjsip_module"
         and data["state"] == "not_loaded"
         and data["use_count"] != 0
+    ):
+        raise ValueError()
+    if key == "endpoints" and (
+        data["observed_endpoints"] != data["unavailable_endpoints"]
+        or data["active_channels"] != 0
+        or data["observed_endpoints"] == 0
+    ):
+        raise ValueError()
+    if key == "contacts" and data["observed_contacts"] != data["available_contacts"]:
+        raise ValueError()
+    if key == "queues" and (
+        data["queued_callers"] != 0 or data["observed_queues"] == 0
     ):
         raise ValueError()
     return data
@@ -68,7 +99,12 @@ async def _observe(key):
             {"op": "catalog_read", "check": key}, paths=paths, ids=ids, read_only=True
         )
         if type(reply) is not dict or reply.get("ok") is not True:
-            return unknown("unavailable")
+            return unknown(
+                "invalid_evidence"
+                if isinstance(reply, dict)
+                and reply.get("error") == "unrecognised_asterisk_output"
+                else "unavailable"
+            )
         data = validate(key, reply.get("result"))
         return {
             "coverage": "known",
@@ -78,6 +114,8 @@ async def _observe(key):
         }
     except asyncio.CancelledError:
         raise
+    except ValueError:
+        return unknown("invalid_evidence")
     except Exception:
         return unknown("unavailable")
 
@@ -87,11 +125,11 @@ async def read(principal, key):
     if (
         principal.kind != "user"
         or not principal.has("config.read")
-        or (key == "channels" and not principal.has("calls.read"))
+        or (key in {"channels", "queues"} and not principal.has("calls.read"))
     ):
         raise HTTPException(
             403,
-            "Current human configuration read permission is required; channel counts also require calls read.",
+            "Current human configuration read permission is required; channel and queue counts also require calls read.",
         )
     if key not in catalog.COMMANDS:
         raise HTTPException(400, "Unreviewed display form.")

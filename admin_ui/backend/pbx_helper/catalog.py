@@ -4,6 +4,9 @@ import re
 from . import ctl
 
 COMMANDS = {
+    "queues": ctl.Command.QUEUES,
+    "endpoints": ctl.Command.ENDPOINTS,
+    "contacts": ctl.Command.CONTACTS,
     "uptime": ctl.Command.UPTIME,
     "channels": ctl.Command.CHANNELS,
     "pjsip_module": ctl.Command.PJSIP_MODULE,
@@ -87,6 +90,10 @@ def _duration(text):
 def parse(key, text):
     if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
         raise ctl.UnrecognisedOutput()
+    if key in {"queues", "endpoints", "contacts"}:
+        from . import catalog_inventory
+
+        return catalog_inventory.parse(key, text)
     text = text.strip("\r\n")
     if key == "uptime":
         match = re.fullmatch(r"System uptime: ([^\n]+)\r?\nLast reload: ([^\n]+)", text)

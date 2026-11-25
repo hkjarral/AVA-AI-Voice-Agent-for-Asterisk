@@ -2,15 +2,18 @@ import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
     observed_at: number;
     reason?: string | null;
-    data: Record<string, number | string> | null;
+    data: Record<string, number | string | boolean> | null;
 };
 const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'queues', label: 'Queue display counts', command: 'queue show' },
+    { key: 'endpoints', label: 'Endpoint display counts', command: 'pjsip show endpoints' },
+    { key: 'contacts', label: 'Contact display counts', command: 'pjsip show contacts' },
     { key: 'uptime', label: 'System uptime', command: 'core show uptime' },
     { key: 'channels', label: 'Channel counts', command: 'core show channels count' },
     { key: 'pjsip_module', label: 'PJSIP module', command: 'module show like res_pjsip.so' },
@@ -21,11 +24,18 @@ function detail(key: Key, value: Observation) {
             case 'remote_host': return 'This check needs Asterisk on the same host as AVA. For a separate PBX, open the remote connection check.';
             case 'busy': return 'Another check is running. Try again in a moment.';
             case 'socket_identity_unverified': return 'AVA could not verify the local Asterisk socket. Open System → Asterisk and run the connection check.';
+            case 'invalid_evidence': return 'AVA could not verify the format of this Asterisk listing. Check it on the PBX. Its current status is unknown.';
             case 'disabled': return 'This check was turned off. Reload the settings to see the current choices.';
             default: return 'AVA could not read this measurement. Check the connection in System → Asterisk and try again.';
         }
     }
     const data = value.data;
+    if (key === 'queues')
+        return `Asterisk listed ${data.observed_queues} queues with ${data.queued_callers} queued callers and ${data.observed_members} ${data.observed_members === 1 ? 'member' : 'members'}. These counts cover the displayed queues.`;
+    if (key === 'endpoints')
+        return `Asterisk listed ${data.observed_endpoints} unavailable endpoints with ${data.active_channels} active channels. These counts cover the displayed endpoints.`;
+    if (key === 'contacts')
+        return `Asterisk listed ${data.observed_contacts} contacts and marked ${data.available_contacts} available.`;
     if (key === 'uptime')
         return `Asterisk has run for ${data.uptime_seconds} seconds. The last reload was ${data.reload_seconds} seconds ago.`;
     if (key === 'channels')
@@ -76,7 +86,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
         <section className="space-y-3 rounded border p-4" aria-label="Asterisk status checks">
             <h2 className="text-lg font-semibold">Asterisk status checks</h2>
             <p>
-                Choose which measurements people can request in AVA and in a linked direct chat. Enable a group and save it before using its Read button. Channel counts require call read permission.
+                Choose which measurements people can request in AVA and in a linked direct chat. Enable a group and save it before using its Read button. Channel and queue counts require call read permission.
             </p>
             <p>
                 When someone requests a check in chat, their chat provider receives the result. To test whether calls can reach you, place a test call.

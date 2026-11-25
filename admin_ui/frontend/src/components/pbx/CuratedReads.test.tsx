@@ -5,7 +5,14 @@ import { beforeEach, expect, it, vi } from 'vitest';
 import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
-const enabled = { uptime: false, channels: false, pjsip_module: false };
+const enabled = {
+    uptime: false,
+    channels: false,
+    pjsip_module: false,
+    queues: false,
+    endpoints: false,
+    contacts: false,
+};
 beforeEach(() => {
     vi.resetAllMocks();
     vi.mocked(axios.get).mockResolvedValue({ data: { version: 1, enabled } });
@@ -55,4 +62,40 @@ it('keeps unknown factual and hides server error text', async () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Read PJSIP module' }));
     await screen.findByText(/AVA could not read this measurement/);
     expect(screen.queryByText(/private secret/)).not.toBeInTheDocument();
+});
+it('displays queue row scope and uses the fixed reviewed command', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+        data: { version: 1, enabled: { ...enabled, queues: true } },
+    });
+    vi.mocked(axios.post).mockResolvedValue({
+        data: {
+            coverage: 'known',
+            observed_at: 1,
+            data: {
+                observed_queues: 2,
+                queued_callers: 0,
+                observed_members: 1,
+                inventory_complete: false,
+            },
+        },
+    });
+    render(<CuratedReads canManage={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Read Queue display counts' }));
+    await screen.findByText(
+        'Asterisk listed 2 queues with 0 queued callers and 1 member. These counts cover the displayed queues.'
+    );
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read', { command: 'queue show' });
+});
+it('explains unknown inventory formats without concluding offline or empty', async () => {
+    vi.mocked(axios.get).mockResolvedValue({
+        data: { version: 1, enabled: { ...enabled, contacts: true } },
+    });
+    vi.mocked(axios.post).mockResolvedValue({
+        data: { coverage: 'unknown', observed_at: 1, data: null, reason: 'invalid_evidence' },
+    });
+    render(<CuratedReads canManage={false} />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Read Contact display counts' }));
+    await screen.findByText(
+        'AVA could not verify the format of this Asterisk listing. Check it on the PBX. Its current status is unknown.'
+    );
 });

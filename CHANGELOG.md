@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Local Asterisk checks can also summarize queue, endpoint and contact listings. The new groups begin disabled on existing installations.
+
 - Administrators can enable local Asterisk uptime, channel-count and PJSIP module checks in Asterisk settings or AVA Bot Operations. Authorized direct chats share the same controls.
 
 - Chat alerts now include the measured wait, registration outage duration, or call counts recorded at the time of the alert. Delayed notices retain their original measurements.

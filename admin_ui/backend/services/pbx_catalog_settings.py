@@ -7,12 +7,18 @@ from typing import Literal
 from pydantic import BaseModel, ConfigDict, StrictBool, model_validator
 from services import account_audit, chat_links
 
-GROUPS = ("uptime", "channels", "pjsip_module")
+LEGACY_GROUPS = ("uptime", "channels", "pjsip_module")
+GROUPS = (*LEGACY_GROUPS, "queues", "endpoints", "contacts")
 
 
 class Policy(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    enabled: dict[Literal["uptime", "channels", "pjsip_module"], StrictBool]
+    enabled: dict[
+        Literal[
+            "uptime", "channels", "pjsip_module", "queues", "endpoints", "contacts"
+        ],
+        StrictBool,
+    ]
 
     @model_validator(mode="after")
     def complete(self):
@@ -54,8 +60,16 @@ def read_in(db):
     try:
         if row is None or type(row[1]) is not int or not 1 <= row[1] < 2**63:
             raise ValueError()
+        document = json.loads(row[0])
+        if (
+            type(document) is dict
+            and set(document) == {"enabled"}
+            and type(document["enabled"]) is dict
+            and set(document["enabled"]) == set(LEGACY_GROUPS)
+        ):
+            document = {"enabled": {**defaults()["enabled"], **document["enabled"]}}
         return {
-            **Policy.model_validate(json.loads(row[0])).model_dump(),
+            **Policy.model_validate(document).model_dump(),
             "version": row[1],
         }
     except (ValueError, TypeError):

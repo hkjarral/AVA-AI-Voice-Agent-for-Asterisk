@@ -36,9 +36,9 @@ def test_reviewed(key, text, result):
     "command,reason",
     [
         ("core show channels concise", "unreviewed_form"),
-        ("queue show", "unreviewed_form"),
-        ("pjsip show endpoints", "unreviewed_form"),
-        ("pjsip show contacts", "unreviewed_form"),
+        ("queue show rules", "unreviewed_form"),
+        ("pjsip show endpoint 101", "unreviewed_form"),
+        ("pjsip show contact hidden", "unreviewed_form"),
         ("module show like other.so", "unreviewed_form"),
         ("core show uptime seconds", "unreviewed_form"),
         ("pjsip show auths", "sensitive_output"),
