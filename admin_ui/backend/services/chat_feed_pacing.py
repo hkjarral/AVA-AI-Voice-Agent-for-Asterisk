@@ -4,6 +4,8 @@ from dataclasses import dataclass
 import json
 from uuid import uuid4
 
+from services.call_cards import CARD_EXPLANATION
+
 RECIPIENT_WINDOW = 300
 RECIPIENT_CARDS = 3
 RECIPIENT_TOTAL = 4
@@ -64,7 +66,7 @@ def delivery_guidance(db, row, actor, prefs, now, receipt, card, text):
     ).fetchone()[0]:
         level = "each new call" if prefs.level == "every_call" else "missed and failed calls"
         card["fields"].append(["Welcome to your call feed",
-                               f"This chat gets updates for {level}. Send {feed} to choose a feed level or set quiet hours."])
+                               f"This chat gets updates for {level}. {CARD_EXPLANATION} Send {feed} to choose a feed level or set quiet hours."])
     # An ambiguous or held notice remains owed. Reserve only the rows this
     # receipt describes so its acknowledgement cannot clear a later failure.
     owed = db.execute("""UPDATE chat_feed_batches SET notice_receipt=?

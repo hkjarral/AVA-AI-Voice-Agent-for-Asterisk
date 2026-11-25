@@ -135,7 +135,7 @@ async def summary(record_id, actor):
     fields = dict(card["fields"])
     parts = [
         f"{k}: {fields[k]}"
-        for k in ("Time", "Agent", "Duration", "Outcome", "Summary")
+        for k in ("Time", "Agent", "Duration", call_cards.OUTCOME_LABEL, call_cards.SUMMARY_LABEL)
         if k in fields
     ]
     excerpt = page["text"][:420]

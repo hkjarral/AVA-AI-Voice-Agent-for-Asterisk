@@ -56,6 +56,11 @@ _BUDGET = 65536
 CONTENT_BYTES = 512 * 1024  # Shared by transcript pages and the bounded model-source read.
 
 
+OUTCOME_LABEL = "Recorded outcome"
+SUMMARY_LABEL = "AI summary"
+CARD_EXPLANATION = "AVA records the call outcome, and AI writes the summary from the conversation."
+
+
 class Guidance(StrEnum):
     """Operator-facing fallback strings for missing call-card facts and content."""
     TIME = "AVA has no usable start time. Open Call History to check the call."
@@ -371,14 +376,14 @@ def build_card(call, viewer, *, zone=None, summary=None):
         [
             ["Agent", item["agent"]],
             ["Duration", _duration(item["duration_seconds"])],
-            ["Outcome", outcome],
+            [OUTCOME_LABEL, outcome],
         ]
     )
     if _has_content(viewer):
         if item.get("tool_warning"):
             fields.append(["Tool", item["tool_warning"]])
         fallback = item.get("empty_summary", Guidance.CONTENT_LIMIT)
-        fields.append(["Summary", summary or (Guidance.NO_MODEL if item.get("transcript") else fallback)])
+        fields.append([SUMMARY_LABEL, summary or (Guidance.NO_MODEL if item.get("transcript") else fallback)])
     return {"kind": "call_feed", "fields": fields, "buttons": []}
 
 

@@ -299,7 +299,7 @@ async def dispatch(actor, text):
         consent = await asyncio.to_thread(_token_for, actor, ref, command, offset=offset)
         if not consent:
             return _text(UNAVAILABLE)
-        message = f"{CHANNEL[actor.channel]} can store transcript or recording content sent here. Tap Share to continue, or open the call privately in AVA Call History."
+        message = f"{CHANNEL[actor.channel]} can store transcript or recording content sent here. {call_cards.CARD_EXPLANATION} Tap Share to continue, or open the call privately in AVA Call History."
         return Reply(_card("feed_disclosure", [["Sharing call contents", message]],
                            [button("call_share", "Share in this chat", consent)]), "notice")
     return await _transcript(actor, ref, offset) if command == "transcript" else await _recording(actor, ref)

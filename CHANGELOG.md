@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call cards and transcript replies distinguish the recorded outcome from the AI-written summary. New recipients see how to read both fields.
+
 - Call cards keep useful sentences about failed payments, missed deliveries and the advice given during a call. If AVA removes every sentence, the card explains what happened and links the operator to the transcript. Appointment times and titles such as “Dr. Smith” stay together.
 
 - If Asterisk greeting playback evidence cannot be read, the engine warns once per connection. Diagnostic logs identify the failing code without including call content.

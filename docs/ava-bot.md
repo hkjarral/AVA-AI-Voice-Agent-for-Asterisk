@@ -271,6 +271,8 @@ Checked November 25, 2026 against the AVA settings and proposal review flows. Ch
 
 ## Follow calls from chat
 
+A call card labels what AVA recorded as **Recorded outcome**. **AI summary** describes the conversation in the model’s words. Open **Full summary and transcript** to check what was said.
+
 Newly linked administrators receive a card for each new call handled by an AVA agent. A viewer can opt in from their direct chat after an administrator grants call content access. To change what you receive, send `feed` in your AVA direct chat and choose **Every call**, **Only missed and failed**, or **Digest only**. Group reports use the audience set by the administrator. A counts-only group receives totals.
 
 Choose **Quiet hours** to see how to set them. For example, send `feed quiet hours 22:00-06:00`. Calls that finish during those hours appear in the next digest. Send `feed digest at 18:30` to change delivery time. AVA uses the installation's time zone.

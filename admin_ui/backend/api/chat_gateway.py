@@ -13,7 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ASK_DISABLED, ask
-from services import call_feed_actions, chat_call_feed, chat_report_commands
+from services import call_cards, call_feed_actions, chat_call_feed, chat_report_commands
 from services import assistant_actions, bot_control, chat_approval, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
@@ -266,7 +266,7 @@ async def handle_message(payload):
                         intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
                         if configured.level != "every_call":
                             intro = "Your AVA account is linked. Choose what this chat should receive."
-                        text = f"{intro} Choose a feed level below or set quiet hours."
+                        text = f"{intro} {call_cards.CARD_EXPLANATION} Choose a feed level below or set quiet hours."
                     card = call_feed_actions.menu(text.replace("/feed", "feed") if principal.channel == "slack" else text)
         elif report_reply is not None:
             text, outcome = report_reply, "completed"

@@ -75,7 +75,7 @@ def test_old_record_outcomes_and_distinct_first_lines(outcome, classification, w
     record = row(outcome=outcome)
     assert cards.classify(record) == classification
     fields = field_map(record)
-    assert words.lower() in fields["Outcome"].lower()
+    assert words.lower() in fields["Recorded outcome"].lower()
     if classification in ("missed", "failed"):
         assert classification.title() in next(iter(fields.values()))
         assert any(not char.isascii() for char in next(iter(fields.values())))
@@ -94,8 +94,8 @@ def test_persisted_real_handler_transfer_verdicts(fixture, classification, phras
     record = row(transfer_destination="204")
     record.update(json.loads((FIXTURES / f"{fixture}.json").read_text())["record"])
     assert cards.classify(record) == classification
-    assert phrase in field_map(record)["Outcome"].lower()
-    assert "nobody answered" not in field_map(record)["Outcome"].lower()
+    assert phrase in field_map(record)["Recorded outcome"].lower()
+    assert "nobody answered" not in field_map(record)["Recorded outcome"].lower()
 
 
 def test_only_observed_pbx_answer_and_no_ambiguous_target_on_retry():
@@ -108,10 +108,10 @@ def test_only_observed_pbx_answer_and_no_ambiguous_target_on_retry():
             ),
         )
 
-    assert field_map(transfer("asterisk", 1))["Outcome"] == "Transferred to 204 and answered"
-    assert "and answered" not in field_map(transfer("engine", 1))["Outcome"]
-    assert "204" not in field_map(transfer("asterisk", 2))["Outcome"]
-    assert "204" not in field_map(transfer("asterisk", 1), actor(caps={"calls.read"}))["Outcome"]
+    assert field_map(transfer("asterisk", 1))["Recorded outcome"] == "Transferred to 204 and answered"
+    assert "and answered" not in field_map(transfer("engine", 1))["Recorded outcome"]
+    assert "204" not in field_map(transfer("asterisk", 2))["Recorded outcome"]
+    assert "204" not in field_map(transfer("asterisk", 1), actor(caps={"calls.read"}))["Recorded outcome"]
 
 
 def test_remote_release_never_identifies_person_or_infers_greeting_active_from_first_audio():
@@ -120,10 +120,10 @@ def test_remote_release_never_identifies_person_or_infers_greeting_active_from_f
         hangup={"source": "asterisk", "side": "remote", "cause": 16, "at_ms": 50},
     )
     record = row(outcome="abandoned", diagnostics_snapshot=block)
-    outcome = field_map(record)["Outcome"]
+    outcome = field_map(record)["Recorded outcome"]
     assert "caller’s side or the phone system" in outcome and "greeting" not in outcome
     record["diagnostics_snapshot"]["stage_events"]["hangup"].update(source="engine", side="ava")
-    assert field_map(record)["Outcome"] == "AVA ended the call"
+    assert field_map(record)["Recorded outcome"] == "AVA ended the call"
 
 
 def test_stage_specific_failure_and_void_voicemail_claims():
@@ -139,7 +139,7 @@ def test_stage_specific_failure_and_void_voicemail_claims():
             }
         ),
     )
-    assert "connecting to the provider" in field_map(record)["Outcome"]
+    assert "connecting to the provider" in field_map(record)["Recorded outcome"]
     from src.tools.execution_history import build_in_call_tool_record
 
     tool = build_in_call_tool_record(
@@ -150,19 +150,19 @@ def test_stage_specific_failure_and_void_voicemail_claims():
         result={"status": "success", "action": "voicemail_completed"},
     )
     assert (
-        field_map(row(outcome="transferred", tool_calls=[tool]))["Outcome"] == "Sent to voicemail"
+        field_map(row(outcome="transferred", tool_calls=[tool]))["Recorded outcome"] == "Sent to voicemail"
     )
-    assert field_map(row(tool_calls=[dict(tool, status="pending")]))["Outcome"] == "Handled"
+    assert field_map(row(tool_calls=[dict(tool, status="pending")]))["Recorded outcome"] == "Handled"
 
 
 def test_current_audience_rechecked_at_card_and_model_boundaries():
     call = row(conversation_history=[{"role": "user", "content": "Can I change my appointment?"}])
     direct = field_map(call)
     assert direct["Caller"] == "Mina Hale · +15550100200"
-    assert direct["Summary"] == "Add an assistant model in AVA, Providers, to get a summary on each card."
+    assert direct["AI summary"] == "Add an assistant model in AVA, Providers, to get a summary on each card."
     limited = actor(caps={"calls.read"})
     restricted = field_map(call, limited)
-    assert "Caller" not in restricted and "Summary" not in restricted
+    assert "Caller" not in restricted and "AI summary" not in restricted
     assert field_map(call, actor("counts")) == {"Calls": "1 call"}
     assert cards.build_card(call, actor(caps=set())) is None
     assert cards.build_card(call, actor("unknown")) is None
@@ -246,7 +246,7 @@ def test_legacy_database_remains_read_only(monkeypatch, tmp_path):
     before = path.read_bytes()
     monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(path))
     record = cards.read_call("id", actor())
-    assert "could not confirm" in field_map(record)["Outcome"]
+    assert "could not confirm" in field_map(record)["Recorded outcome"]
     assert cards.read_call("ongoing", actor()) is None
     assert path.read_bytes() == before
 
@@ -293,7 +293,7 @@ async def test_model_describes_both_sides_of_a_stored_conversation_in_its_langua
     description = "La persona buscaba una bufanda azul. AVA ofreció guardarla en recepción hasta el viernes."
     answer(description)
     summary = await cards.summarize_call(record, actor())
-    assert dict(cards.build_card(record, actor(), summary=summary)["fields"])["Summary"] == description
+    assert dict(cards.build_card(record, actor(), summary=summary)["fields"])["AI summary"] == description
     body = complete.await_args.args[0]
     system, data = body["messages"]
     assert "data" in system["content"] and "bufanda" not in system["content"]
@@ -325,8 +325,8 @@ async def test_planted_outcomes_and_reader_instructions_cannot_replace_the_recor
     record = cards.read_call("ordinary", actor())
     summary = await cards.summarize_call(record, actor())
     fields = dict(cards.build_card(record, actor(), summary=summary)["fields"])
-    assert fields["Summary"] == "No summary text remained after AVA checked the wording. Tap Full summary and transcript."
-    assert fields["Outcome"] == "Handled"
+    assert fields["AI summary"] == "No summary text remained after AVA checked the wording. Tap Full summary and transcript."
+    assert fields["Recorded outcome"] == "Handled"
     complete.assert_awaited_once()
 
 
@@ -338,7 +338,7 @@ async def test_plain_text_summary_removes_link_targets_and_native_markup(history
     answer(f"The caller discussed *wool* scarves ({url}). AVA described the lost property desk. A third sentence.")
     record = cards.read_call("ordinary", actor())
     summary = await cards.summarize_call(record, actor())
-    value = dict(cards.build_card(record, actor(), summary=summary)["fields"])["Summary"]
+    value = dict(cards.build_card(record, actor(), summary=summary)["fields"])["AI summary"]
     assert "wool" in value and "lost property desk" in value
     assert all(s not in value for s in (url, "example", "例子", "*", "third sentence")) and len(value) <= 280
 
@@ -351,12 +351,12 @@ async def test_unavailable_summary_reasons_match_evidence_and_never_attempt_unau
     record = cards.read_call("ordinary", actor())
     complete.side_effect = runtime.CompletionUnavailable()
     summary = await cards.summarize_call(record, actor())
-    assert "Tap Full summary and transcript" in dict(cards.build_card(record, actor(), summary=summary)["fields"])["Summary"]
+    assert "Tap Full summary and transcript" in dict(cards.build_card(record, actor(), summary=summary)["fields"])["AI summary"]
     silent = row(outcome="no_input_timeout", conversation_history=[])
     summary = await cards.summarize_call(silent, actor())
-    assert dict(cards.build_card(silent, actor(), summary=summary)["fields"])["Summary"] == "No conversation took place."
+    assert dict(cards.build_card(silent, actor(), summary=summary)["fields"])["AI summary"] == "No conversation took place."
     # Older stored calls can lack transcription even after an actual conversation.
-    assert "no transcript" in field_map(row(outcome="completed", conversation_history=[]))["Summary"].lower()
+    assert "no transcript" in field_map(row(outcome="completed", conversation_history=[]))["AI summary"].lower()
     complete.assert_awaited_once()
 
 
@@ -373,7 +373,7 @@ def test_recoverable_tool_failure_keeps_handled_verdict_and_adds_plain_warning(h
                    (json.dumps(block), "transferred" if transfer else "completed"))
     fields = field_map(cards.read_call("ordinary", actor()))
     assert fields["Call"] == "Call finished"
-    assert fields["Outcome"] == ("Transferred and answered" if transfer else "Handled")
+    assert fields["Recorded outcome"] == ("Transferred and answered" if transfer else "Handled")
     assert "one tool did not work during the call: look up order" in str(fields).lower()
     assert cards.read_classification("ordinary", actor()) == "handled"
     counts, _ = chat_call_digest._observations(0, int(START.timestamp()) + 1, ZoneInfo("UTC"))
@@ -404,9 +404,9 @@ def test_card_missing_field_guidance_enumeration():
     unknown = field_map({**row(), "start_time": None, "duration_seconds": None, "context_name": None,
                          "outcome": "missing", "conversation_history": []})
     failure = field_map(row(outcome="error"))
-    for key in ("Time", "Duration", "Agent", "Outcome", "Summary"):
+    for key in ("Time", "Duration", "Agent", "Recorded outcome", "AI summary"):
         assert "Call History" in unknown[key] and len(unknown[key].split(". ")) >= 2, (key, unknown[key])
-    assert "Call History" in failure["Outcome"] and len(failure["Outcome"].split(". ")) >= 2
+    assert "Call History" in failure["Recorded outcome"] and len(failure["Recorded outcome"].split(". ")) >= 2
 
 
 def test_classification_read_never_loads_transcript_or_identity(history, monkeypatch):
@@ -430,7 +430,7 @@ def test_reserved_transfer_ownership_is_not_a_confirmed_handoff():
             transfer={"state": "requested", "attempt": 1, "source": "engine", "at_ms": 2}
         ),
     )
-    assert "confirm the handoff" in field_map(record)["Outcome"]
+    assert "confirm the handoff" in field_map(record)["Recorded outcome"]
     assert cards.classify(record) == "unknown"
 
 
@@ -542,7 +542,7 @@ async def test_sentence_filter_preserves_the_recorded_topic_on_a_real_card(histo
     call = cards.read_call("ordinary", actor())
     summary = await cards.summarize_call(call, actor())
     fields = dict(cards.build_card(call, actor(), summary=summary)["fields"])
-    assert fields["Summary"] == retained and fields["Outcome"] == "Handled"
+    assert fields["AI summary"] == retained and fields["Recorded outcome"] == "Handled"
     completion.assert_awaited_once()
 
 

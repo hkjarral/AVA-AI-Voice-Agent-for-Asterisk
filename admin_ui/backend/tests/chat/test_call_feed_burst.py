@@ -500,9 +500,11 @@ async def test_first_card_supplies_welcome_only_if_linking_menu_was_not_confirme
     request = payload("/feed welcome", peer=actor.external_id)
     menu = await chat_gateway.handle_message(request)
     assert menu["card"]["kind"] == "feed_settings"
+    assert "AI writes the summary from the conversation" in str(menu["card"]["fields"])
     delivery = {key: value for key, value in request.items() if key not in {"text", "want_receipt"}}
     for kind in (("check_delivery", "delivered") if acknowledged else ("check_delivery",)):
         assert await chat_gateway.handle_message({**delivery, "kind": kind, "receipt": menu["receipt"]}) == {"accepted": True}
     await seed(0)
     _, packet = await attempted(op, actor)
     assert ("Welcome to your call feed" in str(packet["card"]["fields"])) is not acknowledged
+    assert ("AI writes the summary from the conversation" in str(packet["card"]["fields"])) is not acknowledged

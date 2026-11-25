@@ -56,7 +56,7 @@ async def test_signed_cards_and_overflow_use_the_whole_redacted_conversation(fee
         card = exchange("attempt", receipt=receipt)["card"]
         exchange("finish", receipt=receipt, outcome="sent")
         if i < 3:
-            summary = dict(card["fields"])["Summary"]
+            summary = dict(card["fields"])["AI summary"]
             assert summary == ("Summary could not be written. Tap Full summary and transcript." if i == 1 else sentence)
             assert "green stripe" not in str(card) and "<private seed>" not in str(card)
         clock[0] += 15
@@ -64,7 +64,7 @@ async def test_signed_cards_and_overflow_use_the_whole_redacted_conversation(fee
     listed = stage(signed, "/call list " + card["buttons"][0]["item_id"], peer=actor.external_id).json()
     command = re.search(r"/call open [0-9a-f]{32}", listed["text"]).group()
     opened = stage(signed, command, peer=actor.external_id).json()["card"]
-    assert dict(opened["fields"])["Summary"] == sentence
+    assert dict(opened["fields"])["AI summary"] == sentence
     assert len(model_text) == 4
     for text in model_text:
         assert "blue scarf" in text and "green stripe" in text and "front desk" in text
