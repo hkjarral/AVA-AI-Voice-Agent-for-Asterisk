@@ -2,6 +2,10 @@
 
 Use **Core Configuration → Knowledge** to maintain hours, prices, policies and other material an Agent can quote to callers. Open **Agents**, edit an Agent, then select its **Knowledge folders** in the tool picker. Selecting no folders leaves knowledge search off for that Agent. Start a new call after changing a grant. A viewer with configuration-read access can inspect notes and test questions. An administrator can change the vault and Agent grants.
 
+## What the project measured
+
+Knowledge ships enabled. A new Agent can use it once you select its Knowledge folders. In a test using OpenAI `gpt-6-luna`, Knowledge found the expected passage for 87 of 99 answerable questions (88%, below the 90% target). The Agent stated an unsupported fact on 0 of 23 unanswerable questions. Everyday caller wording accounted for many misses. Add that wording to a note’s aliases and use **Test a question** to check the result. Google was attempted. The two newest Flash models tried did not answer, and the third reached the test key’s rate limit. The project has a release measurement for OpenAI only. Other supported providers remain available.
+
 ## Write and organize notes
 
 The default Compose installation stores Markdown in `./data/knowledge/vault/` on the host. Open that folder directly in a Markdown editor such as Obsidian. Root-level notes belong to **General**. One named subfolder is supported. Use visible file and folder names with letters, decimal digits, spaces, dots, dashes and underscores. Each filename component can contain up to 80 characters. Write UTF-8 Markdown notes up to 512 KiB, including front matter.

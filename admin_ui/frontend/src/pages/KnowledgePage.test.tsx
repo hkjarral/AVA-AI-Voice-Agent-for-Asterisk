@@ -231,6 +231,15 @@ it('shows refusal and discards only the pending upload', async () => {
     await waitFor(() => expect(axios.delete).toHaveBeenCalledWith('/api/knowledge/uploads/bad'));
 });
 
+it('shows the measured limits and a way to check local wording', async () => {
+    mount(false);
+    const inspector = await screen.findByRole('region', { name: 'Test a question' });
+    const help = within(inspector).getByText(/87 of 99/);
+    expect(help.textContent).toMatch(/0 of 23/);
+    expect(help.textContent).toMatch(/OpenAI/);
+    expect(help.textContent).toMatch(/aliases/);
+});
+
 it('uses an Agent grant without also supplying a folder list', async () => {
     vi.mocked(axios.post).mockResolvedValue({
         data: {

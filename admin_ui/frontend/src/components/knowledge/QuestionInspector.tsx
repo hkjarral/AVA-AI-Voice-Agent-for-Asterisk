@@ -63,6 +63,13 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
     return (
         <section aria-label="Test a question" className="space-y-4 rounded-xl border border-border p-4">
             <h2 className="text-lg font-semibold">Test a question</h2>
+            <details className="text-sm text-muted-foreground">
+                <summary>How often did Knowledge find the right passage?</summary>
+                <p>In a test with OpenAI, Knowledge found the right passage for 87 of 99 answerable questions (88%).
+                    The agent stated an unsupported fact on 0 of 23 questions the notes could not answer.
+                    Everyday wording can differ from your notes. Try a question your callers ask here.
+                    Add their wording to the note’s aliases and test it again.</p>
+            </details>
             <Field label="Question">
                 <TextInput maxLength={2000} value={question} onChange={e => setQuestion(e.target.value)} />
             </Field>
