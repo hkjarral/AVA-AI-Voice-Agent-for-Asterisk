@@ -1,0 +1,122 @@
+"""Closed reviewed display forms and bounded, non-identifying projections."""
+
+import re
+from . import ctl
+
+COMMANDS = {
+    "uptime": ctl.Command.UPTIME,
+    "channels": ctl.Command.CHANNELS,
+    "pjsip_module": ctl.Command.PJSIP_MODULE,
+}
+
+
+class Refused(ValueError):
+    pass
+
+
+def resolve(text):
+    if (
+        type(text) is not str
+        or len(text) > 128
+        or not re.fullmatch(r"[A-Za-z0-9_. ]+", text)
+    ):
+        raise Refused("invalid_input")
+    normalized = " ".join(text.lower().split())
+    sensitive = (
+        "ari show user",
+        "manager show user",
+        "pjsip show auth",
+        "database ",
+        "sip show peer",
+        "sip show user",
+        "iax2 show peer",
+        "iax2 show user",
+        "dundi show peer",
+        "ooh323 show",
+        "voicemail show user",
+        "dialplan show",
+        "core show settings",
+        "logger show",
+    )
+    if normalized.startswith(sensitive):
+        raise Refused("sensitive_output")
+    if any(
+        word in normalized.split()
+        for word in (
+            "stop",
+            "restart",
+            "reload",
+            "unload",
+            "load",
+            "originate",
+            "set",
+            "add",
+            "remove",
+            "send",
+        )
+    ):
+        raise Refused("mutating_operation")
+    for key, command in COMMANDS.items():
+        if normalized == command.value:
+            return key
+    raise Refused("unreviewed_form")
+
+
+def _number(value):
+    if len(value) > 10 or int(value) > 2**31 - 1:
+        raise ctl.UnrecognisedOutput()
+    return int(value)
+
+
+def _duration(text):
+    units = {"week": 604800, "day": 86400, "hour": 3600, "minute": 60, "second": 1}
+    parts = text.split(", ")
+    result = 0
+    previous = 604801
+    for part in parts:
+        match = re.fullmatch(r"(\d{1,10}) (week|day|hour|minute|second)s?", part)
+        if not match or units[match[2]] >= previous:
+            raise ctl.UnrecognisedOutput()
+        previous = units[match[2]]
+        result += _number(match[1]) * previous
+    if result > 2**53 - 1:
+        raise ctl.UnrecognisedOutput()
+    return result
+
+
+def parse(key, text):
+    if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
+        raise ctl.UnrecognisedOutput()
+    text = text.strip("\r\n")
+    if key == "uptime":
+        match = re.fullmatch(r"System uptime: ([^\n]+)\r?\nLast reload: ([^\n]+)", text)
+        if match:
+            return {
+                "uptime_seconds": _duration(match[1]),
+                "reload_seconds": _duration(match[2]),
+            }
+    elif key == "channels":
+        match = re.fullmatch(
+            r"(\d+) active channels?\r?\n(\d+) active calls?\r?\n(\d+) calls? processed",
+            text,
+        )
+        if match:
+            channels, calls, processed = map(_number, match.groups())
+            if calls <= channels:
+                return {
+                    "active_channels": channels,
+                    "active_calls": calls,
+                    "calls_processed": processed,
+                }
+    elif key == "pjsip_module":
+        header = r"Module\s+Description\s+Use Count\s+Status\s+Support Level\r?\n"
+        match = re.fullmatch(
+            header
+            + r"res_pjsip\.so\s+Basic SIP resource\s+(\d+)\s+Running\s+core\r?\n1 modules loaded",
+            text,
+        )
+        if match:
+            return {"state": "running", "use_count": _number(match[1])}
+        if re.fullmatch(header + r"0 modules loaded", text):
+            return {"state": "not_loaded", "use_count": 0}
+    raise ctl.UnrecognisedOutput()

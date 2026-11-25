@@ -1,0 +1,104 @@
+"""Opt-in human-only curated PBX reads; no caller text reaches the helper."""
+
+import asyncio
+import time
+from fastapi import HTTPException
+from pbx_helper import catalog
+from services import pbx_commands, pbx_launcher, pbx_detect
+
+_pending = None
+
+
+def unknown(reason):
+    return {
+        "coverage": "unknown",
+        "observed_at": time.time(),
+        "data": None,
+        "reason": reason,
+    }
+
+
+def enabled(key):
+    from services import pbx_catalog_settings
+
+    try:
+        return pbx_catalog_settings.read()["enabled"][key]
+    except (OSError, ValueError, pbx_catalog_settings.Unavailable):
+        return False
+
+
+def validate(key, data):
+    if type(data) is not dict:
+        raise ValueError()
+    expected = {
+        "uptime": {"uptime_seconds", "reload_seconds"},
+        "channels": {"active_channels", "active_calls", "calls_processed"},
+        "pjsip_module": {"state", "use_count"},
+    }[key]
+    if set(data) != expected:
+        raise ValueError()
+    for name, value in data.items():
+        if name == "state":
+            if value not in ("running", "not_loaded"):
+                raise ValueError()
+        elif type(value) is not int or not 0 <= value <= (
+            2**53 - 1 if key == "uptime" else 2**31 - 1
+        ):
+            raise ValueError()
+    if key == "channels" and data["active_calls"] > data["active_channels"]:
+        raise ValueError()
+    if (
+        key == "pjsip_module"
+        and data["state"] == "not_loaded"
+        and data["use_count"] != 0
+    ):
+        raise ValueError()
+    return data
+
+
+async def _observe(key):
+    try:
+        if not await pbx_commands._local():
+            return unknown("remote_host")
+        paths = pbx_launcher.HostPaths(config=None, socket=pbx_detect.DEFAULT_SOCKET)
+        ids = await pbx_commands._probe_identity(paths)
+        if ids is None:
+            return unknown("socket_identity_unverified")
+        reply = await pbx_launcher.run_helper(
+            {"op": "catalog_read", "check": key}, paths=paths, ids=ids, read_only=True
+        )
+        if type(reply) is not dict or reply.get("ok") is not True:
+            return unknown("unavailable")
+        data = validate(key, reply.get("result"))
+        return {
+            "coverage": "known",
+            "observed_at": time.time(),
+            "data": data,
+            "reason": None,
+        }
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        return unknown("unavailable")
+
+
+async def read(principal, key):
+    global _pending
+    if (
+        principal.kind != "user"
+        or not principal.has("config.read")
+        or (key == "channels" and not principal.has("calls.read"))
+    ):
+        raise HTTPException(
+            403,
+            "Current human configuration read permission is required; channel counts also require calls read.",
+        )
+    if key not in catalog.COMMANDS:
+        raise HTTPException(400, "Unreviewed display form.")
+    if not await asyncio.to_thread(enabled, key):
+        return unknown("disabled")
+    if _pending is not None and not _pending.done():
+        return unknown("busy")
+    _pending = asyncio.create_task(_observe(key), name="pbx-curated-read")
+    result = await asyncio.shield(_pending)
+    return result if await asyncio.to_thread(enabled, key) else unknown("disabled")

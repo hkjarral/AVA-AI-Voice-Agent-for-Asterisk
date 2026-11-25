@@ -8,7 +8,6 @@ import asyncio
 import re
 import hashlib
 import math
-import os
 import time
 from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -191,7 +190,9 @@ async def _endpoints(args, trunk=False):
 
 async def _registration_reader(principal):
     """Only direct human authority can cross the curated-helper boundary."""
-    if os.getenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "").lower() != "true":
+    from services.pbx_commands import registration_reads_enabled
+
+    if not await asyncio.to_thread(registration_reads_enabled):
         return None
     if not principal.has("config.read"):
         return None

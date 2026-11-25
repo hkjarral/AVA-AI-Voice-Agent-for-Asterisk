@@ -10,7 +10,7 @@ import re
 import stat
 import time
 
-from . import blocks, ctl, extensions
+from . import blocks, catalog, ctl, extensions
 
 CONFIG_DIR = Path("/etc/asterisk")
 FILE_LIMIT = 2 * 1024 * 1024
@@ -31,7 +31,7 @@ _SAFE_ENTRY = re.compile(
     r"(?:'(?:[A-Za-z0-9_*#+.-]{1,64})'\s*=>\s*)?\d+\.\s+"
     r"(?:NoOp\(AVA agent [a-zA-Z0-9_-]{1,64}\)|Set\(AI_AGENT=[a-zA-Z0-9_-]{1,64}\)|"
     r"Stasis\([a-zA-Z0-9_.-]{1,64}(?:,ava-system-phone)?\)|(?:Answer|Echo|Hangup)\(\))(?:\s+\[[\w./-]+\])?")
-_KEYS = {"registrations": set(), "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
+_KEYS = {"catalog_read": {"check"}, "registrations": set(), "check_extension": {"number"}, "cleanup_stage": {"target"}, "read_target": {"target"}, "check_access": set(), "probe_socket": set(), "socket_settings": set(), "detect": set(), "apps": set(), "read_state": {"contexts", "username", "proof_key"},
          "write_dialplan": {"expected_sha256", "body", "contexts", "proof_key"},
          "write_ari_user": {"expected_sha256", "body", "username"}}
 
@@ -68,6 +68,8 @@ def _validate(req):
                 or not blocks.valid_stage(req.get("stage"), kind)):
             raise OperationError("invalid_request")
     if set(req) != keys | {"op"}:
+        raise OperationError("invalid_request")
+    if "check" in keys and (type(req["check"]) is not str or req["check"] not in catalog.COMMANDS):
         raise OperationError("invalid_request")
     if "number" in keys and (type(req["number"]) is not str or not extensions.NUMBER.fullmatch(req["number"])):
         raise OperationError("invalid_request")
@@ -429,7 +431,14 @@ def dispatch(req):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError()
-            return ctl.run(command, arg, timeout_s=min(3 if op == "registrations" else 10, remaining))
+            options = {"require_socket_identity": True} if op == "catalog_read" else {}
+            return ctl.run(
+                command, arg,
+                timeout_s=min(3 if op in {"registrations", "catalog_read"} else 10, remaining),
+                **options,
+            )
+        if op == "catalog_read":
+            return catalog.parse(req["check"], rx(catalog.COMMANDS[req["check"]]))
         if op == "registrations":
             return {"registrations": ctl.parse_registrations(rx(ctl.Command.REGISTRATIONS))}
         if op == "probe_socket":

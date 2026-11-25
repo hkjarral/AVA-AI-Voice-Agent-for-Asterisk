@@ -192,7 +192,7 @@ it('permits a configuration viewer on Asterisk and only fetches viewer status', 
     render(<AsteriskPage isAdmin={false} />);
     expect(await screen.findByText('Host firewall')).toBeVisible();
     expect(screen.getByText('18080–18089')).toBeVisible();
-    expect(get.mock.calls.map(([url]) => url).sort()).toEqual(['/api/call-ava', '/api/system/connection-check']);
+    expect(get.mock.calls.map(([url]) => url).sort()).toEqual(['/api/call-ava', '/api/pbx/catalog/settings', '/api/system/connection-check']);
     expect(screen.queryByRole('button', { name: 'Preview changes' })).toBeNull();
     expect(screen.queryByRole('button', { name: 'Review undo' })).toBeNull();
     expect(post).not.toHaveBeenCalled();

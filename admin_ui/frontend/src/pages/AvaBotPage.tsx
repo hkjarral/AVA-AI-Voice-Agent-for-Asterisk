@@ -52,9 +52,9 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
     const {confirm}=useConfirmDialog();
     async function selectTab(next:string) {
         if (next===tab) return;
-        if ((tab==='Profile'||tab==='Calling'||tab==='Alerts') && hasPendingSettings()) {
+        if ((tab==='Profile'||tab==='Calling'||tab==='Alerts'||tab==='Operations') && hasPendingSettings()) {
             if (hasActiveSave()) return;
-            const discard=await confirm({title:'Discard unsaved changes?',description:tab==='Calling'?'Your calling controls have unsaved edits.':tab==='Alerts'?'Your alert rules have unsaved edits.':'Your business profile has unsaved edits.',
+            const discard=await confirm({title:'Discard unsaved changes?',description:tab==='Calling'?'Your calling controls have unsaved edits.':tab==='Operations'?'Your Asterisk check settings have unsaved edits.':tab==='Alerts'?'Your alert rules have unsaved edits.':'Your business profile has unsaved edits.',
                 confirmText:'Discard changes',cancelText:'Keep editing',variant:'destructive'});
             if (!discard || hasActiveSave()) return;
         }

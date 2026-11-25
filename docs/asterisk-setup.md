@@ -53,3 +53,10 @@ From the AVA host, use `aava asterisk status`, `aava asterisk setup` or `aava as
 Planning creates a temporary candidate and requires the administrator’s own session or the privileged host CLI. Configuration readers can use detection and the connection check. If a host CLI process dies, its operating-system lock is released. Reopen Asterisk setup and choose **Finish cleaning up** for the unfinished transaction. A live lock is shown as busy.
 
 If the journal is damaged, the Asterisk page and host CLI status give an administrator the private recovery directory and commands to copy and checksum the remaining evidence. The working installation stays blocked while the journal cannot verify its transaction. Compare saved evidence with a trusted backup and the current files before recovering transaction metadata. Configuration readers see the journal condition without any recovery paths or commands.
+
+
+## Read Asterisk status
+
+Open **System → Asterisk** or **AVA Bot → Operations** and find **Asterisk status checks**. Turn on the measurements you want and select **Save display groups**. Both pages share the same settings. **System uptime** reports how long Asterisk has run and when it last reloaded. **Channel counts** reports active calls, active channels and processed calls. **PJSIP module** reports whether the local module is loaded. A reader needs configuration access, plus call read access for channel counts.
+
+Select **Read** beside an enabled group to get a current measurement. For a linked direct chat, the chat provider receives the requested measurement. AVA passes only the approved numeric or status fields. To check the socket connection or repair its permissions, use the local connection check above.

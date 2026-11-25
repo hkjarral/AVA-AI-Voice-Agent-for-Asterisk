@@ -30,7 +30,7 @@ class ToolSpec:
 
 
 REGISTRY: dict[str, ToolSpec] = {}
-_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.pbx', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
+_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.pbx', 'assistant.tools.pbx_catalog', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
 
 
 PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})
@@ -44,6 +44,18 @@ def permits_tool(principal, spec):
         return spec.name in COUNT_TOOLS and principal.has(spec.capability)
     if getattr(principal, "audience", None) == "call_content" and spec.name == "get_call_logs":
         return False
+    if spec.name == "pbx_curated_read":
+        from services.chat_authority import ChatPrincipal
+        human = getattr(principal, "kind", None) == "user"
+        linked = (
+            isinstance(principal, ChatPrincipal)
+            and principal.audience == "direct"
+            and principal.kind == "service"
+            and principal.id == "gateway"
+            and principal.on_behalf_of is not None
+            and principal.on_behalf_of.kind == "user"
+        )
+        return (human or linked) and principal.has(spec.capability)
     if spec.name == "find_contact":
         from services.contact_candidates import for_principal
         return for_principal(principal) is not None and principal.has(spec.capability)

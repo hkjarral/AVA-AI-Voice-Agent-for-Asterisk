@@ -188,3 +188,4 @@ async def test_greeting_and_link_welcome_use_channel_safe_profile_names(site, ch
         text = response["text"] if "text" in response else response["card"]["fields"][0][1]
         assert "Desk ‹!here› ＠channel" in text
         assert "<!here>" not in text and "@channel" not in text
+        assert "receives the Asterisk measurements" in text

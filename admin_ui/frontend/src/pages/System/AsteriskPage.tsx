@@ -1,3 +1,4 @@
+import CuratedReads from '../../components/pbx/CuratedReads';
 import CallAvaPanel from './CallAvaPanel';
 import SetupPanel from '../../components/pbx/SetupPanel';
 import {ConnectionSettings} from '../../components/config/ConnectionSettings';
@@ -466,6 +467,7 @@ const AsteriskDiagnostics = () => {
 export default function AsteriskPage({isAdmin=false}:{isAdmin?:boolean}={}) {
     return <div className="mx-auto max-w-5xl space-y-6 p-6">
         <SetupPanel location="asterisk" canManage={isAdmin}/>
+        <CuratedReads canManage={isAdmin}/>
         {isAdmin && <ConnectionSettings kind="asterisk"/>}
         <CallAvaPanel isAdmin={isAdmin}/>
         {isAdmin && <AsteriskDiagnostics/>}

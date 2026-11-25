@@ -171,7 +171,10 @@ def _capability_list(principal):
     if principal.has("calls.read"):
         lines.append("Show call counts. Try Calls today or Live calls.")
     if principal.has("config.read"):
-        lines.append("Check the phone system. Ask for System status.")
+        line = "Check the phone system. Ask for System status."
+        if principal.audience == "direct":
+            line += " Your chat provider receives the Asterisk measurements you request here."
+        lines.append(line)
     if principal.group_id is None:
         actions = ["Save a personal note when you say “remember that …”"]
         if chat_approval.eligible(principal):

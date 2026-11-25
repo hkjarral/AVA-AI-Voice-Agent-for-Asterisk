@@ -17,7 +17,7 @@ from docker.types import LogConfig, Mount
 
 TIME_LIMIT = 60
 WIRE_LIMIT = 4 * 1024 * 1024
-SOCKET_ONLY = frozenset({"probe_socket", "socket_settings", "registrations"})
+SOCKET_ONLY = frozenset({"probe_socket", "socket_settings", "registrations", "catalog_read"})
 READ_OPS = SOCKET_ONLY | {"check_extension", "detect", "read_target", "read_state", "apps"}
 MUTATIONS = frozenset({"write_dialplan", "write_ari_user", "restore", "cleanup_stage"})
 WRITE_OPS = MUTATIONS | {"check_access"}

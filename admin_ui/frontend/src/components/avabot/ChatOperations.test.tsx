@@ -19,7 +19,7 @@ const snapshot = {
     ],
 };
 function setup() {
-    vi.mocked(axios.get).mockImplementation(async path => ({data: path === url ? snapshot : path.endsWith('approval-settings') ? {enabled:true,version:4} : {generation:1,core_version:'test',channel_state:'disabled'}}));
+    vi.mocked(axios.get).mockImplementation(async path => ({data: path === '/api/pbx/catalog/settings' ? {version:1,enabled:{uptime:false,channels:false,pjsip_module:false}} : path === url ? snapshot : path.endsWith('approval-settings') ? {enabled:true,version:4} : {generation:1,core_version:'test',channel_state:'disabled'}}));
     render(<ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider>);
 }
 it('shows UTC usage, risk, who can approve, and which switch suspends undo', async () => {
@@ -27,6 +27,7 @@ it('shows UTC usage, risk, who can approve, and which switch suspends undo', asy
     setup();
     expect(await screen.findByRole('tab',{name:'Operations'})).toHaveAttribute('aria-selected','true');
     expect(await screen.findByText('This changes your live settings.')).toBeVisible();
+    expect(await screen.findByRole('checkbox', {name:'Enable System uptime'})).not.toBeChecked();
     expect(screen.getByText('3 of 5 used today (UTC)')).toBeVisible();
     expect(screen.getByText('1 used today (UTC) · No daily ceiling')).toBeVisible();
     expect(screen.getAllByText(/Linked administrators/).length).toBeGreaterThan(0);

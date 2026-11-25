@@ -15,6 +15,8 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Command(Enum):
+    UPTIME = "core show uptime"
+    PJSIP_MODULE = "module show like res_pjsip.so"
     REGISTRATIONS = "pjsip show registrations"
     VERSION = "core show version"
     SETTINGS = "core show settings"
@@ -39,7 +41,7 @@ class AriUser:
     read_only: bool
 
 
-def run(command: Command, arg: str | None = None, *, timeout_s: float = 10) -> str:
+def run(command: Command, arg: str | None = None, *, timeout_s: float = 10, require_socket_identity: bool = False) -> str:
     if not isinstance(command, Command):
         raise ValueError("invalid_command")
     if command is Command.DIALPLAN_SHOW:
@@ -52,7 +54,9 @@ def run(command: Command, arg: str | None = None, *, timeout_s: float = 10) -> s
         raise ValueError("unexpected_argument")
     if type(timeout_s) not in (int, float) or not math.isfinite(timeout_s) or not 0 < timeout_s <= 60:
         raise ValueError("invalid_timeout")
-    if command is Command.REGISTRATIONS:
+    if type(require_socket_identity) is not bool:
+        raise ValueError("invalid_identity_requirement")
+    if command in {Command.REGISTRATIONS, Command.UPTIME, Command.PJSIP_MODULE} or require_socket_identity:
         info = lstat(SOCKET_PATH)
         if (not stat.S_ISSOCK(info.st_mode) or info.st_uid == 0 or info.st_gid == 0
                 or (info.st_uid, info.st_gid) != (geteuid(), getegid())):

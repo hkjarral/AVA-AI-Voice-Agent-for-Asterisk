@@ -1,0 +1,85 @@
+"""Human-authorized closed display grammar, without raw command execution."""
+
+import asyncio
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+from assistant.registry import tool
+from assistant.dispatcher import ToolError
+from services import pbx_catalog
+from pbx_helper.catalog import resolve, Refused
+
+
+class Read(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    command: str = Field(strict=True, max_length=128)
+
+
+class Uptime(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    uptime_seconds: int = Field(strict=True, ge=0, le=2**53 - 1)
+    reload_seconds: int = Field(strict=True, ge=0, le=2**53 - 1)
+
+
+class Channels(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    active_channels: int = Field(strict=True, ge=0, le=2**31 - 1)
+    active_calls: int = Field(strict=True, ge=0, le=2**31 - 1)
+    calls_processed: int = Field(strict=True, ge=0, le=2**31 - 1)
+
+
+class Module(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    state: Literal["running", "not_loaded"]
+    use_count: int = Field(strict=True, ge=0, le=2**31 - 1)
+
+
+class Result(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    coverage: Literal["known", "unknown"]
+    observed_at: float | None = None
+    data: Uptime | Channels | Module | None = None
+    reason: str | None = None
+    limitations: str = (
+        "Only the requested reviewed display is observed. Counts do not establish call success; res_pjsip status does not establish overall module or phone-line health."
+    )
+
+
+async def human(principal):
+    if not principal.has("config.read"):
+        raise ToolError("forbidden")
+    if getattr(principal, "kind", None) == "user":
+        return principal
+    from services.chat_authority import ChatPrincipal, current
+
+    if (
+        isinstance(principal, ChatPrincipal)
+        and principal.audience == "direct"
+        and principal.kind == "service"
+        and principal.id == "gateway"
+        and principal.on_behalf_of is not None
+        and principal.on_behalf_of.kind == "user"
+        and await asyncio.to_thread(current, principal)
+    ):
+        return principal.on_behalf_of
+    raise ToolError("forbidden")
+
+
+@tool(
+    "pbx_curated_read",
+    capability="config.read",
+    args=Read,
+    returns=Result,
+    summary="Read an enabled curated PBX display. Accepted forms: core show uptime; core show channels count; module show like res_pjsip.so. Other forms are refused without execution.",
+)
+async def curated_read(principal, args):
+    person = await human(principal)
+    try:
+        key = resolve(args.command)
+    except Refused as error:
+        return {"coverage": "unknown", "reason": str(error), "data": None}
+    if key == "channels" and not person.has("calls.read"):
+        raise ToolError("forbidden")
+    result = await pbx_catalog.read(person, key)
+    # Resolve the exact linked authority again after socket I/O.
+    await human(principal)
+    return result

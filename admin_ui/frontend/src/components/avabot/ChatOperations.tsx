@@ -1,6 +1,7 @@
 import axios from 'axios';
 import { useEffect, useState } from 'react';
 import { Button } from '../ui';
+import CuratedReads from '../pbx/CuratedReads';
 import ChatEngineBackups from './ChatEngineBackups';
 
 type Switch = {enabled: boolean; version: number};
@@ -84,6 +85,7 @@ export default function ChatOperations() {
         <Button disabled={busy} variant="secondary" onClick={() => {setData(null); setRevision(v => v + 1);}}>
             Refresh operations
         </Button>
+        {data && <CuratedReads canManage/>}
         <ChatEngineBackups/>
     </section>;
 }

@@ -5,12 +5,12 @@ from assistant.testing import FakePrincipal
 from assistant.registry import REGISTRY, load_tools
 
 
-def test_registry_contains_exactly_the_twenty_three_read_and_propose_tools():
+def test_registry_contains_exactly_the_reviewed_read_and_propose_tools():
     load_tools()
     assert set(REGISTRY) == {
         "list_calls", "find_contact", "call_stats", "list_active_calls", "get_call", "get_call_stages",
         "compare_calls", "get_call_logs", "latency_by_stack", "system_health",
-        "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
+        "pbx_curated_read", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
         "provider_health", "list_agents", "get_agent", "effective_settings",
         "list_changes", "get_change", "propose_agent_create", "propose_agent_update", "propose_setting_change",
     }

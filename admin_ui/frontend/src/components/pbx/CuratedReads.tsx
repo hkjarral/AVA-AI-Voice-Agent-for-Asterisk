@@ -1,0 +1,131 @@
+import { useRef, useState } from 'react';
+import axios from 'axios';
+import {useSettingsForm} from '../../hooks/useSettingsForm';
+import {Button} from '../ui';
+type Key = 'uptime' | 'channels' | 'pjsip_module';
+type Settings = { version: number; enabled: Record<Key, boolean> };
+type Observation = {
+    coverage: 'known' | 'unknown';
+    observed_at: number;
+    reason?: string | null;
+    data: Record<string, number | string> | null;
+};
+const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'uptime', label: 'System uptime', command: 'core show uptime' },
+    { key: 'channels', label: 'Channel counts', command: 'core show channels count' },
+    { key: 'pjsip_module', label: 'PJSIP module', command: 'module show like res_pjsip.so' },
+];
+function detail(key: Key, value: Observation) {
+    if (value.coverage !== 'known' || !value.data) {
+        switch (value.reason) {
+            case 'remote_host': return 'This check needs Asterisk on the same host as AVA. For a separate PBX, open the remote connection check.';
+            case 'busy': return 'Another check is running. Try again in a moment.';
+            case 'socket_identity_unverified': return 'AVA could not verify the local Asterisk socket. Open System → Asterisk and run the connection check.';
+            case 'disabled': return 'This check was turned off. Reload the settings to see the current choices.';
+            default: return 'AVA could not read this measurement. Check the connection in System → Asterisk and try again.';
+        }
+    }
+    const data = value.data;
+    if (key === 'uptime')
+        return `Asterisk has run for ${data.uptime_seconds} seconds. The last reload was ${data.reload_seconds} seconds ago.`;
+    if (key === 'channels')
+        return `${data.active_calls} active calls across ${data.active_channels} channels. Asterisk has processed ${data.calls_processed} calls.`;
+    return data.state === 'running'
+        ? `The PJSIP module is running. Its use count is ${data.use_count}.`
+        : 'res_pjsip.so is not loaded.';
+}
+export default function CuratedReads({ canManage }: { canManage: boolean }) {
+    const accepted = useRef<Settings | undefined>(undefined);
+    const [reading, setReading] = useState(false);
+    const [message, setMessage] = useState('');
+    const [results, setResults] = useState<Partial<Record<Key, Observation>>>({});
+    const form = useSettingsForm<Settings>({
+        active: canManage,
+        load: async () => {
+            const {data} = await axios.get<Settings>('/api/pbx/catalog/settings');
+            if (!data?.enabled) throw new Error('Display settings unavailable');
+            return data;
+        },
+        save: async value => {
+            const {data} = await axios.put<Settings>('/api/pbx/catalog/settings', {
+                expected: value.version, enabled: value.enabled,
+            });
+            accepted.current = data;
+            setResults({});
+            setMessage('Display settings saved.');
+        },
+        acceptedValue: value => accepted.current ?? value,
+    });
+    const settings = form.savedValue;
+    const choices = form.value?.enabled;
+    const busy = form.saving || reading;
+    async function read(key: Key, command: string) {
+        setReading(true);
+        setMessage('');
+        try {
+            const { data } = await axios.post('/api/pbx/catalog/read', { command });
+            setResults(previous => ({ ...previous, [key]: data }));
+        } catch {
+            setMessage('AVA could not read this measurement. Check your access and the Asterisk connection, then try again.');
+            setResults(previous => ({ ...previous, [key]: undefined }));
+        } finally {
+            setReading(false);
+        }
+    }
+    return (
+        <section className="space-y-3 rounded border p-4" aria-label="Asterisk status checks">
+            <h2 className="text-lg font-semibold">Asterisk status checks</h2>
+            <p>
+                Choose which measurements people can request in AVA and in a linked direct chat. Enable a group and save it before using its Read button. Channel counts require call read permission.
+            </p>
+            <p>
+                When someone requests a check in chat, their chat provider receives the result. To test whether calls can reach you, place a test call.
+            </p>
+            {form.error != null && <p role="alert">AVA could not confirm the display settings. <Button variant="secondary" disabled={busy} onClick={() => void form.reload()}>Reload settings</Button></p>}
+            {message && <p role="status">{message}</p>}
+            {settings &&
+                choices &&
+                groups.map(group => (
+                    <div className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded border p-3" key={group.key}>
+                        <h3>{group.label}</h3>
+                        {canManage && (
+                            <label>
+                                <input
+                                    type="checkbox"
+                                    aria-label={`Enable ${group.label}`}
+                                    checked={choices[group.key]}
+                                    disabled={busy}
+                                    onChange={event =>
+                                        form.setValue({...form.value!, enabled: {...choices, [group.key]: event.target.checked}})
+                                    }
+                                />{' '}
+                                Enable {group.label}
+                            </label>
+                        )}
+                        <Button variant="secondary"
+                            type="button"
+                            disabled={busy || !settings.enabled[group.key]}
+                            onClick={() => read(group.key, group.command)}
+                        >
+                            Read {group.label}
+                        </Button>
+                        <p>{settings.enabled[group.key] ? 'Enabled' : 'Disabled'}</p>
+                        {results[group.key] && (
+                            <>
+                                <p>{detail(group.key, results[group.key]!)}</p>
+                                <p>
+                                    Checked at{' '}
+                                    {new Date(results[group.key]!.observed_at * 1000).toISOString()}
+                                </p>
+                            </>
+                        )}
+                    </div>
+                ))}
+            {canManage && settings && (
+                <Button type="button" disabled={busy || !form.dirty} onClick={() => void form.save()}>
+                    Save display groups
+                </Button>
+            )}
+        </section>
+    );
+}
