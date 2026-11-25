@@ -2,6 +2,7 @@ import SavedChatNotes from './SavedChatNotes';
 import ExternalSetupGuide from '../avabot/ExternalSetupGuide';
 import { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
+import {Link as PageLink} from 'react-router-dom';
 import { Button, Field, Select } from '../ui';
 
 const apps = { telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp' };
@@ -78,7 +79,26 @@ function linkingError(status: number | undefined, channel: Channel, removing: bo
     return 'AVA could not confirm code creation. Check your connection to Admin, then select Create linking code again.';
 }
 
-export default function MyChatPanel({ named, telegramOnly = false }: { named: boolean; telegramOnly?: boolean }) {
+function CompletedCallGuide({capabilities,links,readiness,uncertain}: {
+    capabilities:readonly string[];links:Link[]|null;readiness:Readiness;uncertain:boolean;
+}) {
+    const permitted=capabilities.includes('calls.read')&&capabilities.includes('calls.content');
+    return <section aria-label="Completed-call messages" className="space-y-2 border-t pt-4 text-sm">
+        <h3 className="font-semibold">Completed-call messages</h3>
+        {!permitted ? <p>Ask your AVA administrator for permission to read call history and call content before choosing completed-call messages.</p>
+            : uncertain||links===null ? <p>Wait for your linked account list to be confirmed. If it cannot be loaded, select Refresh links above.</p>
+            : !links.length ? <p>Link your own account above first. You choose completed-call messages in that direct chat.</p>
+            : !links.some(link=>readiness[link.channel]==='ready') ? <p>Your chat is linked, but its connection is not ready. Ask an administrator to check the AVA Bot connection, then refresh your links.</p>
+            : <ol className="list-decimal space-y-2 pl-5">
+                <li>Open a ready linked direct chat and send <code>feed</code>.</li>
+                <li>Choose <strong>Every call</strong>, or reply <strong>Every call</strong> if no buttons appear. Check AVA&apos;s reply for your saved choice and quiet hours.</li>
+                <li>After a normal incoming Agent call ends, find it in <PageLink to="/history" className="text-brand-text underline">Call History</PageLink>, then look for its card in your own chat. If it is missing, check your feed settings and ask an administrator to check delivery.</li>
+            </ol>}
+        <p className="text-muted-foreground">These are personal call messages; administrator alerts and outgoing phone-line checks are separate.</p>
+    </section>;
+}
+
+export default function MyChatPanel({ named, telegramOnly = false, capabilities }: { named: boolean; telegramOnly?: boolean; capabilities?:readonly string[] }) {
     const [channel, setChannel] = useState<Channel>('telegram');
     const [links, setLinks] = useState<Link[] | null>(null);
     const [readiness, setReadiness] = useState<Readiness>({});
@@ -301,6 +321,8 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                             ))}
                         </ul>
                     )}
+                    {!telegramOnly && capabilities !== undefined && <CompletedCallGuide capabilities={capabilities}
+                        links={links} readiness={readiness} uncertain={busy||loadError}/>}
                     {!telegramOnly && <SavedChatNotes key={revision}/>}
                 </>
             )}

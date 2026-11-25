@@ -218,7 +218,7 @@ export function ApplicationRoutes() {
                                 {/* System Management */}
                                 <Route path="/changes" element={<ChangeHistoryPage readOnly={!isAdmin} />} />
                                 <Route path="/users" element={<UsersPage key={user?.username} named={user?.is_recovery === false} />} />
-                                <Route path="/my-chat" element={<div key={user?.username} className="space-y-4"><MyChatPanel named={user?.is_recovery === false} />
+                                <Route path="/my-chat" element={<div key={user?.username} className="space-y-4"><MyChatPanel named={user?.is_recovery === false} capabilities={capabilities} />
                                     <ReportsPanel named={user?.is_recovery === false} admin={isAdmin} capabilities={capabilities}/></div>} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />

@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
+import {MemoryRouter} from 'react-router-dom';
 import MyChatPanel from './MyChatPanel';
 vi.mock('axios');
 afterEach(() => vi.resetAllMocks());
@@ -218,4 +219,62 @@ it('clears the code on lost installation or session authority', async()=>{
         await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
         expect(screen.queryByText('fixture-live')).toBeNull();
     } finally {vi.useRealTimers();}
+});
+
+function FeedPanel(props:Parameters<typeof MyChatPanel>[0]) {return <MemoryRouter><MyChatPanel {...props}/></MemoryRouter>;}
+const feedAccess=['calls.read','calls.content'];
+const ownLink={id:'own-link',channel:'telegram',external_id:'synthetic-owner'};
+it('explains personal completed-call messages after a verified own link without changing settings', async()=>{
+    vi.mocked(axios.get).mockResolvedValue(available([ownLink]));
+    render(<FeedPanel named capabilities={feedAccess}/>);
+    const guide=await screen.findByRole('region',{name:'Completed-call messages'});
+    await waitFor(()=>expect(guide.querySelector('code')).toHaveTextContent('feed'));
+    expect(guide).toHaveTextContent('Every call');
+    expect(guide).toHaveTextContent(/normal incoming Agent call/);
+    expect(guide).toHaveTextContent(/administrator alerts and outgoing phone-line checks are separate/);
+    expect(screen.getByRole('link',{name:'Call History'})).toHaveAttribute('href','/history');
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(axios.put).not.toHaveBeenCalled();
+});
+it.each([{capabilities:[]},{capabilities:['calls.read']}])('gives a permission next step instead of feed commands with $capabilities', async ({capabilities})=>{
+    vi.mocked(axios.get).mockResolvedValue(available([ownLink]));
+    render(<FeedPanel named capabilities={capabilities}/>);
+    const guide=await screen.findByRole('region',{name:'Completed-call messages'});
+    expect(guide).toHaveTextContent(/Ask your AVA administrator/);
+    expect(guide.querySelector('code')).toBeNull();
+    expect(screen.queryByRole('link',{name:'Call History'})).toBeNull();
+});
+it('waits for a real link instead of claiming call messages are enabled by setup', async()=>{
+    vi.mocked(axios.get).mockResolvedValue(available());
+    render(<FeedPanel named capabilities={feedAccess}/>);
+    await screen.findByText('You have no linked chats.');
+    const guide=screen.getByRole('region',{name:'Completed-call messages'});
+    expect(guide).toHaveTextContent(/Link your own account above first/);
+    expect(guide.querySelector('code')).toBeNull();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+it('requires current channel readiness and clears commands when access is removed', async()=>{
+    vi.mocked(axios.get).mockResolvedValue(available([ownLink]));
+    const view=render(<FeedPanel named capabilities={feedAccess}/>);
+    await waitFor(()=>expect(screen.getByRole('region',{name:'Completed-call messages'}).querySelector('code')).toHaveTextContent('feed'));
+    view.rerender(<FeedPanel named capabilities={['calls.read']}/>);
+    expect(screen.getByRole('region',{name:'Completed-call messages'}).querySelector('code')).toBeNull();
+    expect(screen.queryByRole('link',{name:'Call History'})).toBeNull();
+});
+it('does not offer commands while the linked channel is unverified or offline', async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{links:[ownLink],readiness:{telegram:'not_ready'}}});
+    render(<FeedPanel named capabilities={feedAccess}/>);
+    await screen.findByText('Telegram · synthetic-owner');
+    const guide=screen.getByRole('region',{name:'Completed-call messages'});
+    expect(guide).toHaveTextContent(/connection is not ready/);
+    expect(guide.querySelector('code')).toBeNull();
+});
+it('keeps recovery and capability-unknown embedded linking panels unchanged', async()=>{
+    vi.mocked(axios.get).mockResolvedValue(available());
+    const view=render(<FeedPanel named={false} capabilities={feedAccess}/>);
+    expect(screen.queryByRole('region',{name:'Completed-call messages'})).toBeNull();
+    expect(axios.get).not.toHaveBeenCalled();
+    view.rerender(<FeedPanel named/>);
+    await screen.findByText('You have no linked chats.');
+    expect(screen.queryByRole('region',{name:'Completed-call messages'})).toBeNull();
 });

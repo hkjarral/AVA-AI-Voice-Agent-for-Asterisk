@@ -6,7 +6,7 @@ import axios from 'axios';
 import { ApplicationRoutes } from './App';
 
 const viewer = vi.hoisted(() => ({
-    user: { username: 'observer', role: 'viewer' },
+    user: { username: 'observer', role: 'viewer', is_recovery: false },
     isAdmin: false,
     capabilities: ['calls.read', 'config.read'],
     isAuthenticated: true,
@@ -103,4 +103,19 @@ it('opens a viewer Ask question from the header and keyboard palette without sub
     expect(composer.value).toBe(question);
     expect(document.activeElement).toBe(composer);
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+
+it('passes current personal-call grants through the canonical My Chat route without configuring a feed', async()=>{
+    viewer.capabilities=['calls.read','calls.content'];
+    const links=[{id:'own',channel:'telegram',external_id:'synthetic-viewer'}];
+    vi.mocked(axios.get).mockImplementation(async(url,options)=>({data:url==='/api/chat/me/links'
+        ? (options?.params as {include_readiness?:boolean}|undefined)?.include_readiness ? {links,readiness:{telegram:'ready'}} : links
+        : []}));
+    render(<MemoryRouter initialEntries={['/my-chat']}><ApplicationRoutes/></MemoryRouter>);
+    const guide=await screen.findByRole('region',{name:'Completed-call messages'});
+    await waitFor(()=>expect(guide.querySelector('code')?.textContent).toBe('feed'));
+    expect(within(guide).getByRole('link',{name:'Call History'}).getAttribute('href')).toBe('/history');
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(axios.put).not.toHaveBeenCalled();
 });

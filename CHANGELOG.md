@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
 ### Added
 
+- My Chat now explains how an eligible linked operator chooses personal completed-call messages in their direct chat, with clear next steps for missing access or an unready link and a check in Call History. Administrator monitoring remains separate.
+
 - Home now guides operators through reviewing agents, checking Asterisk and linking a personal chat. An administrator can dismiss the release checklist independently of first-run setup.
 
 - Existing installations have a numbered 8.0 upgrade guide and a separate AI-assistant procedure covering previews, local edits and historical recovery limits.
