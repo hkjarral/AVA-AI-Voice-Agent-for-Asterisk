@@ -271,29 +271,62 @@ async def test_persisted_ca_rotation_during_tls_discovery_invalidates_result(pri
         assert len(seen) == 1
 
 
-def test_api_certificate_validation_never_reflects_secret(private, authorities, monkeypatch):
+def test_api_certificate_validation_never_reflects_secret(
+    private, authorities, monkeypatch
+):
+    import auth
     from fastapi import Depends, FastAPI
     from fastapi.testclient import TestClient
     from api import frogman as api
-    from services.principal import get_principal
     from services.route_policy import enforce
-    from unittest.mock import AsyncMock
-    _, _, actor = private
+
+    _, store, actor = private
+    account = store.get(actor.id)
+    monkeypatch.setattr(auth, "SECRET_KEY", "synthetic-certificate-session-key")
+    token = auth.create_access_token(
+        {
+            "sub": "u:" + account.id,
+            "tv": account.token_version,
+            "ag": account.session_generation,
+        }
+    )
+    headers = {"Authorization": "Bearer " + token}
     app = FastAPI()
-    app.include_router(api.router, prefix="/api/frogman", dependencies=[Depends(enforce)])
-    app.dependency_overrides[get_principal] = lambda: actor
-    monkeypatch.setattr(api, "_refresh", AsyncMock())
+    app.include_router(
+        api.router, prefix="/api/frogman", dependencies=[Depends(enforce)]
+    )
     certificate = pem(authorities[0][1])
+    body = {
+        "expected": 1,
+        "enabled": True,
+        "origin": "https://localhost",
+        "token": TOKEN,
+        "trusted_ca_pem": certificate,
+    }
     with TestClient(app) as client:
-        for bad, code in ((certificate+"PRIVATE_SENTINEL", 400), ("PRIVATE_SENTINEL"*5000, 422), ({"PRIVATE_SENTINEL":certificate}, 422)):
-            response = client.put("/api/frogman/settings", json={"expected":1, "enabled":True, "origin":"https://localhost", "token":TOKEN, "trusted_ca_pem":bad})
+        # Exercise real session resolution, refresh and transaction-level authority.
+        assert client.put("/api/frogman/settings", json=body).status_code == 401
+        assert settings.public()["version"] == 1
+        for bad, code in (
+            (certificate + "PRIVATE_SENTINEL", 400),
+            ("PRIVATE_SENTINEL" * 5000, 422),
+            ({"PRIVATE_SENTINEL": certificate}, 422),
+        ):
+            response = client.put(
+                "/api/frogman/settings",
+                headers=headers,
+                json={**body, "trusted_ca_pem": bad},
+            )
             assert response.status_code == code
-            assert "PRIVATE_SENTINEL" not in response.text and certificate not in response.text and TOKEN not in response.text
-        response = client.put("/api/frogman/settings", json={"expected":1,"enabled":True,"origin":"https://localhost","token":TOKEN,"trusted_ca_pem":certificate})
+            assert "PRIVATE_SENTINEL" not in response.text
+            assert certificate not in response.text and TOKEN not in response.text
+            assert settings.public()["version"] == 1
+        response = client.put("/api/frogman/settings", headers=headers, json=body)
         assert response.status_code == 200
         assert response.json()["trusted_ca_set"] is True
         assert certificate not in response.text and TOKEN not in response.text
-        response = client.get("/api/frogman/settings")
+        response = client.get("/api/frogman/settings", headers=headers)
+        assert response.status_code == 200
         assert response.json()["trusted_ca_set"] is True
         assert certificate not in response.text and TOKEN not in response.text
 
