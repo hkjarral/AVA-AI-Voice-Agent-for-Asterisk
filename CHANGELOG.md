@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call feed cards show the recorded outcome, local time, agent, and duration. Caller details and optional model-selected topic summaries follow the linked chat’s permissions.
+
 - Operators with call content access can add notes and track follow-ups on ordinary calls. Authors and named administrators can edit notes, and call retention removes them with the parent record.
 
 - Call History now retains a durable feed reference for each new completed ordinary call. Calls ending in the same second remain individually available to the feed.
