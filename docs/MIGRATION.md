@@ -249,16 +249,16 @@ For a later job started by 8.0 itself, **Rollback** is available on the newest e
    docker inspect --format '{{.Id}} {{.Image}}' ai_engine
    ```
 
-   Keep calls routed elsewhere while you verify that a replacement engine selects the saved image. Run this from the restored standard installation. Compose automatically loads its normal `docker-compose.override.yml` when present.
+   Keep calls routed elsewhere while you verify that a replacement engine selects the saved image. After a successful restore, the tool prints the host command for this installation. It includes the saved project and each Compose file in its original order. Run that command on the Docker server. For example, a standard installation that uses the usual override file would run the following from its restored directory.
 
    ```bash
-   docker compose -p asterisk-ai-voice-agent up -d --no-deps --no-build --pull never --force-recreate ai_engine
+   docker compose -p asterisk-ai-voice-agent -f docker-compose.yml -f docker-compose.override.yml up -d --no-deps --no-build --pull never --force-recreate ai_engine
    docker inspect --format '{{.Id}} {{.Image}}' ai_engine
    ```
 
-   The first value (container ID) must change. The second (image ID) must still match the saved engine image. If your installation uses a custom file list, use the same files in their recorded order. Keep calls paused if the engine cannot reach the PBX or provider. On v7.7.5, the Dashboard’s **Restart AI Engine to reconnect ARI** can omit a custom Compose file during automatic recovery after a failed readiness check. For a customized install, use the command above with the original files. The ordinary restart icon on **Docker Containers** restarts the current container and does not test image selection.
+   The first value (container ID) must change. The second (image ID) must still match the saved engine image. If your installation uses a custom file list, use the same files in their recorded order. Keep calls paused if the engine cannot reach the PBX or provider. On v7.7.5, the Dashboard’s **Restart AI Engine to reconnect ARI** can omit a custom Compose file during automatic recovery after a failed readiness check. Until you are back on 8.0, restart services from the Docker host using the full file list printed by the restore tool. The ordinary restart icon on **Docker Containers** restarts the current container and does not test image selection.
 
-5. **Return calls to AVA.** Once the PBX and provider checks are green, restore the recorded PBX destination, make an approved test call, and check the agent answers, audio works both ways and the call appears in History. If the test fails, return incoming traffic to the alternate destination. Keep both recovery copies until you accept the result. Take a fresh verified backup before upgrading again.
+5. **Return calls to AVA.** Once the PBX and provider checks are green, restore the recorded PBX destination, make an approved test call, and check the agent answers, audio works both ways and the call appears in History. If the test fails, return incoming traffic to the alternate destination. Keep both recovery copies until you accept the result. Take a fresh verified backup before upgrading again. The backup preview can list a newer service, such as the chat bot, that the previous restore left stopped. Confirm that it is listed separately and is still stopped. If the preview cannot match it to the saved recovery record, keep the installation running and [get upgrade help](../README.md#community-and-support).
 
 ### Update resource and job-directory preflight
 

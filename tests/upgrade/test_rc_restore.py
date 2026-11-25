@@ -1000,3 +1000,36 @@ print('SIGTERM_BACKOUT_VERIFIED')
     )
     assert result.returncode == 0, result.stderr.decode()
     assert b"SIGTERM_BACKOUT_VERIFIED" in result.stdout
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_restore_prints_exact_host_engine_command_and_old_admin_warning(case, custom, monkeypatch, capsys):
+    import shlex
+    module = load()
+    install, backup, manifest = case[:3]
+    if custom:
+        # Exercise shell quoting without changing the supported saved-file policy.
+        renamed = install.parent / "operator's install ; keep"
+        install.rename(renamed)
+        case = (renamed, *case[1:])
+        install = renamed
+        manifest['installation']['path'] = str(install)
+        (install / 'docker-compose.override.yml').write_text('services: {}\n')
+        manifest['installation']['compose_files'] = ['docker-compose.yml', 'docker-compose.override.yml']
+    else:
+        manifest['installation']['compose_files'] = [str(install / 'docker-compose.yml')]
+    runtime = FakeRuntime(module, case)
+    real_restore = module.restore
+    monkeypatch.setattr(module, 'restore', lambda i,b,**kw: real_restore(i,b,runtime=runtime,verifier=lambda _:manifest))
+    assert module.main(['--install',str(install),'--backup',str(backup)]) == 0
+    output = capsys.readouterr()
+    report = json.loads(output.out)
+    command = report['host_engine_recreate_command']
+    args = shlex.split(command)
+    docker = args.index('docker')
+    assert args[docker:] == ['docker','--host',manifest['installation']['docker_host'],'compose','--project-directory',str(install),'--env-file',str(install / '.env'),'-p',manifest['installation']['project'],*[part for file in manifest['installation']['compose_files'] for part in ['-f',str(install / file)]],'up','-d','--no-deps','--no-build','--pull','never','--force-recreate','ai_engine']
+    assert args[:docker] == ['env',*[part for key in ['COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_PROFILES','COMPOSE_PATH_SEPARATOR','DOCKER_CONTEXT','DOCKER_HOST','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','DOCKER_API_VERSION'] for part in ['-u',key]]]
+    assert command in output.err
+    assert '7.7.5' in output.err and 'not ready' in output.err
+    assert 'override' in output.err and 'host' in output.err and '8.0' in output.err
+    assert runtime.events == ['preflight']

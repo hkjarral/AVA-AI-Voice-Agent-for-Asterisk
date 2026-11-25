@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import signal
+import shlex
 import socket
 import stat
 import struct
@@ -1349,6 +1350,31 @@ class Runtime:
                 raise Refused("Restored volume bytes and ownership were not confirmed.")
 
 
+def _host_engine_recreate_command(binding):
+    """Use only the already verified saved host binding, never Admin defaults."""
+    install = Path(binding["path"])
+    selectors = [
+        "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES",
+        "COMPOSE_PATH_SEPARATOR", "DOCKER_CONTEXT", "DOCKER_HOST",
+        "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION",
+    ]
+    command = ["env"]
+    for key in selectors:
+        command.extend(["-u", key])
+    command.extend([
+        "docker", "--host", binding["docker_host"], "compose",
+        "--project-directory", str(install), "--env-file", str(install / ".env"),
+        "-p", binding["project"],
+    ])
+    for filename in binding["compose_files"]:
+        command.extend(["-f", str(install / filename)])
+    command.extend([
+        "up", "-d", "--no-deps", "--no-build", "--pull", "never",
+        "--force-recreate", "ai_engine",
+    ])
+    return " ".join(shlex.quote(value) for value in command)
+
+
 def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=None):
     install, backup = _absolute(install), _absolute(backup)
     verifier = verifier or _verify
@@ -1384,6 +1410,16 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
         "image_ids": [s["image_id"] for s in m["services"]],
         "volume_count": len(m.get("volumes") or []),
         "writes_performed": False,
+        "host_engine_recreate_command": _host_engine_recreate_command(m["installation"]),
+        "host_restart_warning": (
+            "The restored 7.7.5 Admin can drop an override file when an engine "
+            "replacement starts but is not ready, then recreate it with different settings. "
+            "Until you are back on 8.0, restart services from the host with the full "
+            "saved Compose file list and project. Keep calls blocked and check readiness "
+            "before reopening calls. After a successful restore, the command below "
+            "recreates only ai_engine "
+            "using the saved image; it does not build or pull."
+        ),
     }
     if not apply:
         return plan
@@ -1556,6 +1592,8 @@ def main(argv=None):
     try:
         report = restore(args.install, args.backup, apply=args.apply, confirm=confirm)
         print(json.dumps(report, indent=2))
+        print(report["host_restart_warning"], file=sys.stderr)
+        print(report["host_engine_recreate_command"], file=sys.stderr)
         return 0
     except (
         Refused,

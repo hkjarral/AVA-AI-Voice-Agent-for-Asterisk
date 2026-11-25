@@ -60,6 +60,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The recovery tool prints the host command for recreating the restored engine, including the saved Compose project, ordered files and environment file. Older installations with custom networking can use it until they return to 8.0.
+
 - Upgrade instructions distinguish failures on the first v7.7.5 update from later 8.0 jobs and show how to preserve local edits, reroute incoming calls and verify recovery.
 
 - Web updates and rollback now require Docker 23 or later and refuse older or unverified versions before helper or update work. The refusal names a verified installed version and offers Docker upgrade or the guarded host CLI, which remains supported on older daemons whose checks pass.
