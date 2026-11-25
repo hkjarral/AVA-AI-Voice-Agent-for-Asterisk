@@ -35,7 +35,7 @@ def test_defaults_and_atomic_version_audit(site):
     store,actor,_=site
     initial=settings.view();assert initial['version']==1 and initial['selected_extensions']==[]
     assert initial['thresholds']['failure_count']==3 and initial['thresholds']['wait_hold']==60
-    assert not initial['enabled']['phone_line_down'] and initial['enabled']['caller_waiting']
+    assert all(initial['enabled'].values()) and initial['daily_time'] == '09:00'
     value=body(initial);value['selected_extensions']=['PJSIP/100'];value['thresholds']['wait_hold']=90
     saved=settings.configure(value,expected=1,actor=actor)
     assert saved['version']==2 and settings.read()['thresholds']['wait_hold']==90
@@ -63,7 +63,7 @@ def test_routes_redact_invalid_input_and_reject_stale_unknown_or_unwired(site):
     rejected=api.put('/api/chat/alert-settings',json=invalid);assert rejected.status_code==422 and planted not in rejected.text
     assert api.put('/api/chat/alert-settings',json={**value,'expected':0}).status_code==422
     assert api.put('/api/chat/alert-settings',json={**value,'expected':1,'selected_extensions':['PJSIP/9999999']}).status_code==422
-    assert api.put('/api/chat/alert-settings',json={**value,'expected':1,'enabled':{**value['enabled'],'phone_line_down':True}}).status_code==422
+    assert api.put('/api/chat/alert-settings',json={**value,'expected':1,'enabled':{**value['enabled'],'invalid_kind':True}}).status_code==422
     assert api.put('/api/chat/alert-settings',json={**value,'expected':1,'thresholds':{**value['thresholds'],'freshness':60}}).status_code==422
     changed={**value,'enabled':{**value['enabled'],'caller_waiting':False}}
     assert api.put('/api/chat/alert-settings',json={**changed,'expected':1}).status_code==200
@@ -129,6 +129,12 @@ async def test_only_selected_extension_is_projected_and_all_disabled_skips_obser
     batch=await sources.collect(now=100.,key=key,policy=policy)
     endpoints=[o for o in batch.observations if o.driver=='configured_extension']
     assert len(endpoints)==1 and endpoints[0].evidence.subject==sources.reference(key,'extension','PJSIP/100')
+    policy["selected_extensions"] = []
+    policy["enabled"]["caller_waiting"] = False
+    automatic = await sources.collect(now=100., key=key, policy=policy)
+    assert {o.evidence.subject for o in automatic.observations if o.driver == "configured_extension"} == {
+        sources.reference(key, "extension", endpoint) for endpoint in ("PJSIP/100", "PJSIP/101")
+    }
     read.reset_mock();local.reset_mock();policy['enabled']={k:False for k in policy['enabled']}
     assert not (await sources.collect(now=100.,key=key,policy=policy)).observations
     read.assert_not_awaited();local.assert_not_awaited()
@@ -179,7 +185,6 @@ def test_local_registration_monitor_and_checks_require_explicit_operator_choice(
     assert api.put("/api/chat/alert-settings", json=update).status_code == 200
     assert pbx_commands.registration_reads_enabled()
     update.update(expected=2, registration_reads=False)
-    assert api.put("/api/chat/alert-settings", json=update).status_code == 422
-    update["enabled"]["phone_line_down"] = False
+    # Subscribing to a line warning never grants access to local phone-system reads.
     assert api.put("/api/chat/alert-settings", json=update).status_code == 200
     assert not pbx_commands.registration_reads_enabled()

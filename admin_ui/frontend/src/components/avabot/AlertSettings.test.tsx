@@ -15,10 +15,13 @@ function show(){render(<MemoryRouter><AlertSettings/></MemoryRouter>);}
 it('explains defaults, unavailable evidence and saves versioned rules with selected extensions',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:snapshot});
     vi.mocked(axios.put).mockResolvedValue({data:{...snapshot,version:2,selected_extensions:['PJSIP/100'],thresholds:{...snapshot.thresholds,wait_hold:90}}});
-    show();expect(await screen.findByText(/60 seconds before alerting/)).toBeVisible();
+    show();await screen.findByRole("switch",{name:"Phone line down"});
     expect(screen.getByRole('switch',{name:'Phone line down'})).toBeDisabled();
-    expect(screen.getByText(/No verified trunk monitoring/)).toBeVisible();
-    expect(screen.getByText(/known queue or AVA-owned transfer wait/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'About Phone line down'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/No verified trunk monitoring/);
+    fireEvent.keyDown(screen.getByRole('button',{name:'About Phone line down'}),{key:'Escape'});
+    fireEvent.click(screen.getByRole('button',{name:'About Queue or transfer wait (seconds)'}));
+    expect(screen.getByRole('tooltip')).toHaveTextContent(/Default 60 seconds/);
     expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveAttribute('max','3600');
     fireEvent.change(screen.getByLabelText('Queue or transfer wait (seconds)'),{target:{value:'90'}});
     fireEvent.click(screen.getByRole('checkbox',{name:'Monitor PJSIP 100'}));
@@ -42,23 +45,23 @@ it('blocks invalid ranges and requires refresh after a stale or uncertain save',
 it('shows setup guidance when eligible extensions cannot be read',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,extensions_available:false,eligible_extensions:[]}});
     show();expect(await screen.findByText(/Check Agents and refresh alerts/)).toBeVisible();
-    expect(screen.getByText(/Extension-offline monitoring waits/)).toBeVisible();
+    expect(screen.getByText(/automatically watches/)).toBeVisible();
 });
 
-it('requires the local registration check before monitoring a phone line', async()=>{
+it('keeps the alert preference independent of local phone-system access', async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,
         kinds:[{id:'phone_line_down',label:'Phone line down',available:true,guidance:'Checks the local Asterisk registration.'}]}});
     show();
     const read=await screen.findByRole('switch',{name:'Read local Asterisk registrations'});
     const alert=screen.getByRole('switch',{name:'Phone line down'});
-    expect(alert).toBeDisabled();
+    expect(alert).toBeEnabled();
     fireEvent.click(read);
     expect(alert).toBeEnabled();
     fireEvent.click(alert);
     expect(alert).toBeChecked();
     fireEvent.click(read);
-    expect(alert).not.toBeChecked();
-    expect(alert).toBeDisabled();
+    expect(alert).toBeChecked();
+    expect(read).not.toBeChecked();
 });
 
 it('requires an explicit local daily time and explains withheld checks',async()=>{
@@ -68,7 +71,8 @@ it('requires an explicit local daily time and explains withheld checks',async()=
     show();
     fireEvent.click(await screen.findByRole('switch',{name:'Daily checks passed'}));
     expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
-    expect(screen.getByText(/configuration-only evidence withholds/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button",{name:"About Daily checks passed"}));
+    expect(screen.getByRole("tooltip")).toHaveTextContent(/configuration-only evidence withholds/);
     const input=screen.getByLabelText('Daily check time');
     expect(input).toHaveAttribute('type','time');
     expect(screen.getByText(/America\/New_York/)).toBeVisible();

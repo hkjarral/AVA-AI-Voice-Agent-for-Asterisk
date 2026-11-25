@@ -51,9 +51,9 @@ def good(now=NOW):
     )
 
 
-def test_selected_time_validation_default_off_and_audited_roundtrip(site):
+def test_selected_time_validation_default_on_and_audited_roundtrip(site):
     initial = settings.read()
-    assert not initial["enabled"]["daily_all_is_well"] and initial["daily_time"] is None
+    assert initial["enabled"]["daily_all_is_well"] and initial["daily_time"] == "09:00"
     saved = enable(site)
     assert saved["daily_time"] == "09:00" and settings.view()["daily_timezone"] == "UTC"
     assert settings.read()["daily_time"] == "09:00"
@@ -153,8 +153,8 @@ def test_disabled_changed_policy_or_changed_scope_never_emits(site, monkeypatch)
     assert evaluator.transitions() == []
     monkeypatch.setattr(daily, "scope_current", lambda scope: True)
     current = {**policy, "enabled": {**policy["enabled"], "daily_all_is_well": False}}
-    current.pop("version")
-    settings.configure(current, expected=2, actor=site)
+    version = current.pop("version")
+    settings.configure(current, expected=version, actor=site)
     evaluator.apply(sources.Batch((), daily=good()), now=NOW, policy=policy)
     assert evaluator.transitions() == []
 
@@ -579,13 +579,14 @@ def test_legacy_update_preserves_selected_time_and_daily_requires_explicit_choic
     initial = settings.read()
     initial.pop("version")
     initial["enabled"]["daily_all_is_well"] = True
+    initial["daily_time"] = None
     with pytest.raises(ValueError):
         settings.configure(initial, expected=1, actor=site)
     current = enable(site)
-    current.pop("version")
+    version = current.pop("version")
     current.pop("daily_time")
     current["thresholds"]["wait_hold"] = 90
-    settings.configure(current, expected=2, actor=site)
+    settings.configure(current, expected=version, actor=site)
     assert settings.read()["daily_time"] == "09:00"
 
 
@@ -707,7 +708,7 @@ assert len(e.transitions())==1
     value = settings.read()
     value.pop("version")
     value["daily_time"] = "09:02"
-    settings.configure(value, expected=2, actor=site)
+    settings.configure(value, expected=policy["version"], actor=site)
     evaluator.apply(
         sources.Batch((), daily=good(NOW + 120)), now=NOW + 120, policy=settings.read()
     )
@@ -722,7 +723,7 @@ def test_route_legacy_update_preserves_time_before_full_policy_validation(site):
     from api.chat_alerts import router
 
     current = enable(site)
-    current.pop("version")
+    version = current.pop("version")
     current.pop("daily_time")
     current["thresholds"]["wait_hold"] = 90
     app = FastAPI(dependencies=[Depends(enforce)])
@@ -730,7 +731,7 @@ def test_route_legacy_update_preserves_time_before_full_policy_validation(site):
     app.dependency_overrides[get_principal] = lambda: site
     with TestClient(app) as client:
         response = client.put(
-            "/api/chat/alert-settings", json={**current, "expected": 2}
+            "/api/chat/alert-settings", json={**current, "expected": version}
         )
     assert response.status_code == 200
     assert (
@@ -763,3 +764,10 @@ async def test_daily_assesses_after_cached_reads_on_local_receive_clock(monkeypa
         clock=lambda: NOW + 1,
     )
     assert result is not None
+
+def test_automatic_transfer_target_requires_positive_daily_evidence():
+    live, pbx, inputs, policy = evidence()
+    policy["selected_extensions"] = []
+    # A newly enabled transfer destination has no fresh phone observation.
+    assert daily.assess(now=NOW, live=live, pbx=pbx, inputs=inputs, policy=policy,
+                        targets={("PJSIP", "100"), ("PJSIP", "101")}) is None

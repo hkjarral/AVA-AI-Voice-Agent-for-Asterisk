@@ -423,7 +423,7 @@ def assess(*, now, live, pbx, inputs, policy, targets):
         "caller_waiting",
         "callback_requested",
     }
-    if policy.get("selected_extensions"):
+    if targets or policy.get("selected_extensions"):
         required.add("extension_offline")
     if any(policy["enabled"].get(kind) is not True for kind in required):
         return None
@@ -433,8 +433,9 @@ def assess(*, now, live, pbx, inputs, policy, targets):
         for queue in pbx.queues
     ):
         return None
-    selected = set(policy.get("selected_extensions", ()))
-    if not selected <= set("/".join(identity) for identity in targets):
+    available = {"/".join(identity) for identity in targets}
+    selected = set(policy.get("selected_extensions", ())) or available
+    if not selected <= available:
         return None
     lookup = {"/".join((e.technology, e.resource)): e for e in pbx.endpoints}
     if any(

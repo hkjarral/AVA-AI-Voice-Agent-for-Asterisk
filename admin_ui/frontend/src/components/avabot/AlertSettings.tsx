@@ -2,6 +2,7 @@ import axios from 'axios';
 import {useRef,useState} from 'react';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button,TextInput,Toggle} from '../ui';
+import HelpTooltip from '../ui/HelpTooltip';
 import {SaveBar} from '../ui/SaveBar';
 
 const url='/api/chat/alert-settings';
@@ -19,6 +20,19 @@ const limits=[
     ['repeat_window','Repeat-caller window (seconds)',60,3600,600],
 ] as const;
 type Threshold=typeof limits[number][0];
+const thresholdHelp: Record<Threshold, [string,string]> = {
+    line_hold: ['seconds', 'How long a previously working phone line must stay down before AVA alerts you.'],
+    offline_hold: ['seconds', 'How long a transfer phone must stay offline before AVA alerts you.'],
+    recovery_hold: ['seconds', 'How long the phone must stay online before AVA reports recovery.'],
+    failure_count: ['calls', 'How many different calls must fail at the same step.'],
+    failure_window: ['seconds', 'How far back to look for calls that failed at the same step.'],
+    wait_hold: ['seconds', 'How long someone can wait in a queue or for a transfer before AVA alerts you.'],
+    volume_min: ['calls', 'The minimum hourly call count needed to check for unusual volume.'],
+    volume_ratio: ['times the usual volume', 'How much higher the last complete hour must be than comparable hours.'],
+    baseline_samples: ['hours', 'How many earlier days at the same local hour to use for comparison.'],
+    repeat_count: ['calls', 'How many calls from the same known number trigger a warning.'],
+    repeat_window: ['seconds', 'How far back to count calls from the same number.'],
+};
 type Snapshot={daily_time?:string|null;daily_timezone?:string;version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
     kinds:{id:string;label:string;available:boolean;guidance:string}[];eligible_extensions:{id:string;label:string}[];extensions_available:boolean};
 function valid(value:Snapshot){return (!value.enabled.daily_all_is_well||/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.daily_time??''))&&(!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id)))&&limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));}
@@ -50,10 +64,8 @@ export default function AlertSettings(){
     const value=form.value;
     return <section className="space-y-5 rounded-lg border bg-card p-4" aria-labelledby="operator-alert-settings">
         <h2 id="operator-alert-settings" className="text-lg font-semibold">Operator alert rules</h2>
-        <p>Choose which conditions AVA monitors. These controls do not place calls or change Asterisk. Recipient and delivery preferences are managed separately.</p>
-        <p>Defaults: 60 seconds before alerting on an offline extension or known queue or AVA-owned transfer wait, 60 healthy seconds before resolving an offline extension, and 3 distinct calls failing at one recorded stage in 5 minutes. This holds brief interruptions without treating an idle period as recovery.</p>
-        <p>Saved choices are read on the next check, about every 10 seconds. No restart is needed.</p>
-        <p>Unknown or missing evidence never means all clear. Turning a kind off stops its evaluation and holds any existing episode until fresh evidence is available after it is enabled again.</p>
+        <p>Choose what AVA watches. Linked administrators can mute individual alerts in their delivery preferences.</p>
+        <p>Changes take effect on the next check, usually within 10 seconds.</p>
         {form.loading&&<p role="status">Loading alerts…</p>}
         {!value&&form.error!=null&&<p role="alert">AVA could not read alert settings. Sign in as an administrator with configuration approval, then select Refresh alerts.</p>}
         {value&&<>
@@ -62,18 +74,18 @@ export default function AlertSettings(){
                     <Toggle aria-label="Read local Asterisk registrations" checked={value.registration_reads === true}
                         disabled={form.saving} onChange={event=>{
                             const enabled=event.target.checked;
-                            form.setValue(old=>({...old,registration_reads:enabled,enabled:enabled?old.enabled:{...old.enabled,phone_line_down:false}}));
+                            form.setValue(old=>({...old,registration_reads:enabled}));
                         }}/>Read local Asterisk registrations
                 </label>
-                <p className="text-sm text-muted-foreground">Authorized operators can request pjsip show registrations in Ask AVA for aggregate outbound registration counts.
-                    A reply in a linked chat sends that status to the chat service. Turn on Phone line down below to check every minute.</p>
+                <p className="text-sm text-muted-foreground">Allow AVA to check whether this phone system’s outgoing lines are connected. Authorized operators can ask for the result in chat. Turn this on to supply evidence for line alerts and the daily check.</p>
             </div>
             <fieldset className="space-y-3" disabled={form.saving}>
                 <legend className="font-semibold">Alert kinds</legend>
                 {value.kinds.map(kind=><div key={kind.id}>
-                    <label className="flex items-center gap-2"><Toggle aria-label={kind.label} disabled={!kind.available || (kind.id === "phone_line_down" && !value.registration_reads)} checked={value.enabled[kind.id]===true}
+                    <div className="flex items-center gap-2"><label className="flex items-center gap-2"><Toggle aria-label={kind.label} disabled={!kind.available} checked={value.enabled[kind.id]===true}
                         onChange={event=>form.setValue(old=>({...old,enabled:{...old.enabled,[kind.id]:event.target.checked}}))}/>{kind.label}</label>
-                    <p className="text-sm text-muted-foreground">{kind.guidance}{!kind.available&&' This kind cannot be enabled until a verified source is connected.'}</p>
+                    <HelpTooltip ariaLabel={'About '+kind.label} content={kind.guidance}/></div>
+                    {!kind.available&&<p className="text-sm text-muted-foreground">Connect a source before enabling this alert.</p>}
                 </div>)}
             </fieldset>
             <fieldset className="space-y-2" disabled={form.saving}>
@@ -82,14 +94,14 @@ export default function AlertSettings(){
                     <TextInput aria-label="Daily check time" type="time" value={value.daily_time??''}
                         onChange={event=>form.setValue(old=>({...old,daily_time:event.target.value||null}))}/>
                 </label>
-                <p>Local timezone: {value.daily_timezone??'server local time'}. Choose a time before enabling Daily checks passed. AVA retries for five minutes and skips a daylight-saving time that does not exist.</p>
-                <p>A notice is withheld when an applicable incident check or registration checking is off, there are no fresh registered-line observations, recent ordinary-call evidence is absent or uncertain, or current provider serviceability cannot be proved. Cloud configuration checks and old pipeline results do not qualify. A green Ready flag alone is insufficient; some provider or model modes have no qualifying observation. No new provider test or call runs for this notice.</p>
+                <p>Daily time is local to the installation ({value.daily_timezone??'server local time'}). New installations start at 09:00. AVA retries for five minutes and skips a time the clocks jump over.</p>
+                <p>AVA only sends an all-clear after it can check current lines, transfer phones, call history and services. A missing reading keeps the result unknown.</p>
             </fieldset>
             <fieldset className="space-y-2" disabled={form.saving}>
                 <legend className="font-semibold">Extensions to monitor</legend>
-                <p>Choose existing destinations used by an active agent’s transfer tools. No extensions are selected by default.</p>
+                <p>Choose specific transfer phones to limit monitoring. Clear every choice to follow changes to agent routes automatically.</p>
                 {!value.extensions_available&&<p role="status">AVA cannot read eligible transfer extensions. Check Agents and refresh alerts before choosing an extension.</p>}
-                {!value.selected_extensions.length&&<p>No extensions are selected. Extension-offline monitoring waits until you select and save one.</p>}
+                {!value.selected_extensions.length&&<p>AVA automatically watches the phones your active agents can transfer to.</p>}
                 {value.eligible_extensions.map(extension=><label className="flex items-center gap-2" key={extension.id}>
                     <Toggle role="checkbox" aria-label={'Monitor '+extension.label} checked={value.selected_extensions.includes(extension.id)}
                         onChange={event=>form.setValue(old=>({...old,selected_extensions:event.target.checked?[...old.selected_extensions,extension.id]:old.selected_extensions.filter(id=>id!==extension.id)}))}/>{extension.label}
@@ -102,11 +114,13 @@ export default function AlertSettings(){
             <fieldset className="grid gap-4 md:grid-cols-2" disabled={form.saving}>
                 <legend className="font-semibold">Thresholds</legend>
                 <p className="md:col-span-2">Limits for unavailable kinds can be prepared here, but saving a limit does not connect a missing source or enable that kind.</p>
-                {limits.map(([key,label,min,max,defaultValue])=><label className="block" key={key}>{label}
-                    <TextInput aria-label={label} type="number" min={min} max={max} step={key==='volume_ratio'?'0.1':'1'} value={value.thresholds[key]}
+                {limits.map(([key,label,min,max,defaultValue])=><div key={key}>
+                    <div className="flex items-center gap-2"><label htmlFor={'alert-'+key}>{label}</label>
+                        <HelpTooltip ariaLabel={'About '+label} content={thresholdHelp[key][1]+' Default '+defaultValue+' '+thresholdHelp[key][0]+'. Allowed range '+min+'–'+max+'.'}/>
+                    </div>
+                    <TextInput id={'alert-'+key} aria-label={label} type="number" min={min} max={max} step={key==='volume_ratio'?'0.1':'1'} value={value.thresholds[key]}
                         onChange={event=>form.setValue(old=>({...old,thresholds:{...old.thresholds,[key]:Number(event.target.value)}}))}/>
-                    <span className="text-sm text-muted-foreground">Default {defaultValue}; allowed {min}–{max}.</span>
-                </label>)}
+                </div>)}
             </fieldset>
             {!valid(value)&&<p role="alert">Choose a daily time when enabled, whole numbers within the displayed ranges and clear unavailable extension choices. The volume comparison may use a decimal.</p>}
             <SaveBar dirty={form.dirty} saving={form.saving} disabled={mustReload||!valid(value)} error={form.error} lastResult={form.lastResult}

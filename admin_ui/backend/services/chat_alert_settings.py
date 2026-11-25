@@ -8,14 +8,14 @@ from services import account_audit,chat_links
 
 Kind=Literal['phone_line_down','agent_failing','unanswered_transfer','extension_offline','caller_waiting','callback_requested','unusual_activity','daily_all_is_well']
 KINDS={
- 'phone_line_down':('Phone line down',True,'Enable local registration checks first. AVA watches previously registered lines once per minute. A lost observation leaves the outcome unknown.'),
- 'agent_failing':('Calls failing',True,'Three distinct calls failing at the same recorded stage in five minutes by default. Recovery needs a new positive stage observation.'),
- 'unanswered_transfer':('Unanswered transfer',True,'AVA reports an attended transfer when its destination leg ends before answering or reaches its dial deadline.'),
- 'extension_offline':('Extension offline',True,'Selected configured transfer destinations only. Defaults: offline for 60 seconds; recover after 60 healthy seconds.'),
- 'caller_waiting':('Caller waiting',True,'Default: 60 seconds in a continuously observed queue or an AVA-owned attended/predial transfer ringing or awaiting handoff. Structured live-agent requests can report a missing default destination, selected endpoint offline, or a fresh native busy check. Unknown telemetry and reconnect gaps do not prove people unavailable.'),
- 'callback_requested':('Callback requested',True,'An in-call tool records the caller’s callback request in a shared note. Marking that request done resolves it.'),
- 'unusual_activity':('Unusual activity',True,'Counts repeated calls from the same caller number in saved history. Anonymous calls are excluded. Incomplete history cannot confirm a return to normal. Hourly volume counts when ordinary calls were saved. By default it compares the last closed hour against seven prior days of verified history at the same local hour. Missing coverage postpones the comparison.'),
- 'daily_all_is_well':('Daily checks passed',True,'At the selected local time, AVA requires fresh engine/PBX, applicable registration and selected extension observations, current in-scope provider serviceability, readable call evidence and zero unresolved relevant alerts. Missing, stale, disabled or configuration-only checks withhold the notice; no new provider tests run. AVA retries for five minutes, skips nonexistent daylight-saving times and sends once per local date. This does not test calls or carrier service.'),
+ 'phone_line_down':('Phone line down',True,'AVA checks outgoing phone lines every minute when local line checks are enabled. It warns you when a previously working line stays down.'),
+ 'agent_failing':('Calls failing',True,'By default, AVA warns you if three different calls fail at the same step in five minutes. A successful call at that step confirms recovery.'),
+ 'unanswered_transfer':('Unanswered transfer',True,'AVA records a follow-up when the person receiving a transfer does not answer before ringing ends.'),
+ 'extension_offline':('Extension offline',True,'AVA watches transfer phones that were previously online. By default, it waits 60 seconds before warning you and 60 seconds before reporting recovery.'),
+ 'caller_waiting':('Caller waiting',True,'By default, AVA warns you when someone waits 60 seconds in a queue or during a transfer. If the phone system stops reporting, AVA cannot verify the wait.'),
+ 'callback_requested':('Callback requested',True,'A caller who asks for a return call opens a follow-up. Mark it done when you finish.'),
+ 'unusual_activity':('Unusual activity',True,'AVA checks for repeated calls from one known number and compares the last full hour with the same local hour on earlier days. It waits for enough saved call history.'),
+ 'daily_all_is_well':('Daily checks passed',True,'AVA sends a daily all-clear only when it can verify that the phones and services it monitors are working. The checks use existing observations without placing a call.'),
 }
 
 class OperatorThresholds(Thresholds):
@@ -24,17 +24,15 @@ class OperatorThresholds(Thresholds):
     freshness:ClassVar[int]=15
 
 class Policy(Strict):
-    daily_time:str|None=Field(default=None,pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
+    daily_time:str|None=Field(default='09:00',pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
     registration_reads: bool = Field(default_factory=lambda: os.getenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "").lower() == "true")
-    enabled:dict[Kind,bool]=Field(default_factory=lambda:{k:v[1] and k not in {"phone_line_down", "unusual_activity", "daily_all_is_well"} for k,v in KINDS.items()})
+    enabled:dict[Kind,bool]=Field(default_factory=lambda:{k:v[1] for k,v in KINDS.items()})
     selected_extensions:list[str]=Field(default_factory=list,max_length=500)
     thresholds:OperatorThresholds=Field(default_factory=OperatorThresholds)
     @model_validator(mode='after')
     def valid(self):
         import re
         if self.enabled.get('daily_all_is_well') and self.daily_time is None:raise ValueError('Choose a daily local time')
-        if self.enabled.get("phone_line_down") and not self.registration_reads:
-            raise ValueError("Enable local registration checks first")
         if set(self.enabled)!=set(KINDS):raise ValueError('Choose every registered alert kind')
         if any(value and not KINDS[k][1] for k,value in self.enabled.items()):raise ValueError('A verified alert source is not available')
         if len(set(self.selected_extensions))!=len(self.selected_extensions) or any(not re.fullmatch(r'(PJSIP|SIP)/[0-9]{1,6}',v) for v in self.selected_extensions):raise ValueError('Choose current transfer extensions')
@@ -94,7 +92,7 @@ def view():
 def configure(document,*,expected,actor):
     from services.revisions import Actor
     current=read()
-    value=Policy.model_validate({'daily_time':current['daily_time'],**document}).model_dump(mode='json')
+    value=Policy.model_validate({**{k:v for k,v in current.items() if k!='version'},**document}).model_dump(mode='json')
     if value['selected_extensions']:
         allowed={r['id'] for r in eligible_extensions()}
         if not set(value['selected_extensions'])<=allowed:raise ValueError('Choose current transfer extensions')

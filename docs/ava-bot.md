@@ -373,7 +373,9 @@ On a host that also runs Asterisk, open **AVA Bot → Alerts** and turn on **Rea
 
 With **Read local Asterisk registrations** enabled, request `pjsip show registrations` in your linked direct chat or browser Ask AVA. AVA uses the existing protected reader and returns only aggregate registered, unregistered, rejected and stopped counts. It shares the same switch and read budget as other registration checks; it does not add another poll. Configuration read access is required; Ask AVA also keeps its existing call-read requirement. Groups and service/API credentials cannot use this direct human check. Missing or stale evidence stays unknown, and these counts do not prove call reachability or missed calls. No per-line identifiers or raw output are shared.
 
-To receive an alert when a working registration drops, enable **Phone line down** and save. AVA samples once a minute. By default, two observations a minute apart confirm the change. A stopped registration or a missing observation leaves the result unknown. A registration recovery tells you that Asterisk registered again. Check Call History separately when investigating missed calls.
+New installations enable every alert rule. The daily check starts at 09:00 in the installation’s time zone. Individual administrators can mute alerts. AVA automatically monitors phones that active agents can transfer to. To narrow coverage, select specific phones under **Extensions to monitor**.
+
+**Phone line down** needs local registration checks as described above. AVA samples once a minute. By default, two observations a minute apart confirm the change. A stopped registration or a missing observation leaves the result unknown. A registration recovery tells you that Asterisk registered again. Check Call History separately when investigating missed calls.
 
 Choose **Extensions to monitor** to watch configured transfer destinations. Set the offline and recovery delays under **Thresholds**. A newly selected extension must first be observed online before AVA can report that it went offline.
 

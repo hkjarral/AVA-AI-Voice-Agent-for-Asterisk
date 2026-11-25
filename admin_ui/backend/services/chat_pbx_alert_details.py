@@ -149,94 +149,17 @@ def roster():
 
 def routes(endpoint, actor=None):
     """Exact effective per-agent transfer inventories; never infer failed calls."""
-    from src.tools.runtime_config import resolve_agent_tool_config
-
     agents = roster()
     if agents is None or len(agents) > 500:
         return None
     cfg = sources._config()
     matched = []
     for agent in agents:
-        selected = json.loads(agent["tools_json"] or "[]")
-        if not isinstance(selected, list):
+        inventory = sources.transfer_phones(agent, cfg)
+        if inventory is None or endpoint.rsplit("/", 1)[-1] in inventory[1]:
             return None
-        if not {
-            "blind_transfer",
-            "attended_transfer",
-            "live_agent_transfer",
-        }.intersection(selected):
-            continue
-        if (
-            len(agent["tools_json"] or "") > 16384
-            or len(agent["tool_configs_json"] or "") > 65536
-        ):
-            return None
-        effective = resolve_agent_tool_config(cfg, agent["tool_configs_json"]).config
-        transfer = (effective.get("tools") or {}).get("transfer") or {}
-        if transfer.get("enabled") is False:
-            continue
-        technology = transfer.get("technology", "PJSIP")
-        destinations = transfer.get("destinations") or {}
-        internal = ((effective.get("tools") or {}).get("extensions") or {}).get(
-            "internal"
-        ) or {}
-        if (
-            not isinstance(destinations, dict)
-            or not isinstance(internal, dict)
-            or len(destinations) > 500
-            or len(internal) > 500
-        ):
-            return None
-        candidates = []
-        if {"blind_transfer", "attended_transfer"}.intersection(selected):
-            candidates += [
-                (d.get("target"), d)
-                for d in destinations.values()
-                if isinstance(d, dict) and d.get("type") == "extension"
-            ]
-        if "live_agent_transfer" in selected:
-            override = transfer.get("live_agent_destination_key")
-            if override and isinstance(destinations.get(override), dict):
-                d = destinations[override]
-                if d.get("type") == "extension":
-                    candidates.append((d.get("target"), d))
-            else:
-                candidates += [
-                    (str(k), d)
-                    for k, d in internal.items()
-                    if isinstance(d, dict) and d.get("transfer") is not False
-                ]
-                # Legacy fallback may select a uniquely marked transfer destination.
-                legacy = [
-                    d
-                    for k, d in destinations.items()
-                    if isinstance(d, dict)
-                    and (d.get("live_agent") is True or k == "live_agent")
-                ]
-                if len(legacy) == 1 and legacy[0].get("type") == "extension":
-                    candidates.append((legacy[0].get("target"), legacy[0]))
-        for target, destination in candidates:
-            if not isinstance(target, str) or not re.fullmatch(r"[0-9]{1,6}", target):
-                continue
-            config = (
-                destination
-                if destination.get("dial_string")
-                else internal.get(target, {})
-            )
-            if not isinstance(config, dict):
-                return None
-            explicit = config.get("dial_string") or config.get("device_state_id")
-            tech = config.get("device_state_tech")
-            inferred = (tech if tech and tech != "auto" else technology) + "/" + target
-            if explicit:
-                if not re.fullmatch(r"(PJSIP|SIP)/" + re.escape(target), str(explicit)):
-                    if endpoint.endswith("/" + target):
-                        return None
-                    continue
-                inferred = explicit
-            if inferred == endpoint:
-                matched.append(display_id(agent["slug"], "[redacted agent identifier]"))
-                break
+        if endpoint in inventory[0]:
+            matched.append(display_id(agent["slug"], "[redacted agent identifier]"))
     if actor is not None:
         from assistant.redaction import redact_for
 
@@ -340,16 +263,6 @@ async def _evidence(actor, proof):
                 text = line_text(rows[0].status)
                 binding = ("line", rows[0].registration_id, rows[0].status)
             else:
-                selected = [
-                    s
-                    for s in policy["selected_extensions"]
-                    if hmac.compare_digest(
-                        sources.reference(key, "extension", s), subject
-                    )
-                ]
-                if len(selected) != 1:
-                    return None
-                endpoint = selected[0]
                 sample = await PBXStateClient().read()
                 if (
                     sample.coverage.state != "known"
@@ -357,6 +270,18 @@ async def _evidence(actor, proof):
                     or not _clock() - 5 <= sample.observed_at <= _clock() + 2
                 ):
                     return None
+                selected = [
+                    s
+                    for s in (policy["selected_extensions"] or [
+                        e.technology + "/" + e.resource for e in sample.endpoints
+                    ])
+                    if hmac.compare_digest(
+                        sources.reference(key, "extension", s), subject
+                    )
+                ]
+                if len(selected) != 1:
+                    return None
+                endpoint = selected[0]
                 rows = [
                     e
                     for e in sample.endpoints

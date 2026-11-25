@@ -49,6 +49,18 @@ def test_effective_routes_are_agent_scoped_and_only_enabled_tools(monkeypatch):
     assert details.routes("SIP/100") == ()
 
 
+def test_automatic_monitoring_uses_reachable_transfer_phones(monkeypatch):
+    config = {"tools": {
+        "transfer": {"technology": "PJSIP", "destinations": {
+            "other": {"type": "extension", "target": "200"},
+        }},
+        "extensions": {"internal": {"100": {"device_state_id": "SIP/100", "transfer": True}}},
+    }}
+    rows = [{"slug": "desk", "tools_json": '["live_agent_transfer"]', "tool_configs_json": "{}"}]
+    monkeypatch.setattr(details.sources, "_config", lambda: config)
+    assert details.sources._extension_targets(rows) == {("SIP", "100")}
+
+
 def test_routes_refuse_ambiguous_or_oversized_policy(monkeypatch):
     monkeypatch.setattr(details, "roster", lambda: None)
     assert details.routes("PJSIP/100") is None
