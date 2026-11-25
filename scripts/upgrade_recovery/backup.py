@@ -197,14 +197,13 @@ class Runtime:
         files = None
         services = []
         volumes = {}
+        orphan_rows = []
         for row in containers:
             labels = row.get("Config", {}).get("Labels") or {}
             name = labels.get("com.docker.compose.service")
-            if (
-                labels.get("com.docker.compose.project") != project
-                or name not in configured
-                or not _NAME.fullmatch(name or "")
-            ):
+            if labels.get(
+                "com.docker.compose.project"
+            ) != project or not _NAME.fullmatch(name or ""):
                 raise common.Refused(
                     "Container/project ownership does not match this installation."
                 )
@@ -230,6 +229,10 @@ class Runtime:
                         "Compose file outside this installation needs separate recovery mapping."
                     )
                 checked.append(str(path.relative_to(install)))
+            if name not in configured:
+                stopped_preserved_signature(row)
+                orphan_rows.append((row, checked))
+                continue
             if not checked or files is not None and files != checked:
                 raise common.Refused(
                     "Actual containers disagree about the Compose file set."
@@ -379,6 +382,10 @@ class Runtime:
         plan["startup_order"] = common.startup_order(
             plan["services"], plan["prior_running"]
         )
+        if orphan_rows:
+            plan["preserved_stopped"] = preserved_stopped(
+                self, install, identity, host, daemon_id, project, files, orphan_rows
+            )
         check_other_writers(self, plan)
         for volume in plan["volumes"]:
             declaration = (config.get("volumes") or {}).get(volume["logical"]) or {}
@@ -425,13 +432,72 @@ class Runtime:
             plan["installation"]["daemon_id"],
         ):
             raise common.Refused("The selected Docker daemon changed.")
-        rows = self.docker_json(
-            "inspect", *[row["container_id"] for row in plan["services"]]
-        )
-        if {row.get("Id") for row in rows} != {
-            row["container_id"] for row in plan["services"]
-        }:
-            raise common.Refused("The installed container set changed.")
+        preserved = plan.get("preserved_stopped") or []
+        selected_ids = [row["container_id"] for row in plan["services"]]
+        if preserved:
+            expected_ids = set(selected_ids) | {
+                row["container_id"] for row in preserved
+            }
+            current = (
+                self.docker(
+                    "ps",
+                    "-a",
+                    "--no-trunc",
+                    "-q",
+                    "--filter",
+                    "label=com.docker.compose.project="
+                    + plan["installation"]["project"],
+                )
+                .decode()
+                .split()
+            )
+            if len(current) != len(expected_ids) or set(current) != expected_ids:
+                raise common.Refused(
+                    "The project writer/container set changed; preserved services cannot be silently excluded."
+                )
+            all_rows = self.docker_json("inspect", *sorted(expected_ids))
+            if {row.get("Id") for row in all_rows} != expected_ids or len(
+                all_rows
+            ) != len(expected_ids):
+                raise common.Refused(
+                    "Preserved stopped-container identity is unavailable."
+                )
+            by_id = {row["Id"]: row for row in all_rows}
+            for saved in preserved:
+                observed = stopped_preserved_signature(by_id[saved["container_id"]])
+                if observed != saved["binding"]:
+                    raise common.Refused(
+                        "A preserved service changed or may have run. Keep it separate and review the restore record."
+                    )
+                for proof in saved["restore_proofs"]:
+                    for field in ("transaction", "result"):
+                        path = Path(proof[field])
+                        if (
+                            path.is_symlink()
+                            or not path.is_file()
+                            or common.digest(path) != proof[field + "_sha256"]
+                        ):
+                            raise common.Refused(
+                                "A preserved-service recovery proof changed."
+                            )
+                    if (
+                        common.git_identity(Path(proof["preserved_post_upgrade"]))[
+                            "sha"
+                        ]
+                        != proof["preserved_source_sha"]
+                    ):
+                        raise common.Refused(
+                            "The separately retained post-upgrade source changed."
+                        )
+            rows = [by_id[identifier] for identifier in selected_ids]
+        else:
+            rows = self.docker_json(
+                "inspect", *[row["container_id"] for row in plan["services"]]
+            )
+            if {row.get("Id") for row in rows} != {
+                row["container_id"] for row in plan["services"]
+            }:
+                raise common.Refused("The installed container set changed.")
         expected = {row["container_id"]: row for row in plan["services"]}
         for row in rows:
             saved = expected[row["Id"]]
@@ -559,6 +625,238 @@ class Runtime:
             )
 
 
+def stopped_preserved_signature(row):
+    """Bind a non-restarting exited object, not just a familiar service name."""
+    state = row.get("State") or {}
+    host = row.get("HostConfig") or {}
+    policy = host.get("RestartPolicy") or {}
+    if state.get("Status") != "exited" or any(
+        state.get(key) is not False
+        for key in ("Running", "Paused", "Restarting", "Dead")
+    ):
+        raise common.Refused(
+            "An unconfigured service is active or its stopped state is unknown; no backup may exclude it."
+        )
+    if (
+        policy.get("Name") not in ("no", "unless-stopped")
+        or type(policy.get("MaximumRetryCount")) is not int
+        or policy["MaximumRetryCount"] != 0
+        or host.get("AutoRemove") is not False
+    ):
+        raise common.Refused(
+            "An unconfigured service could restart or disappear; its preservation needs review."
+        )
+    if any(
+        not isinstance(state.get(key), str) or not 1 <= len(state[key]) <= 100
+        for key in ("StartedAt", "FinishedAt")
+    ):
+        raise common.Refused("Preserved-service lifecycle timestamps are unknown.")
+    config = row.get("Config") or {}
+    labels = config.get("Labels") or {}
+    name = labels.get("com.docker.compose.service")
+    if (
+        not _NAME.fullmatch(name or "")
+        or not re.fullmatch(r"[0-9a-f]{64}", row.get("Id", ""))
+        or not _IMAGE_ID.fullmatch(row.get("Image", ""))
+        or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9_./:@-]{0,300}", config.get("Image", "")
+        )
+    ):
+        raise common.Refused("Preserved-service identity is unknown.")
+    mounts = row.get("Mounts")
+    if not isinstance(mounts, list) or any(
+        not isinstance(m, dict)
+        or m.get("Type") not in ("bind", "volume", "tmpfs")
+        or not isinstance(m.get("Destination"), str)
+        or type(m.get("RW")) is not bool
+        for m in mounts
+    ):
+        raise common.Refused("Preserved-service mount ownership is unknown.")
+    return {
+        "name": name,
+        "container_id": row["Id"],
+        "image_id": row["Image"],
+        "image_name": config["Image"],
+        "state": {
+            key: state[key]
+            for key in (
+                "Status",
+                "Running",
+                "Paused",
+                "Restarting",
+                "Dead",
+                "StartedAt",
+                "FinishedAt",
+            )
+        },
+        "restart_policy": policy,
+        "auto_remove": host["AutoRemove"],
+        "namespace_modes": {
+            key: host.get(key) for key in ("NetworkMode", "IpcMode", "PidMode")
+        },
+        "labels": {
+            key: labels.get(key)
+            for key in (
+                "com.docker.compose.service",
+                "com.docker.compose.project",
+                "com.docker.compose.project.working_dir",
+                "com.docker.compose.project.config_files",
+            )
+        },
+        "mounts": sorted(
+            [
+                {
+                    key: m.get(key)
+                    for key in (
+                        "Type",
+                        "Name",
+                        "Source",
+                        "Destination",
+                        "RW",
+                        "Driver",
+                        "Mode",
+                        "Propagation",
+                    )
+                }
+                for m in mounts
+            ],
+            key=lambda m: m["Destination"],
+        ),
+    }
+
+
+def preserved_stopped(
+    runtime, install, identity, host, daemon_id, project, files, orphan_rows
+):
+    """Read only bounded private success records; never scan old databases or copies."""
+    if len(orphan_rows) > 32:
+        raise common.Refused(
+            "Too many unconfigured preserved services; ask your server administrator to review their recovery records."
+        )
+    wanted = {}
+    for row, recorded_files in orphan_rows:
+        if recorded_files != files:
+            raise common.Refused(
+                "Preserved service Compose-file ownership differs from the restored installation."
+            )
+        signature = stopped_preserved_signature(row)
+        if (
+            signature["name"] in {v["name"] for v in wanted.values()}
+            or signature["container_id"] in wanted
+        ):
+            raise common.Refused("Preserved-service identity is duplicated.")
+        wanted[signature["container_id"]] = dict(
+            signature, binding=signature, restore_proofs=[]
+        )
+    directories = list(install.parent.glob(".ava-restore-*"))
+    if len(directories) > 64:
+        raise common.Refused(
+            "Preserved-service recovery records need a bounded administrator review."
+        )
+    owners = {0, os.geteuid(), install.stat().st_uid}
+    for directory in sorted(directories):
+        try:
+            info = directory.lstat()
+            if (
+                directory.is_symlink()
+                or not stat.S_ISDIR(info.st_mode)
+                or stat.S_IMODE(info.st_mode) & 0o077
+                or info.st_uid not in owners
+            ):
+                continue
+            paths = {
+                key: directory / (key + ".json") for key in ("transaction", "result")
+            }
+            if any(
+                path.is_symlink()
+                or not path.is_file()
+                or path.stat().st_uid != info.st_uid
+                or stat.S_IMODE(path.stat().st_mode) & 0o077
+                for path in paths.values()
+            ):
+                continue
+            transaction = common.read_json(paths["transaction"], 8 * 1024 * 1024)
+            result = common.read_json(paths["result"], 8 * 1024 * 1024)
+            post = directory / "post-upgrade"
+            if (
+                not isinstance(transaction, dict)
+                or not isinstance(result, dict)
+                or transaction.get("installation") != str(install)
+                or transaction.get("source_sha") != identity["sha"]
+                or transaction.get("preserved_post_upgrade") != str(post)
+                or result.get("state") != "restored"
+                or result.get("writes_performed") is not True
+                or result.get("source_sha") != identity["sha"]
+                or result.get("preserved_post_upgrade") != str(post)
+                or result.get("recovery_directory") != str(directory)
+            ):
+                continue
+            binding = transaction.get("post_upgrade_binding") or {}
+            setup = binding.get("installation") or {}
+            if (
+                setup.get("path") != str(install)
+                or setup.get("project") != project
+                or setup.get("docker_host") != host
+                or setup.get("daemon_id") != daemon_id
+            ):
+                continue
+            prior = binding.get("services")
+            if not isinstance(prior, list) or len(prior) > 1000:
+                continue
+            matches = []
+            for service in prior:
+                if not isinstance(service, dict):
+                    continue
+                selected = wanted.get(service.get("container_id"))
+                if (
+                    selected is None
+                    or service.get("name") != selected["name"]
+                    or service.get("image_id") != selected["image_id"]
+                    or service.get("image_name") != selected["image_name"]
+                ):
+                    continue
+                current_mounts = {
+                    m["Destination"]: m["Name"]
+                    for m in selected["mounts"]
+                    if m["Type"] == "volume"
+                }
+                if (
+                    service.get("volume_mounts") != current_mounts
+                    or selected["restart_policy"]["Name"] == "unless-stopped"
+                    and service.get("running") is not True
+                ):
+                    continue
+                matches.append(selected)
+            if (
+                not matches
+                or post.is_symlink()
+                or not post.is_dir()
+                or common.git_identity(post)["sha"] != binding.get("source_sha")
+            ):
+                continue
+            proof = {key: str(path) for key, path in paths.items()}
+            proof.update(
+                {key + "_sha256": common.digest(path) for key, path in paths.items()}
+            )
+            proof.update(
+                preserved_post_upgrade=str(post),
+                preserved_source_sha=binding["source_sha"],
+            )
+            for selected in matches:
+                selected["restore_proofs"].append(proof)
+        except (OSError, common.Refused, ValueError, TypeError, KeyError):
+            continue
+    if any(not item["restore_proofs"] for item in wanted.values()):
+        raise common.Refused(
+            "An unconfigured stopped service has no verified successful restore record. Keep it and its data; ask your server administrator to review the private recovery record."
+        )
+    # Only inspect separate volume metadata once the exact historical binding matched.
+    for row, recorded_files in orphan_rows:
+        inspected_volumes = {}
+        inspect_mounts(runtime, install, row, inspected_volumes, host)
+    return sorted(wanted.values(), key=lambda row: row["name"])
+
+
 def inspect_mounts(runtime, install, container, volumes, host):
     mounts = container.get("Mounts") or []
     destinations = [Path(m["Destination"]) for m in mounts]
@@ -636,6 +934,21 @@ def check_other_writers(runtime, plan):
     install = Path(plan["installation"]["path"])
     volume_names = {row["original_name"] for row in plan["volumes"]}
     for row in runtime.docker_json("inspect", *ids):
+        if (
+            row.get("Id") not in own
+            and (row.get("Config", {}).get("Labels") or {}).get(
+                "com.docker.compose.project"
+            )
+            == plan["installation"]["project"]
+            and (
+                row.get("State", {}).get("Running")
+                or row.get("State", {}).get("Restarting")
+                or row.get("State", {}).get("Paused")
+            )
+        ):
+            raise common.Refused(
+                "An unconfigured project service may be writing. No backup may silently exclude it."
+            )
         if row.get("Id") in own or not row.get("State", {}).get("Running"):
             continue
         for mount in row.get("Mounts") or []:
@@ -686,6 +999,15 @@ def preview(plan, target):
         "prior_running": plan["prior_running"],
         "startup_order": plan.get("startup_order", []),
         "named_volumes": len(plan["volumes"]),
+        "preserved_stopped_services": [
+            {
+                "name": row["name"],
+                "container_id": row["container_id"],
+                "image_id": row["image_id"],
+                "state": "stopped; kept separate, never started or recreated by this backup",
+            }
+            for row in plan.get("preserved_stopped", [])
+        ],
         "required_bytes": plan.get("required_bytes", 0),
         "available_bytes": shutil.disk_usage(str(target.parent)).free,
         "backup": str(target),
@@ -731,6 +1053,7 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
             "prior_running",
             "volumes",
             "helper_image_id",
+            "preserved_stopped",
         )
         if any(refreshed.get(key) != plan.get(key) for key in identity_keys):
             raise common.Refused(

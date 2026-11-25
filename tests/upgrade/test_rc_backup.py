@@ -976,3 +976,255 @@ def test_volume_owned_by_another_project_requires_separate_recovery_mapping(tmp_
         backup.inspect_mounts(
             OtherProject(), tmp_path, container, {}, "unix:///synthetic.sock"
         )
+
+
+class PreservedFixture(NativeFixture):
+    """A restored old model with one deliberately retained, stopped newer service."""
+
+    def __init__(self, install):
+        super().__init__(install)
+        self.orphan = {
+            "Id": hashlib.sha256(b"preserved-bot").hexdigest(),
+            "Image": "sha256:" + hashlib.sha256(b"preserved-image").hexdigest(),
+            "Config": {
+                "Image": "synthetic-bot:latest",
+                "Labels": {
+                    "com.docker.compose.service": "ava_bot",
+                    "com.docker.compose.project": self.config["name"],
+                    "com.docker.compose.project.working_dir": str(install),
+                    "com.docker.compose.project.config_files": str(
+                        install / "docker-compose.yml"
+                    ),
+                },
+            },
+            "State": {
+                "Status": "exited",
+                "Running": False,
+                "Paused": False,
+                "Restarting": False,
+                "Dead": False,
+                "StartedAt": "2026-01-01T00:00:00Z",
+                "FinishedAt": "2026-01-01T00:01:00Z",
+            },
+            "HostConfig": {
+                "RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0},
+                "AutoRemove": False,
+            },
+            "Mounts": [],
+        }
+        self.containers.append(self.orphan)
+
+    def docker_json(self, *args):
+        if args[:2] == ("image", "inspect"):
+            return [
+                {"Id": c["Image"], "Size": 1024}
+                for c in self.containers
+                if c["Image"] in args[2:]
+            ]
+        return super().docker_json(*args)
+
+
+def successful_preservation(install, runtime):
+    import shutil
+
+    work = install.parent / ".ava-restore-synthetic"
+    work.mkdir(mode=0o700)
+    post = work / "post-upgrade"
+    shutil.copytree(install, post, symlinks=True)
+    (post / "synthetic-newer-code").write_text("invented newer source")
+    subprocess.run(["git", "add", "."], cwd=post, check=True)
+    subprocess.run(["git", "commit", "-qm", "synthetic newer"], cwd=post, check=True)
+    current = common.git_identity(install)["sha"]
+    original = runtime.orphan
+    binding = {
+        "installation": {
+            "path": str(install),
+            "project": runtime.config["name"],
+            "docker_host": "unix:///synthetic-local.sock",
+            "daemon_id": "synthetic-native-daemon",
+        },
+        "source_sha": common.git_identity(post)["sha"],
+        "services": [
+            {
+                "name": "ava_bot",
+                "container_id": original["Id"],
+                "image_id": original["Image"],
+                "image_name": original["Config"]["Image"],
+                "running": True,
+                "volume_mounts": {},
+            }
+        ],
+    }
+    common.write_json(
+        work / "transaction.json",
+        {
+            "source_sha": current,
+            "installation": str(install),
+            "preserved_post_upgrade": str(post),
+            "post_upgrade_binding": binding,
+            "phase": "prepared",
+            "new_volumes": [],
+        },
+    )
+    common.write_json(
+        work / "result.json",
+        {
+            "state": "restored",
+            "source_sha": current,
+            "writes_performed": True,
+            "preserved_post_upgrade": str(post),
+            "recovery_directory": str(work),
+        },
+    )
+    return work
+
+
+def test_successfully_preserved_stopped_newer_service_is_separate_from_fresh_backup(
+    tmp_path, monkeypatch
+):
+    install = installation(tmp_path)
+    monkeypatch.setattr(backup, "check_host_storage", lambda p: None)
+    runtime = PreservedFixture(install)
+    work = successful_preservation(install, runtime)
+    plan = runtime.observe(install)
+    assert {s["name"] for s in plan["services"]} == {
+        "admin_ui",
+        "ai_engine",
+        "local_ai_server",
+        "ari_fixture",
+    }
+    assert plan["preserved_stopped"][0]["name"] == "ava_bot"
+    assert plan["preserved_stopped"][0]["container_id"] == runtime.orphan["Id"]
+    assert "ava_bot" not in plan["prior_running"]
+    assert plan["preserved_stopped"][0]["restore_proofs"][0]["transaction"] == str(
+        work / "transaction.json"
+    )
+    runtime.verify_identity(plan)
+    assert runtime.orphan["State"]["Running"] is False
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "no_record",
+        "failed_restore",
+        "wrong_source",
+        "wrong_daemon",
+        "wrong_id",
+        "wrong_image",
+        "running",
+        "paused",
+        "restarting",
+        "restart_policy",
+        "foreign_project",
+        "foreign_root",
+        "wrong_files",
+        "changed_mount",
+    ],
+)
+def test_stopped_unknown_or_changed_preserved_service_is_never_silently_excluded(
+    tmp_path, monkeypatch, fault
+):
+    install = installation(tmp_path)
+    monkeypatch.setattr(backup, "check_host_storage", lambda p: None)
+    runtime = PreservedFixture(install)
+    work = successful_preservation(install, runtime) if fault != "no_record" else None
+    if fault in ["failed_restore", "wrong_source"]:
+        path = work / "result.json"
+        value = json.loads(path.read_text())
+        value["state" if fault == "failed_restore" else "source_sha"] = (
+            "failed" if fault == "failed_restore" else "f" * 40
+        )
+        path.write_text(json.dumps(value))
+    elif fault in ["wrong_daemon", "wrong_id", "wrong_image"]:
+        path = work / "transaction.json"
+        value = json.loads(path.read_text())
+        if fault == "wrong_daemon":
+            value["post_upgrade_binding"]["installation"][
+                "daemon_id"
+            ] = "different-daemon"
+        else:
+            value["post_upgrade_binding"]["services"][0][
+                "container_id" if fault == "wrong_id" else "image_id"
+            ] = ("f" * 64 if fault == "wrong_id" else "sha256:" + "f" * 64)
+        path.write_text(json.dumps(value))
+    elif fault in ["running", "paused", "restarting"]:
+        runtime.orphan["State"][
+            fault.title() if fault != "running" else "Running"
+        ] = True
+    elif fault == "restart_policy":
+        runtime.orphan["HostConfig"]["RestartPolicy"]["Name"] = "always"
+    elif fault == "foreign_project":
+        runtime.orphan["Config"]["Labels"]["com.docker.compose.project"] = "other"
+    elif fault == "foreign_root":
+        runtime.orphan["Config"]["Labels"]["com.docker.compose.project.working_dir"] = (
+            str(tmp_path / "other")
+        )
+    elif fault == "wrong_files":
+        other = install / "other.yml"
+        other.write_text("services: {}")
+        runtime.orphan["Config"]["Labels"][
+            "com.docker.compose.project.config_files"
+        ] = str(other)
+    elif fault == "changed_mount":
+        runtime.orphan["Mounts"] = [
+            {
+                "Type": "volume",
+                "Name": "unknown_state",
+                "Destination": "/state",
+                "RW": True,
+            }
+        ]
+    with pytest.raises(common.Refused):
+        runtime.observe(install)
+
+
+@pytest.mark.parametrize(
+    "change", ["starts", "starts_then_stops", "mount", "policy", "new_writer", "record"]
+)
+def test_preserved_stopped_binding_is_rechecked_through_the_operation(
+    tmp_path, monkeypatch, change
+):
+    install = installation(tmp_path)
+    monkeypatch.setattr(backup, "check_host_storage", lambda p: None)
+    runtime = PreservedFixture(install)
+    work = successful_preservation(install, runtime)
+    plan = runtime.observe(install)
+    if change == "starts":
+        runtime.orphan["State"]["Running"] = True
+    elif change == "starts_then_stops":
+        runtime.orphan["State"]["FinishedAt"] = "2026-01-02T00:01:00Z"
+    elif change == "mount":
+        runtime.orphan["Mounts"].append(
+            {
+                "Type": "bind",
+                "Source": str(install),
+                "Destination": "/extra",
+                "RW": True,
+            }
+        )
+    elif change == "policy":
+        runtime.orphan["HostConfig"]["RestartPolicy"]["Name"] = "always"
+    elif change == "new_writer":
+        additional = copy.deepcopy(runtime.orphan)
+        additional["Id"] = "f" * 64
+        additional["Config"]["Labels"]["com.docker.compose.service"] = "unknown_other"
+        runtime.containers.append(additional)
+    else:
+        (work / "result.json").write_text("{}")
+    with pytest.raises(common.Refused):
+        runtime.verify_identity(plan)
+
+
+def test_ordinary_backup_does_not_search_historical_restore_records(
+    tmp_path, monkeypatch
+):
+    install = installation(tmp_path)
+    monkeypatch.setattr(backup, "check_host_storage", lambda p: None)
+    monkeypatch.setattr(
+        backup,
+        "preserved_stopped",
+        lambda *args: pytest.fail("Unexpected recovery-history lookup"),
+    )
+    plan = NativeFixture(install).observe(install)
+    assert not plan.get("preserved_stopped")
