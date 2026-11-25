@@ -45,3 +45,21 @@ it('requests a pairing image only after an administrator opens pairing for a sav
     fireEvent.click(screen.getByRole('button',{name:'Hide pairing image'}));
     expect(screen.queryByRole('img')).toBeNull();
 });
+it('requires a zero-parameter Cloud notification acknowledgement and clears all template fields together',async()=>{
+    const fixture={...base,enabled:true,mode:'WHATSAPP-BUSINESS',api_key_set:true,url:'https://evolution.invalid',
+        instance:'fixture',sending_number:'10000000000'};
+    vi.mocked(axios.put).mockResolvedValue({});
+    render(<NativeChannelSettings channel="whatsapp" status={fixture} refresh={vi.fn()}/>);
+    fireEvent.change(screen.getByLabelText('Approved template name'),{target:{value:'report_notice'}});
+    fireEvent.change(screen.getByLabelText('Template language'),{target:{value:'en_US'}});
+    expect(screen.getByRole('button',{name:'Save WhatsApp settings'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('checkbox',{name:/no variables/i}));
+    fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({
+        template_name:'report_notice',template_language:'en_US',template_layout:'report_notice_no_parameters'})));
+    fireEvent.change(screen.getByLabelText('Approved template name'),{target:{value:''}});
+    fireEvent.change(screen.getByLabelText('Template language'),{target:{value:''}});
+    fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({
+        template_name:null,template_language:null,template_layout:null})));
+});
