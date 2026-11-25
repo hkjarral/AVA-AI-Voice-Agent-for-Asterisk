@@ -893,7 +893,6 @@ class Engine:
         # ARI connection observes but AAVA never handled. Only channels in this
         # set are eligible for the no-session abandoned call-history fallback.
         self._seen_caller_stasis_channels: Set[str] = set()
-        self._pending_answered_channels: Set[str] = set()
         # P2 (bot re-review): outbound dial channels finalized by
         # _handle_outbound_channel_destroyed BEFORE a CallSession exists (busy/no-answer/
         # originate timeout). _handle_channel_destroyed still falls through to _cleanup_call,
@@ -7008,10 +7007,9 @@ class Engine:
                 await self.ari_client.hangup_channel(caller_channel_id)
                 return
         
-        pending_answers = getattr(self, "_pending_answered_channels", None)
         seen = getattr(self, "_seen_caller_stasis_channels", ())
-        if answered and pending_answers is not None and caller_channel_id in seen:
-            pending_answers.add(caller_channel_id)
+        if answered and caller_channel_id in seen:
+            await self.session_store.note_pre_registration_answer(caller_channel_id)
         try:
             # Answer the caller (inbound) or skip (outbound already answered)
             if not is_outbound:
@@ -7019,8 +7017,8 @@ class Engine:
                 confirmed = await self.ari_client.answer_channel(caller_channel_id)
                 answered = answered or confirmed is True
                 if answered:
-                    if pending_answers is not None and caller_channel_id in seen:
-                        pending_answers.add(caller_channel_id)
+                    if caller_channel_id in seen:
+                        await self.session_store.note_pre_registration_answer(caller_channel_id)
                     logger.info("Caller channel answer confirmed", channel_id=caller_channel_id)
             else:
                 logger.info("🎯 HYBRID ARI - Step 1: Skipping answer (outbound)", channel_id=caller_channel_id)
@@ -11755,9 +11753,6 @@ class Engine:
                 seen_caller_stasis = getattr(self, "_seen_caller_stasis_channels", None)
                 if seen_caller_stasis is not None:
                     seen_caller_stasis.discard(resolved_call_id)
-                pending_answers = getattr(self, "_pending_answered_channels", None)
-                if pending_answers is not None:
-                    pending_answers.discard(resolved_call_id)
 
     async def _persist_abandoned_call_history(self, channel_id: str) -> None:
         """Persist a minimal 'abandoned' record for a call that ended before session registration (HIGH-1a).
@@ -11765,10 +11760,7 @@ class Engine:
         Mirrors the store-write pattern of _persist_call_history. Idempotent via
         CallHistoryStore.save() dedupe-by-call_id, so the normal path never double-writes.
         """
-        pending = getattr(self, "_pending_answered_channels", None)
-        answered = pending is not None and channel_id in pending
-        if pending is not None:
-            pending.discard(channel_id)
+        answered = await self.session_store.take_pre_registration_answer(channel_id)
         try:
             from src.core.call_history import CallRecord, get_call_history_store_async
 

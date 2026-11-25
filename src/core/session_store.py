@@ -6,6 +6,7 @@ with a single, thread-safe store that enforces invariants.
 """
 
 import asyncio
+from collections import OrderedDict
 import time
 from datetime import datetime, timezone
 from typing import Any, Optional, Dict, Set, List
@@ -14,6 +15,11 @@ import structlog
 from src.core.models import CallSession, PlaybackRef, ProviderSession
 
 logger = structlog.get_logger(__name__)
+
+# ARI can confirm an answer before a bridge exists and a CallSession can be registered.
+PRE_REGISTRATION_TTL = 300
+MAX_PRE_REGISTRATION_ANSWERS = 4096
+_answer_clock = time.monotonic
 
 
 class SessionStore:
@@ -38,6 +44,7 @@ class SessionStore:
         self._provider_sessions: Dict[str, ProviderSession] = {}
         
         self._phone_call = None
+        self._pre_registration_answers: OrderedDict[str, float] = OrderedDict()
 
         # Thread safety
         self._lock = asyncio.Lock()
@@ -62,6 +69,26 @@ class SessionStore:
             if self._phone_call is state:
                 self._phone_call = None
 
+    async def note_pre_registration_answer(self, call_id: str) -> None:
+        """Keep only confirmed answers until registration or early teardown."""
+        async with self._lock:
+            session = self._sessions_by_call_id.get(call_id)
+            if session is not None:
+                session.stage_events.mark("caller_answered", source="asterisk")
+                return
+            pending = self._pre_registration_answers
+            now = _answer_clock()
+            while pending and next(iter(pending.values())) <= now:
+                pending.popitem(last=False)
+            if call_id not in pending:
+                if len(pending) >= MAX_PRE_REGISTRATION_ANSWERS:
+                    pending.popitem(last=False)
+                pending[call_id] = now + PRE_REGISTRATION_TTL
+
+    async def take_pre_registration_answer(self, call_id: str) -> bool:
+        async with self._lock:
+            return self._pre_registration_answers.pop(call_id, 0) > _answer_clock()
+
     async def upsert_call(self, session: CallSession, *, require_current: bool = False) -> bool:
         """Add or update a call session atomically."""
         async with self._lock:
@@ -70,6 +97,8 @@ class SessionStore:
                 or session.cleanup_in_progress or session.cleanup_completed
             ):
                 return False
+            if self._pre_registration_answers and self._pre_registration_answers.pop(session.call_id, 0) > _answer_clock():
+                session.stage_events.mark("caller_answered", source="asterisk")
             # Store by call_id (canonical)
             self._sessions_by_call_id[session.call_id] = session
             
