@@ -144,6 +144,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- A service recreation uses the running container’s recorded Compose files for recovery. If the replacement fails its health check, custom networks and storage remain part of the recovery command. AVA reports a changed or missing file before it can repeat the replacement with a different configuration.
+
 - The migration guide explains how to verify the restored 7.x engine image when a custom Compose file controls its network or storage.
 
 - Checking Home for a completed call creates the completion record only after AVA finds a successful call.

@@ -26,6 +26,8 @@ from services.update_build_retry import RetryBinding
 
 logger = logging.getLogger(__name__)
 
+_RECREATE_PROVENANCE_LABEL = "org.ava.recreate-recovery"
+
 
 def _validate_git_ref(ref: str) -> str:
     """
@@ -150,39 +152,273 @@ def _compose_service_command(
     return "; ".join(commands)
 
 
-def _compose_files_flags_for_recovery(
+def _compose_recovery_files(
     service_name: str,
-    previous_environment: List[str],
+    previous_labels: dict,
     project_root: str,
-) -> str:
-    """Rebuild the prior service with the Compose topology it actually used."""
+    host_root: str,
+) -> tuple[str, tuple]:
+    """Bind the actual container's ordered file set to this mounted checkout.
+
+    GPU flags and default override discovery cannot reconstruct explicit files.
+    Container labels are authoritative for the file set; regular local files
+    must still exist unchanged before either replacement or recovery dispatch.
+    """
+    import hashlib
+    import stat
+
+    def refuse(reason):
+        raise HTTPException(
+            409,
+            detail=(
+                "Cannot safely recreate this service: "
+                + reason
+                + ". No further Compose command was started. Restore the recorded Compose files "
+                "and use the installation's original Compose command, then retry."
+            ),
+        )
+
     svc = {
         "local-ai-server": "local_ai_server",
         "ai-engine": "ai_engine",
         "admin-ui": "admin_ui",
     }.get(service_name, service_name)
-    if svc != "local_ai_server":
-        return "-f docker-compose.yml"
-
-    previous_values = {}
-    for entry in previous_environment:
-        key, separator, value = entry.partition("=")
-        if separator:
-            previous_values[key] = value
-
-    flags = "-f docker-compose.yml"
-    if not _is_truthy_env(previous_values.get("GPU_AVAILABLE")):
-        return flags
-
-    gpu_compose = os.path.join(project_root, "docker-compose.gpu.yml")
-    if not os.path.exists(gpu_compose):
-        logger.warning(
-            "Previously running local_ai_server used GPU_AVAILABLE=true but %s "
-            "is unavailable during recovery; falling back to base compose",
-            _sanitize_for_log(gpu_compose),
+    if not isinstance(previous_labels, dict) or (
+        previous_labels.get("com.docker.compose.project") != "asterisk-ai-voice-agent"
+        or previous_labels.get("com.docker.compose.service") != svc
+        or previous_labels.get("com.docker.compose.project.working_dir") != host_root
+    ):
+        refuse(
+            "the prior container's project, service or working directory is unverified"
         )
-        return flags
-    return f"{flags} -f docker-compose.gpu.yml"
+    if (
+        not os.path.isabs(host_root)
+        or os.path.normpath(host_root) != host_root
+        or not os.path.isabs(project_root)
+    ):
+        refuse("the trusted project mount is unverified")
+    raw = previous_labels.get("com.docker.compose.project.config_files")
+    if not isinstance(raw, str) or len(raw) > 16384:
+        refuse("the prior container's Compose file list is missing")
+    files = raw.split(",")
+    provenance = previous_labels.get(_RECREATE_PROVENANCE_LABEL)
+    if provenance is not None:
+        import json
+
+        try:
+            if not isinstance(provenance, str) or len(provenance) > 32768:
+                raise ValueError("unbounded provenance")
+            proof = json.loads(provenance)
+            if not isinstance(proof, dict) or set(proof) != {
+                "version",
+                "service",
+                "transient",
+                "base_files",
+            }:
+                raise ValueError("unsupported provenance")
+            transient = proof["transient"]
+            base_files = proof["base_files"]
+            if (
+                type(proof["version"]) is not int
+                or proof["version"] != 1
+                or proof["service"] != svc
+                or not isinstance(transient, str)
+                or not re.fullmatch(
+                    r"\.agent/recreate-recovery/recreate-[A-Za-z0-9_-]{8,64}\.yml",
+                    transient,
+                )
+                or not isinstance(base_files, list)
+                or not base_files
+                or not all(isinstance(name, str) for name in base_files)
+                or files != base_files + [os.path.join(host_root, transient)]
+            ):
+                raise ValueError("mismatched provenance")
+            files = base_files
+        except (TypeError, ValueError, KeyError):
+            refuse(
+                "the prior recovery file provenance is ambiguous; review the stable files using the original Compose command"
+            )
+    if any(
+        name.startswith(os.path.join(host_root, ".agent", "recreate-recovery") + os.sep)
+        for name in files
+    ):
+        refuse(
+            "a prior private environment override has no verified transient-file provenance"
+        )
+    if not 1 <= len(files) <= 16 or len(set(files)) != len(files):
+        refuse("the prior Compose file list is missing, duplicated or too large")
+    relative, observed = [], []
+    root = os.path.realpath(project_root)
+    for name in files:
+        if (
+            not name
+            or any(c in name for c in "\x00\r\n")
+            or not os.path.isabs(name)
+            or os.path.normpath(name) != name
+            or os.path.commonpath([host_root, name]) != host_root
+            or name == host_root
+        ):
+            refuse("a recorded Compose file is outside the trusted project")
+        rel = os.path.relpath(name, host_root)
+        local = os.path.join(root, rel)
+        current = root
+        for part in rel.split(os.sep):
+            current = os.path.join(current, part)
+            if os.path.islink(current):
+                refuse("a recorded Compose path is a symbolic link")
+        try:
+            fd = os.open(
+                local,
+                os.O_RDONLY
+                | getattr(os, "O_NOFOLLOW", 0)
+                | getattr(os, "O_NONBLOCK", 0),
+            )
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+                    refuse("a recorded Compose file is not a bounded regular file")
+                data = stream.read(2 * 1024 * 1024 + 1)
+                after = os.fstat(stream.fileno())
+                if len(data) > 2 * 1024 * 1024 or (
+                    info.st_ino,
+                    info.st_size,
+                    info.st_mtime_ns,
+                ) != (after.st_ino, after.st_size, after.st_mtime_ns):
+                    refuse("a recorded Compose file changed while being inspected")
+        except OSError:
+            refuse("a recorded Compose file is missing or unreadable")
+        relative.append(rel)
+        observed.append(
+            (
+                rel,
+                info.st_dev,
+                info.st_ino,
+                info.st_mode,
+                info.st_uid,
+                info.st_gid,
+                hashlib.sha256(data).hexdigest(),
+            )
+        )
+    return shlex.join([value for name in relative for value in ("-f", name)]), tuple(
+        observed
+    )
+
+
+def _compose_recreate_files(
+    service_name: str,
+    previous_labels: dict,
+    project_root: str,
+    host_root: str,
+) -> tuple[str, tuple]:
+    """Keep explicit files; retain the supported standard Local AI GPU toggle."""
+    flags, binding = _compose_recovery_files(
+        service_name, previous_labels, project_root, host_root
+    )
+    paths = shlex.split(flags)[1::2]
+    standard = {
+        "docker-compose.yml",
+        "docker-compose.override.yml",
+        "docker-compose.override.yaml",
+        "docker-compose.gpu.yml",
+    }
+    if (
+        service_name != "local_ai_server"
+        or not paths
+        or paths[0] != "docker-compose.yml"
+        or not set(paths) <= standard
+    ):
+        return flags, binding
+    selected = [path for path in paths if path != "docker-compose.gpu.yml"]
+    if _is_truthy_env(_dotenv_value("GPU_AVAILABLE")):
+        selected = (
+            paths
+            if "docker-compose.gpu.yml" in paths
+            else paths + ["docker-compose.gpu.yml"]
+        )
+    labels = dict(previous_labels)
+    labels.pop(_RECREATE_PROVENANCE_LABEL, None)
+    labels["com.docker.compose.project.config_files"] = ",".join(
+        os.path.join(host_root, path) for path in selected
+    )
+    return _compose_recovery_files(service_name, labels, project_root, host_root)
+
+
+def _compose_labels_for_absent_service(
+    client, service_name: str, project_root: str, host_root: str
+) -> dict:
+    """Preserve start-via-recreate only after an authoritative absence read."""
+    try:
+        try:
+            client.containers.get(service_name)
+        except docker.errors.NotFound:
+            pass
+        else:
+            raise ValueError("conflicting known container name")
+        rows = client.containers.list(
+            all=True,
+            filters={
+                "label": [
+                    "com.docker.compose.project=asterisk-ai-voice-agent",
+                    "com.docker.compose.service=" + service_name,
+                ]
+            },
+        )
+        if not isinstance(rows, list) or rows:
+            raise ValueError("existing or ambiguous project service")
+    except Exception:
+        raise HTTPException(
+            409,
+            "Cannot establish that the service is absent. Check Docker access and "
+            "the existing service's project before retrying; no replacement was started.",
+        )
+    from dotenv import dotenv_values
+
+    env_path = os.path.join(project_root, ".env")
+    values = {}
+    if os.path.lexists(env_path):
+        if (
+            os.path.islink(env_path)
+            or not os.path.isfile(env_path)
+            or os.path.getsize(env_path) > 1024 * 1024
+        ):
+            raise HTTPException(
+                409,
+                "Cannot verify normal Compose selection from .env. Use the installation's original Compose command; no replacement was started.",
+            )
+        values = dotenv_values(env_path, interpolate=False)
+    if values.get("COMPOSE_FILE") or values.get("COMPOSE_PROJECT_NAME") not in (
+        None,
+        "",
+        "asterisk-ai-voice-agent",
+    ):
+        raise HTTPException(
+            409,
+            "The absent service uses explicit Compose selection. Start it with the installation's original Compose command, then retry; no replacement was started.",
+        )
+    files = ["docker-compose.yml"]
+    overrides = [
+        name
+        for name in ("docker-compose.override.yml", "docker-compose.override.yaml")
+        if os.path.lexists(os.path.join(project_root, name))
+    ]
+    if len(overrides) > 1:
+        raise HTTPException(
+            409,
+            "Normal Compose override selection is ambiguous. Use the installation's original Compose command; no replacement was started.",
+        )
+    files.extend(overrides)
+    if service_name == "local_ai_server" and _is_truthy_env(
+        values.get("GPU_AVAILABLE")
+    ):
+        files.append("docker-compose.gpu.yml")
+    return {
+        "com.docker.compose.project": "asterisk-ai-voice-agent",
+        "com.docker.compose.service": service_name,
+        "com.docker.compose.project.working_dir": host_root,
+        "com.docker.compose.project.config_files": ",".join(
+            os.path.join(host_root, name) for name in files
+        ),
+    }
 
 
 def _escape_compose_environment(previous_environment: List[str]) -> List[str]:
@@ -559,11 +795,40 @@ def _ai_engine_sessions_stats_urls() -> List[str]:
     return _ai_engine_health_urls("/sessions/stats", discover_if_configured=True)
 
 
-def _find_compose_service_container(client, service: str):
+def _find_compose_service_container(client, service: str, *, project: Optional[str] = None):
     """
     Find a container by compose service name in a robust way.
     Prefers a direct name match (ai_engine), then falls back to compose labels.
     """
+    if project is not None:
+        try:
+            return client.containers.get(service)
+        except docker.errors.NotFound:
+            pass
+        except Exception:
+            raise HTTPException(
+                409,
+                "Cannot inspect the known service name. Check Docker access before retrying; no further replacement was started.",
+            )
+        try:
+            matches = client.containers.list(
+                all=True,
+                filters={
+                    "label": [
+                        "com.docker.compose.project=" + project,
+                        "com.docker.compose.service=" + service,
+                    ]
+                },
+            )
+            if not isinstance(matches, list) or len(matches) > 1:
+                raise ValueError("ambiguous project service")
+            return matches[0] if matches else None
+        except Exception:
+            raise HTTPException(
+                409,
+                "Cannot identify one service in this Compose project. Check its containers before retrying; no further replacement was started.",
+            )
+
     try:
         return client.containers.get(service)
     except Exception:
@@ -1028,7 +1293,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
     service_name = legacy_to_canonical.get(service_name, service_name)
     if not _is_safe_container_identifier(service_name):
         raise HTTPException(status_code=400, detail="Invalid service name")
-    
+
     # Map service names to container names and health URLs
     # NOTE: Use /ready endpoint for ai_engine (returns 503 when degraded, 200 when ready)
     # local_ai_server is WebSocket-only, no HTTP health endpoint
@@ -1055,8 +1320,6 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
     container_name = config["container"]
     safe_container_name = _sanitize_for_log(container_name)
 
-    compose_files = _compose_files_flags_for_service(service_name)
-    compose_prefix = f"{compose_files} " if compose_files else ""
     timeout_sec = 600 if service_name == "local_ai_server" else 300
 
     # Prepare the runner before inspecting or changing the service. Build, pull,
@@ -1075,13 +1338,29 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
     previous_container_id: Optional[str] = None
     previous_image_ref: Optional[str] = None
     previous_environment: List[str] = []
+    previous_labels: dict = {}
+    project_root = os.getenv("PROJECT_ROOT", "/app/project")
+    compose_files = ""
+    compose_binding = None
     rollback_ref: Optional[str] = None
-    previous = _find_compose_service_container(client, container_name)
+    previous = _find_compose_service_container(
+        client, container_name, project="asterisk-ai-voice-agent",
+    )
     if previous is not None:
         try:
             previous.reload()
         except Exception:
-            pass
+            raise HTTPException(
+                409,
+                "Cannot inspect the prior service; it was not changed. Check Docker access and retry.",
+            )
+        inspected_labels = (
+            (getattr(previous, "attrs", None) or {}).get("Config", {}).get("Labels")
+        )
+        previous_labels = dict(inspected_labels) if isinstance(inspected_labels, dict) else {}
+        compose_files, compose_binding = _compose_recovery_files(
+            service_name, previous_labels, project_root, host_root,
+        )
         previous_running = getattr(previous, "status", None) == "running"
         previous_container_id = getattr(previous, "id", None)
         previous_image_ref = (
@@ -1090,6 +1369,9 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         )
         previous_environment = list(
             ((getattr(previous, "attrs", None) or {}).get("Config", {}).get("Env") or [])
+        )
+        forward_files, forward_binding = _compose_recreate_files(
+            service_name, previous_labels, project_root, host_root,
         )
         if previous_running:
             previous_image = getattr(previous, "image", None)
@@ -1116,8 +1398,51 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                     detail="Failed to create a rollback image tag; service was not changed",
                 )
 
+    if previous is None:
+        previous_labels = _compose_labels_for_absent_service(
+            client, service_name, project_root, host_root,
+        )
+        compose_files, compose_binding = _compose_recovery_files(
+            service_name, previous_labels, project_root, host_root,
+        )
+        forward_files, forward_binding = _compose_recreate_files(
+            service_name, previous_labels, project_root, host_root,
+        )
+
+    def _verify_compose_binding(*, forward: bool = False) -> str:
+        flags, binding = _compose_recovery_files(
+            service_name,
+            previous_labels,
+            project_root,
+            host_root,
+        )
+        if flags != compose_files or binding != compose_binding:
+            raise HTTPException(
+                409,
+                "Recorded Compose files changed during recreate. Keep calls paused "
+                "and restore the reviewed files before recovery; no further replacement was started.",
+            )
+        if forward:
+            selected, selected_binding = _compose_recreate_files(
+                service_name,
+                previous_labels,
+                project_root,
+                host_root,
+            )
+            if selected != forward_files or selected_binding != forward_binding:
+                raise HTTPException(
+                    409,
+                    "Forward Compose selection changed during review. Review the files and GPU setting, then retry; no replacement was started.",
+                )
+            return selected
+        return flags
+
     def _service_state() -> tuple[bool, Optional[str]]:
-        current = _find_compose_service_container(client, container_name)
+        current = _find_compose_service_container(
+            client,
+            container_name,
+            project="asterisk-ai-voice-agent",
+        )
         if current is None:
             return False, None
         try:
@@ -1176,6 +1501,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         ):
             recovery_override_path: Optional[str] = None
             try:
+                recovery_files = _verify_compose_binding()
                 _restore_previous_image_tag()
                 # Compose must use the exact environment captured from the
                 # previously running container, not the newly saved .env values
@@ -1197,6 +1523,22 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                     dir=recovery_dir,
                 )
                 os.fchmod(fd, 0o600)
+                override_rel = os.path.relpath(recovery_override_path, project_root)
+                import json
+
+                provenance = json.dumps(
+                    {
+                        "version": 1,
+                        "service": service_name,
+                        "transient": override_rel,
+                        "base_files": [
+                            os.path.join(host_root, name)
+                            for name in shlex.split(recovery_files)[1::2]
+                        ],
+                    },
+                    sort_keys=True,
+                    separators=(",", ":"),
+                )
                 with os.fdopen(fd, "w", encoding="utf-8") as recovery_file:
                     yaml.safe_dump(
                         {
@@ -1205,6 +1547,7 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                                     "environment": _escape_compose_environment(
                                         previous_environment
                                     ),
+                                    "labels": {_RECREATE_PROVENANCE_LABEL: provenance},
                                 }
                             }
                         },
@@ -1212,16 +1555,10 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
                         default_flow_style=False,
                         sort_keys=False,
                     )
-                override_rel = os.path.relpath(recovery_override_path, project_root)
-                recovery_files = _compose_files_flags_for_recovery(
-                    service_name,
-                    previous_environment,
-                    project_root,
-                )
-                recovery_files = f"{recovery_files} -f {override_rel}"
+                recovery_files = f"{recovery_files} -f {shlex.quote(override_rel)}"
                 recovery_cmd = (
                     "set -euo pipefail; "
-                    "cd \"$PROJECT_ROOT\"; "
+                    'cd "$PROJECT_ROOT"; '
                     f"docker compose {recovery_files} -p asterisk-ai-voice-agent "
                     f"up -d --force-recreate --no-build {service_name}"
                 )
@@ -1270,6 +1607,11 @@ async def _recreate_via_compose(service_name: str, health_check: bool = True):
         )
         raise HTTPException(status_code=500, detail=detail)
 
+    try:
+        compose_prefix = _verify_compose_binding(forward=True) + " "
+    except HTTPException:
+        _remove_rollback_tag()
+        raise
     cmd = (
         "set -euo pipefail; "
         "cd \"$PROJECT_ROOT\"; "
