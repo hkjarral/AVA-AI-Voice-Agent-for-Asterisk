@@ -545,14 +545,16 @@ async def test_healthy_producers_complete_every_pbx_checklist_item(site, setup_r
     monkeypatch.setattr(checks, "_host", AsyncMock(return_value={"docker_socket_group": True,
         "media_permissions":True, "selinux":"permissive", "bind_admin":"loopback"}))
     monkeypatch.setattr(checks, "_ari", AsyncMock(return_value={"ari_reachable":True,"ari_login":True,"app_registered":True}))
-    monkeypatch.setattr(checks, "_engine", AsyncMock(return_value={"transport":"audiosocket", "asterisk_connected":True,
+    shared_history = {"state": "ready", "kernel": "a" * 64, "file": "b" * 64}
+    monkeypatch.setattr(checks, "_call_history", AsyncMock(return_value=shared_history))
+    monkeypatch.setattr(checks, "_engine", AsyncMock(return_value={"transport":"audiosocket", "asterisk_connected":True, "call_history_store":shared_history,
         "audiosocket_listening":True,"bind_health":"loopback","bind_audiosocket":"loopback"}))
     monkeypatch.setattr(checks, "_local_listener", AsyncMock(return_value={"bind_local_ai":"loopback"}))
     rows = {row.id:row.status for row in await checks.run_checks()}
     assert set(rows.values()) == {"pass","not_applicable"}, rows
     monkeypatch.setattr(live_status, "get_live_status", AsyncMock(return_value={}))
     monkeypatch.setattr(checklist, "_agents", lambda: True)
-    monkeypatch.setattr(checklist, "_dismissed", lambda: False)
+    monkeypatch.setattr(checklist, "_dismissed", lambda: (False, False))
     monkeypatch.setattr(checklist, "_setup_progress", lambda local: (True, True))
     first = await checklist.read()
     assert next(item for item in first["items"] if item["id"]=="dialplan")["state"] == "unknown"

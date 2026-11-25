@@ -87,7 +87,7 @@ async def test_rejects_non_granted_or_invalid_arguments_before_access():
             await call_tool(reader("config.read"), "search_knowledge", args)
 
 
-def test_real_gateway_delegation_and_assistant_service_read_only_accepted_prose(
+def test_assistant_reads_accepted_prose_and_retired_gateway_cannot_delegate(
     accepted,
 ):
     import secrets
@@ -102,7 +102,9 @@ def test_real_gateway_delegation_and_assistant_service_read_only_accepted_prose(
     account = AccountStore().create(
         "knowledge-reader", secrets.token_urlsafe(32), "viewer"
     )
-    gateway = issue_service_token("gateway")
+    from retired_gateway import legacy_token
+
+    gateway = legacy_token()
     assistant = issue_service_token("assistant")
     app = FastAPI(dependencies=[Depends(enforce)])
     app.include_router(create_tool_router(get_principal))
@@ -115,30 +117,26 @@ def test_real_gateway_delegation_and_assistant_service_read_only_accepted_prose(
         actor=Actor("operator", "user", "fixture"),
     )
     with TestClient(app) as client:
-        for bearer, other in (
-            (assistant, {}),
-            (gateway, {"X-AVA-On-Behalf-Of": account.id}),
-        ):
-            headers = {"Authorization": "Bearer " + bearer, **other}
-            result = client.post(
-                path,
-                json={"query": "Almond admission includes pistachios"},
-                headers=headers,
-            )
-            assert result.status_code == 200
-            text = result.text
-            assert (
-                "Almond admission includes pistachios" in text
-                and token not in text
-                and digits not in text
-            )
-            assert result.json()["passages"][0]["section"].startswith("Almond")
-        assert (
-            client.post(
-                path, json={}, headers={"Authorization": "Bearer " + gateway}
-            ).status_code
-            == 400
+        result = client.post(
+            path,
+            json={"query": "Almond admission includes pistachios"},
+            headers={"Authorization": "Bearer " + assistant},
         )
+        assert result.status_code == 200
+        text = result.text
+        assert (
+            "Almond admission includes pistachios" in text
+            and token not in text
+            and digits not in text
+        )
+        assert result.json()["passages"][0]["section"].startswith("Almond")
+        for extra_headers in ({}, {"X-AVA-On-Behalf-Of": account.id}):
+            denied = client.post(
+                path, json={"query": "Almond admission"},
+                headers={"Authorization": "Bearer " + gateway, **extra_headers},
+            )
+            assert denied.status_code == 401
+            assert "pistachios" not in denied.text
         assert (
             client.post(
                 path,

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- Integration checks cover the retired gateway credential, the current assistant tool set, and both services reporting the same call-history database.
 - Knowledge search results cannot authorize a change. When a request combines a lookup with a proposed change, AVA asks the operator to request the change separately.
 - Local AI build checks now show available memory and the next steps. Stopped update runners point operators to their saved recovery point.
 - Administrators can release a stalled **Starting** update after ten quiet minutes once AVA checks the exact job, Docker containers and both updater locks. Disk warnings identify which disk is short and give operator-controlled recovery steps.
