@@ -10,18 +10,21 @@ This is the **canonical guide** for all local deployment topologies:
 
 ### CPU image security updates
 
-Rebuild installed CPU Local AI images with the original backend flags to receive
-the glibc update. Both builder and runtime explicitly install `libc6`/`libc-bin`
-and refuse versions below `2.41-12+deb13u5`, even when an upstream base layer is
-cached or native-build backends are disabled. If a mirror lacks the fixed
-packages, refresh/retry the build after mirror availability is restored; do not
-remove the version checks. Preserve models and configuration. Build the
-replacement before recreation, drain calls, and keep unused services stopped.
+Rebuild installed CPU Local AI images with their original backend flags. Both
+stages install `libzstd1` and require `1.5.7+dfsg-1+deb13u1` or later to
+address an information disclosure in Zstandard decompression.
+[Debian advisory for CVE-2026-124851](https://security-tracker.debian.org/tracker/CVE-2026-124851)
 
-This Trixie change does not update the Ubuntu CUDA image, Bookworm services,
-Python packaging tools or other residual dependency findings. The release's
-separate security disposition still applies; a successful build is not a claim
-that every optional backend or physical GPU was tested.
+Both stages also require `libc6` and `libc-bin` at `2.41-12+deb13u5` or later.
+These checks apply with cached base images and with native-build backends
+disabled. If the build reports an older package, check that the configured
+Trixie security mirror is up to date, then rebuild. Preserve model volumes and
+configuration, build the replacement before recreation, drain calls, and keep
+unused services stopped.
+
+These package floors apply to the Debian Trixie CPU image. The Ubuntu CUDA
+image, Bookworm services and Python dependencies have separate security
+updates and validation.
 
 ## Overview
 
@@ -178,9 +181,12 @@ and venv at the same paths, without requiring uv or host Python. Both stages
 point Python TLS at Ubuntu's maintained CA bundle. Native GPU
 inference still requires the NVIDIA driver/toolkit and separate hardware testing.
 
-#### v7.7.4 dependency and GPU compatibility
+<a id="v774-dependency-and-gpu-compatibility"></a>
 
-Rebuild installed Local AI images with the original backend flags to receive
+#### v7.7.5 dependency and GPU compatibility
+
+The dependency set introduced in v7.7.4 remains in v7.7.5. Rebuild installed
+Local AI images with the original backend flags when upgrading from an older image to receive
 Torch 2.13.0, TorchAudio 2.11.0, Transformers 5.10.1 and Hugging Face Hub 1.27.0.
 Both Dockerfiles constrain optional installs to the shared pins. MeloTTS includes
 SoXR for its BERT path, and the existing T-one source revision is adapted to Hub
@@ -193,7 +199,7 @@ packaging checks cover installed versions, imports, cuDNN loading, resampling
 and llama.cpp linkage on a CPU runner. They do not establish physical-GPU
 inference or compatibility with every installed NVIDIA driver. Preserve your
 previous image/model set and qualify the selected hardware/backends before
-rollout. The [v7.7.4 matrix](baselines/golden/v7.7.4-validation-matrix.md) records
+rollout. The [v7.7.5 matrix](baselines/golden/v7.7.5-validation-matrix.md) records
 existing evidence and the maintainer's waiver of additional deployment, runtime,
 live-call and upgrade testing only. Required CI, image and security checks remain
 mandatory publication gates; this waiver does not satisfy or waive them.
