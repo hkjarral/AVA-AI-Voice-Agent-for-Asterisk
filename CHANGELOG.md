@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The endpoint display keeps its call-read permission requirement visible on narrow screens and available to screen readers.
+
 - Administrators can opt into PBX workload checks for current task queues and separate historical counters. Taskprocessor subsystem alerts are reported only for the verified zero-alert layout; unfamiliar or positive layouts remain unknown.
 
 - An explicitly selected active endpoint display reports reviewed one-channel Up/In use endpoint counts with current call-read permission. Caller, channel and dialplan fields stay private; older listing meanings remain unchanged. Static contacts no longer fail a reviewed listing solely because dynamic registration MaxContact is zero.

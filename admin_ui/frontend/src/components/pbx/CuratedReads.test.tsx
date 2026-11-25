@@ -263,7 +263,9 @@ it('explicit active endpoint view requests schema3 and labels counts without cal
     vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{schema_version:3,observed_endpoints:2,unavailable_endpoints:0,not_in_use_endpoints:1,in_use_endpoints:1,active_channels:1,available_contacts:0,nonqualified_contacts:2,unavailable_contacts:0}}});
     render(<CuratedReads canManage />);
     fireEvent.change(await screen.findByLabelText('Endpoint display'),{target:{value:'3'}});
-    expect(screen.getByRole('option', {name:'Include reviewed active endpoints (requires call read)'})).toBeVisible();
+    expect(screen.getByRole('option', {name:'Include active endpoints'})).toBeVisible();
+    expect(screen.getByLabelText('Endpoint display')).toHaveAccessibleDescription(/Active endpoint counts require call read permission/);
+    expect(screen.getByText(/Active endpoint counts require call read permission/)).toBeVisible();
     fireEvent.click(screen.getByRole('button',{name:'Read Endpoint display counts'}));
     await screen.findByText(/1 marked In use across 1 active endpoint channels/);
     expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'pjsip show endpoints',listing_schema:3});

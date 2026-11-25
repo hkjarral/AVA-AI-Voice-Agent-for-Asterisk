@@ -207,12 +207,12 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                         </label>}
                         {group.key === 'endpoints' && <label className="w-full space-y-1">
                             <span>Endpoint display</span>
-                            <Select aria-label="Endpoint display" value={endpointSchema} disabled={busy || !settings.enabled.endpoints}
+                            <Select aria-label="Endpoint display" aria-describedby="endpoint-display-help" value={endpointSchema} disabled={busy || !settings.enabled.endpoints}
                                 onChange={event => {setEndpointSchema(event.target.value); setResults(previous => ({...previous, endpoints: undefined}));}}>
                                 <option value="2">Idle inventory (compatible)</option>
-                                <option value="3">Include reviewed active endpoints (requires call read)</option>
+                                <option value="3">Include active endpoints</option>
                             </Select>
-                            <span className="block text-sm">Only reviewed active layouts qualify. Caller, channel and dialplan details are never shared. Older servers may return the compatible idle listing.</span>
+                            <span id="endpoint-display-help" className="block whitespace-normal text-sm">Active endpoint counts require call read permission. Only reviewed active layouts qualify. Caller, channel and dialplan details are never shared. Older servers may return the compatible idle listing.</span>
                         </label>}
                         {group.key === 'media_inventory'  && <label className="w-full space-y-1">
                             <span>Media display</span>
