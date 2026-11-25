@@ -148,7 +148,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- Admin, setup and model changes preserve the running installation’s Compose files and environment. If a replacement fails readiness, the UI reports whether the previous image came back and shows the matching host command.
+- Admin, setup and model changes preserve the running installation’s Compose files and environment. If a replacement fails readiness, the UI reports whether the previous image came back and shows the matching host command. PBX setup can put the prior environment back after the engine stops when it can verify the original installation.
 
 - CLI updates and service repairs reuse the installation’s Compose project, ordered configuration files and environment files for builds and service changes. Conflicting installation records stop the operation before dispatch.
 
