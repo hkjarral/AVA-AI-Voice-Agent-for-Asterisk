@@ -198,6 +198,7 @@ async def handle_message(payload):
     setup_test = False
     privacy_notice = False
     feed_protection = None
+    feed_welcome = False
     feed_action = call_feed_actions.is_command(body.text)
 
     async def finish(result, text, card=None):
@@ -212,6 +213,7 @@ async def handle_message(payload):
                 decision=decision,
                 privacy_notice=privacy_notice,
                 feed_protection=feed_protection,
+                feed_welcome=feed_welcome,
             )
             if receipt is None:
                 result, text, card = "withheld", UNLINKED, None
@@ -260,6 +262,7 @@ async def handle_message(payload):
                 configured = await asyncio.to_thread(chat_call_feed.settings, principal)
                 if configured is not None:
                     if question == "/feed welcome":
+                        feed_welcome = True
                         intro = "Your AVA account is linked. This chat will receive a card when each new call finishes."
                         if configured.level != "every_call":
                             intro = "Your AVA account is linked. Choose what this chat should receive."

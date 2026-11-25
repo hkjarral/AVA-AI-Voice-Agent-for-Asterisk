@@ -183,6 +183,17 @@ def history_available():
         return False
 
 
+def _ledger_head():
+    if chat_report_events._history_enabled():
+        try:
+            with chat_report_events._reader(chat_report_events._history_path()) as db:
+                if db is not None:
+                    return db.execute("SELECT coalesce(max(sequence), 0) FROM chat_call_feed_events").fetchone()[0]
+        except (OSError, sqlite3.Error):
+            pass
+    return None
+
+
 def _record_for_occurrence(actor, occurrence):
     from services.call_cards import read_call
 
@@ -282,6 +293,13 @@ def handle(actor, text):
 
             return chat_feed_pacing.uncertain_page(db, actor, int(_now()), command.removeprefix("uncertain").strip())
         if command in LEVELS:
+            if current.level == "digest_only" and LEVELS[command] != "digest_only":
+                head = _ledger_head()
+                if head is None:
+                    return ("Your feed is still digest only because AVA could not read Call History. "
+                            "Check Call History in AVA and choose your feed level again.")
+                db.execute("UPDATE chat_subscriptions SET last_occurrence=max(last_occurrence,?) WHERE handle=?",
+                           (head, actor.link_id))
             db.execute("UPDATE chat_call_feed SET level=? WHERE link_id=?", (LEVELS[command], actor.link_id))
             return f"Your feed is set to {_LABELS[LEVELS[command]]}. Send /feed to change it again."
         if command == "quiet hours off":

@@ -142,3 +142,24 @@ def test_viewer_needs_explicit_content_grant_and_chooses_to_enable_the_feed(site
     store.update(viewer.id, extra_capabilities={"calls.content"})
     granted_again = chat_authority.resolve("telegram", "viewer-peer", **source())
     assert chat_call_feed.settings(granted_again) is None
+
+
+def test_v32_upgrade_preserves_preferences_and_starts_each_existing_link_with_welcome_owed(site):
+    from services import chat_call_feed
+
+    store, admin, _ = site
+    actor = link(admin, "telegram", "admin-peer")
+    chat_call_feed.handle(actor, "/feed only missed and failed")
+    with store.transaction() as db:
+        db.execute("DROP INDEX chat_feed_notice_receipt")
+        db.execute("ALTER TABLE chat_feed_batches DROP COLUMN notice_receipt")
+        db.execute("ALTER TABLE bot_exchange_receipts DROP COLUMN feed_welcome")
+        db.execute("ALTER TABLE chat_call_feed DROP COLUMN welcomed")
+        db.execute("ALTER TABLE chat_call_feed DROP COLUMN last_turn_at")
+        db.execute("DELETE FROM schema_migrations WHERE version=33")
+        db.execute("PRAGMA user_version=32")
+    upgraded = AccountStore()
+    with upgraded.transaction() as db:
+        assert tuple(db.execute("SELECT level,welcomed,last_turn_at FROM chat_call_feed WHERE link_id=?",
+                                (actor.link_id,)).fetchone()) == ("missed_failed", 0, None)
+        assert db.execute("PRAGMA user_version").fetchone()[0] >= 33

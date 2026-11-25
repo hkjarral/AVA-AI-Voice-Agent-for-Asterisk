@@ -256,7 +256,7 @@ def control(payload):
         return {"ok":True}
 
 
-def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False, feed_protection=None):
+def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decision=None, privacy_notice=False, feed_protection=None, feed_welcome=False):
     now = int(_now())
     token = secrets.token_urlsafe(24)
     store = chat_links._store()
@@ -266,11 +266,11 @@ def issue_receipt(principal, conversation, setup_test=False, *, turn=None, decis
         db.execute("DELETE FROM bot_exchange_receipts WHERE expires_at<=?", (now,))
         db.execute("""INSERT INTO bot_exchange_receipts(
             receipt, account_id, link_id, channel, conversation, expires_at, setup_test,
-            installation_binding, generation, audience, account_version, privacy_notice
-        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)""", (
+            installation_binding, generation, audience, account_version, privacy_notice, feed_welcome
+        ) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
             hashlib.sha256(token.encode()).hexdigest(), principal.on_behalf_of.id, principal.link_id,
             principal.channel, conversation, now + 600, int(setup_test), principal.installation_binding,
-            principal.generation, principal.audience, principal.account_version, int(privacy_notice),
+            principal.generation, principal.audience, principal.account_version, int(privacy_notice), int(feed_welcome),
         ))
         if feed_protection is not None:
             from services.call_feed_actions import stage_reply
@@ -291,7 +291,7 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         if not chat_authority.current_in(db, store, principal):
             return False
         digest = hashlib.sha256(token.encode()).hexdigest()
-        row = db.execute("""SELECT setup_test, privacy_notice FROM bot_exchange_receipts
+        row = db.execute("""SELECT setup_test, privacy_notice, feed_welcome FROM bot_exchange_receipts
             WHERE receipt=? AND account_id=? AND link_id=? AND channel=? AND conversation=? AND expires_at>?
             AND installation_binding=? AND generation=? AND admitted=? AND audience=? AND account_version=?""", (
                 digest, principal.on_behalf_of.id, principal.link_id, principal.channel, conversation, int(_now()),
@@ -307,6 +307,8 @@ def accept_receipt(principal, conversation, token, *, check_delivery, native_ref
         if check_delivery:
             db.execute("UPDATE bot_exchange_receipts SET admitted=1 WHERE receipt=?", (digest,))
             return True
+        if row["feed_welcome"]:
+            db.execute("UPDATE chat_call_feed SET welcomed=1 WHERE link_id=?", (principal.link_id,))
         if row["privacy_notice"]:
             db.execute("""INSERT OR REPLACE INTO chat_privacy_notices(link_id,account_version,generation)
                          VALUES(?,?,?)""",(principal.link_id,principal.account_version,principal.generation))

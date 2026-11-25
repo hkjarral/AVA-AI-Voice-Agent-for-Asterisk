@@ -44,6 +44,43 @@ def migrate(db):
     END""")
 
 
+def migrate_delivery_notices(db):
+    for table, column, definition in (
+        ("chat_call_feed", "welcomed", "INTEGER NOT NULL DEFAULT 0"),
+        ("chat_call_feed", "last_turn_at", "INTEGER"),
+        ("bot_exchange_receipts", "feed_welcome", "INTEGER NOT NULL DEFAULT 0"),
+        ("chat_feed_batches", "notice_receipt", "TEXT"),
+    ):
+        if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {definition}")
+    db.execute("CREATE INDEX IF NOT EXISTS chat_feed_notice_receipt ON chat_feed_batches(notice_receipt)")
+
+
+def delivery_guidance(db, row, actor, prefs, now, receipt, card, text):
+    """Attach recovery guidance to the next authorized native payload, including a digest."""
+    feed = "feed" if actor.channel == "slack" else "/feed"
+    if card is not None and not db.execute(
+        "SELECT welcomed FROM chat_call_feed WHERE link_id=?", (row["link_id"],)
+    ).fetchone()[0]:
+        level = "each new call" if prefs.level == "every_call" else "missed and failed calls"
+        card["fields"].append(["Welcome to your call feed",
+                               f"This chat gets updates for {level}. Send {feed} to choose a feed level or set quiet hours."])
+    # An ambiguous or held notice remains owed. Reserve only the rows this
+    # receipt describes so its acknowledgement cannot clear a later failure.
+    owed = db.execute("""UPDATE chat_feed_batches SET notice_receipt=?
+        WHERE link_id=? AND scope=? AND uncertain=1 AND visible=1 AND expires>?
+          AND (notice_receipt IS NULL OR (notice_receipt!='sent' AND NOT EXISTS (
+               SELECT 1 FROM chat_subscriptions s WHERE s.receipt=chat_feed_batches.notice_receipt
+                 AND s.state='attempted')))""", (receipt, actor.link_id, scope(actor), now)).rowcount
+    if owed:
+        instruction = f"AVA could not confirm delivery of some earlier call updates. Send {feed} uncertain to see those calls."
+        if card is not None:
+            card["fields"].append(["Earlier updates", instruction])
+        else:
+            text = f"{text}\n{instruction}"
+    return text
+
+
 @dataclass(frozen=True)
 class Budget:
     individual: int
@@ -82,6 +119,7 @@ def reserve(db, row, now, *, individual):
         "INSERT INTO chat_feed_attempts VALUES(?,?,?,?,?)",
         (row["link_id"], row["channel"], row["binding"], now, int(individual)),
     )
+    db.execute("UPDATE chat_call_feed SET last_turn_at=? WHERE link_id=?", (now, row["link_id"]))
     return True
 
 

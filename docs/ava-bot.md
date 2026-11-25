@@ -275,7 +275,9 @@ Newly linked administrators receive a card for each new call handled by an AVA a
 
 Choose **Quiet hours** to see how to set them. For example, send `feed quiet hours 22:00-06:00`. Calls that finish during those hours appear in the next digest. Send `feed digest at 18:30` to change delivery time. AVA uses the installation's time zone.
 
-When calls arrive faster than they can be posted, AVA groups them into a **List calls** card. Open it to see the calls in that update and follow the instructions to open a specific card or get the next page. If delivery was interrupted and AVA could not tell whether the provider accepted it, send `feed uncertain` from the same direct chat to recover the list.
+Changing from **Digest only** to individual cards starts with calls newly recorded after the change. If AVA cannot read Call History, it keeps your digest setting and asks you to try again. Your first card explains the feed if this chat has not received the linking welcome.
+
+When calls arrive faster than they can be posted, AVA groups them into a **List calls** card. Open it to see the calls in that update and follow the instructions to open a specific card or get the next page. AVA gives each waiting recipient a turn before sending a second update to someone in the same round. If a provider receipt is lost, the next delivered card or digest explains how to recover the earlier calls. Send `feed uncertain` in a Slack direct message or `/feed uncertain` in Telegram or WhatsApp to see those lists for seven days.
 
 Choose **Summary and transcript** to view what was recorded. AVA explains what the chat provider can store before sharing call content for the first time. Use the next-part instruction to keep reading a long transcript. Choose **Add note or follow-up** and follow the reply to save a note, follow-up, or call-back request. Open Call History to edit the entry, record an optional callback number or due time, or mark it done. A call-back request is a reminder for the operator.
 

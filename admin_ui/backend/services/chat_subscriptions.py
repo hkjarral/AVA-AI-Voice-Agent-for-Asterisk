@@ -372,12 +372,28 @@ def _prepare(cmd):
         scope = (cmd.channel,cmd.installation_binding)
         if cmd.op == "list":
             items = []
-            for row in db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? ORDER BY updated,handle", scope):
-                if _due(db,store,row,now,zone) is not None:
-                    items.append({"handle":row["handle"],"state":"held" if row["state"]=="held" else "due"})
+            second_turns = []
+            seen_links = set()
+            # The native scheduler consumes this order. Oldest served recipients
+            # go first, with at most one managed slot each before second turns.
+            rows = db.execute("""SELECT s.*, json_extract(s.event_spec,'$.kind') AS kind
+                FROM chat_subscriptions s LEFT JOIN chat_call_feed f ON f.link_id=s.link_id
+                WHERE s.channel=? AND s.binding=? ORDER BY
+                CASE WHEN json_extract(s.event_spec,'$.kind') IN ('operator_feed','operator_digest')
+                     THEN coalesce(f.last_turn_at,0) ELSE s.updated END, s.updated,s.handle""", scope)
+            for row in rows:
+                if _due(db,store,row,now,zone) is None:
+                    continue
+                item = {"handle":row["handle"], "state":"held" if row["state"]=="held" else "due"}
+                if row["kind"] in chat_call_feed.MANAGED_KINDS:
+                    if row["link_id"] in seen_links:
+                        second_turns.append(item)
+                        continue
+                    seen_links.add(row["link_id"])
+                items.append(item)
                 if len(items) == 32:
                     break
-            return {"items":items}
+            return {"items": (items + second_turns)[:32]}
         if cmd.op == "claim":
             row = db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? AND handle=?",
                              (*scope,cmd.handle)).fetchone()
@@ -399,6 +415,10 @@ def _prepare(cmd):
             if cmd.outcome=="held":
                 reason = "template_unavailable" if row["delivery_mode"]=="template" else "delivery_unavailable"
                 return _held(db,row,now,reason)
+            if cmd.outcome=="sent" and row["delivery_mode"]=="text":
+                db.execute("UPDATE chat_feed_batches SET notice_receipt='sent' WHERE notice_receipt=?", (row["receipt"],))
+                if json.loads(row["event_spec"]).get("kind")==chat_call_feed.EVENT_KIND:
+                    db.execute("UPDATE chat_call_feed SET welcomed=1 WHERE link_id=?", (row["link_id"],))
             if cmd.outcome=="uncertain":
                 db.execute("UPDATE chat_feed_batches SET uncertain=1 WHERE receipt=?", (row["receipt"],))
             if cmd.outcome in {"sent","uncertain"} and row["group_id"] is None:
@@ -441,6 +461,8 @@ def _prepare(cmd):
                     return _held(db, row, now, "feed_settings_changed")
             spec["feed_settings"] = prefs
             if kind == chat_call_feed.EVENT_KIND:
+                if occurrence <= row["last_occurrence"]:
+                    return _held(db, row, now, "feed_settings_changed")
                 batch = chat_feed_pacing.pending(db,row,actor,prefs,now,zone)
                 if batch is not None and batch["last_seq"] == occurrence:
                     spec["batch"] = batch["batch"]
@@ -511,6 +533,8 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
             return _held(db, row, now, "feed_settings_changed")
         if not source_available:
             return _held(db, row, now, "source_unavailable")
+        if kind == chat_call_feed.EVENT_KIND and occurrence <= row["last_occurrence"]:
+            return _held(db, row, now, "feed_settings_changed")
         batch = None
         if batch_handle is not None:
             batch = chat_feed_pacing.pending(db, row, actor, feed_settings, now, _zone())
@@ -538,6 +562,10 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                     db.execute(
                         "UPDATE chat_feed_batches SET visible=1,receipt=?,expires=? WHERE batch=?",
                         (_digest(receipt), now + chat_feed_pacing.LIST_LIFETIME, batch_handle),
+                    )
+                if mode["mode"] == "text":
+                    text = chat_feed_pacing.delivery_guidance(
+                        db, row, actor, feed_settings, now, _digest(receipt), card, text
                     )
             if row["group_id"] is None:
                 from services.chat_approval import advance_outbound

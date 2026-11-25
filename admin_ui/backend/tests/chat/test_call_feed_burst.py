@@ -312,11 +312,13 @@ async def test_group_outage_holds_without_cursor_change_then_digest_grant_and_hi
     assert await op("attempt", receipt=claim["receipt"]) == {"state": "held"}
     chat_call_feed.handle(actor, "/feed every call")
     clock[0] += 61
+    for seq in range(7, 11):
+        await seed(seq)
     receipt, packet = await attempted(op, actor)
     batch = packet["card"]["buttons"][0]["item_id"]
     await op("finish", receipt=receipt, outcome="sent")
     with sqlite3.connect(history_path) as db:
-        db.execute("DELETE FROM call_records WHERE id='record-4'")
+        db.execute("DELETE FROM call_records WHERE id='record-8'")
     page = chat_call_feed.list_batch(actor, batch)["text"]
     assert "2. Removed from Call History" in page and page.count("/call open ") == 3
     chat_links.remove_link(actor.link_id, owner=actor.on_behalf_of.id)
@@ -379,3 +381,128 @@ async def test_slack_overflow_commands_are_typeable_and_telegram_budget_is_indep
     assert "/call" not in chat_call_feed.handle(actor, "feed uncertain")
     _, direct = await attempted(telegram, first)
     assert direct["card"]["kind"] == "call_feed"
+
+
+@pytest.mark.asyncio
+async def test_leaving_digest_only_skips_existing_calls_but_keeps_late_recorded_calls(feed, monkeypatch):
+    import os
+
+    store, actor, _, clock, seed, op = feed
+    await seed(0)
+    claimed = await op("claim", handle=actor.link_id)
+    chat_call_feed.handle(actor, "/feed digest only")
+    for index in range(1, 30):
+        await seed(index)
+    with monkeypatch.context() as missing:
+        missing.setenv("CALL_HISTORY_DB_PATH", os.environ["CALL_HISTORY_DB_PATH"] + ".absent")
+        assert "digest only" in chat_call_feed.handle(actor, "/feed every call").lower()
+        assert chat_call_feed.settings(actor).level == "digest_only"
+    assert "set to every call" in chat_call_feed.handle(actor, "/feed every call")
+    try:
+        reply = await op("attempt", receipt=claimed["receipt"])
+    except chat_subscriptions.Conflict:
+        pass
+    else:
+        assert reply == {"state": "held"}
+    assert actor.link_id not in {item["handle"] for item in (await op("list"))["items"]}
+    clock[0] += 65
+    await seed(30, ended=clock[0] - 65)
+    receipt, packet = await attempted(op, actor)
+    assert packet["card"]["kind"] == "call_feed"
+    await op("finish", receipt=receipt, outcome="sent")
+    with store.transaction() as db:
+        assert db.execute("SELECT last_occurrence FROM chat_subscriptions WHERE handle=?", (actor.link_id,)).fetchone()[0] == 31
+
+
+@pytest.mark.asyncio
+async def test_first_card_welcome_and_uncertain_notice_survive_lost_receipt_until_acknowledged(feed):
+    _, actor, other, clock, seed, op = feed
+    for n in range(4):
+        await seed(n)
+    receipt, packet = await attempted(op, actor)
+    assert "welcome" in str(packet["card"]["fields"]).lower() and "/feed" in str(packet["card"]["fields"])
+    clock[0] += 75
+    await op("list")
+    clock[0] += 15
+    receipt, packet = await attempted(op, actor)
+    assert "/feed uncertain" in str(packet["card"]["fields"])
+    assert "welcome" in str(packet["card"]["fields"]).lower()
+    await op("finish", receipt=receipt, outcome="held")
+    clock[0] += 65
+    receipt, packet = await attempted(op, actor)
+    assert "/feed uncertain" in str(packet["card"]["fields"])
+    await op("finish", receipt=receipt, outcome="sent")
+    clock[0] += 301
+    receipt, packet = await attempted(op, actor)
+    assert "/feed uncertain" not in str(packet["card"]["fields"])
+    assert "welcome" not in str(packet["card"]["fields"]).lower()
+    assert "/call list " in chat_call_feed.handle(actor, "/feed uncertain")
+    _, packet = await attempted(op, other)
+    assert "/feed uncertain" not in str(packet["card"]["fields"])
+
+
+@pytest.mark.asyncio
+async def test_uncertain_delivery_is_announced_in_next_digest(feed):
+    _, actor, _, clock, seed, op = feed
+    await seed(0)
+    receipt, _ = await attempted(op, actor)
+    await op("finish", receipt=receipt, outcome="uncertain")
+    chat_call_feed.handle(actor, "/feed digest only")
+    clock[0] += 86400
+    handle = hashlib.sha256(f"ava-call-digest:{actor.link_id}".encode()).hexdigest()[:32]
+    receipt = (await op("claim", handle=handle))["receipt"]
+    digest = await op("attempt", receipt=receipt)
+    assert "/feed uncertain" in digest["text"] and "record-0" not in digest["text"]
+    await op("finish", receipt=receipt, outcome="sent")
+    clock[0] += 86400
+    receipt = (await op("claim", handle=handle))["receipt"]
+    assert "/feed uncertain" not in (await op("attempt", receipt=receipt))["text"]
+
+
+@pytest.mark.asyncio
+async def test_channel_turns_offer_each_due_recipient_a_slot_before_seconds(feed):
+    store, first, second, clock, seed, op = feed
+    actors = [first, second]
+    for i in range(12):
+        account = store.create(f"extra-{i}", "generated-test-password", "admin", [])
+        actors.append(link(account, "telegram", str(3200 + i)))
+    clock[0] = max(clock[0], int(chat_call_feed.settings(actors[-1]).started_at) + 1)
+    await seed(100)
+    receipt, _ = await attempted(op, first)
+    await op("finish", receipt=receipt, outcome="sent")
+    clock[0] += 86400
+    await seed(0)
+    # Each person is due both a digest and a call. An earlier tick already
+    # served the first administrator, and both of their leases are oldest.
+    with store.transaction() as db:
+        db.execute("UPDATE chat_subscriptions SET updated=0 WHERE link_id=?", (first.link_id,))
+        owners = dict(db.execute("SELECT handle,link_id FROM chat_subscriptions"))
+    listed = [owners[row["handle"]] for row in (await op("list"))["items"]]
+    assert len(set(listed[:14])) == 14 and first.link_id not in listed[:13]
+    for item in (await op("list"))["items"][:12]:
+        receipt = (await op("claim", handle=item["handle"]))["receipt"]
+        packet = await op("attempt", receipt=receipt)
+        assert "card" in packet or "text" in packet
+        await op("finish", receipt=receipt, outcome="sent")
+    assert not (await op("list"))["items"]
+    clock[0] += 61
+    next_two = [owners[row["handle"]] for row in (await op("list"))["items"][:2]]
+    assert set(next_two) == set(listed[:14]) - set(listed[:12])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("acknowledged", (True, False))
+async def test_first_card_supplies_welcome_only_if_linking_menu_was_not_confirmed(feed, acknowledged):
+    from api import chat_gateway
+    from .test_call_feed_actions import payload
+
+    _, actor, _, _, seed, op = feed
+    request = payload("/feed welcome", peer=actor.external_id)
+    menu = await chat_gateway.handle_message(request)
+    assert menu["card"]["kind"] == "feed_settings"
+    delivery = {key: value for key, value in request.items() if key not in {"text", "want_receipt"}}
+    for kind in (("check_delivery", "delivered") if acknowledged else ("check_delivery",)):
+        assert await chat_gateway.handle_message({**delivery, "kind": kind, "receipt": menu["receipt"]}) == {"accepted": True}
+    await seed(0)
+    _, packet = await attempted(op, actor)
+    assert ("Welcome to your call feed" in str(packet["card"]["fields"])) is not acknowledged
