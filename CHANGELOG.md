@@ -274,6 +274,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Transfer briefing warnings omit the briefing text. Speech, prompt and greeting previews in the engine and provider adapters are recorded only at DEBUG.
 - Routine speech-recognition logs and hang-up guard warnings now report transcript length. The caller transcript preview is available at DEBUG level.
 - MiniMax reply previews and speech-synthesis text previews now appear only at DEBUG. Routine pipeline events keep the text length and request metadata. Connection Check explains how to reconnect two different Knowledge folders.
 

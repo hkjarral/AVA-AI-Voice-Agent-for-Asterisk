@@ -1474,7 +1474,11 @@ class GoogleLiveProvider(AIProviderInterface):
         if not greeting:
             return
         
-        logger.info("Sending greeting request to Google Live", call_id=self._call_id, greeting_preview=greeting[:50])
+        logger.info("Sending greeting request to Google Live", call_id=self._call_id)
+        logger.debug(
+            "Greeting preview", call_id=self._call_id,
+            greeting_preview=greeting[:50],
+        )
         
         # Per Golden Baseline (docs/case-studies/Google-Live-Golden-Baseline.md):
         # Validated approach for ExternalMedia RTP - send user turn requesting greeting
@@ -1530,6 +1534,9 @@ class GoogleLiveProvider(AIProviderInterface):
             logger.info(
                 "Sent no-input announcement request to Google Live",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Text preview", call_id=self._call_id,
                 text_preview=text[:80],
             )
             return True
@@ -2004,6 +2011,9 @@ class GoogleLiveProvider(AIProviderInterface):
                         "Google Live detected user end-of-call intent",
                         call_id=self._call_id,
                         intent=intent,
+                    )
+                    logger.debug(
+                        "Buffer preview", call_id=self._call_id,
                         buffer_preview=self._input_transcription_buffer[:120],
                     )
 
@@ -2037,6 +2047,9 @@ class GoogleLiveProvider(AIProviderInterface):
                         "Google Live detected assistant farewell intent",
                         call_id=self._call_id,
                         intent=farewell,
+                    )
+                    logger.debug(
+                        "Buffer preview", call_id=self._call_id,
                         buffer_preview=self._output_transcription_buffer[:120],
                     )
         
@@ -2850,6 +2863,9 @@ class GoogleLiveProvider(AIProviderInterface):
                     logger.info(
                         "📢 Sent immediate farewell prompt after hangup_call",
                         call_id=self._call_id,
+                    )
+                    logger.debug(
+                        "Farewell preview", call_id=self._call_id,
                         farewell_preview=farewell[:60],
                     )
                 
@@ -3011,6 +3027,9 @@ class GoogleLiveProvider(AIProviderInterface):
             logger.info(
                 "✅ Forced farewell prompt sent after hangup_call (no audio observed)",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Farewell preview", call_id=self._call_id,
                 farewell_preview=farewell[:80],
             )
         except asyncio.CancelledError:

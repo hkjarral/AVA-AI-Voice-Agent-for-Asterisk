@@ -377,6 +377,9 @@ class OpenAIToolAdapter:
                 response_config["instructions"] = f"Please say the following to the user: {tool_message}"
                 logger.info(
                     "✅ Added speech instructions for tool response",
+                )
+                logger.debug(
+                    "Message preview",
                     message_preview=tool_message[:50] if tool_message else "",
                 )
             else:

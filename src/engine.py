@@ -9130,7 +9130,6 @@ class Engine:
         logger.warning(
             "Attended transfer AI briefing returned unusable text",
             call_id=session.call_id,
-            preview=response_text[:160],
         )
         return None
 
@@ -18021,6 +18020,9 @@ class Engine:
                             logger.warning(
                                 "Pipeline transcript backlog full; dropping oldest transcript",
                                 call_id=call_id,
+                            )
+                            logger.debug(
+                                "Dropped preview", call_id=call_id,
                                 dropped_preview=(dropped or "")[:80] if dropped else "",
                             )
                         except asyncio.QueueEmpty:

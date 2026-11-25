@@ -207,17 +207,19 @@ def test_pipeline_tts_previews_are_only_emitted_at_debug():
     assert not violations, violations
 
 
-def test_caller_transcript_previews_stay_out_of_routine_and_warning_logs():
+def test_speech_and_prompt_previews_stay_out_of_routine_and_warning_logs():
+    fields = {"preview", "transcript_preview", "dropped_preview", "user_preview", "prompt_preview",
+              "text_preview", "greeting_preview", "farewell_preview", "buffer_preview", "message_preview"}
     source = Path(__file__).resolve().parents[1] / "src"
     violations = []
     for file in sorted(source.rglob("*.py")):
         code = file.read_text()
-        if "transcript_preview" not in code:
+        if "preview" not in code:
             continue
         for node in ast.walk(ast.parse(code)):
             if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
                 continue
             if node.func.attr in {"info", "warning", "error", "critical", "exception"}:
-                if any(field.arg == "transcript_preview" for field in node.keywords):
+                if any(field.arg in fields for field in node.keywords):
                     violations.append(f"{file.relative_to(source)}:{node.lineno}")
     assert not violations, violations

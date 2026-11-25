@@ -986,6 +986,9 @@ class DeepgramProvider(AIProviderInterface):
             call_id=self.call_id,
             prompt_source=prompt_source,
             prompt_length=len(think_prompt),
+        )
+        logger.debug(
+            "Prompt preview", call_id=self.call_id,
             prompt_preview=think_prompt[:80] + "..." if len(think_prompt) > 80 else think_prompt,
         )
 

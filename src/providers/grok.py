@@ -705,6 +705,9 @@ class GrokProvider(AIProviderInterface):
             logger.info(
                 "Sent no-input force_message to Grok",
                 call_id=self._call_id,
+            )
+            logger.debug(
+                "Text preview", call_id=self._call_id,
                 text_preview=text[:80],
             )
             return True
@@ -913,8 +916,11 @@ class GrokProvider(AIProviderInterface):
                         logger.info(
                             "🎤 Farewell response.create sent (tools disabled)",
                             call_id=self._call_id,
-                            farewell_preview=farewell_text[:80],
                             modalities=farewell_response.get("modalities"),
+                        )
+                        logger.debug(
+                            "Farewell preview", call_id=self._call_id,
+                            farewell_preview=farewell_text[:80],
                         )
                     except Exception:
                         logger.debug("Failed to send farewell response.create", call_id=self._call_id, exc_info=True)
@@ -1312,6 +1318,9 @@ class GrokProvider(AIProviderInterface):
         logger.info(
             "🎤 Sending greeting response.create",
             call_id=self._call_id,
+        )
+        logger.debug(
+            "Greeting preview", call_id=self._call_id,
             greeting_preview=greeting[:50] + "..." if len(greeting) > 50 else greeting,
         )
 
@@ -2830,8 +2839,11 @@ class GrokProvider(AIProviderInterface):
                         logger.warning(
                             "⚠️  AI used farewell phrase without invoking hangup_call tool (user end-intent not detected)",
                             call_id=self._call_id,
-                            text_preview=text[:100],
                             last_user=self._last_final_user_text[:80],
+                        )
+                        logger.debug(
+                            "Text preview", call_id=self._call_id,
+                            text_preview=text[:100],
                         )
             else:
                 logger.warning(
