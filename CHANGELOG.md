@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Added archive privacy checks for all three chat channels across configuration backups and support downloads.
+
 - Home shows when WhatsApp is holding a report for a customer reply or an approved template, and resolves the alert when delivery can resume.
 
 - Telegram setup now walks operators from verified BotFather through account linking and a confirmed test reply, using the same instructions as the operator manual.
