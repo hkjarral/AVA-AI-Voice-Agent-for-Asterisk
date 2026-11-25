@@ -19,9 +19,10 @@ PROMPT = (
 # Text leaves Core through Telegram plain text, Slack plain-text blocks, or
 # WhatsApp text (which also recognises inline formatting and bare domains).
 _LINK = re.compile(
-    r"(?:\b(?:[a-z][a-z0-9+.-]*:(?://|(?=\S))|www\.)[^\s<>()]+"
+    r"(?:\b(?:[a-z][a-z0-9+.-]*://|(?:mailto|tel|sms|data|file|javascript):|www\.)[^\s<>()]+"
     r"|[\w.+-]+@[\w.-]+"
-    r"|(?<!\w)(?:[\w-]+(?:\.|\[\.\]))+(?:[^\W\d_]{2,}|\d{1,3})(?:[/:?\#][^\s<>]*)?)",
+    r"|(?:\b(?:\d{1,3}\.){3}\d{1,3}\b|\[[a-f\d]*:[a-f\d:]+\]|"
+    r"(?<!\w)(?:[\w-]+(?:\.|\[\.\]))+[^\W\d_]{2,})(?:[/:?#][^\s<>()]*)?)",
     re.I,
 )
 _OUTCOME = re.compile(

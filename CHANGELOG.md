@@ -7,7 +7,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Call cards summarize the redacted conversation with the configured assistant. Separate outcome and tool-warning lines keep a handled call out of the failed-call digest when an optional tool fails. Missing call details include a next step.
+- Call cards summarize the redacted conversation with the configured assistant. Separate outcome and tool-warning lines keep a handled call out of the failed-call digest when an optional tool fails. Prices and times keep their original notation when links are removed. Missing call details include a next step.
 
 - Switching from a daily digest to individual call cards starts at the current call. Busy chat installations give waiting recipients a turn, and the next card or digest explains how to recover updates whose delivery could not be confirmed. Existing linked chats receive a welcome with their first card.
 

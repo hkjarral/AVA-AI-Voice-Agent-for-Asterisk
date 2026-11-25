@@ -491,3 +491,10 @@ def test_each_fixed_call_action_reply_gives_the_operator_a_next_step():
             assert isinstance(reply, ast.Constant), f"Exercise the new reply at line {reply.lineno}"
             value = reply.value
         assert re.search(r"\b(open|ask|choose|edit|read|send|use|tap|try|sign in)\b", value, re.I), value
+
+
+def test_summary_keeps_decimal_prices_and_times_but_strips_bare_ip_addresses():
+    result = cards.call_summary.display_summary(
+        "AVA quoted $35.50 for pickup at 10:30. The caller gave a route via 192.0.2.15.", actor(),
+    )
+    assert "$35.50" in result and "10:30" in result and "192.0.2.15" not in result
