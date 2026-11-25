@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- My Chat and the setup wizard show each Telegram linking step separately, with a primary bot link, a copyable private code and its expiry time. Done refreshes the connected account list.
+
 - My Chat now explains how to recover when code creation fails. Telegram setup shows when linking is ready, and chat settings identify the next step when a change cannot be confirmed.
 
 - Administrators can control chat approval on the AVA Bot page, make an exact proposal available to their own linked direct chat, and review chat revisions and Undo from Home.

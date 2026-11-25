@@ -74,3 +74,32 @@ it.each([
     expect(await screen.findByRole('alert')).toHaveTextContent(expected);
     expect(screen.getByRole('alert')).not.toHaveTextContent('private-error-canary');
 });
+
+it.each([false,true])('walks through the private Telegram link, copy fallback and verified Done, compact=%s',async telegramOnly=>{
+    const copy = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator',Object.assign(Object.create(navigator),{clipboard:{writeText:copy}}));
+    const value='avl_synthetic_code_0123456';
+    const expires=Math.floor(Date.now()/1000)+599;
+    vi.mocked(axios.get).mockResolvedValueOnce({data:[]}).mockResolvedValue({data:[{id:'new',channel:'telegram',external_id:'synthetic-sender'}]});
+    vi.mocked(axios.post).mockResolvedValue({data:{code:value,expires_at:expires,start_url:'https://t.me/FixtureBot?start='+value}});
+    try {
+        render(<MyChatPanel named telegramOnly={telegramOnly}/>);
+        await screen.findByText('You have no linked chats.');
+        fireEvent.click(screen.getByRole('button',{name:'Create linking code'}));
+        const steps=await screen.findByRole('list',{name:'Link Telegram in a direct message'});
+        const rows=steps.querySelectorAll(':scope > li');
+        expect(rows).toHaveLength(3);
+        expect(rows[0]).toContainElement(screen.getByRole('link',{name:'Link in Telegram'}));
+        expect(rows[1]).toContainElement(screen.getByText(value));
+        expect(rows[1]).toContainElement(screen.getByRole('button',{name:'Copy code'}));
+        expect(rows[2]).toContainElement(screen.getByRole('button',{name:'Done'}));
+        expect(steps.parentElement?.querySelector('time')).toHaveAttribute('datetime',new Date(expires*1000).toISOString());
+        fireEvent.click(screen.getByRole('button',{name:'Copy code'}));
+        await waitFor(()=>expect(copy).toHaveBeenCalledWith(value));
+        fireEvent.click(screen.getByRole('button',{name:'Done'}));
+        expect(await screen.findByText('Telegram · synthetic-sender')).toBeVisible();
+        expect(screen.queryByText(value)).toBeNull();
+    } finally {
+        vi.unstubAllGlobals();
+    }
+});

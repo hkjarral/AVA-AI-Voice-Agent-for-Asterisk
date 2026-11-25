@@ -8,6 +8,49 @@ type Channel = keyof typeof apps;
 type Link = { id: string; channel: Channel; external_id: string };
 type Code = { code: string; expires_at: number; start_url?: string };
 
+function LinkingSteps({code, channel, done}: {code: Code; channel: Channel; done: () => void}) {
+    const [copyStatus, setCopyStatus] = useState('');
+    const expires = new Date(code.expires_at * 1000);
+    const telegramLink = channel === 'telegram' && code.start_url &&
+        /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=avl_[A-Za-z0-9_-]+$/.test(code.start_url)
+        ? code.start_url : null;
+
+    async function copy() {
+        try {
+            await navigator.clipboard.writeText(code.code);
+            setCopyStatus('Code copied.');
+        } catch {
+            setCopyStatus('Select the code in the box and copy it manually.');
+        }
+    }
+
+    return <div className="min-w-0 space-y-3 rounded-lg border p-4">
+        <p className="text-sm">This private code expires at{' '}
+            <time dateTime={expires.toISOString()}>{expires.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'})}</time>.
+        </p>
+        <ol aria-label={`Link ${apps[channel]} in a direct message`} className="list-decimal space-y-4 pl-6 marker:font-semibold">
+            {telegramLink && <li>
+                <p>Tap Link in Telegram, then press Start in your bot’s private chat.</p>
+                <a className="mt-2 inline-flex rounded-lg bg-brand px-3 py-2 font-medium text-brand-foreground focus-visible:outline"
+                    href={telegramLink} target="_blank" rel="noreferrer">Link in Telegram</a>
+            </li>}
+            <li>
+                <p>{telegramLink ? 'Or copy this code and send it to your bot in a private message.' :
+                    `Copy this code and send it to your bot in a private message on ${apps[channel]}.`}</p>
+                <div className="mt-2 flex min-w-0 flex-wrap items-center gap-2">
+                    <code className="block max-w-full select-all break-all rounded border bg-muted px-3 py-2">{code.code}</code>
+                    <Button variant="secondary" onClick={()=>void copy()}>Copy code</Button>
+                </div>
+                {copyStatus && <p role="status" className="mt-1 text-sm">{copyStatus}</p>}
+            </li>
+            <li>
+                <p>When the bot confirms your account is linked, come back here and press Done.</p>
+                <Button variant="secondary" className="mt-2" onClick={done}>Done</Button>
+            </li>
+        </ol>
+    </div>;
+}
+
 function linkingError(status: number | undefined, channel: Channel, removing: boolean) {
     if (status === 401) return 'Your session has expired. Sign in again with your named operator account.';
     if (status === 503) return 'Chat link storage is unavailable. Ask your administrator to check Admin storage, then retry.';
@@ -123,31 +166,14 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                                 ))}
                             </Select>
                         </Field>
-                        <Button variant="secondary" disabled={busy} onClick={() => void change()}>
+                        {!code && <Button variant="secondary" disabled={busy} onClick={() => void change()}>
                             Create linking code
-                        </Button>
+                        </Button>}
                     </div>
-                    {code && (
-                        <div role="status" className="space-y-1">
-                            <p>
-                                Send this code to the AVA bot in a direct message on {apps[channel]}
-                                . It expires in ten minutes.
-                            </p>
-                            <code className="select-all">{code.code}</code>
-                            {code.start_url && /^https:\/\/t\.me\/[A-Za-z0-9_]+\?start=avl_[A-Za-z0-9_-]+$/.test(code.start_url) && (
-                                <a className="text-primary underline" href={code.start_url} target="_blank" rel="noreferrer">Link in Telegram</a>
-                            )}
-                            <Button
-                                variant="secondary"
-                                onClick={() => {
-                                    setCode(null);
-                                    setRevision(v => v + 1);
-                                }}
-                            >
-                                Done
-                            </Button>
-                        </div>
-                    )}
+                    {code && <LinkingSteps key={code.code} code={code} channel={channel} done={() => {
+                        setCode(null);
+                        setRevision(v => v + 1);
+                    }}/>}
                     {error && (
                         <p role="alert">
                             {error}{' '}
