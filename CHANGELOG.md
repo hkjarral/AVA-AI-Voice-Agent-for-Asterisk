@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call cards identify a greeting interrupted by a remote release when Asterisk observed the greeting playing and then failing on the same caller channel.
+
 - Viewers with an explicit call content grant can choose to receive the feed from their direct chat. Losing that grant cancels the opt-in. Telegram also gives the Call History playback path if an audio upload cannot be confirmed.
 
 - High-volume call feeds now group exact call lists by recipient and pace delivery across each channel. Operators can reopen an unconfirmed update from their direct chat for seven days.

@@ -27,6 +27,7 @@ import ssl
 from websockets.exceptions import ConnectionClosed
 from websockets.asyncio.client import ClientConnection
 
+from .core.greeting_release import GreetingReleaseObserver
 from .config import AsteriskConfig
 from .logging_config import get_logger
 
@@ -597,11 +598,23 @@ class ARIClient:
             logger.info("Starting ARI event listener.")
             try:
                 # Note: PlaybackFinished is registered by Engine.start(). Avoid duplicate registration here.
+                greetings = GreetingReleaseObserver()
                 async for message in self.websocket:
                     try:
                         event_data = json.loads(message)
                         event_type = event_data.get("type")
                         
+                        if event_type in ("PlaybackStarted", "PlaybackFinished", "ChannelHangupRequest",
+                                          "ChannelDestroyed", "StasisStart"):
+                            interrupted = False
+                            try:
+                                store = getattr(getattr(self, "engine", None), "session_store", None)
+                                interrupted = await greetings.observe(event_data, store)
+                            except Exception:
+                                greetings = GreetingReleaseObserver()
+                            if event_type == "ChannelDestroyed":
+                                event_data["_ava_greeting_interrupted"] = interrupted
+
                         # Handle audio frames from ExternalMedia connections
                         if event_type == "ChannelAudioFrame":
                             channel = event_data.get('channel', {})
@@ -622,6 +635,7 @@ class ARIClient:
                                 # Call the handler with just the event data
                                 asyncio.create_task(handler(event_data))
                     except json.JSONDecodeError as exc:
+                        greetings = GreetingReleaseObserver()
                         logger.warning("Failed to decode ARI event JSON", error_type=type(exc).__name__)
 
                 # A clean iterator end is still a disconnect. Without this branch the outer

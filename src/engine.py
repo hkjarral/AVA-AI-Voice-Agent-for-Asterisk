@@ -10480,18 +10480,23 @@ class Engine:
             # Requests and their cause/soft/source fields cannot identify the
             # initiator. Only destruction confirms that this owning leg ended.
             side = "remote" if destroyed else "unknown"
+            during_greeting = destroyed and event.get("_ava_greeting_interrupted") is True
             if not cause and side == "unknown":
                 return
             if owner is not None:
-                owner.stage_events.hangup(side=side, cause=cause, source="asterisk", terminal_cause=destroyed)
+                owner.stage_events.hangup(side=side, cause=cause, source="asterisk",
+                                          terminal_cause=destroyed, during_greeting=during_greeting)
                 observation = owner.stage_events.hangup_observation
             else:
                 observed = recent[1] + round((time.monotonic() - recent[0]) * 1000)
                 observation = dict(side=side, cause=cause, source="asterisk", at_ms=observed)
+                if during_greeting:
+                    observation["during_greeting"] = True
             if recent:
                 from src.core.call_history import get_call_history_store_async
                 await (await get_call_history_store_async()).update_stage_hangup(
-                    recent[2], observation, terminal_cause=destroyed
+                    recent[2], observation, terminal_cause=destroyed,
+                    record_id=recent[3] if during_greeting and len(recent) > 3 else None,
                 )
         except Exception:
             logger.debug("Channel hangup evidence unavailable", exc_info=True)
@@ -11910,14 +11915,15 @@ class Engine:
                     recent = getattr(self, "_recent_stage_hangups", None)
                     if recent is None:
                         self._recent_stage_hangups = recent = OrderedDict()
-                    recent[session.caller_channel_id] = (time.monotonic(), session.stage_events.elapsed_ms(), call_id)
+                    recent[session.caller_channel_id] = (time.monotonic(), session.stage_events.elapsed_ms(), call_id, record.id)
                     recent.move_to_end(session.caller_channel_id)
                     while recent and (len(recent) > 1024 or time.monotonic() - next(iter(recent.values()))[0] > 120):
                         recent.popitem(last=False)
                     latest_hangup = session.stage_events.hangup_observation
                     if latest_hangup != initial_hangup:
                         await store.update_stage_hangup(call_id, latest_hangup,
-                                                       terminal_cause=session.stage_events.received_terminal_cause)
+                                                       terminal_cause=session.stage_events.received_terminal_cause,
+                                                       record_id=record.id)
                 logger.debug("Call history record saved", call_id=call_id, record_id=record.id)
 
                 # CallHistoryStore.save(...) is dedupe-by-call_id; when a record already exists,

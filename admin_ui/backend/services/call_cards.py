@@ -114,6 +114,9 @@ def _verdict(record):
     if release.startswith("AVA ended the call"):
         return category, "AVA ended the call"
     if release.startswith("ended from the caller's side or by the PBX"):
+        hangup = _map(_map(_map(record.get("diagnostics_snapshot")).get("stage_events")).get("hangup"))
+        if hangup.get("during_greeting") is True and hangup.get("source") == "asterisk":
+            return category, "The call ended during the greeting (from the caller’s side or the phone system)"
         return category, "The call ended from the caller’s side or the phone system"
     if transfer.detail == "transfer requested":
         return category, "Transfer requested; handoff unconfirmed"

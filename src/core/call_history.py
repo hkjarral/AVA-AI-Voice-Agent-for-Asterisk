@@ -1174,15 +1174,20 @@ class CallHistoryStore:
 
         return await asyncio.to_thread(read)
 
-    async def update_stage_hangup(self, call_id: str, observation: dict, *, terminal_cause=False) -> bool:
+    async def update_stage_hangup(self, call_id: str, observation: dict, *, terminal_cause=False, record_id=None) -> bool:
         """Merge delayed ARI release evidence without overwriting other record updates."""
         if not self._enabled:
             return False
 
+        if observation.get("during_greeting") and not record_id:
+            return False
         def merge():
             with self._lock, closing(self._get_connection()) as conn, conn:
                 self._begin_history_write(conn)
-                row = conn.execute("SELECT diagnostics_snapshot FROM call_records WHERE call_id=?", (call_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT diagnostics_snapshot,id FROM call_records WHERE call_id=? AND id=COALESCE(?,id)",
+                    (call_id, record_id),
+                ).fetchone()
                 if not row:
                     return False
                 snapshot = json.loads(row[0] or "{}")
@@ -1194,8 +1199,8 @@ class CallHistoryStore:
                 if merged == prior:
                     return False
                 snapshot["stage_events"]["hangup"] = merged
-                conn.execute(f"UPDATE call_records SET diagnostics_snapshot=?{self._version_update} WHERE call_id=?",
-                             (_history_json(snapshot, {}), call_id))
+                conn.execute(f"UPDATE call_records SET diagnostics_snapshot=?{self._version_update} WHERE id=?",
+                             (_history_json(snapshot, {}), row[1]))
                 if self._export_requested:
                     self._best_effort_export(conn, export_outbox.enqueue_live, call_id)
                 return True

@@ -20,6 +20,8 @@ def merge_hangup(prior, observed, *, terminal_cause=False):
             and prior["source"] == "engine" and observed.get("cause")):
         replace_side = True
     result = (observed if replace_side else prior).copy()
+    if result["side"] == "remote" and observed.get("during_greeting") is True and terminal_cause:
+        result["during_greeting"] = True
     if observed.get("cause") and (terminal_cause or not prior.get("cause")):
         cause = observed
     elif prior.get("cause"):
@@ -204,8 +206,10 @@ class StageRecorder:
             self._first_hangup_signal = signal
         return self._first_hangup_signal == "ava_delete"
 
-    def hangup(self, *, side: HangupSide, cause: str | None, source: Source, terminal_cause=False) -> None:
+    def hangup(self, *, side: HangupSide, cause: str | None, source: Source, terminal_cause=False, during_greeting=False) -> None:
         observation = {"side": side, "cause": cause, "source": source, "at_ms": self.elapsed_ms()}
+        if during_greeting and terminal_cause and side == "remote" and source == "asterisk":
+            observation["during_greeting"] = True
         self._hangup = merge_hangup(self._hangup, observation, terminal_cause=terminal_cause)
         if terminal_cause and cause:
             self.received_terminal_cause = True
