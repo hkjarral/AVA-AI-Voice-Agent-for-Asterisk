@@ -99,7 +99,7 @@ def test_web_mounts_only_sentinel_and_meminfo_and_fixed_project(monkeypatch):
     monkeypatch.setenv("PROJECT_ROOT", "/app/project")
     monkeypatch.setattr(m, "command", fake)
     monkeypatch.setattr(m.os, "getuid", lambda: 1000)
-    m.measure_web({"DockerRootDir": "/var/lib/docker", "ID": "daemon"}, "/install")
+    m.measure_web({"DockerRootDir": "/var/lib/docker", "ID": "daemon", "ServerVersion": "23.0.0"}, "/install")
     runs = [a for a in calls if a[:2] == ["docker", "run"]]
     assert len(runs) == 3
     assert all(

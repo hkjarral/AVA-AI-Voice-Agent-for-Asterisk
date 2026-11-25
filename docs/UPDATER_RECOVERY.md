@@ -15,6 +15,8 @@ If Docker is disconnected, restore the original connection first. If another upd
 3. Run `lslocks` and look for the installation’s `.agent/updates/control.lock` and `.agent/updates/update.lock`. A listed holder means another process is working. Check the modification times of this exact job’s JSON and log in `.agent/updates/jobs/` with `ls -l`. Leave the locks, job files and backups in place. An empty lock list alone cannot establish that cancellation is safe.
 4. After 10 quiet minutes on the correct server, reopen the original job and try cancellation again. If the job or container still cannot be identified, keep the existing services running. Give your host administrator the job ID, times, current commit, container names and statuses. Omit logs, configuration and credentials. Before any manual restoration, identify the matching source and backup and follow the installation’s [update recovery procedure](INSTALLATION.md#update-planner-recovery-including-issue-518).
 
+Web updates and rollback require Docker 23 or later. If the version is older or cannot be verified, [upgrade Docker or use the guarded host CLI](UPDATER_PREFLIGHT.md#docker-version-and-filesystem-identity) when its checks pass. Cancelling a stopped job does not perform a rollback.
+
 ## Failed builds and unhealthy replacement services
 
 1. Open the failed run and its update log. “New containers started, but a service was unhealthy” means AVA confirmed that new containers used new images and Docker reported a health failure. “The replacement runtime could not be verified” means AVA could not confirm what is running. Neither message proves that calls are ready.

@@ -122,3 +122,45 @@ async def test_prelease_hook_uses_shared_spool_and_capacity_policy(monkeypatch):
     monkeypatch.setattr(update_preflight, "check", lambda *args: calls.append(args))
     await system._update_submission_preflight()
     assert calls == [("/verified-install",)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("operation", ["plan", "run", "rollback"])
+@pytest.mark.parametrize("version", ["20.10.24", None])
+async def test_web_version_refusal_blocks_preview_run_and_rollback_before_work(monkeypatch, tmp_path, operation, version):
+    """Exercise normal API admission, preserving the shared guard for each path."""
+    import importlib.util
+    from pathlib import Path
+
+    spec = importlib.util.spec_from_file_location(
+        "web_version_policy", Path(__file__).resolve().parents[3] / "cli/internal/updatepreflight/probe.py"
+    )
+    probe = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(probe)
+    with pytest.raises(probe.Refusal) as refusal:
+        probe.require_web_version({"ServerVersion": version})
+    detail = str(refusal.value)
+    monkeypatch.setattr(update_preflight.subprocess, "run", lambda *a, **kw: SimpleNamespace(
+        returncode=2, stdout=json.dumps({"ok": False, "detail": detail})))
+    monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
+    monkeypatch.setattr(system, "_current_project_head_sha", lambda: "a" * 40)
+    marker, image, runner = Mock(), Mock(), Mock()
+    monkeypatch.setattr(system, "_write_update_job_marker", marker)
+    monkeypatch.setattr(system, "_ensure_updater_image_for_ref", image)
+    monkeypatch.setattr(system, "_run_updater_ephemeral", runner)
+    update_preflight.invalidate()
+    with pytest.raises(HTTPException) as failure:
+        if operation == "plan":
+            await system.updates_plan()
+        elif operation == "run":
+            await system.updates_run(system.UpdateRunRequest())
+        else:
+            await system.updates_rollback(system.UpdateRollbackRequest(from_job_id="b" * 32))
+    assert failure.value.status_code == 409
+    assert "Web updates and rollback require Docker 23 or later" in failure.value.detail
+    assert ("20.10.24" if version else "could not verify") in failure.value.detail
+    marker.assert_not_called()
+    image.assert_not_called()
+    runner.assert_not_called()
+    assert not (tmp_path / ".agent").exists()

@@ -191,6 +191,8 @@ Inspect the JSON document with `POST /api/agents/import/inspect`. After reviewin
 
 ### Before starting an update
 
+Web updates and rollback require **Docker 23 or later**. When the installed version is older or cannot be verified, AVA stops before starting work. Either [upgrade Docker](https://docs.docker.com/engine/install/) and return to Updates, or run the guarded host commands below. Older Docker remains supported by the host CLI only when its checks pass.
+
 Open **System → Updates** and review the preview before confirming. AVA checks available disk space, memory and swap, the Docker build tools, and whether both updater processes can write their job files. A preview is an estimate: successful measurements may be reused for less than 60 seconds, and AVA checks again before starting work. A passed preview does not reserve space or prove that calls will work after the update.
 
 On the installation's Docker host, `agent update --plan` shows the proposed update. With a current CLI and Python 3, `agent update-preflight --services ai_engine,admin_ui` checks that example component set without changing source or images. Use the components selected by your preview; add `local_ai_server` only if selected. An older CLI may not provide this command. If a check fails, follow its instructions before trying again; do not delete recovery images or bypass the check. See [Understanding the update capacity check](UPDATER_PREFLIGHT.md).

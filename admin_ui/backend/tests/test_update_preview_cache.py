@@ -140,6 +140,9 @@ def test_key_tracks_actual_daemon_container_policy_and_source_metadata(tmp_path,
     assert p._measurement_key('/host/install',(),())!=initial
     job.unlink()
     assert p._measurement_key('/host/install',(),())==initial
+    info['ServerVersion']='23.0.0'
+    assert p._measurement_key('/host/install',(),())!=initial
+    info['ServerVersion']='20.10.24'
     info['ID']='another-daemon'
     assert p._measurement_key('/host/install',(),())!=initial
     info['ID']='daemon-one';admin['Id']='c'*64

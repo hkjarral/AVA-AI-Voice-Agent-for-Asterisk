@@ -346,121 +346,16 @@ def check_builder():
 
 
 
-def _legacy_guidance():
+def _host_identity_guidance():
     return (
-        "The Web check cannot verify this Docker host's storage identity. No capacity result is assumed. "
+        "This Docker host's storage identity could not be verified. No capacity result is assumed. "
         "1. On the installation host, run agent update-preflight with the intended components. "
         "2. If its native Docker-process/filesystem checks pass, use the normal guarded host CLI update. "
         "3. If that check also cannot identify the host, keep the installation unchanged and contact support; do not substitute a socket path or another filesystem."
     )
 
 
-def measure_overlay(metadata):
-    """Legacy Docker proof using only this helper's own immutable overlay.
-
-    The caller inspected the exact created container. Its actual root mount
-    must match that inspection's upperdir and device; an ID echo alone is not
-    host evidence. No DockerRootDir, host root, PID namespace or socket mount.
-    """
-    try:
-        identifier, upper, root = (metadata[key] for key in ("container_id", "upper_dir", "docker_root"))
-        if (
-            not re.fullmatch(r"[a-f0-9]{64}", identifier)
-            or metadata.get("driver") != "overlay2"
-            or not re.fullmatch(r"/[A-Za-z0-9_./-]+", root)
-            or os.path.normpath(root) != root
-            or not re.fullmatch(re.escape(root) + r"/overlay2/[a-f0-9]{64}/diff", upper)
-        ):
-            raise ValueError()
-        with open("/etc/hostname", encoding="ascii") as stream:
-            if stream.read(256).strip() != identifier[:12]:
-                raise ValueError()
-        with open("/proc/self/mountinfo", encoding="utf-8") as stream:
-            report = stream.read(2 * 1024 * 1024 + 1)
-        if len(report) > 2 * 1024 * 1024:
-            raise ValueError()
-        roots = []
-        for line in report.splitlines():
-            left, separator, right = line.partition(" - ")
-            fields, filesystem = left.split(), right.split()
-            if len(fields) >= 6 and fields[4] == "/":
-                roots.append((fields, filesystem))
-        if len(roots) != 1:
-            raise ValueError()
-        fields, filesystem = roots[0]
-        if len(filesystem) != 3 or filesystem[0] != "overlay":
-            raise ValueError()
-        options = filesystem[2].split(",")
-        if [value[9:] for value in options if value.startswith("upperdir=")] != [upper]:
-            raise ValueError()
-        device = os.stat("/").st_dev
-        if fields[2] != str(os.major(device)) + ":" + str(os.minor(device)):
-            raise ValueError()
-        m = memory("/meminfo")
-        project = os.stat("/project", follow_symlinks=False)
-        return {
-            "verified_container": identifier, "identity_method": "overlay_mount",
-            "docker_free": free("/"), "project_free": free("/project"),
-            "snapshot_required": 2 * G, "same_filesystem": None,
-            # Overlay st_dev cannot establish whether the project shares its
-            # backing disk. Charge both allowances until independence is proved.
-            "shared_capacity_unknown": True,
-            "mem_total": m["MemTotal"], "mem_available": m["MemAvailable"], "swap_free": m["SwapFree"],
-            "project_uid": project.st_uid, "project_gid": project.st_gid,
-            "spool_exists": os.path.isdir("/project/.agent/updates/jobs"),
-        }
-    except (OSError, KeyError, TypeError, ValueError):
-        raise Refusal(_legacy_guidance()) from None
-
-
-def _measure_legacy_web(info, project, admin, image, source, base):
-    current = os.environ.get("HOSTNAME", "")
-    if (not re.fullmatch(r"[a-f0-9]{12,64}", current)
-            or not str(admin.get("Id", "")).startswith(current)
-            or info.get("Driver") != "overlay2"):
-        raise Refusal(_legacy_guidance())
-    created = None
-    try:
-        created = command(
-            ["docker", "create", *[arg for arg in base[2:] if arg != "--rm"], "-i", "--name=ava-preflight-" + uuid.uuid4().hex,
-             "--user=0:0", "--mount", "type=bind,src=" + project + ",dst=/project,readonly",
-             "--mount", "type=bind,src=/proc/meminfo,dst=/meminfo,readonly",
-             image, "-c", source, "--helper", "measure-overlay"]
-        ).strip()
-        if not re.fullmatch(r"[a-f0-9]{64}", created):
-            created = None
-            raise Refusal(_legacy_guidance())
-        rows = json.loads(command(["docker", "inspect", "--type", "container", created]))
-        if len(rows) != 1:
-            raise Refusal(_legacy_guidance())
-        row = rows[0]
-        driver = row.get("GraphDriver") or {}
-        upper = (driver.get("Data") or {}).get("UpperDir")
-        if (row.get("Id") != created or row.get("Image") != image
-                or row.get("Config", {}).get("Hostname") != created[:12]
-                or driver.get("Name") != "overlay2" or not isinstance(upper, str)):
-            raise Refusal(_legacy_guidance())
-        metadata = {"container_id": created, "upper_dir": upper,
-                    "docker_root": info["DockerRootDir"], "driver": driver["Name"]}
-        measured = json.loads(command(["docker", "start", "--attach", "--interactive", created], input=json.dumps(metadata)))
-        if measured.get("verified_container") != created or measured.get("identity_method") != "overlay_mount":
-            raise Refusal(_legacy_guidance())
-        after = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
-        if any(after.get(key) != info.get(key) for key in ("ID", "DockerRootDir", "Driver")):
-            raise Refusal(_legacy_guidance())
-        return measured
-    except (OSError, KeyError, TypeError, ValueError, Refusal):
-        raise Refusal(_legacy_guidance()) from None
-    finally:
-        if created is not None:
-            command(["docker", "rm", "--force", created])
-
 def helper(mode, expected_id):
-    if mode == "measure-overlay":
-        raw = sys.stdin.read(4097)
-        if len(raw) > 4096:
-            raise Refusal(_legacy_guidance())
-        return measure_overlay(json.loads(raw))
     if mode in {"spool", "spool-only"}:
         if mode == "spool-only":
             check_runner_spool("/project")
@@ -489,7 +384,30 @@ def helper(mode, expected_id):
     }
 
 
+def require_web_version(info):
+    """Refuse unsupported/unknown Web daemons before any helper or build work."""
+    value = info.get("ServerVersion") if isinstance(info, dict) else None
+    version = (
+        re.fullmatch(
+            r"([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,5}(?:[-+~][A-Za-z0-9._+~-]{1,48})?", value
+        )
+        if isinstance(value, str)
+        else None
+    )
+    if version and int(version.group(1)) >= 23:
+        return
+    installed = f"Docker {value} is installed. " if version else "AVA could not verify the installed Docker version. "
+    raise Refusal(
+        installed + "Web updates and rollback require Docker 23 or later. "
+        "1. Upgrade Docker using https://docs.docker.com/engine/install/ and try again from this page. "
+        "2. Or, from the AVA installation directory on the server, run `agent update --plan`, "
+        "then `agent update-preflight --services ai_engine,admin_ui` with the components selected by that plan. "
+        "If its checks pass, use the normal guarded `agent update`. If any check fails, keep the installation unchanged and follow its instructions."
+    )
+
+
 def measure_web(info, project):
+    require_web_version(info)
     # Only reuse this running Admin image, by immutable digest. Never pull/build
     # a helper to learn whether pulling/building is safe.
     container = json.loads(
@@ -538,26 +456,22 @@ def measure_web(info, project):
         "--memory=64m",
         "--entrypoint=python3",
     ]
-    version = re.match(r"([0-9]{1,3})\.", str(info.get("ServerVersion", "")))
-    if version and int(version.group(1)) < 23:
-        measured = _measure_legacy_web(info, project, container, image, source, base)
-    else:
-        mounts = [
-            "--mount",
-            "type=bind,src=" + project + ",dst=/project,readonly",
-            "--mount",
-            "type=bind,src=" + info["DockerRootDir"] + "/engine-id,dst=/sentinel,readonly",
-            "--mount",
-            "type=bind,src=/proc/meminfo,dst=/meminfo,readonly",
-        ]
-        measured = json.loads(
-            command(
-                base
-                + ["--user=0:0"]
-                + mounts
-                + [image, "-c", source, "--helper", "measure", "--expected-id", info["ID"]]
-            )
+    mounts = [
+        "--mount",
+        "type=bind,src=" + project + ",dst=/project,readonly",
+        "--mount",
+        "type=bind,src=" + info["DockerRootDir"] + "/engine-id,dst=/sentinel,readonly",
+        "--mount",
+        "type=bind,src=/proc/meminfo,dst=/meminfo,readonly",
+    ]
+    measured = json.loads(
+        command(
+            base
+            + ["--user=0:0"]
+            + mounts
+            + [image, "-c", source, "--helper", "measure", "--expected-id", info["ID"]]
         )
+    )
     if measured["project_uid"] != 0 and os.getuid() != measured["project_uid"]:
         raise Refusal(
             "Update preflight: the normal Admin UID differs from the non-root checkout owner. The normal runner refuses mixed-owned updater state; use the documented installation-owner host CLI recovery instead of creating a Web job or changing ownership automatically."
@@ -607,8 +521,14 @@ def check_storage_shape(info):
 
 
 def run(project, services):
-    check_builder()
-    info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
+    web = os.environ.get("AAVA_PREFLIGHT_WEB") == "1"
+    if web:
+        info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
+        require_web_version(info)
+        check_builder()
+    else:
+        check_builder()
+        info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
     check_storage_shape(info)
     if os.environ.get("AAVA_PREFLIGHT_WEB") == "1":
         # A Web refusal must not repeat the same three helpers or fall back to
@@ -623,9 +543,9 @@ def run(project, services):
             elif isinstance(error, Refusal):
                 raise
             else:
-                raise Refusal(_legacy_guidance()) from error
+                raise Refusal(_host_identity_guidance()) from error
     required = requirements(services)
-    if measured.get("same_filesystem") or measured.get("shared_capacity_unknown"):
+    if measured.get("same_filesystem"):
         required["disk"] += measured.get("snapshot_required", 2 * G)
     assess(required, measured)
     if os.environ.get("AAVA_PREFLIGHT_WEB") != "1":
@@ -636,7 +556,7 @@ def run(project, services):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--project")
-    parser.add_argument("--helper", choices=["measure", "measure-overlay", "spool", "spool-only"])
+    parser.add_argument("--helper", choices=["measure", "spool", "spool-only"])
     parser.add_argument("--expected-id", default="")
     parser.add_argument("--services", default="")
     args = parser.parse_args()

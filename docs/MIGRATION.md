@@ -184,6 +184,8 @@ records the later tag authorization and artifact verification.
 
 ### Update resource and job-directory preflight
 
+Web updates and rollback require **Docker 23 or later**. If Docker is older or its version cannot be verified, AVA refuses before starting helper or update work. [Upgrade Docker](https://docs.docker.com/engine/install/) and try again from Updates, or use the guarded host CLI: from the installation directory run `agent update --plan`, then `agent update-preflight --services ai_engine,admin_ui` with the selected components. Continue with the normal `agent update` only if its checks pass. The older-Docker host path was verified on native rootless Docker 20.10.24; it does not bypass resource, identity or active-call checks.
+
 The disk figures below are conservative planning allowances, not measured build minima. Read-only native image-set sizes and the limits of the available build trace are recorded in [Understanding the update capacity check](UPDATER_PREFLIGHT.md). Web preview measurements may be reused for less than 60 seconds; actual writes always run fresh checks.
 
 

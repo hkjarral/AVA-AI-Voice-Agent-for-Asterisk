@@ -886,6 +886,11 @@ const UpdatesPage = () => {
         </div>
 
         <div className="space-y-3">
+          <p className="text-sm text-muted-foreground">
+            Web updates and rollback require Docker 23 or later. See the{' '}
+            <a className="underline" href="https://docs.docker.com/engine/install/" target="_blank" rel="noopener noreferrer">Docker installation guide</a>.
+            {' '}On older Docker, use the guarded host CLI only if its preflight checks pass.
+          </p>
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
             <div>
               <div className="text-xs text-muted-foreground mb-2">Update target</div>

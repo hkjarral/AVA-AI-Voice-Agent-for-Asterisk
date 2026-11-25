@@ -30,7 +30,9 @@ and text-to-speech pipelines, managed through a self-hosted Admin UI.
 ## Quick Start
 
 For a fresh installation, use a Linux x86_64 host with Docker Compose v2 and an
-Asterisk 18+ / FreePBX system with ARI enabled. Cloud configurations start with
+Asterisk 18+ / FreePBX system with ARI enabled. Web updates and rollback require
+Docker 23 or later. On older Docker, use the guarded host CLI only when
+`agent update-preflight` passes. Cloud configurations start with
 2 CPU cores and 4 GB RAM; local inference needs additional resources. Check
 [supported platforms](docs/SUPPORTED_PLATFORMS.md) and
 [transport compatibility](docs/Transport-Mode-Compatibility.md) first; some

@@ -224,6 +224,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Call history now records observed call stages, including validated caller audio, attributed output writes, tool results, PBX transfer acknowledgements, and hangup evidence when available.
 ### Changed
 
+- Web updates and rollback now require Docker 23 or later and refuse older or unverified versions before helper or update work. The refusal names a verified installed version and offers Docker upgrade or the guarded host CLI, which remains supported on older daemons whose checks pass.
+
 - Requesting a backup-engine switch in chat now checks the configured provider during card preparation. The card says which connection, model or account check passed, and an expired or failed check prevents the switch.
 
 - Chat reviews show the exact words cited for a proposed change. A model-prepared call can use a formatted phone number when its digits and leading plus match the operator’s message.
@@ -302,7 +304,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 ### Fixed
 
-- Update previews reuse successful capacity measurements for less than one minute and describe refusals as forecasts; every write still checks fresh. Missing Buildx has its own installation guidance. Older Docker Web checks require exact helper-overlay evidence or direct host verification, and recorded native image sizes are distinguished from planning allowances and unmeasured build peaks.
+- Update previews reuse successful capacity measurements for less than one minute and describe refusals as forecasts; every write still checks fresh. Missing Buildx has its own installation guidance. Web checks require Docker 23 or later; older daemons can use the guarded host CLI when its native checks pass. Recorded image sizes are distinguished from planning allowances and unmeasured build peaks.
 
 
 - Built-in tool discovery uses the resolved checkout root after installed libraries, preserving the MCP SDK import across packaged and native layouts.

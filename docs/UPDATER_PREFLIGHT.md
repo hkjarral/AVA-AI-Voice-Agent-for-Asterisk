@@ -12,19 +12,16 @@ If the check says **Docker Buildx is missing**, repair the environment that actu
 2. For Web updates, install or rebuild a matching AVA Admin/updater image containing Buildx. Installing the plugin only on the host does not add it inside the container.
 3. Run `docker buildx version` in that same environment and retry. A plugin that exists but cannot inspect its worker receives a different connection/worker message.
 
-## Older Docker and filesystem identity
+## Docker version and filesystem identity
 
-AVA must measure the Docker host, not substitute the Admin container's unrelated filesystem. Where Docker supplies `DockerRootDir/engine-id`, the existing narrow identity-file check remains in use.
+**Web updates and rollback require Docker 23 or later.** An older or unverified Docker version stops the Web check before any helper, image preparation or update starts. AVA reports the installed version when it can verify it and gives two choices:
 
-For a known pre-23 Docker with `overlay2`, Web preflight can use an immutable locally installed Admin-image helper. It inspects that exact helper's full container ID, image ID and overlay upper directory, then requires the helper's own hostname, root mount options and device to match. It mounts only the selected project and fixed host memory information; it gets no Docker socket, Docker root directory, host root, host PID namespace, extra capabilities or network. If separate project/Docker backing disks cannot be proved, AVA charges both allowances to the Docker budget.
+1. [Upgrade Docker](https://docs.docker.com/engine/install/) to 23 or later, then try again from Updates.
+2. From the AVA installation directory on the server, run `agent update --plan`, then `agent update-preflight --services ai_engine,admin_ui` using the components selected by that plan. Add `local_ai_server` only if selected. If the checks pass, use the normal guarded `agent update`; otherwise follow the refusal instructions and keep the installation unchanged.
 
-This fallback is deliberately narrow. Missing or conflicting overlay metadata, another storage implementation, a changed daemon or an unidentifiable current Admin process refuses the Web check. The pre-23 positive path has synthetic shape tests; the available native rehearsal daemon uses Docker 29's different snapshotter, so this is not a claim of native pre-23 qualification.
+The host CLI remains supported on older Docker when its checks pass. Native rootless Docker 20.10.24 with overlay2 and no engine-id passed this check. That does not qualify Web updates on Docker 20: the isolated test daemon could not start a standard container under its normal AppArmor policy. No host security policy was changed to make it pass.
 
-When a Web check cannot identify the host:
-
-1. On the actual installation host, run `agent update-preflight --services ai_engine,admin_ui` (include `local_ai_server` only when selected).
-2. If its direct Docker-process/filesystem checks pass, use the normal guarded host CLI update. The native Linux fallback requires a positively identified local `dockerd` peer and matching process-root or mount/device evidence; a socket path or daemon ID alone is insufficient.
-3. If that check cannot identify the host either, keep the installation unchanged and contact support. Do not invent an identity file, guess another disk or bypass the normal checks.
+AVA measures the Docker host rather than substituting the Admin container's filesystem. Web checks require Docker's engine-id file and the existing narrow identity check. The native Linux host fallback requires a positively identified local `dockerd` peer and matching process-root or mount/device evidence; a socket path or daemon ID alone is insufficient. Unknown storage or an unreachable Docker server still refuses the check, regardless of Docker version. Do not invent an identity file, guess another disk or bypass the normal checks.
 
 ## What the disk allowances mean
 
@@ -40,6 +37,6 @@ Read-only measurements on 25 November 2026 from the isolated ARM64 Linux/rootles
 
 The existing updater images separately reported 403,165,842 bytes (0.375 GiB) for d3aade54 and 545,608,077 bytes (0.508 GiB) for v7.7.5. These installed-image values do not measure updater-image preparation peak space.
 
-The upper bound double-counts shared layers. The lower bound excludes layers shared with any other image on that daemon, including retained recovery and fixture images. Neither is a measurement of peak build space, reclaimable space or the next update's incremental cost. Exact image IDs, layer IDs and native Size/SharedSize evidence are retained with the private RC receipt.
+The upper bound double-counts shared layers. The lower bound excludes layers shared with any other image on that daemon, including retained recovery and fixture images. Neither is a measurement of peak build space, reclaimable space or the next update's incremental cost. These values describe only the measured installation and do not establish a required minimum for other systems.
 
-Clean, separate peak-build measurements for those two selected image sets are **not available**. The existing warm re-upgrade trace includes Local AI, retained caches, service replacement and earlier rollback work; it cannot isolate per-set build peaks. Its five-second samples observed minimum guest free space of about 34.07 GiB and peak swap use of about 1.71 GiB, with no new OOM after adding swap. Those are historical sampled observations, not guaranteed instantaneous extrema or requirements. Current candidate-image build peaks remain unqualified. Keep retained runtime/recovery images and protect the recovery snapshot; follow the operator's separately reviewed storage guidance rather than treating image Size as disposable space.
+Clean, separate peak-build measurements for those two selected image sets are **not available**. The existing warm re-upgrade trace includes Local AI, retained caches, service replacement and earlier rollback work; it cannot isolate per-set build peaks. Its five-second samples observed minimum guest free space of about 34.07 GiB and peak swap use of about 1.71 GiB, with no new OOM after adding swap. Those are historical sampled observations, not guaranteed instantaneous extrema or requirements. Peak space for other image sets has not been measured. Keep retained runtime/recovery images and protect the recovery snapshot; follow the operator's separately reviewed storage guidance rather than treating image Size as disposable space.

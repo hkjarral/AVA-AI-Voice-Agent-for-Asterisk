@@ -849,3 +849,9 @@ describe('explicit failed build retry', () => {
     expect(axios.post).not.toHaveBeenCalled();
   });
 });
+
+it('shows the Web Docker minimum and a fixed official upgrade guide beside preview', () => {
+  render(<UpdatesPage />);
+  expect(screen.getByText(/Web updates and rollback require Docker 23 or later/)).toBeVisible();
+  expect(screen.getByRole('link', { name: 'Docker installation guide' })).toHaveAttribute('href', 'https://docs.docker.com/engine/install/');
+});
