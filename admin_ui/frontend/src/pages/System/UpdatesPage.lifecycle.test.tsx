@@ -654,7 +654,7 @@ describe('uncertain submission recovery', () => {
 
 describe('immutable rollback source', () => {
   it.each(['moved', 'missing provenance'])('keeps the %s backup visible with manual verification instead of Rollback', async kind => {
-    const reason = `Rollback source ${kind}. Keep this backup; manually verify the source or offline snapshot before recovery.`;
+    const reason = kind === 'moved' ? 'This backup is from before a later update, so AVA will not restore it on top of the newer version. 1. Open Updates and use Rollback on the newest update (2026-11-25 08:00 UTC; job ID newest-job) if offered. 2. Contact support with job ID old-job.' : 'AVA cannot verify which version this backup belongs to. 1. Open Updates and inspect the newest update. 2. Keep this backup and contact support with job ID old-job.';
     const writeText = vi.fn().mockResolvedValue(undefined);
     Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
     loadHistory = async () => ({ data: { jobs: [{ ...failedJob, rollback_source: { available: false, reason } }] } });
@@ -666,7 +666,8 @@ describe('immutable rollback source', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Copy verification' }));
     await waitFor(() => expect(writeText).toHaveBeenCalled());
     const text = writeText.mock.calls[0][0] as string;
-    expect(text).toContain('Manually verify');
+    expect(text).toContain('contact support with job ID old-job');
+    expect(text).not.toContain('offline snapshot');
     expect(text).not.toMatch(/git checkout|cp --|docker compose/);
     expect(axios.post).not.toHaveBeenCalled();
   });
@@ -675,7 +676,7 @@ describe('immutable rollback source', () => {
     render(<UpdatesPage />);
     await check();
     expect(screen.queryByRole('button', { name: 'Rollback' })).not.toBeInTheDocument();
-    expect(screen.getByText(/manually verify the recorded source/i)).toBeInTheDocument();
+    expect(screen.getByText(/cannot verify which version this backup belongs to/i)).toBeInTheDocument();
   });
   it('copies source and HEAD guards before configuration or services', async () => {
     const writeText = vi.fn().mockResolvedValue(undefined);
@@ -687,7 +688,9 @@ describe('immutable rollback source', () => {
     const script = writeText.mock.calls[0][0] as string;
     expect(script).toContain('set -e');
     expect(script).toContain('refs/heads/synthetic-backup^{commit}');
-    expect(script.indexOf('Rollback source has moved')).toBeLessThan(script.indexOf('git checkout'));
+    expect(script).toContain('AVA cannot verify this backup version');
+    expect(script).not.toContain('offline');
+    expect(script.indexOf('AVA cannot verify this backup version')).toBeLessThan(script.indexOf('git checkout'));
     expect(script.indexOf('Rollback HEAD mismatch')).toBeLessThan(script.indexOf('cp --'));
     expect(script).toContain('a'.repeat(40));
   });

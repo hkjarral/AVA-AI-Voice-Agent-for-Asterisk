@@ -235,9 +235,21 @@ backing up the wrong file. Use the manual upgrade path with coherent snapshots o
 the actual configured files and bind mounts; never temporarily unset an override
 to bypass this check.
 
-For GUI rollback, choose the original job whose pre-update revision is the desired
-baseline, not a later retry already at the newer commit. The updater image embeds
-the compatible build helper so rollback to older source still works. Successful
+For GUI rollback, use **Rollback** on the newest update only when it is offered.
+AVA compares the saved version with that job's recovery branch again before any
+restore. After a re-upgrade, an older backup may no longer match: keep it and
+contact support with its job ID instead of selecting it or moving its branch.
+If Rollback is unavailable on the newest run, contact support; do not choose an
+older run to bypass the refusal. The call override does not override this check.
+The updater does not verify an offline bundle as an alternative authority.
+
+For the first rollback from a historical 7.x updater, use the supervisor's
+independently verified, off-checkout recovery snapshot instead of that job's
+Rollback button. If the upgrade failed before checkout, the old Admin and runner
+still have no saved-version guard. Follow the numbered
+[supervisor rollback steps](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade),
+including independent source/image checks after every step. The updater image
+embeds the compatible build helper so rollback to older source still works. Successful
 rollback archives pending forward actions under `.agent/updates/rolled-back/`;
 failed rollback keeps them for another rollback attempt. For a manual rollback,
 retain the journal until the restored revision's builds/recreations and health

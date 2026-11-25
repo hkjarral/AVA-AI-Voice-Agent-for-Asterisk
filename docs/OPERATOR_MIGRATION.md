@@ -125,6 +125,12 @@ databases. Returning all the way to a pre-v7.4 YAML runtime therefore requires b
 older application release and its matching pre-v7.4 configuration. Preserve the v7.4
 databases separately so a later forward upgrade can recover them.
 
+### Choosing a rollback run
+
+Use **Rollback** on the newest update only when AVA offers it. AVA checks the backup's saved version again before restoring anything. After a re-upgrade, an older backup may be refused; keep it and contact support with its job ID. Missing verification details do not prove that a backup moved. If the newest run has no Rollback action, contact support rather than choosing an older backup or changing the recorded source.
+
+For the first historical 7.x rollback, the supervisor must use the independently verified, off-checkout recovery snapshot instead of that job's Rollback button. A failure before checkout leaves the old Admin and runner in place, with no immutable rollback guard. The updater does not implement offline-bundle verification. Follow the numbered [supervisor rollback steps](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade): verify `git rev-parse HEAD` independently after each apply/failure/rollback/re-upgrade, compare actual running images, and then check effective configuration and preserved Agent/History/account state. Keep calls stopped until recovery and the approved phone-route check pass; review any newer data before restoring a historical database snapshot.
+
 ## Post-migration verification
 
 1. Confirm the expected Agent count, display names/slugs, default, and active states.

@@ -6061,62 +6061,61 @@ async def updates_run(body: UpdateRunRequest):
     return UpdateRunResponse(job_id=job_id)
 
 
-def _rollback_source_status(job: dict) -> dict:
-    """Verify this job's immutable source against its exact local branch (no fetch)."""
-    manual = " Keep this backup; manually verify the recorded source or offline snapshot before recovery."
+def _rollback_source_probe(job: dict) -> dict:
+    """Fresh exact local branch read; no fetch, no shared cache, no fallback."""
     sha = job.get("pre_update_sha")
     branch = job.get("pre_update_branch")
     if not isinstance(sha, str) or not re.fullmatch(r"[0-9a-f]{40}", sha):
-        return {
-            "available": False,
-            "reason": "Rollback source provenance is missing or malformed." + manual,
-        }
+        return {"available": False, "_kind": "missing"}
     result = {"available": False, "expected_sha": sha}
-    if not isinstance(branch, str) or not re.fullmatch(
-        r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}", branch
-    ):
-        return {
-            **result,
-            "reason": "Rollback source branch is missing or malformed." + manual,
-        }
+    if (not isinstance(branch, str) or not re.fullmatch(r"[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}", branch)
+        or ".." in branch or "//" in branch or branch.endswith(("/", "."))
+        or any(part.startswith(".") or part.endswith(".lock") for part in branch.split("/"))):
+        return {**result, "_kind": "missing"}
     root = os.getenv("PROJECT_ROOT", "/app/project")
-    command = ["git", "-c", f"safe.directory={root}", "-C", root]
     try:
-        valid = subprocess.run(
-            command + ["check-ref-format", f"refs/heads/{branch}"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-        )
-        if valid.returncode:
-            raise ValueError("invalid branch")
-        proc = subprocess.run(
-            command + ["rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
-            capture_output=True,
-            text=True,
-            timeout=1.5,
-        )
+        # The closed branch grammar above excludes every revision operator.
+        # Preserve the commit-type proof in the one exact Git read.
+        proc = subprocess.run(["git", "-c", f"safe.directory={root}", "-C", root,
+            "rev-parse", "--verify", f"refs/heads/{branch}^{{commit}}"],
+            capture_output=True, text=True, timeout=1.5)
         actual = (proc.stdout or "").strip()
         if proc.returncode or not re.fullmatch(r"[0-9a-f]{40}", actual):
             raise ValueError("unavailable branch")
     except (OSError, ValueError, subprocess.SubprocessError):
-        return {
-            **result,
-            "reason": "Rollback source cannot be verified locally." + manual,
-        }
+        return {**result, "_kind": "unavailable"}
     if actual != sha:
-        return {
-            **result,
-            "actual_sha": actual,
-            "reason": "Rollback source branch has moved from its recorded commit."
-            + manual,
-        }
-    return {
-        **result,
-        "available": True,
-        "actual_sha": actual,
-        "reason": "Source matches the recorded pre-update commit; the runner will verify it again.",
-    }
+        return {**result, "actual_sha": actual, "_kind": "mismatch"}
+    return {**result, "available": True, "actual_sha": actual}
+
+
+def _rollback_source_result(job, probe, newest):
+    from services.rollback_guidance import refusal
+    result = {key: value for key, value in probe.items() if key != "_kind"}
+    result["reason"] = ("The saved version matches this backup. AVA will check again before restoring it."
+        if result["available"] else refusal(job, probe.get("_kind"), newest))
+    return result
+
+
+def _rollback_source_status(job: dict) -> dict:
+    """Write guard ALWAYS reads Git afresh; never consumes read-path caches."""
+    from services.rollback_guidance import newest_update
+    probe = _rollback_source_probe(job)
+    newest = None if probe["available"] else newest_update(os.getenv("PROJECT_ROOT", "/app/project"))
+    return _rollback_source_result(job, probe, newest)
+
+
+def _rollback_source_for_read(job, branch_cache, newest):
+    """A bounded cache owned only by this single HTTP read request."""
+    branch, sha = job.get("pre_update_branch"), job.get("pre_update_sha")
+    key = (branch, sha) if isinstance(branch, str) and isinstance(sha, str) else None
+    if key is not None and key in branch_cache:
+        probe = branch_cache[key]
+    else:
+        probe = _rollback_source_probe(job)
+        if key is not None and len(branch_cache) < 25:
+            branch_cache[key] = probe
+    return _rollback_source_result(job, probe, newest)
 
 
 class UpdateRollbackRequest(BaseModel):
@@ -6449,8 +6448,11 @@ async def updates_history(limit: int = 10):
 
     items.sort(key=lambda x: x[0], reverse=True)
     selected = [j for _, j in items[:limit]]
+    from services.rollback_guidance import newest_update
+    newest = newest_update(jobs=[job for _, job in items[:25]])
+    branch_cache = {}
     for job in selected:
-        job["rollback_source"] = await asyncio.to_thread(_rollback_source_status, job)
+        job["rollback_source"] = await asyncio.to_thread(_rollback_source_for_read, job, branch_cache, newest)
         if isinstance(job.get("build_failure"), dict):
             from services.update_build_retry import availability
             job["build_retry"] = await asyncio.to_thread(availability, project_root, job.get("job_id", ""), _current_project_head_sha())
@@ -6479,6 +6481,7 @@ async def updates_job(job_id: str):
     if os.path.exists(log_path):
         tail = _tail_text_file(log_path, max_lines=250)
 
+    # One fresh commit read per poll; only refusals need bounded dated history.
     job["rollback_source"] = await asyncio.to_thread(_rollback_source_status, job)
     if isinstance(job.get("build_failure"), dict):
         from services.update_build_retry import availability

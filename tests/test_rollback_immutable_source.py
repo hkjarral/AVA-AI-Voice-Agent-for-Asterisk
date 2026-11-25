@@ -58,7 +58,13 @@ def scenario(tmp_path):
         if "verify_rollback_source() {" in source:
             start = source.index("verify_rollback_source() {")
             helper = source[start : source.index("\n}\n", start) + 3]
-        # Production function is unchanged apart from the documented shell portability shim.
+        helper = helper.replace(
+            "/usr/local/lib/aava-rollback-guidance.py",
+            str(ROOT / "admin_ui/backend/services/rollback_guidance.py"),
+        )
+        # Production guard is unchanged; the read-only packaged message helper
+        # maps to its identical source file for this no-image host fixture.
+
         body = body.replace("set -euo pipefail", "set -eo pipefail")
         prologue = r"""
 set -eo pipefail
@@ -143,7 +149,7 @@ def test_actual_runner_rollback_reupgrade_original_refused_newest_works(scenario
     (root / "commands").unlink()
     old = invoke()
     assert old.returncode != 0, old.stdout + old.stderr
-    assert "moved" in (old.stdout + old.stderr).lower()
+    assert "contact support" in (old.stdout + old.stderr).lower()
     assert (root / ".env").read_text() == "SYNTHETIC=reupgraded\n"
     assert not (root / "commands").exists()
     newest = invoke({**job, "pre_update_branch": "new-anchor"})
@@ -157,7 +163,8 @@ def test_runner_missing_or_malformed_provenance_never_mutates(scenario, sha):
     root, git, _, after, job, invoke = scenario
     result = invoke({**job, "pre_update_sha": sha})
     assert result.returncode != 0
-    assert "manual" in (result.stdout + result.stderr).lower()
+    assert "contact support" in (result.stdout + result.stderr).lower()
+    assert "moved" not in (result.stdout + result.stderr).lower()
     assert git("rev-parse", "HEAD") == after
     assert (root / ".env").read_text() == "SYNTHETIC=current\n"
     assert not (root / "commands").exists()
@@ -168,7 +175,7 @@ def test_runner_rechecks_at_point_of_use_and_before_success(scenario, mode):
     root, _, _, _, _, invoke = scenario
     result = invoke(**{mode: True})
     assert result.returncode != 0, result.stdout + result.stderr
-    assert "source" in (result.stdout + result.stderr).lower()
+    assert "contact support" in (result.stdout + result.stderr).lower()
     if mode != "build_drift":
         assert (root / ".env").read_text() == "SYNTHETIC=current\n"
         assert not (root / "commands").exists()

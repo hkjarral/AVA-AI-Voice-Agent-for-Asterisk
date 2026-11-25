@@ -574,22 +574,36 @@ run_plan() {
 # Check the recorded immutable commit, never merely a still-existing branch name.
 verify_rollback_source() {
   local branch="$1" expected="$2" require_head="${3:-false}" actual head
-  local guidance="Keep the backup; manually verify the recorded source or offline snapshot before recovery."
+  rollback_refusal_text() {
+    local kind="$1" source_id="${ROLLBACK_FROM_JOB:-}"
+    if [ -r /usr/local/lib/aava-rollback-guidance.py ] \
+      && python3 /usr/local/lib/aava-rollback-guidance.py "${PROJECT_ROOT}" "${source_id}" "${kind}" 2>/dev/null; then
+      return 0
+    fi
+    if ! [[ "${source_id}" =~ ^[0-9a-f]{32}$ ]]; then source_id="shown in Updates"; fi
+    printf '%s\n' 'AVA cannot verify this backup version, so it will not restore it.' \
+      '1. Open Updates and use Rollback on the newest update if offered. If unavailable, do not choose an older backup.' \
+      "2. Keep this backup and contact support with job ID ${source_id}."
+  }
   if ! [[ "${expected}" =~ ^[0-9a-f]{40}$ ]] \
     || ! [[ "${branch}" =~ ^[A-Za-z0-9_][A-Za-z0-9_./-]{0,199}$ ]] \
     || ! git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" check-ref-format "refs/heads/${branch}" >/dev/null 2>&1; then
-    echo "ERR: rollback source provenance is missing or malformed. ${guidance}" >&2
+    rollback_refusal_text missing >&2
     return 2
   fi
   actual="$(git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" rev-parse --verify "refs/heads/${branch}^{commit}" 2>/dev/null)" || actual=""
+  if ! [[ "${actual}" =~ ^[0-9a-f]{40}$ ]]; then
+    rollback_refusal_text unavailable >&2
+    return 2
+  fi
   if [ "${actual}" != "${expected}" ]; then
-    echo "ERR: rollback source branch has moved or cannot be verified against recorded commit ${expected}. ${guidance}" >&2
+    rollback_refusal_text mismatch >&2
     return 2
   fi
   if [ "${require_head}" = "true" ]; then
     head="$(git -c safe.directory="${PROJECT_ROOT}" -C "${PROJECT_ROOT}" rev-parse --verify HEAD 2>/dev/null)" || head=""
     if [ "${head}" != "${expected}" ]; then
-      echo "ERR: rollback source HEAD does not match recorded commit ${expected}; rollback is not verified. ${guidance}" >&2
+      rollback_refusal_text head >&2
       return 2
     fi
   fi

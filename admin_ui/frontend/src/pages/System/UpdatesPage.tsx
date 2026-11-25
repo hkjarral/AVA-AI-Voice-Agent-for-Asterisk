@@ -353,6 +353,7 @@ const UpdatesPage = () => {
     const shQuote = (value: unknown) => `'${String(value ?? '').replace(/'/g, "'\\''")}'`;
     const composeTargets = job?.include_ui ? 'ai_engine local_ai_server admin_ui' : 'ai_engine local_ai_server';
     const repoRoot = job?.repo_root || job?.plan?.repo_root || '/root/Asterisk-AI-Voice-Agent';
+    const sourceStop = `AVA cannot verify this backup version, so recovery stopped. 1. Open Updates and use Rollback on the newest update if offered; otherwise keep this backup. 2. Contact support with job ID ${String(job?.job_id || 'shown in Updates')}. Keep calls stopped until recovery is verified.`;
     const recovery = [
       '(',
       'set -e',
@@ -364,12 +365,12 @@ const UpdatesPage = () => {
       'git() { command git -c safe.directory="$REPO" "$@"; }',
       '',
       `EXPECTED_SHA=${shQuote(job?.pre_update_sha || '')}`,
-      `case "$EXPECTED_SHA" in ''|*[!0-9a-f]*) echo 'Missing or malformed rollback source; manual verification required.' >&2; exit 2;; esac`,
-      `[ "${'$'}{#EXPECTED_SHA}" -eq 40 ] || { echo 'Missing or malformed rollback source; manual verification required.' >&2; exit 2; }`,
-      `[ "$(git rev-parse --verify ${shQuote(`refs/heads/${preBranch}^{commit}`)})" = "$EXPECTED_SHA" ] || { echo 'Rollback source has moved or is unavailable; stop and manually verify the source/offline snapshot.' >&2; exit 2; }`,
+      `case "$EXPECTED_SHA" in ''|*[!0-9a-f]*) echo ${shQuote(sourceStop)} >&2; exit 2;; esac`,
+      `[ "${'$'}{#EXPECTED_SHA}" -eq 40 ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
+      `[ "$(git rev-parse --verify ${shQuote(`refs/heads/${preBranch}^{commit}`)})" = "$EXPECTED_SHA" ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
       `python3 cli/internal/updatepreflight/probe.py --project "$REPO" --services ${shQuote(composeTargets.split(' ').join(','))} || { echo 'Recovery stopped. Check the available disk and memory before retrying.' >&2; exit 2; }`,
       `git checkout --no-guess ${shQuote(preBranch)}`,
-      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; config not restored.' >&2; exit 2; }`,
+      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
       '',
       `cp -- ${shQuote(`${backupRel}/.env`)} .env`,
       `cp -- ${shQuote(`${backupRel}/config/ai-agent.yaml`)} config/ai-agent.yaml`,
@@ -377,19 +378,19 @@ const UpdatesPage = () => {
       `cp -- ${shQuote(`${backupRel}/config/users.json`)} config/users.json`,
       `rm -rf config/contexts && cp -r -- ${shQuote(`${backupRel}/config/contexts`)} config/contexts`,
       '',
-      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; services not changed.' >&2; exit 2; }`,
+      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
       `docker compose up -d --build ${composeTargets}`,
-      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; recovery is unverified.' >&2; exit 2; }`,
+      `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo ${shQuote(sourceStop)} >&2; exit 2; }`,
       ')',
     ].join('\n');
 
     const text = canRollbackJob(job) ? recovery : [
       '# Automatic rollback is unavailable. Keep this historical backup.',
-      '# Manually verify the recorded source or offline snapshot before restoring code/config.',
+      `# Keep this backup and contact support with job ID ${String(job?.job_id || 'shown in Updates')}.`,
       '# These commands only inspect the named branch. No checkout, configuration or service changes.',
       `cd ${shQuote(repoRoot)} || exit 2`,
       `git rev-parse --verify ${shQuote(`refs/heads/${preBranch}^{commit}`)}`,
-      `printf '%s\\n' ${shQuote(job?.pre_update_sha || 'No recorded pre-update SHA; offline source verification required')}`,
+      `printf '%s\\n' ${shQuote(job?.pre_update_sha || 'AVA cannot verify which version this backup belongs to; contact support with the job ID.')}`,
     ].join('\n');
 
     try {
@@ -1334,7 +1335,7 @@ const UpdatesPage = () => {
                             >
                               Rollback
                             </button> : <span className="text-xs text-muted-foreground">
-                              {h.rollback_source?.reason || 'Rollback source is not verified. Keep this backup; manually verify the recorded source or offline snapshot before recovery.'}
+                              {h.rollback_source?.reason || 'AVA cannot verify which version this backup belongs to. Keep it and contact support with the job ID shown above.'}
                             </span>}
                             <button
                               onClick={() => copyRecoveryCommands(h)}
