@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+
+- Update previews now list the full names of edited files, including names with spaces and both paths of a staged rename.
 - Integration checks cover the retired gateway credential, the current assistant tool set, and both services reporting the same call-history database.
 - Knowledge search results cannot authorize a change. When a request combines a lookup with a proposed change, AVA asks the operator to request the change separately.
 - Local AI build checks now show available memory and the next steps. Stopped update runners point operators to their saved recovery point.

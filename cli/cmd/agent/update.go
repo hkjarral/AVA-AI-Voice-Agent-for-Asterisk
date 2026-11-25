@@ -1607,32 +1607,51 @@ func gitIsDirty(includeUntracked bool) (bool, error) {
 }
 
 func gitDirtyFiles(includeUntracked bool) ([]string, error) {
-	args := []string{"status", "--porcelain"}
-	// Default behavior: ignore untracked files so operator backup artifacts (e.g., *.bak, .preflight-ok)
-	// don't force a stash attempt on every update run. Use --stash-untracked to include them.
+	// Porcelain v1 -z preserves filenames verbatim, including whitespace and
+	// newlines. Rename/copy records contain destination NUL source NUL.
+	args := []string{"status", "--porcelain=v1", "-z"}
 	if includeUntracked {
 		args = append(args, "--untracked-files=all")
 	} else {
 		args = append(args, "--untracked-files=no")
 	}
-	out, err := runGitCmd(args...)
+	// runGitCmd uses runCmd, which trims output and combines stderr with
+	// stdout. Neither is safe for a machine-readable filename inventory.
+	if gitSafeDirectory != "" {
+		args = append([]string{"-c", "safe.directory=" + gitSafeDirectory}, args...)
+	}
+	cmd := exec.Command("git", args...)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
-		return nil, fmt.Errorf("git status failed: %w", err)
+		return nil, fmt.Errorf("git status failed: %w: %s", err, strings.TrimSpace(stderr.String()))
 	}
-	lines := []string{}
-	for _, line := range strings.Split(out, "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" {
-			continue
+	paths := make(map[string]struct{})
+	records := strings.Split(string(out), "\x00")
+	for i := 0; i < len(records)-1; i++ {
+		record := records[i]
+		if len(record) < 4 || record[2] != ' ' {
+			return nil, errors.New("git status returned a malformed porcelain record")
 		}
-		if len(line) > 3 {
-			lines = append(lines, strings.TrimSpace(line[3:]))
-		} else {
-			lines = append(lines, line)
+		paths[record[3:]] = struct{}{}
+		if strings.ContainsAny(record[:2], "RC") {
+			i++
+			if i >= len(records)-1 || records[i] == "" {
+				return nil, errors.New("git status returned a rename/copy without a source path")
+			}
+			paths[records[i]] = struct{}{}
 		}
 	}
-	sort.Strings(lines)
-	return lines, nil
+	if len(out) > 0 && out[len(out)-1] != 0 {
+		return nil, errors.New("git status returned an unterminated porcelain record")
+	}
+	files := make([]string, 0, len(paths))
+	for path := range paths {
+		files = append(files, path)
+	}
+	sort.Strings(files)
+	return files, nil
 }
 
 func requestedLocalChangesPolicy() (localChangesPolicy, error) {
