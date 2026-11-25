@@ -150,6 +150,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Home recovery guidance, recoverable service refusals and standalone restore now share one host-command formatter. Commands clear ambient Docker and Compose selectors, pin the verified host Unix socket and ordered configuration files, and target only the selected service; unverified bindings offer inspection instead.
+
 - Home alerts administrators while the engine is running on a temporary recovery configuration. It shows how to return to the saved configuration and clears the notice once the engine is back on it.
 
 - If Admin recovered the engine using a temporary environment override, whole-install restore explains how to return the idle engine to its verified saved configuration and retry the preview.

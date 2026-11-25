@@ -162,61 +162,8 @@ def _compose_labels_host_command(service: str, labels: dict, host_root: str) -> 
         'docker inspect --format \'{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.config_files"}} {{index .Config.Labels "com.docker.compose.project.environment_file"}}\' '
         + shlex.quote(service)
     )
-    if not isinstance(labels, dict) or not re.fullmatch(
-        r"[a-z0-9][a-z0-9_-]{0,199}", labels.get("com.docker.compose.project", "")
-    ):
-        return inspect
-    files = labels.get("com.docker.compose.project.config_files", "").split(",")
-    environment = (
-        labels.get("com.docker.compose.project.environment_file")
-        or os.path.join(host_root, ".env")
-    ).split(",")
-    options = []
-    for flag, paths in (("-f", files), ("--env-file", environment)):
-        for path in paths:
-            if (
-                not path
-                or not os.path.isabs(path)
-                or os.path.normpath(path) != path
-                or any(c in path for c in "\x00\r\n")
-                or os.path.commonpath([host_root, path]) != host_root
-            ):
-                return inspect
-            relative = os.path.relpath(path, host_root)
-            if relative.split(os.sep)[0] in {
-                "data",
-                "models",
-                "asterisk_media",
-                "secrets",
-                "logs",
-                "config",
-                "src",
-                "scripts",
-                ".agent",
-            }:
-                return inspect
-            options.extend([flag, relative])
-    return (
-        "cd "
-        + shlex.quote(host_root)
-        + " && "
-        + shlex.join(
-            [
-                "docker",
-                "compose",
-                "-p",
-                labels["com.docker.compose.project"],
-                *options,
-                "up",
-                "-d",
-                "--no-build",
-                "--pull",
-                "never",
-                "--force-recreate",
-                service,
-            ]
-        )
-    )
+    # Labels alone do not prove the host daemon/socket or current file contents.
+    return inspect
 
 
 def _compose_recovery_files(
@@ -389,8 +336,8 @@ def _compose_recovery_files(
     )
 
 
-def _compose_stack_labels(client, host_root: str, project_root: str) -> dict:
-    """Resolve this Admin's stack authority from its actual project bind mount."""
+def _compose_stack_container(client, host_root: str, project_root: str):
+    """Resolve this Admin's container from its actual project bind mount."""
     names = [
         os.getenv("AAVA_ADMIN_UI_CONTAINER_NAME"),
         "admin_ui",
@@ -417,13 +364,19 @@ def _compose_stack_labels(client, host_root: str, project_root: str) -> dict:
         ):
             labels = (attrs.get("Config") or {}).get("Labels")
             _compose_recovery_files("admin_ui", labels, project_root, host_root)
-            matches[container.id] = dict(labels)
+            matches[container.id] = container
     if len(matches) != 1:
         raise HTTPException(
             409,
             "Cannot identify exactly one Admin stack for this checkout. No service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project\"}}' admin_ui",
         )
     return next(iter(matches.values()))
+
+
+def _compose_stack_labels(client, host_root: str, project_root: str) -> dict:
+    """Keep existing callers on the same positively bound Admin authority."""
+    container = _compose_stack_container(client, host_root, project_root)
+    return dict(container.attrs["Config"]["Labels"])
 
 
 def _compose_environment_files(
@@ -541,26 +494,104 @@ def _compose_group_files(
     return _compose_recreate_files("local_ai_server", selected, project_root, host_root)
 
 
-def _compose_host_command(binding: dict, service: Optional[str] = None) -> str:
-    options = (
-        shlex.split(binding["files"])
-        + shlex.split(binding["environment"])
-        + ["-p", binding["project"]]
-    )
-    command = [
-        "docker",
-        "compose",
-        *options,
-        "up",
-        "-d",
-        "--no-build",
-        "--pull",
-        "never",
-        "--force-recreate",
+def _host_command_builder():
+    try:
+        import host_command
+    except ModuleNotFoundError as error:
+        if error.name != "host_command":
+            raise
+        from scripts.upgrade_recovery import host_command
+    return host_command
+
+
+def _compose_host_socket(client, admin):
+    """Translate the actual SDK Unix endpoint through the same bound Admin."""
+    from docker.transport.unixconn import UnixHTTPAdapter
+
+    api = client.api
+    adapter = getattr(api, "_custom_adapter", None)
+    if api.base_url != "http+docker://localhost" or not isinstance(
+        adapter, UnixHTTPAdapter
+    ):
+        raise ValueError("Docker endpoint is not a verified local Unix socket")
+    destination = adapter.socket_path
+    if not _host_command_builder().canonical_absolute(destination):
+        raise ValueError("Docker socket destination is not canonical")
+    if (admin.attrs.get("State") or {}).get("Running") is not True:
+        raise ValueError("Bound Admin is not running")
+    mounts = admin.attrs.get("Mounts")
+    if not isinstance(mounts, list) or len(mounts) > 1000:
+        raise ValueError("Admin mount evidence is unavailable")
+    covering = [
+        mount
+        for mount in mounts
+        if isinstance(mount, dict)
+        and isinstance(mount.get("Destination"), str)
+        and (
+            destination == mount["Destination"]
+            or destination.startswith(mount["Destination"].rstrip("/") + "/")
+        )
     ]
-    if service or binding.get("service"):
-        command.append(service or binding["service"])
-    return "cd " + shlex.quote(binding["host_root"]) + " && " + shlex.join(command)
+    if len(covering) != 1:
+        raise ValueError("Docker socket bind is ambiguous")
+    mount = covering[0]
+    if (
+        mount.get("Type") != "bind"
+        or mount.get("Destination") != destination
+        or not _host_command_builder().canonical_absolute(mount.get("Source"))
+    ):
+        raise ValueError("Docker socket is not an exact verified host bind")
+    return "unix://" + mount["Source"]
+
+
+def _compose_verified_host_command(binding: dict, service=None, *, admin=None) -> str:
+    """Only positively bound current topology may produce a mutating host hint."""
+    _verify_compose_operation_binding(binding)
+    client = binding["_client"]
+    current = _compose_stack_container(
+        client, binding["host_root"], binding["project_root"]
+    )
+    if admin is not None and current.id != admin.id:
+        raise ValueError("Admin authority changed")
+    labels = dict((current.attrs.get("Config") or {}).get("Labels") or {})
+    if labels.get("com.docker.compose.project") != binding["project"]:
+        raise ValueError("Admin project changed")
+    socket = _compose_host_socket(client, current)
+    files = shlex.split(binding["files"])
+    envs = shlex.split(binding["environment"])
+    if (
+        len(files) % 2
+        or files[::2] != ["-f"] * (len(files) // 2)
+        or len(envs) % 2
+        or envs[::2] != ["--env-file"] * (len(envs) // 2)
+    ):
+        raise ValueError("Unverified selector flags")
+    command = _host_command_builder().recreate_command(
+        binding["host_root"],
+        binding["project"],
+        socket,
+        files[1::2],
+        envs[1::2],
+        service or binding.get("service"),
+    )
+    latest = _compose_stack_container(
+        client, binding["host_root"], binding["project_root"]
+    )
+    if (
+        latest.id != current.id
+        or (latest.attrs.get("Config") or {}).get("Labels") != labels
+        or _compose_host_socket(client, latest) != socket
+    ):
+        raise ValueError("Admin socket authority changed")
+    return command
+
+
+def _compose_host_command(binding: dict, service: Optional[str] = None) -> str:
+    try:
+        return _compose_verified_host_command(binding, service)
+    except Exception:
+        # A refusal is not permission to repeat saved settings on a guessed daemon.
+        return _compose_inspection_command(binding, service, metadata_only=True)
 
 
 def _compose_operation_binding(

@@ -1,7 +1,7 @@
 """Fresh administrator-only recovery notice. No commands are dispatched or stored."""
+
 import os
 import shlex
-
 
 _GUIDANCE = (
     "Fix the recent setting first in the same settings page and save. "
@@ -11,7 +11,7 @@ _GUIDANCE = (
 _UNVERIFIED = {
     "state": "unverified",
     "message": "The engine has a recovery configuration marker, but its current configuration cannot be verified.",
-    "guidance": "Keep calls paused. Review Docker Services and the recorded installation with support before another restart. No recreate command is available.",
+    "guidance": "Keep calls paused. Review Docker Services and the recorded installation with support before another restart. No recreate command is available. On the Docker host, inspect the service with: docker inspect ai_engine",
     "host_command": None,
 }
 
@@ -25,9 +25,9 @@ def read(is_admin):
     try:
         client = system.docker.from_env()
         host_root = system._project_host_root_from_admin_ui_container()
-        stack = system._compose_stack_labels(
-            client, host_root, os.getenv("PROJECT_ROOT", "/app/project")
-        )
+        project_root = os.getenv("PROJECT_ROOT", "/app/project")
+        admin = system._compose_stack_container(client, host_root, project_root)
+        stack = dict((admin.attrs.get("Config") or {}).get("Labels") or {})
         container = system._find_compose_service_container(
             client, "ai_engine", project=stack["com.docker.compose.project"]
         )
@@ -46,27 +46,34 @@ def read(is_admin):
         )
         if binding["container"].id != identity or binding["labels"] != labels:
             return dict(_UNVERIFIED)
-        system._verify_compose_operation_binding(binding)
         container.reload()
         still_running = (container.attrs.get("State") or {}).get("Running") is True
-        still_same_labels = (container.attrs.get("Config") or {}).get("Labels") == labels
+        still_same_labels = (container.attrs.get("Config") or {}).get(
+            "Labels"
+        ) == labels
         if not still_running or not still_same_labels:
             return dict(_UNVERIFIED)
-        candidates = client.containers.list(all=True, filters={"label": [
-            "com.docker.compose.project=" + binding["project"],
-            "com.docker.compose.service=ai_engine",
-        ]})
+        candidates = client.containers.list(
+            all=True,
+            filters={
+                "label": [
+                    "com.docker.compose.project=" + binding["project"],
+                    "com.docker.compose.service=ai_engine",
+                ]
+            },
+        )
         if not isinstance(candidates, list) or len(candidates) > 1000:
             return dict(_UNVERIFIED)
-        running = [item for item in candidates if (item.attrs.get("State") or {}).get("Running") is True]
+        running = [
+            item
+            for item in candidates
+            if (item.attrs.get("State") or {}).get("Running") is True
+        ]
         if len(running) != 1 or running[0].id != identity:
             return dict(_UNVERIFIED)
-        command = "cd " + shlex.quote(binding["host_root"]) + " && " + shlex.join([
-            "docker", "compose", "--project-directory", binding["host_root"],
-            *shlex.split(binding["files"]), *shlex.split(binding["environment"]),
-            "-p", binding["project"], "up", "-d", "--no-deps", "--no-build",
-            "--pull", "never", "--force-recreate", "ai_engine",
-        ])
+        command = system._compose_verified_host_command(
+            binding, "ai_engine", admin=admin
+        )
         return {
             "state": "recovery_configuration",
             "message": "The engine is still using a recovered configuration rather than the saved canonical configuration.",

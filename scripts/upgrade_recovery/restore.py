@@ -25,9 +25,10 @@ import tempfile
 sys.dont_write_bytecode = True
 
 if __package__:
-    from . import common
+    from . import common, host_command
 else:
     import common
+    import host_command
 
 
 class Refused(Exception):
@@ -1720,54 +1721,15 @@ class Runtime:
 
 def _host_engine_recreate_command(binding, generated_override=False):
     """Use only the already verified saved host binding, never Admin defaults."""
-    install = Path(binding["path"])
-    selectors = [
-        "COMPOSE_FILE",
-        "COMPOSE_PROJECT_NAME",
-        "COMPOSE_PROFILES",
-        "COMPOSE_PATH_SEPARATOR",
-        "DOCKER_CONTEXT",
-        "DOCKER_HOST",
-        "DOCKER_TLS_VERIFY",
-        "DOCKER_CERT_PATH",
-        "DOCKER_API_VERSION",
-    ]
-    command = ["env"]
-    for key in selectors:
-        command.extend(["-u", key])
-    command.extend(
-        [
-            "docker",
-            "--host",
-            binding["docker_host"],
-            "compose",
-            "--project-directory",
-            str(install),
-            "--env-file",
-            str(install / ".env"),
-            "-p",
-            binding["project"],
-        ]
-    )
     files = list(binding["compose_files"])
-    override = install / "docker-compose.override.yml"
-    if generated_override and not any(install / name == override for name in files):
+    override = Path(binding["path"]) / "docker-compose.override.yml"
+    if generated_override and not any(
+        Path(binding["path"]) / name == override for name in files
+    ):
         files.append("docker-compose.override.yml")
-    for filename in files:
-        command.extend(["-f", str(install / filename)])
-    command.extend(
-        [
-            "up",
-            "-d",
-            "--no-deps",
-            "--no-build",
-            "--pull",
-            "never",
-            "--force-recreate",
-            "ai_engine",
-        ]
+    return host_command.recreate_command(
+        str(Path(binding["path"])), binding["project"], binding["docker_host"], files
     )
-    return " ".join(shlex.quote(value) for value in command)
 
 
 def _directory_identity(path):

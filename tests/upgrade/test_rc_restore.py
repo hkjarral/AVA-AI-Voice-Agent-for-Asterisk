@@ -974,7 +974,14 @@ def test_complete_bundle_launcher_works_from_another_directory_without_target_wr
     (bundle / "upgrade_recovery").mkdir(parents=True)
     script = MODULE.parents[1] / "ava-restore-7x.sh"
     shutil.copy2(script, bundle / script.name)
-    for name in ["backup.py", "restore.py", "common.py", "images.py", "volumes.py"]:
+    for name in [
+        "backup.py",
+        "restore.py",
+        "common.py",
+        "images.py",
+        "volumes.py",
+        "host_command.py",
+    ]:
         shutil.copy2(MODULE.parent / name, bundle / "upgrade_recovery" / name)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()

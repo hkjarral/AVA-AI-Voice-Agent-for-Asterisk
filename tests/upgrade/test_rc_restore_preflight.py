@@ -123,7 +123,7 @@ def test_launch_ignores_python_environment_and_user_site(tmp_path, launcher, ent
     modules = bundle / "upgrade_recovery"
     modules.mkdir(parents=True)
     shutil.copy2(scripts / launcher, bundle / launcher)
-    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py"]:
+    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py", "host_command.py"]:
         (modules / name).write_text("pass\n")
     (modules / entry).write_text(
         "import json,sys\nprint(json.dumps([sys.flags.ignore_environment,sys.flags.no_user_site,sys.flags.dont_write_bytecode]))\n"
@@ -148,21 +148,22 @@ def test_launch_ignores_python_environment_and_user_site(tmp_path, launcher, ent
 
 
 @pytest.mark.parametrize("launcher", ["ava-upgrade-backup.sh", "ava-restore-7x.sh"])
-def test_launch_refuses_symlinked_component_before_python(tmp_path, launcher):
+@pytest.mark.parametrize("component", ["common.py", "host_command.py"])
+def test_launch_refuses_symlinked_component_before_python(tmp_path, launcher, component):
     scripts = Path(__file__).resolve().parents[2] / "scripts"
     bundle = tmp_path / "bundle"
     modules = bundle / "upgrade_recovery"
     modules.mkdir(parents=True)
     shutil.copy2(scripts / launcher, bundle / launcher)
     marker = tmp_path / "executed"
-    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py"]:
+    for name in ["backup.py", "restore.py", "common.py", "volumes.py", "images.py", "host_command.py"]:
         (modules / name).write_text(
             "from pathlib import Path\nPath(" + repr(str(marker)) + ").touch()\n"
         )
     external = tmp_path / "external.py"
     external.write_text("pass\n")
-    (modules / "common.py").unlink()
-    (modules / "common.py").symlink_to(external)
+    (modules / component).unlink()
+    (modules / component).symlink_to(external)
     result = subprocess.run(
         ["bash", str(bundle / launcher)], capture_output=True, text=True
     )

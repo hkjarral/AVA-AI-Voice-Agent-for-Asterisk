@@ -63,6 +63,9 @@ COPY cli/internal/buildpolicy/compose-build.sh /usr/local/bin/aava-compose-build
 # Keep resource preflight available after source checkout/rollback, stdlib only.
 COPY cli/internal/updatepreflight/probe.py /usr/local/lib/aava-update-preflight.py
 
+# Pure host-command formatter is also shipped in the standalone recovery bundle.
+COPY scripts/upgrade_recovery/host_command.py /app/host_command.py
+
 # Copy backend code
 COPY admin_ui/backend/ .
 # The isolated helper interpreter excludes the application working directory.
