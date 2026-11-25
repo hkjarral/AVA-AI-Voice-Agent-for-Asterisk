@@ -201,7 +201,7 @@ export function ApplicationRoutes() {
                                 <Route path="/profiles" element={<ProfilesPage />} />
                                 <Route path="/tools" element={<ToolsPage />} />
                                 <Route path="/mcp" element={<MCPPage />} />
-                                <Route path="/ava-bot" element={<AvaBotPage named={user?.is_recovery === false} />} />
+                                <Route path="/ava-bot" element={<AvaBotPage named={user?.is_recovery === false} capabilities={capabilities} />} />
 
                                 {/* Advanced Settings */}
                                 <Route path="/vad" element={<VADPage />} />
@@ -215,7 +215,7 @@ export function ApplicationRoutes() {
                                 <Route path="/changes" element={<ChangeHistoryPage readOnly={!isAdmin} />} />
                                 <Route path="/users" element={<UsersPage key={user?.username} named={user?.is_recovery === false} />} />
                                 <Route path="/my-chat" element={<div key={user?.username} className="space-y-4"><MyChatPanel named={user?.is_recovery === false} />
-                                    <ReportsPanel named={user?.is_recovery === false} admin={isAdmin}/></div>} />
+                                    <ReportsPanel named={user?.is_recovery === false} admin={isAdmin} capabilities={capabilities}/></div>} />
                                 <Route path="/env" element={<EnvPage />} />
                                 <Route path="/docker" element={<DockerPage />} />
                                 <Route path="/asterisk" element={<AsteriskPage key={user?.username} isAdmin={isAdmin} />} />

@@ -37,7 +37,7 @@ function License({status,saved}: {status:BotStatus; saved:(v:BotStatus)=>void}) 
     </section>;
 }
 
-export default function AvaBotPage({named}: {named:boolean}) {
+export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capabilities?:readonly string[]}) {
     const [tab,setTab]=useState('Overview');
     const [retrying,setRetrying]=useState(false);
     const [installResult,setInstallResult]=useState('');
@@ -77,7 +77,7 @@ export default function AvaBotPage({named}: {named:boolean}) {
                     </div>)}</>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}
-                {tab === 'Reports' && <ReportsPanel named={named} admin/>}
+                {tab === 'Reports' && <ReportsPanel named={named} admin capabilities={capabilities}/>}
                 {tab === 'Calling' && <p>No calls requested from chat.</p>}
             </div>
         </Tabs>

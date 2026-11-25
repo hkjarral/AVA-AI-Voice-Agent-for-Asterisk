@@ -8,7 +8,13 @@ const names={telegram:'Telegram',slack:'Slack',whatsapp:'WhatsApp'} as const;
 type Channel=keyof typeof names;
 type Link={id:string;channel:Channel;external_id:string;report?:{timezone:string;proactive:boolean;mode:string|null;template_verified:boolean}};
 type Group={channel:Channel;group_id:string;audience:string};
-type Schedule={link_id:string;group_id:string|null;weekdays:number[];local_time:string};
+const reportNames={scheduled:'Daily call summary',after_call:'After-call summary',alert:'Needs attention alert'} as const;
+type Kind=keyof typeof reportNames;
+type Outcome='all'|'failed'|'transferred';
+type Schedule={
+    link_id:string;group_id:string|null;weekdays:number[];local_time:string;kind?:Kind;
+    agent?:string|null;outcome?:Outcome;quiet_start?:string|null;quiet_end?:string|null;
+};
 type Row=Schedule & {handle:string;version:number;paused:boolean;state:string;reason:string|null;channel:Channel};
 type Editor={row:Row|null;schedule:Schedule};
 const defaultDays=[0,1,2,3,4];
@@ -21,7 +27,11 @@ function deliveryState(row:Row) {
     return row.state.replace(/_/g,' ');
 }
 
-export default function ReportsPanel({named,admin}:{named:boolean;admin:boolean}) {
+type ReportAccess = {named:boolean;admin:boolean;capabilities?:readonly string[]};
+export default function ReportsPanel({named,admin,capabilities=[]}:ReportAccess) {
+    const canReadCalls=capabilities.includes('calls.read');
+    const canReadContent=capabilities.includes('calls.content');
+    const canReadConfig=capabilities.includes('config.read');
     const [links,setLinks]=useState<Link[]>([]);
     const [groups,setGroups]=useState<Group[]>([]);
     const [rows,setRows]=useState<Row[]|null>(null);
@@ -49,10 +59,22 @@ export default function ReportsPanel({named,admin}:{named:boolean;admin:boolean}
 
     const selected=links.find(link=>link.id===editor?.schedule.link_id);
     const matchingGroups=admin && selected ? groups.filter(g=>g.channel===selected.channel) : [];
+    const kind=editor?.schedule.kind ?? 'scheduled';
+    const selectedGroup=matchingGroups.find(g=>g.group_id===editor?.schedule.group_id);
+    const countsOnly=!canReadContent || (!!editor?.schedule.group_id && selectedGroup?.audience!=='call_content');
+    const alertAllowed=canReadConfig && !editor?.schedule.group_id;
+    const invalidAgent=kind==='after_call' && !!editor?.schedule.agent?.trim() &&
+        !/^[a-zA-Z0-9_-]{1,64}$/.test(editor.schedule.agent.trim());
+    const invalidTime=kind==='scheduled'
+        ? !editor?.schedule.weekdays.length || !editor.schedule.local_time
+        : kind==='alert' && (!!editor?.schedule.quiet_start !== !!editor?.schedule.quiet_end ||
+            (!!editor?.schedule.quiet_start && editor.schedule.quiet_start===editor.schedule.quiet_end));
     const change=(part:Partial<Schedule>)=>setEditor(current=>current && {...current,schedule:{...current.schedule,...part}});
     function open(row:Row|null) {
         setNotice('');setError('');setCancel(null);
-        const schedule=row?{link_id:row.link_id,group_id:row.group_id,weekdays:[...row.weekdays],local_time:row.local_time}:
+        const schedule=row?{link_id:row.link_id,group_id:row.group_id,weekdays:[...(row.weekdays ?? defaultDays)],
+            local_time:row.local_time||'18:00',kind:row.kind,agent:row.agent,outcome:row.outcome,
+            quiet_start:row.quiet_start,quiet_end:row.quiet_end}:
             {link_id:links[0]?.id ?? '',group_id:null,local_time:'18:00',weekdays:[...defaultDays]};
         setEditor({row,schedule});
     }
@@ -68,8 +90,17 @@ export default function ReportsPanel({named,admin}:{named:boolean;admin:boolean}
     function save() {
         if(!editor||!selected)return;
         const {row,schedule}=editor;
-        void mutate(()=>row?axios.put(reportsUrl+'/'+row.handle,{version:row.version,paused:row.paused,schedule}):
-            axios.post(reportsUrl,schedule),'Report schedule saved.');
+        const destination={link_id:schedule.link_id,group_id:schedule.group_id};
+        let spec;
+        if(kind==='after_call') {
+            spec={...destination,kind,outcome:schedule.outcome||'all',agent:schedule.agent?.trim()||null};
+        } else if(kind==='alert') {
+            spec={...destination,kind,quiet_start:schedule.quiet_start||null,quiet_end:schedule.quiet_end||null};
+        } else {
+            spec={...destination,weekdays:schedule.weekdays,local_time:schedule.local_time};
+        }
+        void mutate(()=>row?axios.put(reportsUrl+'/'+row.handle,{version:row.version,paused:row.paused,schedule:spec}):
+            axios.post(reportsUrl,spec),'Report schedule saved.');
     }
     return <section aria-label="My reports" className="space-y-4 rounded-lg border bg-card p-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -79,21 +110,27 @@ export default function ReportsPanel({named,admin}:{named:boolean;admin:boolean}
         {error && <p role="alert">{error}</p>}
         {notice && <p role="status">{notice}</p>}
         {!error && rows===null && <p>Loading report schedules…</p>}
-        {rows?.length===0 && <p>No scheduled chat reports.</p>}
+        {rows?.length===0 && <p>No chat reports.</p>}
+        {!canReadCalls && <p>Call history access is required to create or send reports.</p>}
         {links.some(l=>l.channel==='slack' && l.report?.proactive===false) &&
             <p>Proactive Slack delivery is unavailable. An administrator can grant im:write and reinstall the app.</p>}
         {rows?.map(row=>{
             const url=reportsUrl+'/'+row.handle;
             const link=links.find(item=>item.id===row.link_id);
+            const rowKind=row.kind ?? 'scheduled';
+            const zone=link?.report?.timezone||'site time';
+            const canSendNow=rowKind==='scheduled' || ['held','uncertain'].includes(row.state);
             return <div key={row.handle} className="space-y-2 border-t pt-3">
-                <p className="font-medium">Daily call summary · {names[row.channel]} · {row.group_id || (link?'Direct chat with '+link.external_id:'Unavailable linked account')}</p>
-                <p>{row.weekdays.map(day=>days[day]).join(', ')} · {row.local_time} {link?.report?.timezone||'site time'}</p>
+                <p className="font-medium">{reportNames[rowKind]} · {names[row.channel]} · {row.group_id || (link?'Direct chat with '+link.external_id:'Unavailable linked account')}</p>
+                {rowKind==='scheduled' && <p>{row.weekdays.map(day=>days[day]).join(', ')} · {row.local_time} {zone}</p>}
+                {rowKind==='after_call' && <p>{row.agent || 'All agents'} · {row.outcome==='failed'?'Failed calls':row.outcome==='transferred'?'Transferred calls':'All outcomes'}</p>}
+                {rowKind==='alert' && <p>{row.quiet_start && row.quiet_end ? 'Quiet hours '+row.quiet_start+'–'+row.quiet_end+' '+zone : 'No quiet hours'}</p>}
                 <p className="capitalize">{deliveryState(row)}</p>
                 <div className="flex flex-wrap gap-2">
-                    <Button variant="secondary" disabled={busy || !links.length} onClick={()=>open(row)}>Edit</Button>
-                    <Button variant="secondary" disabled={busy || (!link && row.paused)} onClick={()=>void mutate(()=>axios.put(url,{version:row.version,paused:!row.paused}),'Report updated.')}>{row.paused?'Resume':'Pause'}</Button>
-                    <Button variant="secondary" disabled={busy || row.paused || !link || ['claimed','attempted'].includes(row.state)}
-                        onClick={()=>void mutate(()=>axios.post(url+'/send'),'Report queued for delivery.')}>Send now</Button>
+                    <Button variant="secondary" disabled={busy || !link || !canReadCalls} onClick={()=>open(row)}>Edit</Button>
+                    <Button variant="secondary" disabled={busy || (row.paused && (!link || !canReadCalls || (rowKind==='alert' && !canReadConfig)))} onClick={()=>void mutate(()=>axios.put(url,{version:row.version,paused:!row.paused}),'Report updated.')}>{row.paused?'Resume':'Pause'}</Button>
+                    {canSendNow && <Button variant="secondary" disabled={busy || row.paused || !link || !canReadCalls || (rowKind==='alert' && !canReadConfig) || ['claimed','attempted'].includes(row.state)}
+                        onClick={()=>void mutate(()=>axios.post(url+'/send'),'Report queued for delivery.')}>Send now</Button>}
                     {cancel===row.handle ? <>
                         <Button variant="danger" disabled={busy} onClick={()=>void mutate(()=>axios.delete(url,{params:{version:row.version}}),'Report canceled.')}>Confirm cancellation</Button>
                         <Button variant="ghost" disabled={busy} onClick={()=>setCancel(null)}>Keep report</Button>
@@ -101,23 +138,40 @@ export default function ReportsPanel({named,admin}:{named:boolean;admin:boolean}
                 </div>
             </div>;
         })}
-        {rows!==null && !links.length && <p>Link a chat account to schedule a report.</p>}
-        {links.length>0 && !editor && <Button onClick={()=>open(null)}>Schedule report</Button>}
-        {editor && <div className="space-y-3 border-t pt-4">
-            <h3 className="font-medium">{editor.row?'Edit daily call summary':'Schedule daily call summary'}</h3>
-            <Field label="Linked account"><Select value={editor.schedule.link_id} onChange={e=>change({link_id:e.target.value,group_id:null})}>
+        {canReadCalls && rows!==null && !links.length && <p>Link a chat account to schedule a report.</p>}
+        {canReadCalls && links.length>0 && !editor && <Button onClick={()=>open(null)}>Schedule report</Button>}
+        {canReadCalls && editor && <div className="space-y-3 border-t pt-4">
+            <h3 className="font-medium">{editor.row?'Edit report':'New report'}</h3>
+            <Field label="Report type"><Select value={kind} onChange={e=>change({kind:e.target.value as Kind})}>
+                {(Object.keys(reportNames) as Kind[]).filter(k=>k!=='alert' || alertAllowed || k===kind).map(k=><option key={k} value={k}>{reportNames[k]}</option>)}
+            </Select></Field>
+            <Field label="Linked account"><Select disabled={!!editor.row} value={editor.schedule.link_id} onChange={e=>change({link_id:e.target.value,group_id:null})}>
                 {!selected && <option value="">Choose a current link</option>}
                 {links.map(l=><option key={l.id} value={l.id}>{names[l.channel]} · {l.external_id}</option>)}</Select></Field>
-            {matchingGroups.length>0 && <Field label="Approved group"><Select value={editor.schedule.group_id||''}
+            {kind!=='alert' && matchingGroups.length>0 && <Field label="Approved group"><Select disabled={!!editor.row} value={editor.schedule.group_id||''}
                 onChange={e=>change({group_id:e.target.value||null})}><option value="">My direct chat</option>
                 {matchingGroups.map(g=><option key={g.group_id} value={g.group_id}>{g.group_id} · {g.audience==='counts'?'Counts only':'Call content'}</option>)}</Select></Field>}
-            <fieldset className="flex flex-wrap gap-3"><legend>Delivery days</legend>{days.map((name,day)=>
+            {kind==='after_call' && countsOnly && <p>This destination receives counts only.</p>}
+            {kind==='after_call' && <>
+                <Field label="Agent filter" hint="Enter an agent slug, or leave blank for all agents.">
+                    <TextInput value={editor.schedule.agent||''} onChange={e=>change({agent:e.target.value})}/></Field>
+                <Field label="Call outcome"><Select value={editor.schedule.outcome||'all'} onChange={e=>change({outcome:e.target.value as Outcome})}>
+                    <option value="all">All outcomes</option><option value="failed">Failed</option><option value="transferred">Transferred</option>
+                </Select></Field>
+            </>}
+            {kind==='alert' && <fieldset className="space-y-2"><legend>Optional quiet hours · {selected?.report?.timezone||'site time'}</legend>
+                <Field label="Quiet hours start"><TextInput type="time" value={editor.schedule.quiet_start||''}
+                    onChange={e=>change({quiet_start:e.target.value})}/></Field>
+                <Field label="Quiet hours end"><TextInput type="time" value={editor.schedule.quiet_end||''}
+                    onChange={e=>change({quiet_end:e.target.value})}/></Field>
+            </fieldset>}
+            {kind==='scheduled' && <><fieldset className="flex flex-wrap gap-3"><legend>Delivery days</legend>{days.map((name,day)=>
                 <label key={name} className="flex items-center gap-1"><Toggle role="checkbox" checked={editor.schedule.weekdays.includes(day)}
                     onChange={e=>change({weekdays:e.target.checked?[...editor.schedule.weekdays,day].sort():editor.schedule.weekdays.filter(v=>v!==day)})}/>{name}</label>)}</fieldset>
             <Field label="Local delivery time" hint={'Installation time zone · '+(selected?.report?.timezone||'site time')}>
-                <TextInput type="time" value={editor.schedule.local_time} onChange={e=>change({local_time:e.target.value})}/></Field>
+                <TextInput type="time" value={editor.schedule.local_time} onChange={e=>change({local_time:e.target.value})}/></Field></>}
             {selected?.report?.mode==='WHATSAPP-BUSINESS' && <p>After 24 hours without an incoming customer message, WhatsApp requires an approved notification template. {selected.report.template_verified?'The configured template has been verified.':'Template delivery has not yet been verified. Unavailable deliveries are held.'}</p>}
-            <div className="flex gap-2"><Button disabled={busy||!selected||!editor.schedule.weekdays.length||!editor.schedule.local_time||!!(editor.schedule.group_id&&!matchingGroups.some(g=>g.group_id===editor.schedule.group_id))} onClick={save}>Save schedule</Button>
+            <div className="flex gap-2"><Button disabled={busy||!selected||invalidAgent||invalidTime||(kind==='alert'&&!alertAllowed)||!!(editor.schedule.group_id&&!matchingGroups.some(g=>g.group_id===editor.schedule.group_id))} onClick={save}>Save schedule</Button>
                 <Button variant="secondary" disabled={busy} onClick={()=>setEditor(null)}>Discard changes</Button></div>
         </div>}
     </section>;
