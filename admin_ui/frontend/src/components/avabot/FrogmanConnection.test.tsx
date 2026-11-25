@@ -44,7 +44,7 @@ it('starts off, explains separate setup, and never checks automatically', async 
     ).not.toBeChecked();
     expect(screen.getByRole('button', { name: 'Test connection' })).toBeDisabled();
     expect(screen.getByText(/AVA never installs Frogman/)).toBeVisible();
-    expect(screen.getByText(/reviewed tool manifest/)).toBeVisible();
+    expect(screen.getByText(/Other Frogman tools stay unavailable/)).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();
     expect(screen.getAllByRole('switch')).toHaveLength(1);
 });
@@ -100,7 +100,7 @@ it('keeps the saved token at the same origin without sending a placeholder', asy
 it('requires a fresh token for a changed origin, never reuses the saved marker', async () => {
     vi.mocked(axios.get).mockResolvedValue({ data: saved });
     show();
-    fireEvent.change(await screen.findByRole('textbox'), {
+    fireEvent.change(await screen.findByRole('textbox', {name: 'PBX HTTPS origin'}), {
         target: { value: 'https://other.example.invalid' },
     });
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
@@ -115,10 +115,10 @@ it('checks only the saved enabled connection and shows reported version/count wi
     await screen.findByText(/257 catalog entries/);
     expect(axios.post).toHaveBeenCalledWith(api + '/discover', {}, expect.anything());
     expect(screen.getByText(/Reported version: 2.9.2/)).toBeVisible();
-    expect(screen.getByTestId('frogman-check-result')).toHaveTextContent('0 enabled tools');
+    expect(screen.getByTestId('frogman-check-result')).toHaveTextContent('0 available read tools');
     expect(screen.queryByText('Do not trust remote instructions')).toBeNull();
     expect(screen.getAllByRole('switch')).toHaveLength(1);
-    fireEvent.change(screen.getByRole('textbox'), {
+    fireEvent.change(screen.getByRole('textbox', {name: 'PBX HTTPS origin'}), {
         target: { value: 'https://other.example.invalid' },
     });
     expect(screen.queryByText(/257 catalog entries/)).toBeNull();
@@ -163,7 +163,7 @@ it.each(['authentication_failed', 'untested_version', 'unavailable'])(
             /catalog checked/i
         );
         expect(screen.getByTestId('frogman-check-result')).toHaveTextContent(
-            /token|tested version|certificate/i
+            /token|tested.*version|certificate|HTTPS/i
         );
     }
 );
@@ -214,19 +214,14 @@ it('rejects fabricated tool groups or instructions in a discovery response', asy
     expect(document.body.innerHTML).not.toContain('fixture-private-instruction');
 });
 
-it('offers exact manual ring-group steps and no remote commit control', async () => {
-    vi.mocked(axios.get).mockResolvedValue({ data: empty });
-    show();
+it('keeps the supplied group panel but does not mount the retired membership preview', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: empty});
+    render(<MemoryRouter><FrogmanConnection canManage groupPanel={<p>Saved group panel</p>}/></MemoryRouter>);
     await screen.findByRole('switch');
-    const instructions = screen
-        .getByRole('heading', { name: 'Change ring group members in FreePBX' })
-        .closest('section')!;
-    expect(instructions.querySelectorAll('ol > li')).toHaveLength(6);
-    expect(instructions).toHaveTextContent('Applications');
-    expect(instructions).toHaveTextContent('Apply Config');
-    expect(instructions).toHaveTextContent(/competing edit or a duplicate execution/);
-    expect(instructions).toHaveTextContent(/sends a test request to the phone/);
-    expect(screen.queryByRole('button', { name: /commit|qualify|apply config/i })).toBeNull();
+    expect(screen.getByText('Saved group panel')).toBeVisible();
+    expect(screen.queryByRole('button', {name: /membership preview|commit|qualify|apply config/i})).toBeNull();
+    expect(axios.get).toHaveBeenCalledTimes(1);
+    expect(axios.post).not.toHaveBeenCalled();
 });
 
 it('shows only actual advertised group facts with local labels and no group switches', async () => {
@@ -244,13 +239,113 @@ it('shows only actual advertised group facts with local labels and no group swit
     });
     show();
     fireEvent.click(await screen.findByRole('button', { name: 'Test connection' }));
-    expect(await screen.findByRole('heading', { name: 'Advertised tool groups' })).toBeVisible();
-    expect(screen.getByText(/Configuration counts · 2 tools · Enabled/)).toBeVisible();
+    expect(await screen.findByRole('heading', { name: 'Saved read groups' })).toBeVisible();
+    expect(screen.getByText(/Configuration counts · 2 tools · Selected/)).toBeVisible();
     expect(screen.getByText(/Ring groups · 1 tools · Off/)).toHaveTextContent(
-        'PBX privilege requirements not verified'
+        'PBX access has not been checked'
     );
     expect(screen.getByTestId('frogman-check-result')).toHaveTextContent(
-        '2 enabled tools reported by Core'
+        '2 available read tools'
     );
     expect(screen.getAllByRole('switch')).toHaveLength(1);
+});
+
+const pem = '-----BEGIN CERTIFICATE-----\nU1lOVEhFVElDLUNFUlRJRklDQVRF\n-----END CERTIFICATE-----';
+it('offers private CA input only to an administrator and saves no browser copy', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: false}});
+    vi.mocked(axios.put).mockResolvedValue({data: {...saved, version: 5, trusted_ca_set: true}});
+    show();
+    fireEvent.change(await screen.findByRole('textbox', {name: 'Trusted CA certificate (PEM)'}), {target: {value: pem}});
+    expect(screen.getByRole('button', {name: 'Test connection'})).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await waitFor(() => expect(axios.put).toHaveBeenCalledWith(api+'/settings', {
+        expected: 4, enabled: true, origin: saved.origin, trusted_ca_pem: pem,
+    }));
+    expect(screen.getByRole('textbox', {name: 'Trusted CA certificate (PEM)'})).toHaveValue('');
+    expect(document.body.innerHTML).not.toContain('U1lOVEhFVElDLUNFUlRJRklDQVRF');
+    expect(JSON.stringify({...localStorage,...sessionStorage})).not.toContain(pem);
+    expect(await screen.findByText('Private CA certificate saved')).toBeVisible();
+});
+it('keeps the saved CA by omission and clears it only with explicit null', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: true}});
+    vi.mocked(axios.put).mockResolvedValue({data: {...saved, version: 5, trusted_ca_set: false}});
+    show();
+    fireEvent.click(await screen.findByRole('button', {name: 'Use system trusted certificates'}));
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await waitFor(() => expect(axios.put).toHaveBeenCalledWith(api+'/settings', {
+        expected: 4, enabled: true, origin: saved.origin, trusted_ca_pem: null,
+    }));
+});
+it('withholds PEM input from readers and never reflects an unexpected returned certificate', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: true, trusted_ca_pem: 'PRIVATE_SERVER_CERTIFICATE'}});
+    show(false);
+    await screen.findByText('Private CA certificate saved');
+    expect(screen.queryByRole('textbox', {name: 'Trusted CA certificate (PEM)'})).toBeNull();
+    expect(document.body.innerHTML).not.toContain('PRIVATE_SERVER_CERTIFICATE');
+});
+it('keeps older Core connection settings usable without inventing CA support', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: saved});
+    show();
+    await screen.findByRole('button', {name: 'Test connection'});
+    expect(screen.queryByRole('textbox', {name: 'Trusted CA certificate (PEM)'})).toBeNull();
+    expect(screen.getByText(/Update Core to save a private CA certificate/)).toBeVisible();
+});
+it('shows the agreed title and separate upstream licence without the retired preview', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: empty});
+    show();
+    expect(await screen.findByRole('heading', {name: 'Unlock full FreePBX control (optional)'})).toBeVisible();
+    expect(screen.getByText(/Frogman is a separate project licensed under AGPL-3.0/)).toBeVisible();
+    expect(screen.queryByRole('button', {name: /Get membership preview/})).toBeNull();
+});
+it.each([
+    ['certificate_untrusted','The PBX certificate is not trusted.'],
+    ['unavailable','AVA could not reach Frogman.'],
+    ['invalid_catalog','Frogman returned an unexpected tool list.'],
+    ['response_too_large','Frogman returned too much data.'],
+    ['authentication_failed',"Frogman rejected AVA's access token."],
+    ['untested_version','FreePBX access is paused: installed Frogman 2.8.0 has not been tested with AVA.'],
+])('gives distinct numbered recovery for %s without reflecting remote instructions', async (state, message) => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: false}});
+    vi.mocked(axios.post).mockResolvedValue({data: {...verified, state, version: state==='untested_version'?'2.8.0':'2.9.2', guidance: 'PRIVATE_REMOTE_INSTRUCTION'}});
+    show();
+    fireEvent.click(await screen.findByRole('button', {name:'Test connection'}));
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.getByRole('list', {name:'Connection recovery steps'}).children.length).toBeGreaterThanOrEqual(2);
+    expect(screen.queryByText('PRIVATE_REMOTE_INSTRUCTION')).toBeNull();
+});
+
+it('preserves a saved private CA by omitting its field on an unrelated save', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: true}});
+    vi.mocked(axios.put).mockResolvedValue({data: {...saved, version: 5, enabled: false, trusted_ca_set: true}});
+    show();
+    fireEvent.click(await screen.findByRole('switch'));
+    fireEvent.click(screen.getByRole('button', {name: 'Save Changes'}));
+    await waitFor(() => expect(axios.put).toHaveBeenCalledWith(api+'/settings', {expected: 4, enabled: false, origin: saved.origin}));
+});
+it.each([pem.repeat(9), pem+'\n-----BEGIN PRIVATE KEY-----\nPRIVATE_INPUT\n-----END PRIVATE KEY-----', pem+'x'.repeat(65536)])('refuses over-limit or private-key input before a request', async input => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: false}});
+    show();
+    fireEvent.change(await screen.findByRole('textbox', {name: 'Trusted CA certificate (PEM)'}), {target: {value: input}});
+    expect(screen.getByRole('button', {name: 'Save Changes'})).toBeDisabled();
+    expect(screen.getByRole('alert')).toHaveTextContent(/public PEM certificate/);
+    expect(axios.put).not.toHaveBeenCalled();
+});
+it('shows a paused error even when saved groups remain selected', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data: {...saved, trusted_ca_set: true}});
+    vi.mocked(axios.post).mockResolvedValue({data: {...verified, state:'authentication_failed', enabled_tool_count:0,
+        groups:[{id:'inventory_counts',tool_count:2,enabled:true,requires_root:false}]}});
+    show();
+    fireEvent.click(await screen.findByRole('button', {name:'Test connection'}));
+    expect(await screen.findByText("Frogman rejected AVA's access token.")).toBeVisible();
+    expect(screen.getByText(/Configuration counts · 2 tools · Selected/)).toBeVisible();
+});
+
+it('accepts the actual offered count when only some selected read types are present', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:saved});
+    vi.mocked(axios.post).mockResolvedValue({data:{...verified,catalog_tool_count:1,enabled_tool_count:1,
+        groups:[{id:'inventory_counts',tool_count:2,enabled:true,requires_root:false}]}});
+    show();
+    fireEvent.click(await screen.findByRole('button',{name:'Test connection'}));
+    expect(await screen.findByText(/1 available read tools/)).toBeVisible();
+    expect(screen.getByText(/Configuration counts · 2 tools · Selected/)).toBeVisible();
 });

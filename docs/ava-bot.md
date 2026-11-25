@@ -464,45 +464,63 @@ Both display groups start off. They require configuration read permission, and r
 
 AVA checks the command against the current help on this installation. Credential displays and commands that change the phone system are withheld. Phone-number patterns are masked for every reader. Named endpoint tables keep routing parameters visible while masking authentication references. A partial listing reports the rows that fit. It cannot establish a total, an absent extension, or a successful call. If a display is unavailable, check the exact spelling, access and installed Asterisk modules.
 
-## Connect an optional FreePBX installation with Frogman
+## Unlock full FreePBX control (optional)
 
-Updated 25 November 2026. A PBX administrator can connect AVA to Frogman 2.9.2 on FreePBX 17. The connection starts off. Calls and normal AVA status checks work independently.
+AVA can connect to the separate Frogman 2.9.2 module on FreePBX 17. The connection and all read groups start off. Normal AVA calls and Asterisk checks work without Frogman. For 8.0, this connection reads selected information; changes to ring-group members remain manual.
 
-1. Have your PBX administrator verify the installed Frogman version. For a new installation, download the version **2.9.2** module package from the [Frogman release](https://github.com/mwtcmi/frogman/releases/tag/v2.9.2). In FreePBX, open **Admin → Module Admin → Upload modules**, upload the package, then select **Install → Process → Confirm** for Frogman. Follow the module's instructions for applying configuration during your maintenance window.
-2. Have the PBX administrator issue a dedicated **read-level** remote token and provide the PBX HTTPS origin. Core must trust the server certificate. Keep the token in administrator-controlled storage. [Frogman token guide](https://github.com/mwtcmi/frogman/blob/v2.9.2/INTEGRATION.md)
-3. Sign in to AVA as a named administrator with configuration-read and approval permission. Open **AVA Bot → Operations → Optional FreePBX connector · Frogman**. Enter the origin, such as `https://pbx.example.invalid:8443`, and the token. Use only the scheme, host and optional port. A different origin requires a fresh token issued for that PBX.
-4. Enable connection checks, save the settings and select **Test connection**. A successful check shows the reported version and the tool count. Check the displayed address, token guidance or certificate guidance if it fails. A catalog check verifies connectivity. To verify telephone service, place a test call.
-5. Use the listed group information to see which tools AVA recognizes. The catalog may include tools AVA does not offer. A group's displayed privileges come from AVA's local definitions. After changing the address or credential, check the connection again.
+Frogman is a separate project licensed under **AGPL-3.0**. AVA includes none of its code. The connector follows the [integration guide at source commit c0360c7727229fc8fa9399fca8ebf9abec09e850](https://github.com/mwtcmi/frogman/blob/c0360c7727229fc8fa9399fca8ebf9abec09e850/INTEGRATION.md); the [module declaration](https://github.com/mwtcmi/frogman/blob/c0360c7727229fc8fa9399fca8ebf9abec09e850/module.xml) states its version and licence. This does not change AVA Bot's separate licence.
 
-Core stores the credential in its private Admin volume. Protect backups of that volume as you protect the token. Configuration readers see saved presence. The credential is kept out of chat, the engine and the shared Environment page. An administrator can replace it, or disable the connection and remove it.
+### Connect and check
 
-For API clients, `GET /api/frogman/settings` returns the saved public settings and token presence. Supply the expected version on `PUT /api/frogman/settings`. At the same origin omit the token to keep it, send a replacement to rotate it, or send null while disabled to remove it. `POST /api/frogman/discover` checks the fixed HTTPS catalog with the current administrator session. `GET /api/frogman/status` returns local state.
+1. Ask your PBX administrator to install Frogman **2.9.2** separately. For a new installation, get its module package from the [official release](https://github.com/mwtcmi/frogman/releases/tag/v2.9.2). In FreePBX, open **Admin → Module Admin → Upload modules**, upload the package and select **Install → Process → Confirm** for Frogman. Apply configuration as directed during your maintenance window.
+2. Have the administrator create a dedicated **read-level remote token** and provide the direct PBX HTTPS address, such as `https://pbx.example.invalid:8443`. Use only the scheme, host and optional port, without a login or page path. Keep the token out of chat and shared Environment settings.
+3. Sign in to AVA with a named administrator account that can read and approve configuration. Open **AVA Bot → Operations → Unlock full FreePBX control (optional)**. Enter the address and token. If HTTPS uses a private or self-signed certificate, complete the certificate steps below.
+4. Enable connection checks, save and select **Test connection**. No check starts automatically. A successful check shows the reported Frogman version and the available read count.
+5. Select only the read groups you need, then save. Confirm the saved choices after reloading. Changing the address, token or certificate turns groups off until you review and save them again.
 
-### Choose the inventory available to AVA
+The token and optional public certificate are stored only in private Admin storage. Protect that volume's backups. Configuration readers see whether they are saved; they never receive the saved values. Neither value is taken from shared Environment settings. The token is not sent to the bot, engine or local model containers.
 
-Tool groups start off. After testing the connection, enable the groups needed for your work and save the changes. Choose from inventory counts, extension directory, trunk directory, ring groups and modules. Changing the connection or its credential requires a new group selection. A catalog can contain additional tools that AVA does not expose.
+### Trust a private or self-signed certificate
 
-In a private administrator chat, ask a specific question such as “Why can’t extension 201 dial out?” With the extension directory enabled, AVA can report a matching configured extension and its technology. Missing or partial results leave the extension’s status unknown. A directory entry alone cannot tell you whether a device is reachable or which outbound route the PBX will choose. If the phone reachability action is enabled, a private administrator can separately ask “Qualify 201”, review the target and approve the test.
+1. In FreePBX, open **Admin → Certificate Management**. Ask the PBX administrator to download the public CA certificate used by the HTTPS server, or the server's own self-signed certificate. Do not export a private key.
+2. Verify its **SHA-256 fingerprint** with that administrator through a trusted separate channel, and confirm the HTTPS hostname matches the certificate. Do not trust a certificate solely because it was downloaded from an unverified connection.
+3. Paste the public certificate into **Trusted CA certificate (PEM)** on the connector card. It must contain `BEGIN CERTIFICATE` and `END CERTIFICATE` lines. Up to eight certificates and 64 KiB total are accepted; private keys are refused.
+4. Save and select **Test connection**. Confirm the reported version. Certificate verification and hostname checks always remain on; the extra CA applies only to this connector.
+5. To remove the private trust choice, select **Use system trusted certificates** and save. Test again. If an older Core does not offer a certificate field, update Core or ask the PBX administrator to install a publicly trusted certificate.
 
-### Requesting a membership preview
+For API clients, `GET /api/frogman/settings` returns public settings, `token_set` and `trusted_ca_set`, never the token or certificate. Include the current `expected` version on `PUT`. At the same PBX address, omit `trusted_ca_pem` to keep it. Changing the address clears the saved CA unless you also supply the certificate for the new address. Send a PEM certificate to replace it, or send null to clear it. Token omission keeps it at the same address; replacing the address needs a fresh, different token, and clearing a token requires the connection to be off. `POST /api/frogman/discover` checks the saved connection using the current administrator session. `GET /api/frogman/status` reads local state.
 
-A current named administrator needs configuration-read, configuration-approval and private-content permission for the complete membership preview. Use AVA or a linked **private** operator chat; groups, counts-only audiences, services and revoked links cannot receive it. Enable and save the reviewed **Ring groups** and **Extension directory** groups first.
+### If the check fails
 
-In Operations, choose the membership operation and enter the exact configured ring-group number and existing internal extension, then select **Get membership preview**. Save or reset unsaved connection/group settings first. In private chat, explicitly state the operation and both numbers, for example “Preview adding extension 202 to ring group 600,” after substituting your actual configured identifiers. AVA asks for a missing target instead of inferring it from notes, earlier replies or another tool’s output.
+- **Certificate not trusted:** ask the PBX administrator to verify the hostname and certificate chain, then follow the numbered certificate steps above. Do not turn verification off.
+- **Token rejected:** 1. Have the PBX administrator create a new read-level remote token in Frogman. 2. Choose **Replace** on this card, paste it and save. 3. Select **Test connection**. FreePBX reads stay paused until access works again.
+- **Version not tested:** 1. Check the reported installed version. AVA was tested with 2.9.2. 2. Ask the administrator to use that release or wait for an AVA update supporting the installed version. 3. Test again after that change.
+- **Cannot reach Frogman:** 1. Check the direct HTTPS address. 2. Have the PBX administrator confirm the server is running and reachable from the AVA server. 3. Test again after repair.
+- **Unexpected tool list:** 1. Verify Frogman 2.9.2. 2. Ask the administrator to check that a proxy or login page is not replacing the reply. 3. Test again after repair.
+- **Reply too large:** 1. Have the PBX administrator inspect the module and proxy response. 2. Keep AVA's size limits in place. 3. Test again after the reply is corrected.
+- **Address redirected:** 1. Obtain the final direct HTTPS address. 2. Save it with a fresh token and verified certificate. 3. Test again; AVA does not follow redirects.
+- **Settings changed or saving was uncertain:** 1. Select **Reload connection settings**. 2. Review the saved address and token/certificate indicators. 3. Enter replacements only if still needed, save and test. Do not repeat an uncertain save blindly.
+- **Private storage unavailable:** 1. Ask the installation administrator to check the private Admin volume and permissions. 2. Reload after repair. 3. Enter a token only if it is not saved, then test.
 
-The preview itself records upstream token-use and audit metadata, potentially including its inputs and result. Frogman requires its write tier even for this dry run. AVA uses only the credential already configured, never sends confirmation and never commits the membership change. Keep the read-level token recommended for passive reads; if that token cannot obtain a preview, use the manual steps below rather than changing credentials for it.
+### Choose the information available to AVA
 
-The complete preview is displayed as **untrusted data**, with the manual steps afterward. Its text cannot authorize another tool or a change. The preview is withheld entirely if members, privacy, scope or the full result cannot be verified; AVA does not show a partial or masked member list. Only small complete previews fit this path. A changed connection or group setting invalidates the result. A timeout or ambiguous response remains unknown and is not retried automatically. Delivered preview details are not retained as ordinary chat prose.
+Choose from configuration counts, extension directory, phone-line directory, ring groups and FreePBX modules. The token must allow those reads. The total Frogman tool list can include many other tools that AVA does not expose. A selected group is a saved choice; each request still checks current account permission and access to the PBX. A read count does not establish telephone service.
 
-### Ring-group changes remain manual
+In a private administrator chat, ask a specific question such as “Why can't extension 201 dial out?” With the extension directory enabled, AVA can report a matching configured extension and its technology. A missing or partial entry leaves the status unknown. A directory entry does not tell you whether the phone responds or which outbound route the PBX will select. A phone reachability check is a separate approved action that sends a test request to the phone.
 
-Make membership changes in FreePBX. Frogman 2.9.2 can replace a member list another administrator has just edited. It also cannot identify a duplicate change after the connection drops. Verify the current list in FreePBX before saving.
+If the token is rejected or the installed version differs from 2.9.2, chat states the problem and asks an administrator to open **AVA Bot → Operations → Unlock full FreePBX control (optional)**. It does not silently substitute another token or tool.
 
-1. Open **Applications** in FreePBX.
-2. Open **Ring Groups**.
-3. Choose the group.
-4. Edit its member list after checking the current members.
-5. Select **Submit**.
-6. Select **Apply Config**.
+### Read ring-group members, then make changes in FreePBX
 
-To check whether a device responds, request a separate phone reachability check. Approval **sends a test request to the phone**. An answered test call verifies outbound dialing.
+Use a named administrator account with the required configuration and private-content permissions. Enable the **Ring groups** read group and enter the exact ring-group number in the read-only member display. Confirm the complete current member list before following the manual steps. In private administrator chat, ask for the current members of that exact group. Group chats, counts-only audiences and revoked links cannot receive private member details.
+
+A dedicated read-level token is sufficient for this read. AVA does not send a membership dry run, approval or change to Frogman. No member-change control is offered. A failed or incomplete read leaves the members unknown; verify them directly in FreePBX before editing.
+
+1. In FreePBX, open **Applications → Ring Groups**.
+2. Choose the exact group and check its current members again.
+3. Edit the member list, taking care not to replace another administrator's recent changes.
+4. Select **Submit**.
+5. Select **Apply Config**.
+6. Reopen the group and confirm the saved members. Then use your normal authorized phone test to check the intended routing.
+
+AVA Bot follows [its own licence](../ava_bot/LICENSE). Frogman is a separate AGPL-3.0 project and none of its code is bundled with AVA.

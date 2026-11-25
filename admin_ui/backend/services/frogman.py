@@ -9,9 +9,11 @@ from dataclasses import dataclass, field
 import ipaddress
 import json
 import re
+import ssl
 import threading
 from urllib.parse import urlsplit, urlunsplit
 
+import certifi
 import httpx
 from services import frogman_settings as connection_settings
 
@@ -47,6 +49,7 @@ class Configuration:
     valid: bool = True
     version: int = 1
     problem: str | None = None
+    trusted_ca_pem: str | None = field(default=None, repr=False)
 
 
 def validate_origin(value):
@@ -94,11 +97,35 @@ def _configuration():
             origin = validate_origin(origin)
         if token and (len(token) > 4096 or any(not 33 <= ord(char) <= 126 for char in token)):
             raise InvalidConfiguration()
-        return Configuration(row["enabled"], origin, token, version=row["version"])
+        return Configuration(row["enabled"], origin, token, version=row["version"], trusted_ca_pem=row.get("trusted_ca_pem"))
     except connection_settings.Unavailable:
         return Configuration(False, "", "", valid=False, problem="private_storage_required")
     except (OSError, ValueError):
         return Configuration(False, "", "", valid=False, problem="invalid_configuration")
+
+
+def _tls_context(config):
+    # Match httpx's normal public root bundle without consulting environment
+    # trust overrides; extra trust is scoped to this one Frogman client.
+    context = ssl.create_default_context(cafile=certifi.where())
+    if config.trusted_ca_pem is not None:
+        connection_settings.validate_trusted_ca(config.trusted_ca_pem)
+        context.load_verify_locations(cadata=config.trusted_ca_pem)
+    return context
+
+
+def _certificate_untrusted(error):
+    seen = set()
+    pending = [error]
+    while pending:
+        current = pending.pop()
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        if isinstance(current, ssl.SSLCertVerificationError):
+            return True
+        pending.extend(item for item in (current.__cause__, current.__context__) if isinstance(item, BaseException))
+    return False
 
 
 def _result(state, *, config=None, version=None, count=None, reviewed=None):
@@ -145,6 +172,8 @@ def guidance(state):
         return "This Frogman version has not been tested. Use the tested version or wait for a reviewed connector update. No tools are offered."
     if state == "configuration_changed":
         return "The Core connection settings changed during the check. Review them and check again."
+    if state == "certificate_untrusted":
+        return "The PBX HTTPS certificate could not be verified. Check its hostname and chain, or save the administrator-reviewed CA certificate in the private Frogman settings. TLS verification is required; no token was delivered over an unverified connection."
     if state == "authentication_failed":
         return "Frogman refused the token. Check that the saved read-level token is active; never paste it into chat."
     return (
@@ -226,7 +255,7 @@ async def discover(person, *, transport=None):
         async with asyncio.timeout(TIMEOUT):
             async with httpx.AsyncClient(
                 timeout=httpx.Timeout(TIMEOUT), follow_redirects=False, trust_env=False,
-                verify=True, transport=transport,
+                verify=_tls_context(config), transport=transport,
                 limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
             ) as client:
                 async with client.stream(
@@ -261,8 +290,8 @@ async def discover(person, *, transport=None):
             )
     except CatalogFailure as error:
         return _result(str(error), config=config, version=error.version)
-    except (httpx.HTTPError, httpx.StreamError, OSError, TimeoutError, ValueError, RecursionError):
-        return _result("unavailable", config=config)
+    except (httpx.HTTPError, httpx.StreamError, OSError, TimeoutError, ValueError, RecursionError) as error:
+        return _result("certificate_untrusted" if _certificate_untrusted(error) else "unavailable", config=config)
     finally:
         _slots.release()
 
@@ -294,6 +323,8 @@ async def _wire(client, config, method, command, body=None):
         },
         **({"json": body} if body is not None else {})
     ) as response:
+        if response.status_code in {401, 403}:
+            raise CatalogFailure("authentication_failed")
         if (
             response.status_code != 200
             or response.is_redirect
@@ -320,126 +351,29 @@ async def passive_read(config, name, params, *, recheck, transport=None):
     from services.frogman_reads import TOOLS
 
     params = TOOLS[name][1].model_validate(params).model_dump(exclude_none=True)
-    async with httpx.AsyncClient(
-        timeout=TIMEOUT,
-        follow_redirects=False,
-        trust_env=False,
-        verify=True,
-        transport=transport,
-        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-    ) as client:
-        raw = await _wire(client, config, "GET", "catalog")
-        _catalog(raw)
-        catalog = json.loads(raw, object_pairs_hook=_object)
-        if name not in {tool["name"] for tool in catalog["tools"]}:
-            raise CatalogFailure("reviewed_tool_absent")
-        await recheck()
-        raw = await _wire(
-            client, config, "POST", "tool", {"tool": name, "params": params}
-        )
-        result = json.loads(raw, object_pairs_hook=_object)
-        if type(result) is not dict or result.get("status") != "success":
-            raise CatalogFailure("passive_read_refused")
-        return result
-
-
-class PreviewAmbiguous(CatalogFailure):
-    pass
-
-
-async def ringgroup_preview(
-    config, operation, group_id, member, *, recheck, transport=None
-):
-    """Pinned dry-run only. No caller can supply a tool, URL, params or confirm."""
-    names = {"add": "fm_ringgroup_add_member", "remove": "fm_ringgroup_remove_member"}
-    if (
-        operation not in names
-        or type(group_id) is not str
-        or type(member) is not str
-        or not re.fullmatch(r"[0-9]{1,6}", group_id)
-        or not re.fullmatch(r"[0-9]{1,6}", member)
-        or group_id == "0"
-        or member == "0"
-        or not isinstance(config, Configuration)
-        or not config.valid
-        or not config.enabled
-        or validate_origin(config.origin) != config.origin
-        or not config.token
-    ):
-        raise CatalogFailure("preview_unavailable")
-    if not _slots.acquire(blocking=False):
-        raise CatalogFailure("busy")
     try:
-        async with asyncio.timeout(TIMEOUT):
-            async with httpx.AsyncClient(
-                timeout=TIMEOUT,
-                follow_redirects=False,
-                trust_env=False,
-                verify=True,
-                transport=transport,
-                limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
-            ) as client:
-
-                async def receive(method, command, body=None):
-                    async with client.stream(
-                        method,
-                        config.origin + "/admin/ajax.php",
-                        params=(("module", "frogman"), ("command", command)),
-                        headers={
-                            "X-Frogman-Token": config.token,
-                            "Accept": "application/json",
-                            "Accept-Encoding": "identity",
-                        },
-                        **({"json": body} if body is not None else {})
-                    ) as response:
-                        if response.status_code != 200 or response.is_redirect:
-                            if command == "tool" and response.status_code >= 500:
-                                raise PreviewAmbiguous("preview_unknown")
-                            raise CatalogFailure("preview_unavailable")
-                        if (
-                            response.headers.get("content-encoding", "identity").lower()
-                            != "identity"
-                            or response.headers.get("content-type", "")
-                            .split(";", 1)[0]
-                            .strip()
-                            .lower()
-                            != "application/json"
-                        ):
-                            raise (
-                                PreviewAmbiguous("preview_unknown")
-                                if command == "tool"
-                                else CatalogFailure("preview_unavailable")
-                            )
-                        raw = bytearray()
-                        async for chunk in response.aiter_raw():
-                            if len(raw) + len(chunk) > (
-                                MAX_BYTES if command == "catalog" else 8192
-                            ):
-                                raise (
-                                    PreviewAmbiguous("preview_unknown")
-                                    if command == "tool"
-                                    else CatalogFailure("preview_unavailable")
-                                )
-                            raw.extend(chunk)
-                        return raw
-
-                catalog = await receive("GET", "catalog")
-                _catalog(catalog)
-                document = json.loads(catalog, object_pairs_hook=_object)
-                name = names[operation]
-                if name not in {row["name"] for row in document["tools"]}:
-                    raise CatalogFailure("preview_unavailable")
-                await recheck()
-                # Omission is deliberate: source only mutates if confirm is literal true.
-                # No generic invocation, arbitrary body, retry or confirmed branch exists.
-                raw = await receive(
-                    "POST",
-                    "tool",
-                    {"tool": name, "params": {"id": group_id, "member": member}},
-                )
-                try:
-                    return json.loads(raw, object_pairs_hook=_object)
-                except (ValueError, UnicodeError, RecursionError):
-                    raise PreviewAmbiguous("preview_unknown") from None
-    finally:
-        _slots.release()
+        async with httpx.AsyncClient(
+            timeout=TIMEOUT,
+            follow_redirects=False,
+            trust_env=False,
+            verify=_tls_context(config),
+            transport=transport,
+            limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+        ) as client:
+            raw = await _wire(client, config, "GET", "catalog")
+            _catalog(raw)
+            catalog = json.loads(raw, object_pairs_hook=_object)
+            if name not in {tool["name"] for tool in catalog["tools"]}:
+                raise CatalogFailure("reviewed_tool_absent")
+            await recheck()
+            raw = await _wire(
+                client, config, "POST", "tool", {"tool": name, "params": params}
+            )
+            result = json.loads(raw, object_pairs_hook=_object)
+            if type(result) is not dict or result.get("status") != "success":
+                raise CatalogFailure("passive_read_refused")
+            return result
+    except (httpx.HTTPError, OSError) as error:
+        if _certificate_untrusted(error):
+            raise CatalogFailure("certificate_untrusted") from None
+        raise

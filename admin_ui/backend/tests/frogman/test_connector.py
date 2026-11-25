@@ -1,6 +1,7 @@
 """Synthetic envelopes derived from pinned Frogman v2.9.2, never a live PBX."""
 import json
 import logging
+import ssl
 from dataclasses import replace
 
 import httpx
@@ -186,7 +187,9 @@ async def test_tls_redirect_proxy_and_connection_limits_are_fixed(configured, mo
     monkeypatch.setattr(frogman.httpx, 'AsyncClient', client)
     result = await frogman.discover(ADMIN, transport=httpx.MockTransport(lambda request: response(200,json=catalog())))
     assert result['state'] == 'catalog_verified'
-    assert options[0]['verify'] is True
+    assert isinstance(options[0]['verify'], ssl.SSLContext)
+    assert options[0]['verify'].check_hostname
+    assert options[0]['verify'].verify_mode == ssl.CERT_REQUIRED
     assert options[0]['follow_redirects'] is False and options[0]['trust_env'] is False
     assert options[0]['limits'].max_connections == 1
 

@@ -46,7 +46,7 @@ _NUMERIC_KEYS = {
 }
 _FLAG_KEYS = {
     "found", "available", "legacy", "revisions_available", "ready", "is_default", "is_active",
-    "has_secret_change", "untrusted", "dry_run", "noop", "truncated", "sanitized",
+    "has_secret_change", "truncated", "sanitized",
 }
 
 

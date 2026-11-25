@@ -7,7 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- Named administrators can save connector tool groups and preview ring-group membership changes in AVA or a linked private chat. FreePBX remains the place to apply a membership change.
+### Added
+
+- Named administrators can look up current ring-group members with a read-level Frogman token. AVA shows the manual FreePBX steps for changing them. Administrators can also save the certificate for their private PBX and see recovery steps when the token, certificate or installed version prevents a lookup.
 
 - After reading Frogman data, the assistant can summarize the result. Any additional check or change requires a new operator message.
 
@@ -42,9 +44,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Small permitted engine/Admin clock differences no longer discard fresh signed PBX observations and prevent extension or queue alerts. Local receive-time anchoring preserves elapsed durations and alert holds, rejects out-of-order or stale samples, and checks daily freshness after awaited reads complete.
 
-### Added
-
-- Added an optional Frogman connection card in AVA Bot Operations with explicit HTTPS catalog testing, version-bound saves and a write-only token placeholder/replace flow. Advertised reviewed group facts are read-only; no group switches or remote ring-group commit are offered. Numbered FreePBX steps explain the upstream concurrency and duplicate-execution limits, and active device qualification remains an approval action.
 
 - Operators can enable technical Asterisk displays discovered from local help, request a bounded measurement in Ask AVA or linked direct chat, and explicitly ask for a verified excerpt using the shared technical-output toggle.
 

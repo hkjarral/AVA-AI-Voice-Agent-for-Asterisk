@@ -319,10 +319,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         if schema["function"]["name"] not in frogman_reads.ASSISTANT_NAMES
         or schema["function"]["name"] in frogman_offers
     ]
-    preview_source_binding = None
-    if ordinary and any(s["function"]["name"] == "frogman_ringgroup_preview" for s in schemas):
-        from assistant.frogman_preview import capture_binding
-        preview_source_binding = await asyncio.to_thread(capture_binding, principal)
+    member_binding = (
+        await asyncio.to_thread(frogman_reads.member_binding, principal)
+        if "fm_get_ringgroup" in frogman_offers else None
+    )
     actions = ()
     if ordinary and any(spec["function"]["name"] == "propose_agent_update" for spec in schemas):
         from assistant.tools import text_rewrite
@@ -508,35 +508,6 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 if dispatched + len(requested) > 12:
                     break
                 dispatched += len(requested)
-                if any(call.name == "frogman_ringgroup_preview" for call in requested):
-                    from assistant import frogman_preview
-
-                    if not ordinary or "frogman_ringgroup_preview" not in allowed:
-                        return Answer(
-                            text="Membership previews require a current named administrator in a private conversation with full configuration, approval and private-content permission. Use the manual FreePBX path.",
-                            model=model,
-                            tool_trace=trace,
-                        )
-                    if len(requested) != 1:
-                        return Answer(text=frogman_preview.MISSING, model=model, tool_trace=trace)
-                    if conversation:
-                        conversation.private = True
-                        conversation.call_content_observed = True
-                    text, ok = await frogman_preview.current_request(
-                        principal,
-                        question,
-                        complete=_complete,
-                        recognition=completion,
-                        conversation=conversation,
-                        source_binding=preview_source_binding,
-                    )
-                    trace.append(ToolTrace(name="frogman_ringgroup_preview", ok=ok))
-                    return Answer(
-                        text=text,
-                        model=model,
-                        tool_trace=trace,
-                        evidence=["frogman_ringgroup_preview"] if ok else [],
-                    )
                 if ordinary and conversation and any(call.name == "request_action" and call.arguments.get("name") == "call.place" for call in requested):
                     conversation.action_name = "call.place"
                     conversation.private = True
@@ -699,7 +670,21 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                                     clarification = "Include the exact Asterisk display you want to check. Ask for its technical output if you want the safe excerpt."
                                 return Answer(text=clarification,
                                               model=model, tool_trace=trace, evidence=evidence)
+                            if call.name == "fm_get_ringgroup":
+                                if member_binding is None or await asyncio.to_thread(frogman_reads.member_binding, principal) != member_binding:
+                                    return Answer(text="Ring group access changed. Check the selected phone system and ask again.", model=model)
+                                if len(requested) != 1:
+                                    return Answer(text="Ask for one ring group number at a time to see its members and manual steps.", model=model)
+                                if conversation:
+                                    conversation.private = True
+                                    conversation.call_content_observed = True
                             value = await call_tool(principal, call.name, call.arguments)
+                            if call.name == "fm_get_ringgroup":
+                                if await asyncio.to_thread(frogman_reads.member_binding, principal) != member_binding:
+                                    return Answer(text="Ring group access changed. Check the selected phone system and ask again.", model=model)
+                                trace.append(ToolTrace(name=call.name, ok=True))
+                                return Answer(text=frogman_reads.membership_instructions(value), model=model,
+                                              tool_trace=trace, evidence=[*evidence, call.name])
                             if conversation:
                                 conversation.observed(call.name, value, call.arguments)
                             round_read = True
@@ -708,6 +693,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         value = preview.values
                         ok = True
                     except ToolError as exc:
+                        from assistant.tools.frogman_reads import PassiveUnavailable
+                        if call.name in frogman_reads.ASSISTANT_NAMES and isinstance(exc, PassiveUnavailable):
+                            trace.append(ToolTrace(name=call.name, ok=False))
+                            return Answer(text=exc.notice, model=model, tool_trace=trace, evidence=evidence)
                         if call.name in PROPOSE_TOOLS:
                             refused_action = (_CLARIFY_CHANGE if operator_words is not None else
                                               "The requested change could not be drafted.")

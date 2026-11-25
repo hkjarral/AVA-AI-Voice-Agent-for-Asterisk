@@ -30,7 +30,7 @@ class ToolSpec:
 
 
 REGISTRY: dict[str, ToolSpec] = {}
-_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.pbx', 'assistant.tools.pbx_catalog', 'assistant.tools.frogman_reads', 'assistant.tools.frogman_preview', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
+_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.pbx', 'assistant.tools.pbx_catalog', 'assistant.tools.frogman_reads', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
 
 
 PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})
@@ -45,9 +45,6 @@ def permits_tool(principal, spec):
     if getattr(principal, "audience", None) == "call_content" and spec.name == "get_call_logs":
         return False
     from services import frogman_reads
-    if spec.name == "frogman_ringgroup_preview":
-        from services.frogman_preview import can_offer
-        return can_offer(principal)
     if spec.name in frogman_reads.ASSISTANT_NAMES:
         return frogman_reads.can_offer(principal, spec.name)
     if spec.name == "pbx_curated_read":

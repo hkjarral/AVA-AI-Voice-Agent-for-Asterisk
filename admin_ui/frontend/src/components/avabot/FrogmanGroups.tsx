@@ -20,9 +20,9 @@ type Props = {
     canManage: boolean;
     connectionVersion?: number;
     blocked?: boolean;
-    onRevision?: (groupVersion: number, connectionVersion: number) => void;
+    onRevision?: (groupVersion: number, connectionVersion: number, ringGroupsEnabled: boolean) => void;
 };
-const invalid = () => new Error('AVA could not verify the advertised groups, root requirements or connection revision. Reload groups before making a choice.');
+const invalid = () => new Error('AVA could not verify the saved read groups or connection version. Reload groups before making a choice.');
 const integer = (value: unknown): value is number => Number.isSafeInteger(value) && Number(value) > 0;
 
 function parseGroups(value: unknown): Omit<Snapshot, 'connectionReady'> {
@@ -108,7 +108,7 @@ export default function FrogmanGroups({ canManage, connectionVersion, blocked = 
                 acceptedEpoch.current = epoch;
                 setLoadedEpoch(epoch);
                 setNeedsReload(false);
-                if (!blockedNow.current) callback.current?.(value.version, value.connection_version);
+                if (!blockedNow.current) callback.current?.(value.version, value.connection_version, value.groups.some(group => group.id === 'ring_groups' && group.enabled));
                 return value;
             } catch (reason) {
                 if (reason instanceof Error && reason.message === invalid().message) throw reason;
@@ -132,7 +132,7 @@ export default function FrogmanGroups({ canManage, connectionVersion, blocked = 
                     !mounted.current || epoch !== scope.current.epoch || !scope.current.canManage || blockedNow.current)
                     throw invalid();
                 accepted.current = { ...next, connectionReady: value.connectionReady };
-                callback.current?.(next.version, next.connection_version);
+                callback.current?.(next.version, next.connection_version, next.groups.some(group => group.id === 'ring_groups' && group.enabled));
                 return {};
             } catch (reason) {
                 if (mounted.current && epoch === scope.current.epoch) setNeedsReload(true);
@@ -159,8 +159,8 @@ export default function FrogmanGroups({ canManage, connectionVersion, blocked = 
     return <section aria-label="Frogman read-only groups" className="min-w-0 max-w-full space-y-4 rounded-lg border border-border p-4">
         <div className="space-y-2">
             <h3 className="font-semibold">Frogman read-only groups</h3>
-            <p className="text-sm text-muted-foreground">Choose which reviewed reads AVA may offer. No PBX changes or calls are enabled here. Current grants and live server checks still apply.</p>
-            <p className="text-sm text-muted-foreground">No root escalation is requested by these reviewed groups; delegated PBX permissions must still work. Saving a changed connection turns every group off until reviewed again.</p>
+            <p className="text-sm text-muted-foreground">Choose the information AVA may read from FreePBX. These switches do not change the PBX or place calls.</p>
+            <p className="text-sm text-muted-foreground">Your Frogman token must allow the selected reads. Changing the address, token or certificate turns all groups off; review and save your choices again.</p>
         </div>
         {!canManage ? <p className="text-sm text-muted-foreground">Use a current named administrator with configuration-read and approval permission to manage these groups.</p> : <>
             {blocked && <p role="status" className="text-sm text-muted-foreground">Finish saving or resetting the connection settings before changing groups. Your existing group draft is preserved.</p>}
@@ -180,7 +180,7 @@ export default function FrogmanGroups({ canManage, connectionVersion, blocked = 
                     onSave={() => void form.save()} onReset={form.reset} applyHint="Applies immediately" />
             </>}
             <Button variant="secondary" disabled={blocked || form.loading || form.saving} onClick={() => void form.reload()}>Reload groups</Button>
-            <p className="text-xs text-muted-foreground">Reload discards unsaved group choices. A tool count describes the reviewed manifest, not phone health or current server availability.</p>
+            <p className="text-xs text-muted-foreground">Reload discards unsaved group choices. A tool count shows the supported types of read, not whether a phone is reachable.</p>
         </>}
     </section>;
 }

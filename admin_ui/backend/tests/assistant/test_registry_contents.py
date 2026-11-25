@@ -10,7 +10,6 @@ def test_registry_contains_exactly_the_reviewed_read_and_propose_tools():
     assert set(REGISTRY) == {
         "list_calls", "find_contact", "call_stats", "list_active_calls", "get_call", "get_call_stages",
         "compare_calls", "get_call_logs", "latency_by_stack", "system_health",
-        "frogman_ringgroup_preview",
         "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",
         "fm_list_ringgroups", "fm_get_ringgroup", "fm_module_status", "frogman_extension_context",
         "pbx_curated_read", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",

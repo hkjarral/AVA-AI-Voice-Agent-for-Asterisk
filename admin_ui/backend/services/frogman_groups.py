@@ -99,43 +99,12 @@ def public():
         raise settings.Unavailable() from None
 
 
-def authority(actor):
-    from services.frogman import _allowed
-
-    if not _allowed(actor) or actor.id.startswith("legacy:"):
-        raise settings.Forbidden()
-    settings._path()
-    account = AccountStore().get(actor.id)
-    if (
-        not account
-        or account.disabled
-        or account.role != "admin"
-        or not {"config.read", "config.approve"} <= account.capabilities
-    ):
-        raise settings.Forbidden()
-    return account.token_version, account.session_generation
-
-
 def save(body, *, actor, authority_stamp=None):
-    stamp = authority(actor) if authority_stamp is None else authority_stamp
+    stamp = settings.authority_stamp(actor) if authority_stamp is None else authority_stamp
     settings._path()
     store = AccountStore()
     with store.transaction() as db:
-        row = db.execute(
-            "SELECT role,disabled,token_version,session_generation FROM accounts WHERE id=?",
-            (actor.id,),
-        ).fetchone()
-        from services.frogman import _allowed
-
-        if (
-            not _allowed(actor)
-            or actor.id.startswith("legacy:")
-            or not row
-            or row[0] != "admin"
-            or row[1]
-            or tuple(row[2:]) != tuple(stamp)
-        ):
-            raise settings.Forbidden()
+        settings.require_current_actor(db, actor, stamp)
         before = _read_in(db)
         connection = settings._read_in(db)
         if (

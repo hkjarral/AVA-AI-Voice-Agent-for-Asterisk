@@ -152,6 +152,10 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
     except CurrentValues:
         raise
     except ToolError as exc:
+        from assistant.tools.frogman_reads import PassiveUnavailable
+        from services.frogman_reads import ASSISTANT_NAMES
+        if name in ASSISTANT_NAMES and isinstance(exc, PassiveUnavailable):
+            raise
         if exc.code in {'forbidden', 'too_large', 'bad_args', 'proposals_disabled', 'not_proposable',
                         'secret_in_proposal', 'missing_reason', 'invalid_engine', 'invalid_tool',
                         'unknown_engine', 'unknown_tool', 'invalid_value', 'no_changes', 'target_not_found',

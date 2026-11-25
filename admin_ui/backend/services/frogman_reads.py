@@ -21,6 +21,45 @@ class Refused(ValueError):
     pass
 
 
+class ConnectionRefused(Refused):
+    """Fixed connector outcome, never an upstream diagnostic or error body."""
+
+    def __init__(self, reason, version=None):
+        super().__init__("The phone system check could not finish.")
+        self.reason = (
+            reason
+            if reason
+            in {"untested_version", "authentication_failed", "certificate_untrusted"}
+            else "unavailable"
+        )
+        self.version = (
+            version
+            if isinstance(version, str)
+            and re.fullmatch(r"[0-9]{1,3}(?:\.[0-9]{1,3}){1,3}", version)
+            else None
+        )
+
+
+def failure_notice(error):
+    reason = error.reason if isinstance(error, ConnectionRefused) else "unavailable"
+    if reason == "untested_version":
+        version = (
+            ("the installed Frogman is version " + error.version)
+            if error.version
+            else "the installed Frogman version could not be verified"
+        )
+        return (
+            "FreePBX control is paused because "
+            + version
+            + "; AVA was tested with 2.9.2. Ask an administrator to open AVA Bot → Frogman and use the tested version or wait for a reviewed AVA update. No PBX change was requested."
+        )
+    if reason == "authentication_failed":
+        return "Frogman rejected AVA's access token. An administrator needs to create a new token, then save it in AVA Bot → Frogman and run Test connection. Use a dedicated read-level credential. Never paste it into chat. No PBX change was requested."
+    if reason == "certificate_untrusted":
+        return "The phone system's HTTPS certificate is not trusted. Ask an administrator to open AVA Bot → Frogman, check the address and certificate, and save the administrator-reviewed CA certificate if needed. Then run Test connection. Certificate verification stays on. No PBX change was requested."
+    return "AVA could not read the phone system. Ask an administrator to open AVA Bot → Frogman and run Test connection, then ask again. No PBX change was requested."
+
+
 class Empty(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
 
@@ -73,7 +112,7 @@ TOOLS = {
     "fm_get_ringgroup": (
         "ring_groups",
         Ring,
-        "Read exact ring group configured members and strategy",
+        "Read current ring group members and show manual steps to add or remove a member in FreePBX; grupo de timbrado, miembros",
     ),
     "fm_module_status": (
         "modules",
@@ -406,16 +445,43 @@ def project(name, args, data):
     raise Refused("This tool is not a reviewed passive read.")
 
 
-async def read(principal, name, params, *, transport=None):
+MANUAL_MEMBER_STEPS = (
+    "In FreePBX, open Applications → Ring Groups and choose the ring group number.",
+    "Compare the Extension List with the members you want. Edit the list there and select Submit.",
+    "Select Apply Config. Reopen the ring group and verify the saved members.",
+)
+
+
+def membership_instructions(result):
+    data = result["data"]
+    members = ", ".join(data["members"]) or "none"
+    return "\n".join((
+        f"Ring group {data['grpnum']}. Current members: {members}. AVA made no change.",
+        *(f"{index}. {step}" for index, step in enumerate(MANUAL_MEMBER_STEPS, 1)),
+    ))
+
+
+def member_binding(principal):
+    """Pin the named account, its permissions and the selected connection/group revisions."""
+    try:
+        _, stamp, state, config = _snapshot(principal, "fm_get_ringgroup")
+        return stamp, state["version"], config.version
+    except (ValueError, OSError, sqlite3.Error):
+        return None
+
+
+async def read(principal, name, params, *, transport=None, expected_versions=None):
     acquired = False
     try:
         async with asyncio.timeout(connector.TIMEOUT):
             actor, stamp, state, config = await asyncio.to_thread(
                 _snapshot, principal, name
             )
+            if expected_versions is not None and expected_versions != (state["version"], config.version):
+                raise Refused("The selected phone system or ring group settings changed. Reload and try again.")
             args = TOOLS[name][1].model_validate(params).model_dump(exclude_none=True)
             if not connector._slots.acquire(blocking=False):
-                raise Refused("Frogman passive checks are busy. Try again shortly.")
+                raise Refused("Phone system checks are busy. Try again shortly.")
             acquired = True
 
             async def recheck():
@@ -426,12 +492,17 @@ async def read(principal, name, params, *, transport=None):
                     config,
                 ):
                     raise Refused(
-                        "Authority or connection changed during the passive check."
+                        "Your access or the selected phone system changed during the check."
                     )
 
-            payload = await connector.passive_read(
-                config, name, args, recheck=recheck, transport=transport
-            )
+            try:
+                payload = await connector.passive_read(
+                    config, name, args, recheck=recheck, transport=transport
+                )
+            except connector.CatalogFailure as error:
+                # A failed response still cannot disclose after access/target changes.
+                await recheck()
+                raise ConnectionRefused(str(error), error.version) from None
             result = project(name, args, payload.get("data"))
             from assistant.redaction import redact_for
 
@@ -441,7 +512,7 @@ async def read(principal, name, params, *, transport=None):
                 "tool": name,
                 "observed_at": int(time.time()),
                 "data": result,
-                "limitations": "Configured inventory or cached module metadata only. Not call readiness, live reachability or proof of successful routing. Source: Frogman 2.9.2.",
+                "limitations": "Saved phone system settings or previously recorded module information only. This does not show whether calls can connect, phones can be reached or routes work. Source: Frogman 2.9.2.",
             }
     except Refused:
         raise
@@ -526,5 +597,5 @@ async def extension_context(principal, ext, *, transport=None):
             "technology": matches[0]["tech"] if matches else None,
         },
         "next_step": next_step,
-        "limitations": "This is an exact match in the complete bounded configured-directory response, not a dial-out diagnosis. Outbound routes, permissions, phone reachability and trunk health were not checked. A missing or partial response is unavailable, never evidence that the extension is unconfigured. No active test was sent.",
+        "limitations": "This checks whether the exact extension is listed in the saved phone system settings. It does not explain why an outgoing call failed: outgoing routes, permissions, phone reachability and phone line health were not checked. Missing or incomplete information cannot show that the extension is absent. No test request was sent.",
     }

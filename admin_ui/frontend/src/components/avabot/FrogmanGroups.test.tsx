@@ -39,7 +39,7 @@ it('uses only the advertised groups and server choices, with all fresh choices o
     expect(screen.getByText('Configuration counts')).toBeVisible();
     expect(screen.getByText('Phone-line directory')).toBeVisible();
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
-    expect(screen.getByText(/No root escalation is requested/)).toBeVisible();
+    expect(screen.getByText(/Your Frogman token must allow the selected reads/)).toBeVisible();
     expect(axios.put).not.toHaveBeenCalled();
     expect(axios.post).not.toHaveBeenCalled();
 });
@@ -62,7 +62,7 @@ it('saves a complete version-bound map and preserves other enabled choices', asy
         expected: 3, connection_version: 8,
         enabled: { inventory_counts: true, extension_directory: true, trunk_directory: false, ring_groups: false, modules: false },
     }, expect.objectContaining({ timeout: 10000 }));
-    expect(revision).toHaveBeenLastCalledWith(4, 8);
+    expect(revision).toHaveBeenLastCalledWith(4, 8, false);
     expect(screen.getByRole('button', { name: 'Save Changes' })).toBeDisabled();
 });
 
@@ -208,4 +208,16 @@ it('discards an in-flight response when administrator scope is revoked', async (
     expect(screen.queryByRole('switch')).toBeNull();
     expect(revision).not.toHaveBeenCalled();
     expect(axios.put).not.toHaveBeenCalled();
+});
+
+it('reports only the accepted current ring-group choice with its exact revisions', async () => {
+    const initial=groups();initial.groups[3].enabled=true;routes(initial);
+    const revision=vi.fn();show({onRevision:revision});
+    await screen.findAllByRole('switch');
+    expect(revision).toHaveBeenLastCalledWith(3,8,true);
+    vi.mocked(axios.put).mockResolvedValue({data:groups(4)});
+    fireEvent.click(screen.getByRole('switch',{name:'Enable Ring groups'}));
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await screen.findByText('Saved.');
+    expect(revision).toHaveBeenLastCalledWith(4,8,false);
 });

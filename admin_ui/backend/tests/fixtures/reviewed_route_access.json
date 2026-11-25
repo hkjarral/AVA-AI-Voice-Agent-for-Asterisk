@@ -17,6 +17,7 @@
     "POST /api/auth/change-password"
   ],
   "cap(calls.content)": [
+    "GET /api/frogman/ring-groups/{group_id}/members",
     "GET /api/call-feed/recordings/{ticket}",
     "GET /api/calls/{record_id}/notes",
     "POST /api/calls/{record_id}/notes",
@@ -164,8 +165,7 @@
     "PUT /api/chat/phone-lines/{line_id}/name",
     "POST /api/frogman/discover",
     "PUT /api/frogman/settings",
-    "PUT /api/frogman/groups",
-    "POST /api/frogman/ring-groups/preview"
+    "PUT /api/frogman/groups"
   ],
   "token(mcp)": [
     "POST /api/v1/mcp"

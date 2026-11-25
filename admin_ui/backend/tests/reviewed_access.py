@@ -4,7 +4,6 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
-    ("POST", "/api/frogman/ring-groups/preview"): "A current named administrator with full private grants requests a bounded dry run at exact reviewed connection/group revisions; upstream audit metadata may be written, no confirmation is sent, disclosure rechecks authority and membership commits remain manual.",
     ("PUT", "/api/frogman/groups"): "A current named administrator approves the full passive group map with group and connection CAS versions, current session-generation fence and audit; no PBX change.",
     ("POST", "/api/frogman/discover"): "A named administrator with current configuration approval can test the saved connection and read its catalog.",
     ("PUT", "/api/frogman/settings"): "An administrator can replace the private connector credential and origin after a fresh version and permission check.",

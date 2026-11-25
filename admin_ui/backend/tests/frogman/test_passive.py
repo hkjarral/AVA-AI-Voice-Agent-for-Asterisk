@@ -748,7 +748,7 @@ async def test_bounded_passive_extension_context_never_calls_active_tool(
         assert (
             result["data"]["configured"] is configured and result["next_step"] is None
         )
-        assert "not a dial-out diagnosis" in result["limitations"]
+        assert "does not explain why an outgoing call failed" in result["limitations"]
     assert posts == [{"tool": "fm_list_extensions", "params": {"search": "201"}}]
 
 

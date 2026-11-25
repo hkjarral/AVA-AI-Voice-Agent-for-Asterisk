@@ -98,6 +98,14 @@ class Result(Closed):
     limitations: str
 
 
+class PassiveUnavailable(ToolError):
+    """Locally authored recovery notice; contains no upstream response text."""
+
+    def __init__(self, error):
+        super().__init__("frogman_passive_unavailable")
+        self.notice = reads.failure_notice(error)
+
+
 def register(name, args, summary):
     @tool(
         name,
@@ -110,8 +118,8 @@ def register(name, args, summary):
     async def handler(principal, args):
         try:
             return await reads.read(principal, name, args.model_dump(exclude_none=True))
-        except reads.Refused:
-            raise ToolError("frogman_passive_unavailable") from None
+        except reads.Refused as error:
+            raise PassiveUnavailable(error) from None
 
 
 for name, (_, args, summary) in reads.TOOLS.items():
@@ -142,5 +150,5 @@ class ExtensionContext(Closed):
 async def extension_context(principal, args):
     try:
         return await reads.extension_context(principal, args.ext)
-    except reads.Refused:
-        raise ToolError("frogman_passive_unavailable") from None
+    except reads.Refused as error:
+        raise PassiveUnavailable(error) from None

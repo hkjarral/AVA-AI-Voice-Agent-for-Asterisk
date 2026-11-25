@@ -31,7 +31,7 @@ def save(person,**changes):
 def test_private_token_roundtrip_presence_only_audit_and_cas(private):
     root,store,person=private
     result=save(person)
-    assert result=={'version':2,'enabled':True,'origin':ORIGIN,'token_set':True}
+    assert result=={'version':2,'enabled':True,'origin':ORIGIN,'token_set':True,'trusted_ca_set':False}
     assert storage.read_private()['token']==TOKEN
     with store.transaction() as db:
         audit=db.execute("SELECT changes FROM account_audit WHERE target='frogman'").fetchone()[0]

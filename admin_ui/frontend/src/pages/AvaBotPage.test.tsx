@@ -127,24 +127,21 @@ it('does not fetch connector configuration without configuration-read permission
 });
 
 
-it('binds the ordinary Operations preview to stable saved connection and group state',async()=>{
+it('reads only current membership and clears it when the selected connection changes',async()=>{
     window.history.replaceState(null,'','/ava-bot#frogman');
-    const connection={version:2,enabled:true,origin:'https://pbx.example.invalid',token_set:true};
-    const groups={version:2,connection_version:2,groups:Object.entries({inventory_counts:2,extension_directory:1,trunk_directory:1,ring_groups:2,modules:1}).map(([id,tool_count])=>({id,tool_count,enabled:['extension_directory','ring_groups'].includes(id),requires_root:false}))};
-    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/frogman/settings'?connection:url==='/api/frogman/groups'?groups:{generation:1,channel_state:'disabled'}}));
-    vi.mocked(axios.post).mockResolvedValue({data:{state:'preview',untrusted:true,preview:{dry_run:true,message:'Would add fixture member.',preview:{ringgroup:'600',description:'Fixture group',current_members:['201'],new_members:['201','202']}},manual_steps:[],limitations:''}});
+    const connection={version:2,enabled:true,origin:'https://pbx.example.invalid',token_set:true,trusted_ca_set:false};
+    const groups={version:2,connection_version:2,groups:Object.entries({inventory_counts:2,extension_directory:1,trunk_directory:1,ring_groups:2,modules:1}).map(([id,tool_count])=>({id,tool_count,enabled:id==='ring_groups',requires_root:false}))};
+    const members='/api/frogman/ring-groups/600/members';
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/frogman/settings'?connection:url==='/api/frogman/groups'?groups:url===members?{group_id:'600',members:['201','202']}:{generation:1,channel_state:'disabled'}}));
     render(<AvaBotPage named capabilities={['config.read','config.approve','calls.content']}/>);
-    fireEvent.change(await screen.findByLabelText('Membership operation'),{target:{value:'add'}});
-    fireEvent.change(screen.getByLabelText('Ring group number'),{target:{value:'600'}});
-    fireEvent.change(screen.getByLabelText('Member extension'),{target:{value:'202'}});
-    const button=screen.getByRole('button',{name:'Get membership preview'});
     await screen.findByRole('switch',{name:'Enable Ring groups'});
-    fireEvent.click(button);
-    await screen.findByText(/Would add fixture member/);
-    expect(axios.post).toHaveBeenLastCalledWith('/api/frogman/ring-groups/preview',{operation:'add',group_id:'600',member:'202',connection_version:2,group_version:2},expect.anything());
+    fireEvent.change(await screen.findByLabelText('Ring group number'),{target:{value:'600'}});
+    fireEvent.click(screen.getByRole('button',{name:'Show current members'}));
+    await screen.findByText('201, 202');
+    expect(axios.get).toHaveBeenCalledWith(members,expect.objectContaining({params:{connection_version:2,group_version:2}}));
+    expect(screen.queryByLabelText('Membership operation')).toBeNull();
     fireEvent.change(screen.getByRole('textbox',{name:'PBX HTTPS origin'}),{target:{value:'https://other.example.invalid'}});
-    expect(screen.queryByText(/Would add fixture member/)).toBeNull();
-    expect(button).toBeDisabled();
-    expect(screen.getByRole('switch',{name:'Enable Ring groups'})).toBeDisabled();
+    expect(screen.queryByText('201, 202')).toBeNull();
+    expect(screen.getByText(/Select Apply Config/)).toBeVisible();
     window.history.replaceState(null,'','/');
 });
