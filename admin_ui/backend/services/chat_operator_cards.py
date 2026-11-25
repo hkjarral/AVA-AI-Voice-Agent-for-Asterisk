@@ -4,7 +4,9 @@ from typing import Annotated, Literal
 from pydantic import AfterValidator, Field
 
 FEATURE = "operator_alert_buttons_v1"
-Action = Literal["alert_switch", "alert_restart", "wait_details", "call_alert_details"]
+FEATURE_V2 = "operator_alert_buttons_v2"
+ActionV1 = Literal["alert_switch", "alert_restart", "wait_details", "call_alert_details"]
+Action = Literal["alert_switch", "alert_restart", "wait_details", "call_alert_details", "pbx_alert_details"]
 
 
 def unique(values):
@@ -13,7 +15,7 @@ def unique(values):
     return values
 
 
-Supported = Annotated[list[Action], Field(max_length=4), AfterValidator(unique)]
+Supported = Annotated[list[Action], Field(max_length=5), AfterValidator(unique)]
 
 
 def supports(card, actions):

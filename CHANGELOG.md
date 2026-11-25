@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Linked administrators can check an alerted phone registration and view active Agents’ effective routes to a still-selected offline endpoint. Routing identifiers require their own sharing notice; pending details are rechecked before delivery, with safe text for older bots. These reads do not infer missed calls or failed transfers.
+
 - Asterisk status checks can report the installed version, uptime in seconds, and current and processed call counts with optional uptime. Administrators can enable the version check separately.
 - Caller-wait notices can privately show caller ID, the observed duration and reason to currently authorized linked administrators after the chat disclosure. Pending details are withheld if the live call, ownership or visibility changes before the send check.
 

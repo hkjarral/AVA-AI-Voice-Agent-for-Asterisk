@@ -262,7 +262,7 @@ class ChannelSession:
                     presentation = {}
                     if self.runtime.operator_buttons_supported:
                         from .channels.feed import operator_buttons
-                        presentation["operator_buttons"] = operator_buttons()
+                        presentation["operator_buttons"] = operator_buttons(getattr(self.runtime,"operator_buttons_version",1))
                     await self.runtime.scheduler.poll(
                         channel, authority, current=current, licensed=licensed, **presentation
                     )
@@ -414,7 +414,7 @@ class ChannelSession:
         request = {**sender, "text": text, "want_receipt": True}
         if self.runtime.operator_buttons_supported:
             from .channels.feed import operator_buttons
-            request["operator_buttons"] = operator_buttons()
+            request["operator_buttons"] = operator_buttons(getattr(self.runtime,"operator_buttons_version",1))
         if (
             self.name == "whatsapp"
             and event.group is None
@@ -567,6 +567,7 @@ class Runtime:
         self.boot_id=secrets.token_hex(16)
         self.boot_supported=False
         self.operator_buttons_supported=False
+        self.operator_buttons_version=1
         self.make_channel, self.make_slack, self.make_evolution = (
             make_channel,
             make_slack,
@@ -614,7 +615,9 @@ class Runtime:
                 await self.close()
                 return
             self.boot_supported=(isinstance(data.get("features"),list) and "call_boot_id" in data["features"])
-            self.operator_buttons_supported = (isinstance(data.get("features"),list) and "operator_alert_buttons_v1" in data["features"])
+            features=data.get("features") if isinstance(data.get("features"),list) else []
+            self.operator_buttons_version=2 if "operator_alert_buttons_v2" in features else 1
+            self.operator_buttons_supported = any(f in features for f in ("operator_alert_buttons_v1","operator_alert_buttons_v2"))
             channels = data["channels"]
             install, first, core_time = (
                 data["install_id"],

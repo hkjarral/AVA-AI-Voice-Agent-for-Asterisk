@@ -158,9 +158,13 @@ def stage_reply(db, actor, digest, mode, stamp):
 
 
 def check_reply(db, actor, digest, *, delivered):
-    row = db.execute("SELECT scope,mode FROM call_feed_reply_guards WHERE receipt=?", (digest,)).fetchone()
+    row = db.execute("SELECT scope,mode,expires FROM call_feed_reply_guards WHERE receipt=?", (digest,)).fetchone()
     if row is None:
         return True
+    if row["mode"].startswith("pbx_alert_details:"):
+        from services import chat_pbx_alert_details
+        return (row["expires"] > now() and row["scope"] == _scope(actor)
+                and chat_pbx_alert_details.check_delivery(db,actor,row["mode"],now(),delivered=delivered))
     if actor.audience != "direct" or not actor.has("calls.content") or row["scope"] != _scope(actor):
         return False
     if row["mode"].startswith("alert_history:"):

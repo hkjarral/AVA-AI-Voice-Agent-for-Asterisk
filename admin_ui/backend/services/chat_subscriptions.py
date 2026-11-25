@@ -634,6 +634,9 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                             and chat_wait_details.disclosed_in(db, actor)):
                         text += " " + wait_text
                         card["fields"] = [["Caller waiting", text]]
+                elif spec["notice"]["alert_kind"] in {"phone_line_down","extension_offline"}:
+                    from services import chat_pbx_alert_details
+                    card=chat_pbx_alert_details.card(actor,spec["notice"],text)
                 elif (spec["notice"]["alert_kind"] in {"callback_requested", "unanswered_transfer"}
                         and "call_alert_details" not in cmd.operator_buttons):
                     # Do not mint a History reference a legacy bot cannot offer.
@@ -647,6 +650,9 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                     else:
                         if spec["notice"]["alert_kind"] == "caller_waiting":
                             text += " To view details in this direct chat, send " + chat_wait_details.command(actor, spec["notice"]) + "."
+                        if spec["notice"]["alert_kind"] in {"phone_line_down","extension_offline"}:
+                            from services import chat_pbx_alert_details
+                            text += " Open AVA privately for current status and next steps, or send " + chat_pbx_alert_details.command(actor,spec["notice"]) + "."
                         card = None
             if feed:
                 individual = kind == chat_call_feed.EVENT_KIND and batch is None and mode["mode"] == "text"

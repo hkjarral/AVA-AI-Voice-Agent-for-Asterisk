@@ -210,7 +210,9 @@ async def handle_message(payload):
             return {"accepted":False}
         sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
                                          generation=event.generation, installation_binding=event.installation_binding)
-        from services import chat_wait_details
+        from services import chat_wait_details, chat_pbx_alert_details
+        pbx_validation = (await chat_pbx_alert_details.validate_pending(sender,event.delivery_room,event.receipt)
+                          if sender and event.kind == "check_delivery" else None)
         wait_validation = (await chat_wait_details.validate_pending(sender, event.delivery_room, event.receipt)
                            if sender and event.kind == "check_delivery" else None)
         accepted = bool(
@@ -223,6 +225,7 @@ async def handle_message(payload):
                 check_delivery=event.kind == "check_delivery",
                 native_ref=event.native_ref,
                 wait_validation=wait_validation,
+                pbx_validation=pbx_validation,
             )
         )
         response={"accepted":accepted}
@@ -254,9 +257,10 @@ async def handle_message(payload):
     feed_protection = None
     feed_welcome = False
     memory_welcome = False
-    from services import chat_wait_details
+    from services import chat_wait_details, chat_pbx_alert_details
+    pbx_action = chat_pbx_alert_details.is_command(body.text)
     wait_action = chat_wait_details.is_command(body.text)
-    feed_action = call_feed_actions.is_command(body.text) or wait_action
+    feed_action = call_feed_actions.is_command(body.text) or wait_action or pbx_action
     command = chat_conversation.memory_command(body.text)
     conversation = None
     private_call = False
@@ -360,7 +364,9 @@ async def handle_message(payload):
         if feed_action:
             if not body.want_receipt:
                 return await finish("withheld", TRY_AGAIN)
-            if wait_action:
+            if pbx_action:
+                offered = await chat_pbx_alert_details.dispatch(principal,body.text,supported=body.operator_buttons)
+            elif wait_action:
                 offered = await chat_wait_details.dispatch(
                     principal, body.text, supported=body.operator_buttons
                 )
