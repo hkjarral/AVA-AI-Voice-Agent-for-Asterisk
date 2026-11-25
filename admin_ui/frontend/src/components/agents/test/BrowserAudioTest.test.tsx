@@ -107,3 +107,12 @@ it('announces truncated audio without ending the session', async () => {
     expect(await screen.findByText(/part of the reply was skipped/i)).toBeTruthy();
     expect(socket.close).not.toHaveBeenCalled();
 });
+it('shows dated step-by-step secure origin, browser permission and input checks before prompting for access',()=>{
+    show();
+    const guide=screen.getByText('Set up your microphone for a browser test',{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol li').length).toBeGreaterThan(5);
+    expect(guide.textContent).toMatch(/Checked on/);
+    expect(guide.textContent).toContain('Input level');
+    expect(guide.textContent).toContain('localhost');
+    expect(getUserMedia).not.toHaveBeenCalled();
+});

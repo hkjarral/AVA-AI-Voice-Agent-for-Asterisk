@@ -53,6 +53,8 @@ Create and edit operator-managed agents, select their provider or pipeline, conf
 
 ##### Enable HTTPS for browser audio
 
+[Follow the numbered browser microphone setup and test](browser-audio.md).
+
 Open the Admin UI through a trusted HTTPS reverse proxy or through a local tunnel on `localhost`. Configure the proxy to preserve the browser’s `Host`, forward the original HTTPS scheme, and pass WebSocket upgrades under `/api/agents/`. Keep Admin and the engine on the same host with a loopback engine URL. Open the Agent’s test modal, choose **Talk**, press **Start**, and grant microphone permission.
 
 Each test lasts up to five minutes. Two tests can run at once. Use headphones. A hosted ElevenLabs Agent must use **Type** because its dashboard controls tools and AVA cannot disable server-side actions for a test. A provider labelled **Not verified for browser test** has no recorded hosted audio check.
@@ -242,6 +244,8 @@ The "best-effort" framing is genuine: catalog URL liveness, GGUF magic verificat
 - The `/delete-file` endpoint refuses to act on community-model files (community models must go through `DELETE /api/custom-models/{id}` so JSON and disk stay in sync)
 
 ## Call AVA
+
+[Follow the numbered Call AVA setup and handset test](call-ava.md).
 
 Open **System → Asterisk → Call AVA** to select the voice engine, set allowed extensions or rotate the six-digit PIN. The default selection follows the active default Agent’s voice engine. The page shows whether an extension is routed. On a split-host installation the phone interface requires a same-host Admin and engine connection. If the page reports a pairing problem, check the trust volume permissions and use **Re-pair phone interface**.
 

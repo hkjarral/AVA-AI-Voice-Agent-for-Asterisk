@@ -26,6 +26,8 @@ DOC_CATEGORIES = {
             {"file": "Calendly-calendar-tool.md", "title": "Optional Calendly Adapter", "description": "Paid-provider booking, confirmation and uncertain outcomes"},
             {"file": "In-Call-Summaries.md", "title": "In-call Summaries", "description": "Generated summaries for supported tools"},
             {"file": "AGENTS.md", "title": "Agents", "description": "Agent workspace, permissions and appearance"},
+            {"file": "browser-audio.md", "title": "Browser Microphone Test", "description": "Open a secure test and check input and playback"},
+            {"file": "call-ava.md", "title": "Call AVA", "description": "Set up and test a protected internal phone extension"},
             {"file": "ARI-Endpoint-Discovery.md", "title": "ARI Endpoint Discovery", "description": "Discover and review transfer destinations"},
             {"file": "Microsoft-teams-verification.md", "title": "Microsoft Teams Verification", "description": "Opt-in setup and verification boundaries"},
             {"file": "TROUBLESHOOTING_GUIDE.md", "title": "Troubleshooting", "description": "Common issues and solutions"},
