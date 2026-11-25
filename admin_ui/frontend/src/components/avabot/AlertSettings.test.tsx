@@ -23,7 +23,7 @@ it('explains defaults, unavailable evidence and saves versioned rules with selec
     fireEvent.click(screen.getByRole('checkbox',{name:'Monitor PJSIP 100'}));
     fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
     expect(await screen.findByText('Saved.')).toBeVisible();
-    expect(axios.put).toHaveBeenCalledWith('/api/chat/alert-settings',{enabled:snapshot.enabled,registration_reads:false,selected_extensions:['PJSIP/100'],thresholds:{...snapshot.thresholds,wait_hold:90},expected:1});
+    expect(axios.put).toHaveBeenCalledWith('/api/chat/alert-settings',{enabled:snapshot.enabled,daily_time:null,registration_reads:false,selected_extensions:['PJSIP/100'],thresholds:{...snapshot.thresholds,wait_hold:90},expected:1});
 });
 it('blocks invalid ranges and requires refresh after a stale or uncertain save',async()=>{
     vi.mocked(axios.get).mockResolvedValue({data:snapshot});
@@ -58,4 +58,20 @@ it('requires the local registration check before monitoring a phone line', async
     fireEvent.click(read);
     expect(alert).not.toBeChecked();
     expect(alert).toBeDisabled();
+});
+
+it('requires an explicit local daily time and explains withheld checks',async()=>{
+    vi.mocked(axios.get).mockResolvedValue({data:{...snapshot,daily_time:null,daily_timezone:'America/New_York',
+        kinds:[{id:'daily_all_is_well',label:'Daily checks passed',available:true,guidance:'Missing or configuration-only evidence withholds the notice.'}]}});
+    vi.mocked(axios.put).mockResolvedValue({data:{...snapshot,daily_time:'09:15',daily_timezone:'America/New_York',version:2}});
+    show();
+    fireEvent.click(await screen.findByRole('switch',{name:'Daily checks passed'}));
+    expect(screen.getByRole('button',{name:'Save Changes'})).toBeDisabled();
+    expect(screen.getByText(/configuration-only evidence withholds/)).toBeVisible();
+    const input=screen.getByLabelText('Daily check time');
+    expect(input).toHaveAttribute('type','time');
+    expect(screen.getByText(/America\/New_York/)).toBeVisible();
+    fireEvent.change(input,{target:{value:'09:15'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/alert-settings',expect.objectContaining({daily_time:'09:15',expected:1})));
 });

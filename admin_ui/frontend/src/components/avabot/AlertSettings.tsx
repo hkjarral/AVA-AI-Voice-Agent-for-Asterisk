@@ -19,9 +19,9 @@ const limits=[
     ['repeat_window','Repeat-caller window (seconds)',60,3600,600],
 ] as const;
 type Threshold=typeof limits[number][0];
-type Snapshot={version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
+type Snapshot={daily_time?:string|null;daily_timezone?:string;version:number;registration_reads:boolean;enabled:Record<string,boolean>;selected_extensions:string[];thresholds:Record<Threshold,number>;
     kinds:{id:string;label:string;available:boolean;guidance:string}[];eligible_extensions:{id:string;label:string}[];extensions_available:boolean};
-function valid(value:Snapshot){return (!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id)))&&limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));}
+function valid(value:Snapshot){return (!value.enabled.daily_all_is_well||/^(?:[01][0-9]|2[0-3]):[0-5][0-9]$/.test(value.daily_time??''))&&(!value.selected_extensions.length||value.extensions_available&&value.selected_extensions.every(id=>value.eligible_extensions.some(row=>row.id===id)))&&limits.every(([key,,min,max])=>Number.isFinite(value.thresholds[key])&&value.thresholds[key]>=min&&value.thresholds[key]<=max&&(key==='volume_ratio'||Number.isInteger(value.thresholds[key])));}
 
 export default function AlertSettings(){
     const accepted=useRef<Snapshot|undefined>(undefined);
@@ -35,7 +35,7 @@ export default function AlertSettings(){
         canSave:value=>!mustReload&&valid(value),
         save:async value=>{
             try{
-                accepted.current=(await axios.put<Snapshot>(url,{enabled:value.enabled,registration_reads:value.registration_reads,selected_extensions:value.selected_extensions,
+                accepted.current=(await axios.put<Snapshot>(url,{enabled:value.enabled,daily_time:value.daily_time??null,registration_reads:value.registration_reads,selected_extensions:value.selected_extensions,
                     thresholds:value.thresholds,expected:value.version})).data;
             }catch(error){
                 setMustReload(true);
@@ -77,6 +77,15 @@ export default function AlertSettings(){
                 </div>)}
             </fieldset>
             <fieldset className="space-y-2" disabled={form.saving}>
+                <legend className="font-semibold">Daily check schedule</legend>
+                <label className="block">Daily check time
+                    <TextInput aria-label="Daily check time" type="time" value={value.daily_time??''}
+                        onChange={event=>form.setValue(old=>({...old,daily_time:event.target.value||null}))}/>
+                </label>
+                <p>Local timezone: {value.daily_timezone??'server local time'}. Choose a time before enabling Daily checks passed. AVA retries for five minutes and skips a daylight-saving time that does not exist.</p>
+                <p>A notice is withheld when an applicable incident check or registration checking is off, there are no fresh registered-line observations, recent ordinary-call evidence is absent or uncertain, or current provider serviceability cannot be proved. Cloud configuration checks and old pipeline results do not qualify. A green Ready flag alone is insufficient; some provider or model modes have no qualifying observation. No new provider test or call runs for this notice.</p>
+            </fieldset>
+            <fieldset className="space-y-2" disabled={form.saving}>
                 <legend className="font-semibold">Extensions to monitor</legend>
                 <p>Choose existing destinations used by an active agent’s transfer tools. No extensions are selected by default.</p>
                 {!value.extensions_available&&<p role="status">AVA cannot read eligible transfer extensions. Check Agents and refresh alerts before choosing an extension.</p>}
@@ -99,7 +108,7 @@ export default function AlertSettings(){
                     <span className="text-sm text-muted-foreground">Default {defaultValue}; allowed {min}–{max}.</span>
                 </label>)}
             </fieldset>
-            {!valid(value)&&<p role="alert">Choose whole numbers within the displayed ranges and clear unavailable extension choices. The volume comparison may use a decimal.</p>}
+            {!valid(value)&&<p role="alert">Choose a daily time when enabled, whole numbers within the displayed ranges and clear unavailable extension choices. The volume comparison may use a decimal.</p>}
             <SaveBar dirty={form.dirty} saving={form.saving} disabled={mustReload||!valid(value)} error={form.error} lastResult={form.lastResult}
                 applyHint="Applies immediately" onSave={()=>void form.save()} onReset={form.reset}/>
             <a className="underline" href="/changes">Open Change History</a>

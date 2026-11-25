@@ -146,6 +146,7 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
                 else "AI Engine connected" if ai_connected else "AI Engine unreachable"
             ),
             details={
+                "config_hash": ai_details.get("config_hash"),
                 "ari_connected": ai_details.get("ari_connected"),
                 "audio_transport": ai_details.get("audio_transport"),
                 "active_calls": ai_details.get("active_calls", 0),

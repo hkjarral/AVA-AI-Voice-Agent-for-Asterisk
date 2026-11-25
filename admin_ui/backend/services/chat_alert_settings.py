@@ -15,7 +15,7 @@ KINDS={
  'caller_waiting':('Caller waiting',True,'Default: 60 seconds in a continuously observed queue. A reconnect snapshot without elapsed time cannot start an alert.'),
  'callback_requested':('Callback requested',True,'An in-call tool records the caller’s callback request in a shared note. Marking that request done resolves it.'),
  'unusual_activity':('Unusual activity',True,'Counts repeated calls from the same caller number in saved history. Anonymous calls are excluded. Incomplete history cannot confirm a return to normal. Hourly volume counts when ordinary calls were saved. By default it compares the last closed hour against seven prior days of verified history at the same local hour. Missing coverage postpones the comparison.'),
- 'daily_all_is_well':('Daily all is well',False,'Complete health coverage and the selected-time schedule are not connected yet.'),
+ 'daily_all_is_well':('Daily checks passed',True,'At the selected local time, AVA requires fresh engine/PBX, applicable registration and selected extension observations, current in-scope provider serviceability, readable call evidence and zero unresolved relevant alerts. Missing, stale, disabled or configuration-only checks withhold the notice; no new provider tests run. AVA retries for five minutes, skips nonexistent daylight-saving times and sends once per local date. This does not test calls or carrier service.'),
 }
 
 class OperatorThresholds(Thresholds):
@@ -24,13 +24,15 @@ class OperatorThresholds(Thresholds):
     freshness:ClassVar[int]=15
 
 class Policy(Strict):
+    daily_time:str|None=Field(default=None,pattern=r'^(?:[01][0-9]|2[0-3]):[0-5][0-9]$')
     registration_reads: bool = Field(default_factory=lambda: os.getenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "").lower() == "true")
-    enabled:dict[Kind,bool]=Field(default_factory=lambda:{k:v[1] and k not in {"phone_line_down", "unusual_activity"} for k,v in KINDS.items()})
+    enabled:dict[Kind,bool]=Field(default_factory=lambda:{k:v[1] and k not in {"phone_line_down", "unusual_activity", "daily_all_is_well"} for k,v in KINDS.items()})
     selected_extensions:list[str]=Field(default_factory=list,max_length=500)
     thresholds:OperatorThresholds=Field(default_factory=OperatorThresholds)
     @model_validator(mode='after')
     def valid(self):
         import re
+        if self.enabled.get('daily_all_is_well') and self.daily_time is None:raise ValueError('Choose a daily local time')
         if self.enabled.get("phone_line_down") and not self.registration_reads:
             raise ValueError("Enable local registration checks first")
         if set(self.enabled)!=set(KINDS):raise ValueError('Choose every registered alert kind')
@@ -84,13 +86,15 @@ def view():
     available=True
     try:extensions=eligible_extensions()
     except (Unavailable,sqlite3.Error,OSError,ValueError,TypeError):extensions=[];available=False
-    return {**value,'kinds':[{'id':k,'label':v[0],'available':v[1],'guidance':v[2]} for k,v in KINDS.items()],
+    from api.calls import _get_server_timezone
+    return {**value,'daily_timezone':str(_get_server_timezone()),'kinds':[{'id':k,'label':v[0],'available':v[1],'guidance':v[2]} for k,v in KINDS.items()],
             'eligible_extensions':extensions,'extensions_available':available}
 
 
 def configure(document,*,expected,actor):
     from services.revisions import Actor
-    value=Policy.model_validate(document).model_dump(mode='json')
+    current=read()
+    value=Policy.model_validate({'daily_time':current['daily_time'],**document}).model_dump(mode='json')
     if value['selected_extensions']:
         allowed={r['id'] for r in eligible_extensions()}
         if not set(value['selected_extensions'])<=allowed:raise ValueError('Choose current transfer extensions')

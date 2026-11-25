@@ -121,11 +121,13 @@ def _apply_one(db,observation,now,thresholds):
 
 
 def apply(batch,*,now,thresholds=None,policy=None):
+    started=time.monotonic()
     if type(now) not in (int,float) or not math.isfinite(now) or now<0:raise ValueError('Invalid alert clock')
     if len(batch.observations)>MAX_SUBJECTS:raise ValueError('Alert evidence exceeds bounded capacity')
     if policy is not None:
         from services import chat_alert_settings
         batch=replace(batch,observations=tuple(o for o in batch.observations if policy["enabled"].get(rules._KINDS[type(o.evidence)],False)))
+    batch=replace(batch,observations=tuple(o for o in batch.observations if not isinstance(o.evidence,rules.Daily)))
     pairs=[(rules._KINDS[type(o.evidence)],o.evidence.subject) for o in batch.observations]
     if len(pairs)!=len(set(pairs)):raise ValueError('Duplicate subject evidence')
     with alerts._db() as db:
@@ -149,6 +151,8 @@ def apply(batch,*,now,thresholds=None,policy=None):
                 # recovery. Erasure/deletion is never evidence of completion.
                 memory=replace(previous,pending=None,pending_since=None,was_online=False,bad_since=None,unknown_since=previous.unknown_since if previous.unknown_since is not None else now)
                 _save(db,memory,row['driver'],now)
+        from services import chat_daily_health
+        chat_daily_health.emit(db,batch.daily,now=now+max(0,time.monotonic()-started),policy=policy)
 
 
 def transitions(limit=100):

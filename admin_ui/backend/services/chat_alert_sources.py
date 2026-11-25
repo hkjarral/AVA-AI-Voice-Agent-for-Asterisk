@@ -25,6 +25,7 @@ class Batch:
     observations:tuple[Observation,...]
     queues_known:bool=False
     queue_observed_at:float|None=None
+    daily:object|None=None
 
 
 def reference(key,kind,value):
@@ -231,4 +232,6 @@ async def collect(*,now,key,policy=None):
             subject=reference(key,'wait',queue.channel_id+'\0'+queue.queue)
             start=stamp-queue.wait_seconds if known and queue.state=='known' and queue.wait_seconds is not None and 0<=queue.wait_seconds<=stamp else None
             observations.append(Observation(rules.Waiter(subject=subject,observed_at=stamp,known=known,reason='queue',start_at=start,coverage_since=start),'p1_queue'))
-    return Batch(tuple(observations),bool(known),snapshot.observed_at if snapshot is not None else None)
+    from services import chat_daily_health
+    daily=await chat_daily_health.collect(now=now,policy=policy,pbx=snapshot,targets=targets)
+    return Batch(tuple(observations),bool(known),snapshot.observed_at if snapshot is not None else None,daily)
