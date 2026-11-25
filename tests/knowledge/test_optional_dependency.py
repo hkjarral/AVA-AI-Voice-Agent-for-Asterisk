@@ -12,7 +12,7 @@ def test_engine_starts_and_an_ordinary_pipeline_turn_completes_without_the_stemm
 import asyncio, sys
 sys.modules['snowballstemmer'] = None
 import pytest
-code = pytest.main(['-q','-p','no:cacheprovider',
+code = pytest.main(['-q','-s','-p','no:cacheprovider',
     'tests/test_engine_ari_startup_reconnect.py::test_engine_start_does_not_fail_when_ari_unavailable_at_startup',
     'tests/test_pipeline_runner_lifecycle.py::test_pipeline_tool_only_turn_keeps_persisted_history_transcript_only[transcript_tool]'])
 assert code == 0, code
@@ -39,3 +39,5 @@ assert result['blocking'] is False and 'docker compose up -d --build ai_engine' 
     result = subprocess.run([sys.executable, "-c", probe], cwd=repo, env=env,
                             capture_output=True, text=True, timeout=45)
     assert result.returncode == 0, (result.stdout + result.stderr)[-6000:]
+    assert result.stdout.count("Calls can continue, but this engine image cannot search Knowledge.") == 1
+    assert "docker compose up -d --build ai_engine" in result.stdout

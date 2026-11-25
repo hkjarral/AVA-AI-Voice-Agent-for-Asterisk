@@ -65,6 +65,20 @@ Under **Test a question**, choose a specific Agent to use its granted folders, o
 
 Hosted ElevenLabs Agents require an explicit local prompt on the AVA Agent and a predeclared client tool in the ElevenLabs dashboard. Follow the [provider setup guide](Provider-ElevenLabs-Setup.md#knowledge-search).
 
+## If the engine image cannot search
+
+A source update without rebuilding the engine image can leave Knowledge’s retrieval dependency missing. Calls can continue, but Agents with assigned Knowledge folders are not given a search tool. On prompt-capable paths they are told that reference notes are unavailable and must not answer business-fact questions from general knowledge; they should offer a transfer or take a message. Agents without a Knowledge grant receive no added restriction.
+
+The engine logs one startup warning. When an active Agent has Knowledge assigned, **Home → System** and **Connection Check** show the same repair. From the AVA installation directory, when no calls are active, run:
+
+```sh
+docker compose up -d --build ai_engine
+```
+
+Then run Connection Check again. Recreating the container without rebuilding does not add the missing dependency.
+
+A dashboard-owned ElevenLabs persona without an explicit local AVA prompt cannot receive this protective instruction. AVA preserves that persona instead of overriding it; Knowledge remains unsupported there. Home explains this limitation. Complete the local-prompt and dashboard setup in the [ElevenLabs guide](elevenlabs-knowledge.md), and do not rely on that path to answer from reference notes until the setup and rebuild are verified.
+
 ## Back up or restore the vault
 
 Configuration export displays the eligible Markdown file count and uncompressed size. A confidential ZIP normally includes the notes and folder order. A large vault can be left out explicitly. History, original uploads, pending files and identity keys stay on the installation. Configuration import preserves the installed vault. To recover notes separately, follow the [host extraction and adoption procedure](knowledge-restore.md). The administrator reviews the mounted folder's note count and approves it before AVA indexes the replacement.

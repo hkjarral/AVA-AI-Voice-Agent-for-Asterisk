@@ -43,4 +43,4 @@ export type Activity = {
     active_calls: number | null;
     buckets: { calls: number; successful: number }[] | null;
 };
-export type Health = { state: string; components: { name: string; state: string }[] };
+export type Health = { state: string; components: { name: string; state: string }[]; checks?: { id: string; title: string; status: string; detail: string; fix: string; source: string }[] };

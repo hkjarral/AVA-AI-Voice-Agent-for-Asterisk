@@ -335,6 +335,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- If the engine image lacks Knowledge retrieval support, granted Agents retain an unavailable-reference instruction without a search tool. Startup and grant-aware Home health explain the rebuild; dashboard-owned ElevenLabs prompts remain protected from overrides.
+
 - The hourly Knowledge check reads note contents while operators can continue saving. It reconciles changed files against the current vault, search index and change history before publishing.
 
 - Knowledge checks document isolation before accepting an upload. On unsupported hosts, setup, upgrade checks and the Knowledge page explain how to paste a note or enable file import. Missing notes, storage problems and stale edit versions now include a recovery step.

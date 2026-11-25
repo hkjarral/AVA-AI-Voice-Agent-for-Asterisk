@@ -362,10 +362,12 @@ async def report() -> Report:
                               if missing else "The dashboard client tool cannot be verified from AVA."),
                              "Open the Agent in AVA and follow its ElevenLabs Knowledge instructions to set a local prompt, add the search tool in ElevenLabs and test a question.",
                              "Agent settings"))
-    if engine.get("knowledge_rebuild_required") is True:
+    if engine.get("knowledge_rebuild_required") is True and knowledge.get("granted", 0) > 0:
         from src.knowledge.mount import ENGINE_REBUILD_CAUSE, ENGINE_REBUILD_FIX
         checks.append(_check("knowledge_engine_image", "Knowledge during calls", "warn",
-                             ENGINE_REBUILD_CAUSE, ENGINE_REBUILD_FIX, "Engine"))
+                             ENGINE_REBUILD_CAUSE + " The Agent’s reference notes are unavailable; prompt-capable calls are instructed not to use general knowledge for business facts." +
+                             (" A dashboard-owned ElevenLabs persona without a local prompt cannot receive that instruction; Knowledge remains unsupported on that path." if knowledge.get("missing") else ""),
+                             ENGINE_REBUILD_FIX, "Engine"))
     return Report(checks=checks, ports=ports)
 
 

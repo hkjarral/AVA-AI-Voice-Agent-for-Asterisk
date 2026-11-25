@@ -23,6 +23,13 @@ export function SystemSummaryCard({ health, failed, isAdmin, onRecovered }: Prop
                     </div>
                 </>}
             </div>}
+            {health?.checks?.filter(check => check.id === 'knowledge_engine_image' && check.status === 'warn').map(check => (
+                <section key={check.id} aria-label={check.title} className="mb-3 space-y-1 rounded border border-warning p-3 text-sm">
+                    <strong>{check.title}</strong>
+                    <p>{check.detail}</p>
+                    <p>{check.fix}</p>
+                </section>
+            ))}
             <ul className="flex flex-wrap gap-2">
                 {health?.components.map(c => (
                     <li key={c.name}>

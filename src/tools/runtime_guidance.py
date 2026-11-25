@@ -178,6 +178,13 @@ def _build_attended_destination_lines(config: Dict[str, Any]) -> List[str]:
     return lines
 
 
+KNOWLEDGE_UNAVAILABLE_GUIDANCE = (
+    "The Agent’s reference notes are unavailable right now. "
+    "Do not answer questions of fact about the business from general knowledge. "
+    "Say the reference information is unavailable and offer a transfer or to take a message."
+)
+
+
 KNOWLEDGE_GUIDANCE = (
     "Answer questions of fact about the business only from passages returned by search_knowledge. "
     "Search with two to five key words from the caller’s question. After no_match, retry using different words or a synonym, up to three lookups in total. If none answers it, say the information is not available and offer a transfer or to take a message. "
@@ -203,7 +210,7 @@ def bind_knowledge_instructions(provider, kind, prompt):
         provider.config.instructions = prompt
 
 
-def build_in_call_tool_runtime_guidance(config: Dict[str, Any], allowed_tools: Iterable[str]) -> str:
+def build_in_call_tool_runtime_guidance(config: Dict[str, Any], allowed_tools: Iterable[str], *, knowledge_unavailable=False) -> str:
     """
     Build provider-agnostic runtime prompt guidance for config-backed in-call tools.
 
@@ -212,12 +219,11 @@ def build_in_call_tool_runtime_guidance(config: Dict[str, Any], allowed_tools: I
     """
 
     allowed = {str(name or "").strip() for name in (allowed_tools or []) if str(name or "").strip()}
-    if not allowed:
-        return ""
-
-    if allowed == {"search_knowledge"}:
-        return KNOWLEDGE_GUIDANCE
-    sections: List[str] = [KNOWLEDGE_GUIDANCE] if "search_knowledge" in allowed else []
+    boundary = (KNOWLEDGE_UNAVAILABLE_GUIDANCE if knowledge_unavailable else
+                KNOWLEDGE_GUIDANCE if "search_knowledge" in allowed else "")
+    if not allowed or allowed == {"search_knowledge"}:
+        return boundary
+    sections: List[str] = [boundary] if boundary else []
     header = [
         "## Runtime Tool Target Inventory",
         "- Never invent extension numbers, destination keys, aliases, queue names, or ring groups.",

@@ -1008,7 +1008,11 @@ class Engine:
 
     async def start(self):
         """Start the engine and ARI reconnect supervisor."""
-        await self._knowledge_observation()
+        knowledge_observation = await self._knowledge_observation()
+        if knowledge_observation.get("state") == "engine_rebuild_required" and not getattr(self, "_knowledge_warning_logged", False):
+            from .knowledge.mount import ENGINE_REBUILD_CAUSE, ENGINE_REBUILD_FIX
+            logger.warning(f"{ENGINE_REBUILD_CAUSE} {ENGINE_REBUILD_FIX}")
+            self._knowledge_warning_logged = True
         for key, replacement in getattr(self.config, "deprecated_settings", ()):
             logger.warning("Deprecated configuration key", key=key, replacement=replacement)
         # v7.4 removes Contexts as a runtime persona source. Import them before
@@ -17566,15 +17570,18 @@ class Engine:
             # Use the same immutable configuration/allowlist as schema and execution.
             # Existing saved Agent prompts retain their text; current tool policy is appended.
             from src.tools.runtime_guidance import build_in_call_tool_runtime_guidance
+            from src.tools.business.search_knowledge import references_unavailable
+            missing_references = references_unavailable(self._tool_registry_for_session(session))
             runtime_guidance = build_in_call_tool_runtime_guidance(
                 self._tool_config_for_session(session),
                 [name for name in (llm_options.get("tools") or [])
                  if name in {"microsoft_calendar", "search_knowledge"}],
+                knowledge_unavailable=missing_references,
             )
             if runtime_guidance:
                 llm_options = dict(llm_options)
                 base_prompt = str(llm_options.get("system_prompt") or "").strip()
-                knowledge_enabled = "search_knowledge" in (llm_options.get("tools") or [])
+                knowledge_enabled = missing_references or "search_knowledge" in (llm_options.get("tools") or [])
                 if runtime_guidance not in base_prompt or (knowledge_enabled and not base_prompt.endswith(runtime_guidance)):
                     llm_options["system_prompt"] = f"{base_prompt}\n\n{runtime_guidance}".strip()
                 if knowledge_enabled:
@@ -20748,14 +20755,17 @@ class Engine:
                 raise ToolConfigPolicyError(
                     "Invalid Agent in-call tool configuration"
                 ) from None
-        if knowledge_folders:
-            from src.knowledge.grants import agent_folders
-            from src.tools.business.search_knowledge import SearchKnowledgeTool
-            granted = set(agent_folders(agent_policy))
+        from src.knowledge.grants import agent_folders
+        from src.tools.business.search_knowledge import SearchKnowledgeTool, search
+        try:
+            granted = set(agent_folders(agent_policy)) if knowledge_folders or search is None else set()
+        except ValueError:
+            raise ToolConfigPolicyError("Invalid knowledge folder grant") from None
+        if knowledge_folders or (granted and search is None):
             knowledge_folders = [name for name in knowledge_folders if name in granted]
             if registry is generation.registry:
                 registry = registry.clone()
-            registry.register_instance(SearchKnowledgeTool(knowledge_folders))
+            registry.register_instance(SearchKnowledgeTool(knowledge_folders, granted=bool(granted)))
         from src.tools.pushover import NotificationState
         if getattr(session, "notification_state", None) is None:
             session.notification_state = NotificationState()
@@ -22258,6 +22268,7 @@ class Engine:
             
             # Build context dict for providers that need it (Google Live, OpenAI Realtime)
             provider_context = {}
+            context_config = None
             try:
                 if session.context_name:
                     context_config = self.transport_orchestrator.get_context_config(
@@ -22266,7 +22277,9 @@ class Engine:
                     current_registry = getattr(session, "tool_runtime_registry", None)
                     knowledge_tool = knowledge_tool_for(current_registry)
                     allow_knowledge = knowledge_tool and knowledge_tool.is_enabled
-                    preserve_hosted_prompt = knowledge_tool and knowledge_tool.hosted_prompt_unavailable
+                    from src.knowledge.grants import needs_hosted_prompt
+                    missing_references = bool(knowledge_tool and knowledge_tool.references_unavailable)
+                    preserve_hosted_prompt = bool(knowledge_tool and (knowledge_tool.hosted_prompt_unavailable or (missing_references and needs_hosted_prompt(self._get_provider_kind(provider_name), getattr(context_config, "prompt", None)))))
                     if allow_knowledge:
                         active_registry = provider_registry(
                             current_registry, self._get_provider_kind(provider_name), getattr(context_config, "prompt", None)
@@ -22368,6 +22381,7 @@ class Engine:
                             runtime_tool_guidance = build_in_call_tool_runtime_guidance(
                                 self._tool_config_for_session(session),
                                 provider_context.get("tools") or [],
+                                knowledge_unavailable=missing_references,
                             )
                             if runtime_tool_guidance and not preserve_hosted_prompt:
                                 runtime_tool_guidance = str(runtime_tool_guidance).strip()
@@ -22376,13 +22390,13 @@ class Engine:
                                     or provider_context.get("instructions")
                                     or ""
                                 ).strip()
-                                if not base_prompt and "search_knowledge" in (provider_context.get("tools") or []):
+                                if not base_prompt and (missing_references or "search_knowledge" in (provider_context.get("tools") or [])):
                                     from src.core.route_persona import resolve_persona
                                     persona = resolve_persona(self.config, context_config, provider_name, None)
                                     if persona.prompt:
                                         base_prompt = self._apply_prompt_template_substitution(persona.prompt, session)
                                 if base_prompt.endswith(runtime_tool_guidance) or (
-                                    "search_knowledge" not in (provider_context.get("tools") or [])
+                                    not missing_references and "search_knowledge" not in (provider_context.get("tools") or [])
                                     and runtime_tool_guidance in base_prompt
                                 ):
                                     combined_prompt = base_prompt
@@ -22394,7 +22408,7 @@ class Engine:
                                     )
                                 provider_context["prompt"] = combined_prompt
                                 provider_context["instructions"] = combined_prompt
-                                if "search_knowledge" in (provider_context.get("tools") or []):
+                                if missing_references or "search_knowledge" in (provider_context.get("tools") or []):
                                     from src.tools.runtime_guidance import bind_knowledge_instructions
                                     bind_knowledge_instructions(
                                         provider, self._get_provider_kind(provider_name), combined_prompt
@@ -22442,6 +22456,18 @@ class Engine:
             from src.tools.runtime_guidance import KNOWLEDGE_GUIDANCE
             context_registry = getattr(session, "tool_runtime_registry", None)
             knowledge_tool = knowledge_tool_for(context_registry)
+            if knowledge_tool and knowledge_tool.references_unavailable:
+                from src.knowledge.grants import needs_hosted_prompt
+                from src.tools.runtime_guidance import KNOWLEDGE_UNAVAILABLE_GUIDANCE, bind_knowledge_instructions
+                kind = self._get_provider_kind(provider_name)
+                if not needs_hosted_prompt(kind, getattr(context_config, "prompt", None)):
+                    prompt = str(provider_context.get("prompt") or provider_context.get("instructions") or "").strip()
+                    guidance = str(provider_context.get("tool_runtime_guidance") or "")
+                    if KNOWLEDGE_UNAVAILABLE_GUIDANCE not in guidance or not prompt.endswith(guidance):
+                        prompt = f"{prompt}\n\n{KNOWLEDGE_UNAVAILABLE_GUIDANCE}".strip()
+                        provider_context["tool_runtime_guidance"] = KNOWLEDGE_UNAVAILABLE_GUIDANCE
+                    provider_context["prompt"] = provider_context["instructions"] = prompt
+                    bind_knowledge_instructions(provider, kind, prompt)
             if knowledge_tool and knowledge_tool.is_enabled and (
                 "search_knowledge" not in (provider_context.get("tools") or [])
                 or KNOWLEDGE_GUIDANCE not in str(provider_context.get("tool_runtime_guidance") or "")

@@ -52,6 +52,11 @@ async def folders_for_call(names):
         return []
 
 
+def references_unavailable(registry):
+    tool = knowledge_tool_for(registry)
+    return bool(tool and tool.references_unavailable)
+
+
 def knowledge_tool_for(registry):
     lookup = getattr(registry, "get", None)
     tool = lookup(TOOL_NAME) if callable(lookup) else None
@@ -79,10 +84,15 @@ def provider_registry(registry, kind, local_prompt):
 
 
 class SearchKnowledgeTool(Tool):
-    def __init__(self, folders=(), *, data_dir=None, hosted_prompt_unavailable=False):
+    def __init__(self, folders=(), *, data_dir=None, hosted_prompt_unavailable=False, granted=False):
         self.hosted_prompt_unavailable = hosted_prompt_unavailable
+        self.granted = bool(granted or folders)
         self.folders = tuple(folders)
         self.data_dir = data_dir
+
+    @property
+    def references_unavailable(self):
+        return self.granted and search is None
 
     @property
     def is_enabled(self):
