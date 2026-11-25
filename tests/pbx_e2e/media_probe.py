@@ -3,6 +3,8 @@
 import asyncio
 from contextlib import suppress
 import json
+import os
+import sys
 from types import SimpleNamespace as NS
 
 from src.ari_client import ARIClient
@@ -57,10 +59,20 @@ async def main():
                 on_aux=noop,
             ),
         ):
+            if sys.argv[1:] and sys.argv[1:] != [runtime.kind]:
+                continue
             await runtime.start()
             try:
                 engine = NS(ari_client=client, call_media_lifecycle=NS(runtime=runtime))
                 run_id = tests.start(engine, "desk")
+                if sys.argv[1:] == [runtime.kind]:
+                    # Abruptly lose the entire engine process with media already in
+                    # Stasis. Bypass all Python cleanup, including ARI DELETE requests.
+                    async with asyncio.timeout(15):
+                        await tests.current.media_entered.wait()
+                    assert tests.current.arrived.is_set()
+                    print('RESULT {"route_and_media_entered":true}', flush=True)
+                    os._exit(0)
                 await tests.wait()
                 report = tests.get(run_id)
                 assert report["cleanup"]["status"] == "pass", report["cleanup"]["detail"]

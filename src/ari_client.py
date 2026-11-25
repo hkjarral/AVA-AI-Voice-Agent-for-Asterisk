@@ -1527,6 +1527,7 @@ class ARIClient:
         connection_type: Optional[str] = None,
         transport_data: Optional[str] = None,
         channel_id: Optional[str] = None,
+        variables: Optional[Dict[str, str]] = None,
     ) -> Optional[Dict[str, Any]]:
         """
         Create an External Media channel for RTP communication.
@@ -1563,6 +1564,8 @@ class ARIClient:
                 payload["transport_data"] = transport_data
             if channel_id:
                 payload["channelId"] = channel_id
+            if variables:
+                payload["variables"] = variables
 
             response = await self.send_command(
                 "POST",

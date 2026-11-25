@@ -22,7 +22,7 @@ func TestConnectionCheckUsesServerReportOrExplicitOfflineHeading(t *testing.T) {
 	for _, jsonMode := range []bool{true, false} {
 		var buf bytes.Buffer
 		code, online := printConnectionReport(context.Background(), fixtureClient{r}, &buf, jsonMode)
-		if !online || code != 1 || !strings.Contains(buf.String(), "18107") || !strings.Contains(buf.String(), "unknown") {
+		if !online || code != 0 || !strings.Contains(buf.String(), "18107") || !strings.Contains(buf.String(), "unknown") {
 			t.Fatalf("%v %d %s", online, code, buf.String())
 		}
 		if jsonMode && !strings.HasPrefix(buf.String(), "{") {

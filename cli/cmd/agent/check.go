@@ -40,7 +40,11 @@ Offline probes:
   - Transport compatibility + advertise host alignment
   - Best-effort internet/DNS reachability (no external containers)
 
-Exit codes:
+Admin report exit codes:
+  0 - No check failed (warnings and unknown observations are displayed)
+  2 - One or more checks failed
+
+Offline probe exit codes:
   0 - PASS (no warnings)
   1 - WARN (non-critical issues)
   2 - FAIL (critical issues)`,
@@ -198,11 +202,7 @@ func (report connectionReport) exitCode() (int, bool) {
 			return 0, false
 		}
 		switch row.Status {
-		case "pass", "not_applicable":
-		case "warn", "unknown":
-			if code < 1 {
-				code = 1
-			}
+		case "pass", "not_applicable", "warn", "unknown":
 		case "fail":
 			code = 2
 		default:

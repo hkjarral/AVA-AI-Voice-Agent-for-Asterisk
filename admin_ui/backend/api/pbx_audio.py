@@ -31,6 +31,11 @@ class Consent(Agent):
         return value
 
 
+def _require_admin(principal):
+    if getattr(principal, "kind", None) != "user" or not principal.is_admin or principal.on_behalf_of is not None:
+        raise HTTPException(403, "An administrator's own session is required.")
+
+
 @contextmanager
 def result_errors():
     try:
@@ -58,7 +63,8 @@ def result_errors():
 
 @router.post("/selftest", status_code=202, response_model=audio.Started)
 @policy(SESSION_APPROVAL)
-async def start(body: Agent):
+async def start(body: Agent, principal=Depends(get_principal)):
+    _require_admin(principal)
     with result_errors():
         return await audio.start(body.agent)
 
@@ -80,5 +86,6 @@ async def confirmation(agent: Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{1,64
 @router.post("/confirm-audio", response_model=audio.Confirmation)
 @policy(SESSION_APPROVAL)
 async def confirm(body: Consent, principal=Depends(get_principal)):
+    _require_admin(principal)
     with result_errors():
         return await asyncio.to_thread(audio.confirmation, body.agent, actor=principal)

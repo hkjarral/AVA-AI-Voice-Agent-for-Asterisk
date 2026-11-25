@@ -137,7 +137,9 @@ def fixture(includes):
         command.helper = helper
         command.python_input = python_input
 
-        def probe():
+        def probe(*, crash=None):
+            if crash not in (None, "externalmedia", "audiosocket"):
+                raise ValueError("Unknown diagnostic fixture transport.")
             verify_daemon()
             container = invoke(compose + ["ps", "-q", "pbx"]).strip()
             label = invoke(
@@ -191,7 +193,7 @@ def fixture(includes):
                     "ava-h1-probe:local",
                     "sh",
                     "-ec",
-                    "tar xz; exec python media_probe.py",
+                    "tar xz; exec python media_probe.py" + (" " + crash if crash else ""),
                 ],
                 input=archive.getvalue(),
                 capture_output=True,

@@ -460,3 +460,106 @@ raise SystemExit(1)
         timeout=8,
     )
     assert read.returncode == 0, read.stderr.decode()[-400:]
+
+
+def test_finished_route_evidence_keeps_binding_and_never_uses_another_run(site):
+    from services import pbx_audio as audio
+
+    client, _, _, binding, _, engine = site
+    assert client.post("selftest", json={"agent": SLUG}).status_code == 202
+    for raw in (report("b" * 32), report(finished=False)):
+        engine.return_value = raw
+        assert client.get("selftest/" + raw["test_run_id"]).status_code == 200
+        assert audio.latest_test_facts() == {}
+    engine.return_value = report()
+    assert client.get("selftest/" + RUN).status_code == 200
+    assert audio.latest_test_facts() == {"test_call": True, "audiosocket_from_asterisk": False}
+    binding["id"] = "replacement"
+    assert audio.latest_test_facts() == {}
+
+
+@pytest.mark.parametrize("actor", [
+    None,
+    Principal("user", "viewer", "fixture", frozenset({"config.read"}), False),
+    Principal("service", "worker", "fixture", frozenset({"config.read"}), True),
+    Principal("user", "admin", "fixture", frozenset({"config.read"}), True, on_behalf_of="delegated"),
+])
+def test_audio_writes_check_own_admin_even_without_global_policy(site, monkeypatch, actor):
+    from api import pbx_audio
+    from services import pbx_audio as audio
+    from unittest.mock import Mock
+
+    app = FastAPI()
+    app.include_router(pbx_audio.router)
+    app.dependency_overrides[get_principal] = lambda: actor
+    start, confirm = AsyncMock(), Mock()
+    monkeypatch.setattr(audio, "start", start)
+    monkeypatch.setattr(audio, "confirmation", confirm)
+    with TestClient(app) as client:
+        assert client.post("/selftest", json={"agent": SLUG}).status_code == 403
+        assert client.post("/confirm-audio", json={"agent": SLUG, "consent": True}).status_code == 403
+    start.assert_not_awaited()
+    confirm.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_accepted_run_records_result_when_browser_closes_and_watcher_restarts(site, monkeypatch):
+    from services import pbx_audio as audio
+
+    _, _, _, _, _, engine = site
+    await audio.start(SLUG)
+    await audio.stop_observing_tests()
+    assert audio.latest_test_facts() == {}
+    engine.return_value = report()
+    monkeypatch.setattr(audio, "_POLL_SECONDS", .01)
+    await audio.resume_observing_test()
+    for _ in range(50):
+        if audio.latest_test_facts():
+            break
+        await asyncio.sleep(.01)
+    assert audio.latest_test_facts()["test_call"] is True
+    await audio.stop_observing_tests()
+
+
+@pytest.mark.asyncio
+async def test_healthy_producers_complete_every_pbx_checklist_item(site, setup_runtime, monkeypatch):
+    from services import checklist, connection_check as checks, pbx_audio as audio, pbx_setup, pbx_detect
+    from api import live_status
+
+    actor = Principal("user", "operator", "fixture", frozenset({"config.read"}), True)
+    monkeypatch.setattr(pbx_detect, "DEFAULT_SOCKET", "/fixture/asterisk.ctl")
+    monkeypatch.setattr(pbx_detect, "_target_digest", lambda: b"fixture")
+    monkeypatch.setattr(pbx_detect, "_detect", lambda overrides: setup_runtime.detect())
+    monkeypatch.setattr(pbx_setup, "_runtime", lambda given: given or setup_runtime)
+    preview = await pbx_setup.preview(actor, runtime=setup_runtime)
+    assert (await pbx_setup.apply(preview.plan_id, actor, consent=True, runtime=setup_runtime)).outcome == "applied"
+    await pbx_detect.detect()
+    _, _, _, _, _, engine = site
+    await audio.start(SLUG)
+    raw = report()
+    raw["test_audio_exchanged"] = {"status":"pass","detail":"The engine received the ordered marker back on the selected transport."}
+    engine.return_value = raw
+    await audio.report(RUN)
+    await audio.stop_observing_tests()
+
+    monkeypatch.setattr(checks, "_host", AsyncMock(return_value={"docker_socket_group": True,
+        "media_permissions":True, "selinux":"permissive", "bind_admin":"loopback"}))
+    monkeypatch.setattr(checks, "_ari", AsyncMock(return_value={"ari_reachable":True,"ari_login":True,"app_registered":True}))
+    monkeypatch.setattr(checks, "_engine", AsyncMock(return_value={"transport":"audiosocket", "asterisk_connected":True,
+        "audiosocket_listening":True,"bind_health":"loopback","bind_audiosocket":"loopback"}))
+    monkeypatch.setattr(checks, "_local_listener", AsyncMock(return_value={"bind_local_ai":"loopback"}))
+    rows = {row.id:row.status for row in await checks.run_checks()}
+    assert set(rows.values()) == {"pass","not_applicable"}, rows
+    monkeypatch.setattr(live_status, "get_live_status", AsyncMock(return_value={}))
+    monkeypatch.setattr(checklist, "_agents", lambda: True)
+    monkeypatch.setattr(checklist, "_dismissed", lambda: False)
+    monkeypatch.setattr(checklist, "_setup_progress", lambda local: (True, True))
+    first = await checklist.read()
+    assert next(item for item in first["items"] if item["id"]=="dialplan")["state"] == "unknown"
+    for _ in range(50):
+        items = (await checklist.read())["items"]
+        if all(i["state"]=="done" for i in items if i["id"]!="chat"):
+            break
+        await asyncio.sleep(.01)
+    assert all(i["state"]=="done" for i in items if i["id"]!="chat")
+    await checks.stop_cached_checks()

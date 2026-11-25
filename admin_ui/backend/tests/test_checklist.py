@@ -37,7 +37,7 @@ def setup(tmp_path,monkeypatch):
         if engine["freshness"] == "fresh" and engine["state"] in ("ready", "degraded"):
             state = "pass" if engine["details"]["ari_connected"] else "fail"
         return [SimpleNamespace(id="asterisk_connected", status=state)]
-    monkeypatch.setattr(connection_check, "run_checks", connection)
+    monkeypatch.setattr(connection_check, "cached_checks", connection)
     monkeypatch.setattr(checklist,"_key",lambda: b"generated synthetic signing fixture")
     return checklist,snapshot,tmp_path
 
@@ -367,7 +367,7 @@ async def test_explicit_setup_observations_drive_checklist_independently_of_hist
     from services import connection_check
     from types import SimpleNamespace
     svc, _, _ = setup
-    monkeypatch.setattr(connection_check, "run_checks", AsyncMock(return_value=[
+    monkeypatch.setattr(connection_check, "cached_checks", AsyncMock(return_value=[
         SimpleNamespace(id="asterisk_connected", status="unknown"),
         SimpleNamespace(id="dialplan_loaded", status="pass"),
         SimpleNamespace(id="test_call", status="fail"),

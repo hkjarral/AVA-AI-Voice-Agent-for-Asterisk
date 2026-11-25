@@ -158,8 +158,14 @@ async def _lifespan(_app):
         except (OSError, sqlite3.Error):
             logging.getLogger(__name__).warning("Could not provision local %s credential", name)
     from services.alerts import background
+    from services.connection_check import stop_cached_checks
+    from services.pbx_audio import resume_observing_test, stop_observing_tests
+    await resume_observing_test()
     async with background():
-        yield
+        try:
+            yield
+        finally:
+            await asyncio.gather(stop_cached_checks(), stop_observing_tests())
 
 
 

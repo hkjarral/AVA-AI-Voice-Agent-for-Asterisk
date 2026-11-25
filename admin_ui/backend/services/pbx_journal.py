@@ -268,6 +268,11 @@ def read_preimage(row, kind):
     return raw
 
 
+def verified_dialplan():
+    index = _index()
+    return None if index["open"] else index.get("verified_dialplan")
+
+
 def applied():
     return _index()["applied"]
 
@@ -310,6 +315,12 @@ def _settle(row):
                 raise JournalError("unsafe_journal")
             pending.unlink()
     _fsync_dir(folder)
+    # Published atomically with closing the transaction. A crash/open, undo or
+    # rollback cannot expose the previous proof as the outcome of this run.
+    index["verified_dialplan"] = (
+        row.get("verified_dialplan") if row["action"] == "apply"
+        and row["state"] in ("applied", "already_up_to_date") else None
+    )
     index["open"] = None
     _pbx_json(_root() / "index.json", index)
 

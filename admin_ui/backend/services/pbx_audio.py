@@ -11,6 +11,7 @@ import stat
 import time
 from contextlib import closing
 from typing import Literal
+from weakref import WeakKeyDictionary
 
 import httpx
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
@@ -27,6 +28,8 @@ from src.pbx_contexts import context_name
 # budget and 3s cleanup. Expiry requires a fresh PBX AND engine idle observation.
 RESERVATION_SECONDS = 90
 _now = time.time
+_watchers = WeakKeyDictionary()
+_POLL_SECONDS = 2
 _RUN_ID = re.compile(r"[a-f0-9]{32}")
 
 
@@ -236,21 +239,53 @@ def _reserve():
         return intent
 
 
-def _set_id(ident, intent):
+def _set_id(ident, intent, slug=None, binding=None):
     with alerts._db() as db:
-        db.execute(
+        updated = db.execute(
             "UPDATE pbx_test_reservation SET run_id=? WHERE slot=1 AND intent=?",
             (ident, intent),
         )
+        if updated.rowcount and binding is not None:
+            db.execute("""CREATE TABLE IF NOT EXISTS pbx_test_subject(
+                slot INTEGER PRIMARY KEY CHECK(slot=1), run_id TEXT NOT NULL,
+                agent TEXT NOT NULL, binding TEXT NOT NULL)""")
+            db.execute("INSERT OR REPLACE INTO pbx_test_subject VALUES(1,?,?,?)",
+                       (ident, slug, _key(binding)))
 
 
-def _release(ident):
-    if _reservation() is None:
+def _finish_test(result, release):
+    reservation = _reservation()
+    if not reservation or reservation[1] != result.test_run_id:
         return
     with alerts._db() as db:
-        db.execute(
-            "DELETE FROM pbx_test_reservation WHERE slot=1 AND run_id=?", (ident,)
-        )
+        if not db.execute("SELECT 1 FROM pbx_test_reservation WHERE slot=1 AND run_id=?",
+                          (result.test_run_id,)).fetchone():
+            return
+        if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='pbx_test_subject'").fetchone():
+            db.execute("""CREATE TABLE IF NOT EXISTS pbx_last_selftest(
+                slot INTEGER PRIMARY KEY CHECK(slot=1), agent TEXT NOT NULL, binding TEXT NOT NULL,
+                route TEXT NOT NULL, audio TEXT NOT NULL)""")
+            db.execute("""INSERT OR REPLACE INTO pbx_last_selftest
+                        SELECT 1,agent,binding,?,? FROM pbx_test_subject WHERE slot=1 AND run_id=?""",
+                       (result.route_reached.status, result.test_audio_exchanged.status, result.test_run_id))
+        if release and result.cleanup.status == "pass":
+            db.execute("DELETE FROM pbx_test_reservation WHERE slot=1 AND run_id=?", (result.test_run_id,))
+
+
+def latest_test_facts():
+    recorded = _read_row("pbx_last_selftest", "SELECT agent,binding,route,audio FROM pbx_last_selftest WHERE slot=1")
+    if not recorded:
+        return {}
+    slug, fingerprint, route, audio = recorded
+    binding = _binding(slug)
+    if not binding or _key(binding) != fingerprint:
+        return {}
+    known = {"pass": True, "fail": False}
+    facts = {"test_call": known.get(route)}
+    transport = {"externalmedia": "rtp_from_asterisk", "audiosocket": "audiosocket_from_asterisk"}.get(binding["transport"])
+    if transport:
+        facts[transport] = known.get(audio)
+    return facts
 
 
 async def _engine_request(method, path, payload=None):
@@ -306,9 +341,57 @@ async def report(ident, *, release=True):
         raise Unavailable() from None
     if result.test_run_id != ident:
         raise Unavailable()
-    if release and result.finished and result.cleanup.status == "pass":
-        await asyncio.to_thread(_release, ident)
+    if result.finished:
+        await asyncio.to_thread(_finish_test, result, release)
     return result
+
+
+def _observe(ident):
+    loop = asyncio.get_running_loop()
+    active = _watchers.get(loop)
+    if active is not None and active[0] == ident:
+        return
+    if active is not None:
+        active[1].cancel()
+
+    async def poll():
+        try:
+            async with asyncio.timeout(RESERVATION_SECONDS):
+                while True:
+                    await asyncio.sleep(_POLL_SECONDS)
+                    reservation = await asyncio.to_thread(_reservation)
+                    if not reservation or reservation[1] != ident:
+                        break
+                    try:
+                        if (await report(ident)).finished:
+                            break
+                    except Missing:
+                        break
+                    except Unavailable:
+                        continue
+        except (TimeoutError, OSError, sqlite3.Error):
+            pass
+        finally:
+            if _watchers.get(loop, (None,))[0] == ident:
+                _watchers.pop(loop, None)
+
+    _watchers[loop] = (ident, loop.create_task(poll()))
+
+
+async def resume_observing_test():
+    try:
+        reservation = await asyncio.to_thread(_reservation)
+        if reservation and isinstance(reservation[1], str) and _RUN_ID.fullmatch(reservation[1]):
+            _observe(reservation[1])
+    except (Unavailable, OSError, sqlite3.Error):
+        pass
+
+
+async def stop_observing_tests():
+    active = _watchers.pop(asyncio.get_running_loop(), None)
+    if active is not None:
+        active[1].cancel()
+        await asyncio.gather(active[1], return_exceptions=True)
 
 
 async def require_available():
@@ -377,5 +460,6 @@ async def start(slug):
             result = Started.model_validate(raw)
         except ValueError:
             raise Unavailable() from None
-        await asyncio.to_thread(_set_id, result.test_run_id, intent)
+        await asyncio.to_thread(_set_id, result.test_run_id, intent, slug, binding)
+        _observe(result.test_run_id)
         return result

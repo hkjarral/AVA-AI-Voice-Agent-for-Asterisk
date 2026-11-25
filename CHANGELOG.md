@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Asterisk connection checks use verified setup and self-test results. Home refreshes those checks in the background, and the host CLI exits nonzero when a check fails. Self-test and human audio confirmation require the administrator’s own session. Asterisk also expires diagnostic media channels if the engine exits during testing.
+
 - Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
 
 - PBX setup uses the shared accessible form controls for choosing an Agent and assigning a test extension.

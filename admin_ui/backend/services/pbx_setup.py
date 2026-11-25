@@ -169,6 +169,29 @@ def _ownership():
     return files
 
 
+def _route_digest(agents, app):
+    body, _ = pbx_plan.generated_dialplan(agents, app)
+    return _sha(body.encode())
+
+
+async def last_verified_dialplan():
+    from services import pbx_detect
+
+    proof = await asyncio.to_thread(journal.verified_dialplan)
+    if not isinstance(proof, dict):
+        return {}
+    endpoint = await asyncio.to_thread(pbx_detect._target_digest)
+    if endpoint is None or proof.get("endpoint") != endpoint.hex():
+        return {}
+    runtime = _runtime(None)
+    agents, app = await asyncio.gather(runtime.agents(), runtime.app())
+    current = proof["routes"] == _route_digest(agents, app)
+    recent = await asyncio.to_thread(pbx_detect.recent_dialplan_block)
+    if recent and recent.observed_at >= proof["at"]:
+        current = current and recent.present and recent.body_sha256 == proof["body"]
+    return {"dialplan_loaded": True, "dialplan_current": current}
+
+
 def ownership_proof(owned):
     entries = sorted(
         (kind, row["run_id"], meta["written_sha256"]) for kind, (row, meta) in owned.items()
@@ -625,6 +648,8 @@ async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtim
             item = _candidates.lookup(plan_id, principal.id)
             if item.plan.status == "needs_decision" and replace_edit is not True:
                 raise Refused("replacement_consent_required")
+            from services import pbx_detect
+            endpoint = await asyncio.to_thread(pbx_detect._target_digest)
             d = await runtime.detect()
             if (
                 d.mode != "automatic"
@@ -695,6 +720,13 @@ async def apply(plan_id, principal, *, consent=False, replace_edit=False, runtim
                     else "The loaded PBX setup is already up to date."
                 )
                 await _fence(runtime)
+                if (d.socket == pbx_detect.DEFAULT_SOCKET and endpoint is not None
+                        and endpoint == await asyncio.to_thread(pbx_detect._target_digest)):
+                    row["verified_dialplan"] = {
+                        "at": time.time(), "endpoint": endpoint.hex(),
+                        "body": row["targets"]["dialplan"]["written_body_sha256"],
+                        "routes": _route_digest([{"slug": slug, "is_active": True} for slug in item.agents], item.app),
+                    }
                 journal.finish(row, outcome)
                 return _result(row, outcome, row["message"])
             except Exception:

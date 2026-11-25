@@ -275,9 +275,9 @@ def _local(component):
 
 async def read():
     from api.live_status import get_live_status
-    from services.connection_check import run_checks
+    from services.connection_check import cached_checks
     snapshot, agent, dismissed, checks = await asyncio.gather(
-        get_live_status(), asyncio.to_thread(_agents), asyncio.to_thread(_dismissed), run_checks(),
+        get_live_status(), asyncio.to_thread(_agents), asyncio.to_thread(_dismissed), cached_checks(),
         return_exceptions=True,
     )
     components = snapshot.get("components",{}) if isinstance(snapshot,dict) else {}

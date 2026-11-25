@@ -4,7 +4,7 @@ import asyncio
 from dataclasses import dataclass
 import hashlib
 from threading import Lock
-from time import monotonic as _presence_clock
+from time import monotonic as _presence_clock, time as _wall_clock
 import ipaddress
 import re
 from typing import Literal
@@ -330,6 +330,8 @@ class _BlockPresence:
     endpoint_digest: bytes
     present: bool
     expires_at: float
+    body_sha256: str | None
+    observed_at: float
 
 
 _presence_lock = Lock()
@@ -353,7 +355,7 @@ def _target_digest():
         return None
 
 
-def recent_dialplan_presence() -> bool | None:
+def recent_dialplan_block() -> _BlockPresence | None:
     """Read this worker's observation without starting a helper or contacting Asterisk."""
     global _presence
     with _presence_lock:
@@ -368,9 +370,14 @@ def recent_dialplan_presence() -> bool | None:
                 current == previous.endpoint_digest
                 and _presence_clock() < previous.expires_at
             ):
-                return previous.present
+                return previous
             _presence = None
     return None
+
+
+def recent_dialplan_presence() -> bool | None:
+    block = recent_dialplan_block()
+    return block.present if block else None
 
 
 async def detect(overrides: Paths | None = None) -> Detection:
@@ -380,6 +387,7 @@ async def detect(overrides: Paths | None = None) -> Detection:
         _generation, _presence = generation, None
     default_socket = overrides is None or overrides.socket == DEFAULT_SOCKET
     endpoint = await asyncio.to_thread(_target_digest) if default_socket else None
+    observed_at = _wall_clock()
     report = await _detect(overrides)
     files_verified = report.mode == "automatic" or (
         report.mode == "guided_same_host"
@@ -399,6 +407,6 @@ async def detect(overrides: Paths | None = None) -> Detection:
                     _presence = _BlockPresence(
                         endpoint,
                         dialplan.block_state == "present",
-                        _presence_clock() + 15,
+                        _presence_clock() + 15, dialplan.body_sha256, observed_at,
                     )
     return report
