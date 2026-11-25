@@ -62,7 +62,8 @@ def test_v26_links_get_defaults_at_upgrade_and_reopening_keeps_preferences(site,
     other = link(viewer, "telegram", "viewer-peer")
     with store.transaction() as db:
         db.execute("DROP TRIGGER chat_call_feed_remove_slot")
-        db.execute("DELETE FROM chat_subscriptions WHERE handle=link_id")
+        db.execute("DROP TRIGGER chat_call_feed_remove_digest")
+        db.execute("DELETE FROM chat_subscriptions")
         db.execute("DROP TRIGGER chat_call_feed_remove_link")
         db.execute("DROP TABLE chat_call_feed")
         db.execute("DELETE FROM schema_migrations WHERE version>=27")

@@ -3,6 +3,7 @@
 import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import hashlib
 import re
 import sqlite3
 
@@ -11,6 +12,8 @@ from src.core.call_feed_events import scan
 
 
 EVENT_KIND = "operator_feed"
+DIGEST_KIND = "operator_digest"
+MANAGED_KINDS = {EVENT_KIND, DIGEST_KIND}
 LEVELS = {
     "every call": "every_call",
     "only missed and failed": "missed_failed",
@@ -73,26 +76,41 @@ def provision_delivery_slots(db, link_id=None):
             json_object('kind', ?)
         FROM chat_call_feed f JOIN chat_links l ON l.id=f.link_id
         WHERE (? IS NULL OR l.id=?)""", (EVENT_KIND, link_id, link_id))
+    rows = db.execute("""SELECT l.id, l.account_id, l.channel, l.installation_binding,
+        f.digest_at, CAST(f.started_at AS INTEGER) FROM chat_call_feed f JOIN chat_links l ON l.id=f.link_id
+        WHERE (? IS NULL OR l.id=?)""", (link_id, link_id))
+    db.executemany("""INSERT OR IGNORE INTO chat_subscriptions(handle,owner,link_id,channel,binding,
+        local_time,created,updated,weekdays,event_spec)
+        VALUES(?,?,?,?,?,?,?,?,'[0,1,2,3,4,5,6]',json_object('kind',?))""", (
+        (hashlib.sha256(f"ava-call-digest:{row[0]}".encode()).hexdigest()[:32],
+         row[1], row[0], row[2], row[3], row[4], row[5], row[5], DIGEST_KIND)
+        for row in rows
+    ))
     if link_id is not None:
         return
+    db.execute("""CREATE TRIGGER IF NOT EXISTS chat_call_feed_remove_digest AFTER DELETE ON chat_links
+        BEGIN
+            DELETE FROM chat_subscriptions WHERE link_id=OLD.id AND json_extract(event_spec,'$.kind')='operator_digest';
+        END""")
     db.execute("""CREATE TRIGGER IF NOT EXISTS chat_call_feed_remove_slot AFTER DELETE ON chat_links
         BEGIN
             DELETE FROM chat_subscriptions WHERE handle=OLD.id AND json_extract(event_spec,'$.kind')='operator_feed';
         END""")
 
 
-def eligible(db, store, actor, prefs, now, zone):
+def eligible(db, store, actor, prefs, now, zone, kind):
     from services.chat_subscriptions import quiet_now
 
-    return (
-        prefs is not None and prefs.level != "digest_only"
-        and not quiet_now(now, zone, prefs.quiet_start, prefs.quiet_end)
-        and _settings_in(db, store, actor) == prefs
+    if prefs is None or _settings_in(db, store, actor) != prefs:
+        return False
+    return kind == DIGEST_KIND or (
+        prefs.level != "digest_only" and not quiet_now(now, zone, prefs.quiet_start, prefs.quiet_end)
     )
 
 
-def read_due(actor, prefs, cursor):
+def read_due(actor, prefs, cursor, zone):
     from services.call_cards import read_classification
+    from services.chat_subscriptions import quiet_now
 
     if not chat_report_events._history_enabled():
         return None, cursor
@@ -103,16 +121,22 @@ def read_due(actor, prefs, cursor):
                 return None, cursor
             since = datetime.fromtimestamp(prefs.started_at, timezone.utc).isoformat()
             events = scan(db, after=cursor, limit=100, ended_after=since)
-        if prefs.level == "every_call":
-            return (events[0].sequence if events else None), cursor
         for event in events:
+            ended = datetime.fromisoformat(event.ended_at)
+            if ended.tzinfo is None:
+                ended = ended.replace(tzinfo=timezone.utc)
+            if quiet_now(ended.timestamp(), zone, prefs.quiet_start, prefs.quiet_end):
+                passed = event.sequence
+                continue
+            if prefs.level == "every_call":
+                return event.sequence, passed
             outcome = read_classification(event.record_id, actor)
             if outcome is None:
                 break
             if outcome in {"missed", "failed"}:
                 return event.sequence, passed
             passed = event.sequence
-    except (OSError, sqlite3.Error, ValueError):
+    except (OSError, sqlite3.Error, ValueError, OverflowError):
         pass
     return None, passed
 
