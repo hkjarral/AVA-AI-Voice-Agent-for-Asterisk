@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Modular provider settings explain how to obtain credentials for DeepSeek, Telnyx, MiniMax, Google Cloud speech and operator-managed inference endpoints. Setup follows the configured endpoint even when an instance is renamed.
+
 - Vertex AI, Azure Speech, Fish Audio, Kroko Cloud and remote Kokoro now have credential and region or endpoint setup instructions at their operator controls.
 
 - Setup and credential forms include the provider console steps, protected storage choices and access checks for OpenAI, Groq, Deepgram, Google Gemini, ElevenLabs and xAI.

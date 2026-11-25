@@ -1,6 +1,7 @@
 import { Field, TextInput } from '@/components/ui';
 import { modelOptions, providerDefault } from '../../../config/providerCatalog';
 import React from 'react';
+import { endpointCredentialProcedure, ProviderCredentialGuide } from './ProviderCredentialGuide';
 
 interface TelnyxConfig {
     api_key?: string;
@@ -53,6 +54,7 @@ const TelnyxProviderForm: React.FC<TelnyxProviderFormProps> = ({ config, onChang
                                 placeholder="${TELNYX_API_KEY}"
                             />
                         </Field>
+                        <ProviderCredentialGuide procedure={endpointCredentialProcedure(config.chat_base_url || 'https://api.telnyx.com/v2/ai')}/>
                         <p className="text-xs text-muted-foreground">
                             Recommended: leave as <code>${'{TELNYX_API_KEY}'}</code>. The AI Engine will inject this at runtime.
                         </p>

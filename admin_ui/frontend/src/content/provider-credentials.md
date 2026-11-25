@@ -101,6 +101,41 @@ Checked on November 24, 2026 against the provider documentation and the AVA cred
 3. In AVA choose Kokoro **API** mode. Enter the remote service's base URL and, if required by that service, paste its key in **Kokoro API Key**. Save and apply the configuration.
 4. Test a short synthetic phrase with the selected voice through that installation's speech test. If it fails to connect, check the base URL and route from the speech service. For a rejected request, verify the server's bearer policy and voice name with its operator.
 
+## DeepSeek
+
+1. Sign in to the DeepSeek Platform account that will pay for AVA's API usage. Open **API keys**. [DeepSeek key management](https://platform.deepseek.com/api_keys)
+2. Create an API key for the installation. Give it a recognizable name and copy its value into your password manager.
+3. In AVA select the **DeepSeek** LLM. Check that **Chat API Base URL** uses the official HTTPS origin `api.deepseek.com`, then select a model available to your DeepSeek account.
+4. Attach the key to the saved provider or configure its named environment reference. For an authentication or balance error, check this API account's key and available balance. [DeepSeek API setup](https://api-docs.deepseek.com/)
+
+## Telnyx
+
+1. Sign in to your organization's Telnyx Portal, open your account menu, then choose **Account Settings → API Keys**. [Telnyx Portal](https://portal.telnyx.com/)
+2. Choose **Create API Key** to issue a v2 key. Set its expiry according to your account's policy. Copy it into your password manager while the value is visible. [Telnyx key instructions](https://support.telnyx.com/en/articles/4305158-api-keys-and-how-to-use-them)
+3. In AVA choose **Telnyx AI Inference**. Verify the Telnyx API URL and choose a model your account can access.
+4. Use the saved provider's key card, or, for a configuration referencing `TELNYX_API_KEY`, set that value in **Environment**. When the selected external model needs another provider's key, use the integration secret identifier saved in Telnyx for the **External Model Key Ref** field. Telnyx-hosted models can leave that reference empty.
+
+## MiniMax
+
+1. Sign in to the MiniMax API Platform using the account authorized for AVA. Open **API Keys**. [MiniMax key management](https://platform.minimax.io/console/keys)
+2. For a standard API account choose **Create new secret key** and copy the value into your password manager. If your organization uses a subscription, confirm its supported endpoint, model and available seat or credits with the administrator. [MiniMax prerequisites](https://platform.minimax.io/docs/guides/quickstart-preparation)
+3. Choose **MiniMax** in the AVA LLM provider form. Verify the API URL and model against the account that issued the key.
+4. Save the provider and attach its key. If MiniMax reports a quota or access error, check the selected model, the API account balance or subscription entitlement before replacing a working credential.
+
+## Google Cloud Speech-to-Text
+
+1. In Google Cloud Console select the project for speech recognition. Enable **Cloud Speech-to-Text API** in **APIs & Services → Library** and have the project administrator confirm billing and the service account's speech recognition access. [Google Cloud Speech-to-Text authentication](https://docs.cloud.google.com/speech-to-text/docs/v1/authentication)
+2. Ask the administrator to provision a service-account JSON credential using your organization's approved procedure, and mount it read-only where the AVA engine can read it. Keep the JSON contents in protected storage. [Google service account keys](https://docs.cloud.google.com/iam/docs/keys-create-delete)
+3. In the modular provider choose **Google Cloud STT**, confirm the speech endpoint and language, then use **Additional Configuration Fields → Add Field** to set `credentials_path` to the absolute path inside the engine. The path is stored in configuration. Clear any explicit API key for this provider when using service-account authentication.
+4. Save and apply the provider, then test recognition with a short synthetic phrase. If access is denied, confirm the engine can read the mounted file, the account can recognize speech and the Speech-to-Text API is enabled in that account's project. [Google speech access roles](https://docs.cloud.google.com/speech-to-text/docs/v1/iam)
+
+## your inference endpoint
+
+1. Check the configured API address and identify the operator responsible for that host. Ask them for the permitted API base URL, a supported model ID and the authentication method used for AVA.
+2. Obtain any required credential from that operator's portal or deployment administrator. Confirm that the supplied key is intended for the configured hostname. Store it in your password manager.
+3. Select the correct provider type and set its base URL and model. Save the provider and attach its key in the credential card. For an intentionally unauthenticated, trusted self-hosted OpenAI-compatible LLM, the AVA card documents the literal placeholder `not-needed`.
+4. Run a short synthetic request against the selected endpoint. For a connection failure, check the address and network route from the engine. If authentication or model selection fails, confirm the key, permissions and model ID with the endpoint operator.
+
 ## Save and verify in AVA
 
 5. Keep the newly issued key in your approved password manager. Use the field on the AVA screen you are setting up. In the wizard, paste the key into the selected provider's password field and choose **Test** where offered. This contacts the selected provider. A successful credential check verifies access to the tested resource.

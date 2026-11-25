@@ -11,6 +11,7 @@ import { MODULAR_SUBTYPES, inferSubtype } from '../../../config/modularProviderS
 import type { ProviderSubtype, Capability as SubtypeCapability } from '../../../config/modularProviderSubtypes';
 import ModularSubtypeForm from './ModularSubtypeForm';
 import ProviderCredentialsCard from './ProviderCredentialsCard';
+import { endpointCredentialProcedure } from './ProviderCredentialGuide';
 
 interface GenericProviderFormProps {
     config: any;
@@ -45,6 +46,13 @@ const CORE_CONFIG_KEYS = [
     'api_key_file',
     'api_key_env',
 ];
+
+function credentialProcedure(subtype: ProviderSubtype, config: GenericProviderFormProps['config']) {
+    const endpoint = subtype.fields.find(field => ['chat_base_url', 'llm_base_url', 'stt_base_url'].includes(field.key));
+    if (!endpoint) return undefined;
+    const address = config[endpoint.key] || config.base_url || endpoint.default;
+    return endpointCredentialProcedure(address);
+}
 
 const getManagedSubtypeKeys = (subtype?: ProviderSubtype) =>
     new Set(subtype?.fields.map(field => field.key) ?? []);
@@ -472,6 +480,7 @@ const GenericProviderForm: React.FC<GenericProviderFormProps> = ({ config, onCha
                                         providerKey={isNew ? undefined : config.name}
                                         credentialType="api-key"
                                         label={`${selectedSubtype.label} API Key`}
+                                        procedure={credentialProcedure(selectedSubtype, config)}
                                         placeholder="Paste provider API key"
                                         envVarFallback={cap === 'stt' ? `${selectedSubtype.yamlType.toUpperCase()}_API_KEY` : `${String(config.name || selectedSubtype.yamlType).replace(/_llm$/i, '').toUpperCase()}_API_KEY`}
                                         inlineValue={

@@ -418,8 +418,8 @@ const UploadField: React.FC<UploadFieldProps> = ({
     </div>
 );
 
-export default function ProviderCredentialSettings(props: ProviderCredentialsCardProps) {
-    return <><ProviderCredentialsCard {...props}/><ProviderCredentialGuide field={props.envVarFallback}/></>;
+export default function ProviderCredentialSettings({procedure, ...props}: ProviderCredentialsCardProps & {procedure?:string}) {
+    return <><ProviderCredentialsCard {...props}/><ProviderCredentialGuide field={props.envVarFallback} procedure={procedure}/></>;
 }
 
 /**
