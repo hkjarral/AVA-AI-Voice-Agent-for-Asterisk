@@ -18,6 +18,7 @@ import { AuthProvider, useAuth } from './auth/AuthContext';
 import { RequireAuth } from './auth/RequireAuth';
 
 const Dashboard = lazy(() => import('./pages/Dashboard'));
+const CallRecordingPage = lazy(() => import("./pages/CallRecordingPage").then(m => ({ default: m.CallRecordingPage })));
 const CallHistoryPage = lazy(() => import('./pages/CallHistoryPage'));
 const CallSchedulingPage = lazy(() => import('./pages/CallSchedulingPage'));
 const LoginPage = lazy(() => import('./pages/LoginPage'));
@@ -177,6 +178,7 @@ export function ApplicationRoutes() {
         <QuerySessionBoundary><SettingsNavigationGuard/><Routes>
             <Route path="/login" element={<Suspense fallback={<PageLoader />}><LoginPage /></Suspense>} />
 
+            <Route path="/call-recording" element={<RequireAuth><Suspense fallback={<PageLoader />}><CallRecordingPage /></Suspense></RequireAuth>} />
             <Route path="*" element={
                 <RequireAuth>
                     <AccessFrame>

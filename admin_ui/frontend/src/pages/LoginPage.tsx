@@ -13,7 +13,9 @@ const LoginPage: React.FC = () => {
     const navigate = useNavigate();
     const location = useLocation();
 
-    const from = (location.state as any)?.from?.pathname || '/';
+    const previous = location.state?.from;
+    const from = previous?.pathname === '/call-recording' && /^#[A-Za-z0-9_-]{43}$/.test(previous.hash)
+        ? '/call-recording' + previous.hash : previous?.pathname || '/';
 
     const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();

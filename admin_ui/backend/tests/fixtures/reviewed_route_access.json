@@ -15,6 +15,7 @@
     "POST /api/auth/change-password"
   ],
   "cap(calls.content)": [
+    "GET /api/call-feed/recordings/{ticket}",
     "GET /api/calls/{record_id}/notes",
     "POST /api/calls/{record_id}/notes",
     "PATCH /api/calls/{record_id}/notes/{note_id}",

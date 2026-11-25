@@ -268,3 +268,9 @@ Checked November 25, 2026 against the AVA settings and proposal review flows. Ch
 2. To review a pending browser proposal in your own chat, open its card, select **Review in my direct chat**, choose a linked destination, then select **Make available in my direct chat**. Retrieving the card sends the change text, including any Agent prompt or greeting wording, to the chat company, which stores it.
 3. In that linked direct chat, send the exact `review proposal …` command shown on the browser card. On first use, read the privacy notice and repeat the command if you want the chat company to receive the change. Check the proposed values before choosing **Apply**. Changing the draft version or linking a different account requires a new authorization.
 4. Check the result card for the committed revision. The approver can select **Undo** on that card within 10 minutes. In AVA, open the Home item for the revision to inspect Change History and review its current Undo eligibility.
+
+### Listening to a call recording
+
+Listen requires call content access and a recording for the selected call. In a private Telegram chat, AVA can send a PCM WAV of up to 64 KiB as a document named `call.wav`. Larger recordings, other playback formats, and recordings on Slack, WhatsApp or in shared chats open in AVA. A recording link expires after ten minutes or when Admin restarts. Open it while signed in with the AVA account linked to that chat. If it expires, ask for Listen again.
+
+Set `AVA_UI_BASE_URL` in Admin’s environment to the HTTPS origin operators use for AVA, such as `https://ava.example.org`, to send a clickable link. Without it, the chat supplies the path to append to the operator’s own AVA address. A local development install may use HTTP on a numeric loopback address.

@@ -193,13 +193,13 @@ def _project(record, viewer, *, private_ok=True):
     return projected
 
 
-def _bounded_private(db, columns, reference):
+def _bounded_private(db, columns, reference, *, max_bytes=_BUDGET):
     names = [key for key in _PRIVATE if key in columns]
     if not names:
         return {}
     size = "+".join(f"coalesce(length(CAST({key} AS BLOB)),0)" for key in names)
     row = db.execute(
-        f"SELECT {','.join(names)} FROM call_records WHERE id=? AND {size}<=?", (reference, _BUDGET)
+        f"SELECT {','.join(names)} FROM call_records WHERE id=? AND {size}<=?", (reference, max_bytes)
     ).fetchone()
     if not row:
         return None

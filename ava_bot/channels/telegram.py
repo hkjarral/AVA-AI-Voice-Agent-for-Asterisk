@@ -26,7 +26,14 @@ class BotAPI:
         if self._session is None:
             self._session = aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=40), trust_env=False)
         try:
-            async with self._session.post(self._base + method, json=params, allow_redirects=False) as response:
+            if method == "sendDocument":
+                form = aiohttp.FormData()
+                form.add_field("chat_id", params["chat_id"])
+                form.add_field("document", params["document"], filename="call.wav", content_type="audio/wav")
+                body = {"data": form}
+            else:
+                body = {"json": params}
+            async with self._session.post(self._base + method, **body, allow_redirects=False) as response:
                 if method == "answerCallbackQuery" and response.status == 400:
                     raise CallbackExpired()
                 if response.status != 200:
@@ -207,6 +214,18 @@ class TelegramChannel(ManagedChannel):
 
     def __init__(self, *, api=None, token=None, clock=time.time, on_connected=None, **kwargs):
         super().__init__(TelegramPeer(api if api is not None else BotAPI(token), clock, on_connected), clock=clock, **kwargs)
+
+    async def send_call_recording(self, room, data: bytes):
+        if (not isinstance(room, str) or not re.fullmatch(r"[1-9][0-9]{0,18}", room)
+                or not isinstance(data, bytes) or not 44 < len(data) <= 65536
+                or data[:4] != b"RIFF" or data[8:12] != b"WAVE"):
+            raise ValueError("invalid_call_recording")
+        result = await self._peer.api.call("sendDocument", chat_id=room, document=data)
+        if (not isinstance(result, dict) or type(result.get("message_id")) is not int
+                or result["message_id"] <= 0 or not isinstance(result.get("chat"), dict)
+                or str(result["chat"].get("id")) != room):
+            raise ConnectionError("invalid_telegram_message_ref")
+        return SentRef(room, str(result["message_id"]))
 
     async def start(self, on_event):
         if self._task is None:

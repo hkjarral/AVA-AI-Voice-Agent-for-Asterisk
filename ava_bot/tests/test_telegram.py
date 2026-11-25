@@ -140,3 +140,41 @@ async def test_expired_callback_does_not_block_subsequent_update():
         assert seen == [Message("77","77",None,"hello")]
     finally:
         await chan.stop()
+
+
+@pytest.mark.asyncio
+async def test_native_call_wav_uses_fixed_multipart_document_and_exact_destination():
+    import io
+    import wave
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from ava_bot.channels.telegram import BotAPI, TelegramChannel
+    f=io.BytesIO()
+    with wave.open(f,"wb") as w:
+        w.setparams((1,2,8000,0,"NONE",""));w.writeframes(b'\0\0'*300)
+    captured=[]
+    async def receive(request):
+        data=await request.post()
+        part=data["document"]
+        captured.append((data["chat_id"],part.filename,part.content_type,part.file.read()))
+        return web.json_response({"ok":True,"result":{"chat":{"id":12},"message_id":5}})
+    app=web.Application()
+    app.router.add_post("/sendDocument",receive)
+    api=BotAPI("10000:"+"a"*25)
+    async with TestServer(app,host="127.0.0.1") as server:
+        api._base=str(server.make_url("/"))
+        channel=TelegramChannel(api=api)
+        try:
+            ref=await channel.send_call_recording("12",f.getvalue())
+            assert (ref.conversation,ref.id)==("12","5")
+            assert captured==[("12","call.wav","audio/wav",f.getvalue())]
+            with pytest.raises(ValueError):
+                await channel.send_call_recording("12",b"not a recording")
+            with pytest.raises(ValueError):
+                await channel.send_call_recording("12",f.getvalue()+b'x'*65536)
+            with pytest.raises(ValueError):
+                await channel.send_call_recording("-12",f.getvalue())
+            with pytest.raises(ConnectionError):
+                await channel.send_call_recording("13",f.getvalue())
+        finally:
+            await api.close()

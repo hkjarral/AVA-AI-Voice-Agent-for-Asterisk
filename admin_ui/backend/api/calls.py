@@ -1112,7 +1112,7 @@ class _RecordingFileResponse(FileResponse):
             self.directory.cleanup()
 
 
-def _prepare_recording(call_id, start_time, download):
+def _prepare_recording(call_id, start_time, download, *, expected_identity=None):
     recording = _find_recording(call_id, start_time)
     if not recording:
         raise HTTPException(status_code=404, detail="Recording file not found")
@@ -1121,6 +1121,10 @@ def _prepare_recording(call_id, start_time, download):
         snapshot = Path(directory.name) / ("source" + recording.suffix.lower())
         with _open_recording(recording) as source, snapshot.open("wb") as dest:
             before = os.fstat(source.fileno())
+            if expected_identity is not None:
+                from services.call_feed_content import recording_identity
+                if recording_identity(before) != expected_identity:
+                    raise HTTPException(404, detail="Recording changed")
             if _recording_empty(recording, before.st_size):
                 raise HTTPException(status_code=404, detail="Recording is empty (no audio captured)")
             # Bound per-request input and reject growing/actively written files.
@@ -1306,3 +1310,10 @@ async def export_calls_json(
         media_type="application/json",
         headers={"Content-Disposition": f"attachment; filename={filename}"}
     )
+
+
+@router.get("/call-feed/recordings/{ticket}")
+@policy(cap("calls.content"))
+def play_feed_recording(ticket: str, principal: Principal = Depends(get_principal)):
+    from services.call_feed_content import playback
+    return playback(ticket, principal)
