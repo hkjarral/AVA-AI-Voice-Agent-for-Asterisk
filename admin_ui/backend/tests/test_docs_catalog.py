@@ -7,7 +7,7 @@ from api import docs
 
 ROOT = Path(__file__).resolve().parents[3]
 RELEASE_GUIDES = {
-    "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
+    "configuration-backup.md", "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
     "Appointment-booking-providers.md", "Calendly-calendar-tool.md", "In-Call-Summaries.md", "AGENTS.md",
     "ARI-Endpoint-Discovery.md", "Microsoft-teams-verification.md",
     "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
@@ -35,3 +35,7 @@ async def test_documentation_catalog_does_not_authorize_arbitrary_paths(monkeypa
         with pytest.raises(docs.HTTPException) as exc:
             await docs.get_doc_content(path)
         assert exc.value.status_code == 404
+
+
+def test_backup_guide_matches_raw_yaml_help():
+    assert (ROOT / "docs/configuration-backup.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/configuration-backup.md").read_bytes()

@@ -73,3 +73,5 @@ The configuration export requires the current administrator's password. Select *
 Importing a ZIP with `operator/accounts.json` requires the current administrator’s password again. When confirmed, it replaces the named accounts and scoped tokens along with the selected configuration files. Named users must sign in again. Previously revoked local tokens stay revoked when the same credential appears in the snapshot. Tokens whose named creator is missing from the restored accounts are retained as revoked. The backend issues fresh assistant and gateway credentials in their private locations during restore. The host-managed recovery login remains available.
 
 Configuration-only exports and backups from older releases leave operator access in place. An interrupted import is resolved through the grouped import recovery in Change History. Restoring a scoped token hash allows its existing holder to use the token if its scopes, expiry and revocation permit it. The archive cannot display or reissue its original bearer string.
+
+[Back up or restore AVA configuration from Raw YAML](configuration-backup.md).

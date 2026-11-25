@@ -16,6 +16,7 @@ DOC_CATEGORIES = {
         "icon": "📖",
         "description": "Installation, setup, and quick start guides",
         "docs": [
+            {"file": "configuration-backup.md", "title": "Back Up or Restore AVA Configuration", "description": "Review and restore a configuration ZIP or protected operator account snapshot"},
             {"file": "INSTALLATION.md", "title": "Installation Guide", "description": "Complete setup instructions"},
             {"file": "FreePBX-Integration-Guide.md", "title": "FreePBX Integration", "description": "Dialplan and queue configuration"},
             {"file": "Configuration-Reference.md", "title": "Configuration Reference", "description": "All YAML settings explained"},
