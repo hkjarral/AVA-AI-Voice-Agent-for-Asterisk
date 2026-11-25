@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can configure Slack and WhatsApp independently. Credentials are available only to the paired service for an enabled channel, and changing one channel preserves Telegram links.
+
+- AVA Bot supports Slack direct messages and mentions over Socket Mode. Replies retain their thread, and proactive direct messages require the additional Slack permission.
+
 - Replaying account migrations preserves chat grants and pending deliveries already bound to a verified installation.
 
 - Optional bot install, stop and retry use the active Compose project, including installations with a custom project name.

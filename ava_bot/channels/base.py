@@ -20,6 +20,7 @@ class Message:
     group: str | None
     text: str
     reply_to: str | None = None
+    thread_ts: str | None = None
 
 
 @dataclass(frozen=True)
@@ -31,6 +32,8 @@ class ButtonPress:
     hash: str
     group: str | None = None
     action: str | None = None
+    reply_to: str | None = None
+    thread_ts: str | None = None
 
 
 Event = Message | ButtonPress

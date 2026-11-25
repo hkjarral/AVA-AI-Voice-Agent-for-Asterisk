@@ -1,0 +1,469 @@
+# SPDX-License-Identifier: Elastic-2.0
+import asyncio
+import copy
+
+import pytest
+
+from ava_bot.channels.base import Button, Card, Message
+from ava_bot.channels.slack import SlackChannel, SlackInstallation
+
+INSTALL = SlackInstallation("T00000001", "A00000001", "U00000002")
+BOT = "B00000001"
+ROOM = "C00000001"
+STAMP = "2000.900000"
+SCOPES = "chat:write,app_mentions:read,im:history"
+
+
+def envelope(case):
+    user = "U00000001"
+    if case == "bound-button":
+        return {
+            "type": "interactive",
+            "envelope_id": "button-receipt",
+            "payload": {
+                "type": "block_actions", "api_app_id": INSTALL.app_id,
+                "team": {"id": INSTALL.team_id}, "user": {"id": user, "team_id": INSTALL.team_id},
+                "channel": {"id": ROOM}, "message": {"ts": STAMP, "bot_id": BOT},
+                "container": {"type": "message", "channel_id": ROOM, "message_ts": STAMP},
+                "actions": [{"type": "button", "action_id": "pick_contact",
+                             "action_ts": "2001.999999", "value": "unknown"}],
+            },
+        }
+    assert case in {"dm", "thread-mention"}
+    group = case == "thread-mention"
+    event = {
+        "type": "app_mention" if group else "message", "ts": "2001.000001", "user": user,
+        "channel_type": "channel" if group else "im", "channel": ROOM if group else "D00000001",
+        "text": "fixture",
+    }
+    if group:
+        event.update(text=f"<@{INSTALL.bot_user_id}> fixture", thread_ts="2000.800000")
+    return {
+        "type": "events_api", "envelope_id": case,
+        "payload": {
+            "type": "event_callback", "team_id": INSTALL.team_id, "api_app_id": INSTALL.app_id,
+            "event_id": "EvMention" if group else "EvDirect", "event_time": 2001,
+            "event": event, "authorizations": [{
+                "team_id": INSTALL.team_id, "user_id": INSTALL.bot_user_id,
+                "is_bot": True, "is_enterprise_install": False,
+            }],
+        },
+    }
+
+
+async def until(pred):
+    async with asyncio.timeout(1):
+        while not pred():
+            await asyncio.sleep(0)
+
+
+class Response(dict):
+    def __init__(self, scopes=SCOPES, **values):
+        super().__init__(ok=True, **values)
+        self.headers = {"x-oauth-scopes": scopes}
+
+
+class Transport:
+    def __init__(self, *, scopes=SCOPES):
+        self.auth_calls = 0
+        self.hello_consumed = 0
+        self.scopes = scopes
+        self.frames = asyncio.Queue()
+        self.acks = []
+        self.writes = []
+        self.opened = []
+        self.team = INSTALL.team_id
+        self.app = INSTALL.app_id
+        self.user = INSTALL.bot_user_id
+        self.reject_ack = False
+        self.closed = False
+
+    async def auth_test(self):
+        self.auth_calls += 1
+        return Response(self.scopes, team_id=self.team, user_id=self.user, bot_id=BOT)
+
+    async def connect(self):
+        self.closed = False
+        self.frames.put_nowait({"type": "hello", "connection_info": {"app_id": self.app}})
+
+    async def receive(self):
+        frame = await self.frames.get()
+        if isinstance(frame, Exception):
+            raise frame
+        if frame.get("type") == "hello":
+            self.hello_consumed += 1
+        return frame
+
+    async def ack(self, envelope_id):
+        if self.reject_ack:
+            raise ConnectionError("synthetic problem")
+        self.acks.append(envelope_id)
+
+    async def close(self):
+        self.closed = True
+
+    async def chat_postMessage(self, **params):
+        self.writes.append(params)
+        return Response(channel=params["channel"], ts=STAMP)
+
+    async def chat_update(self, **params):
+        return await self.chat_postMessage(**params)
+
+    async def conversations_open(self, *, users):
+        self.opened.append(users)
+        return Response(channel={"id": "D00000001"})
+
+
+class Harness:
+    def __init__(self, **kwargs):
+        self.api = Transport(**kwargs)
+        self.now = 2000
+        self.retries = asyncio.Queue()
+        self.events = []
+        self.channel = SlackChannel(
+            installation=INSTALL,
+            clients=lambda: (self.api, self.api),
+            clock=lambda: self.now,
+            sleep=lambda _: self.retries.get(),
+        )
+
+    async def start(self):
+        async def dispatch(event):
+            assert self.api.acks
+            self.events.append(event)
+
+        await self.channel.start(dispatch)
+        await until(
+            lambda: self.api.hello_consumed or self.channel.health().state == "reconnecting"
+        )
+        self.now = 2002
+
+    async def feed(self, raw):
+        count = len(self.api.acks)
+        self.api.frames.put_nowait(raw)
+        await until(lambda: len(self.api.acks) > count)
+        await asyncio.sleep(0)
+
+    async def bind(self):
+        await self.feed(envelope("dm"))
+        await until(lambda: self.channel.health().state == "ready" and self.events)
+
+    async def stop(self):
+        await self.channel.stop()
+
+
+@pytest.mark.parametrize("kind", ["dm", "thread-mention"])
+async def test_normalizes_messages_and_deduplicates_reissued_envelopes(kind):
+    h = Harness()
+    await h.start()
+    try:
+        raw = envelope(kind)
+        await h.feed(raw)
+        await h.feed(dict(raw, envelope_id="second-receipt"))
+        room = ROOM if kind == "thread-mention" else "D00000001"
+        group = ROOM if kind == "thread-mention" else None
+        assert h.events == [Message("U00000001", room, group, "fixture",
+                                    thread_ts="2000.800000" if group else None)]
+        assert h.api.acks == [kind, "second-receipt"]
+    finally:
+        await h.stop()
+
+
+@pytest.mark.parametrize(("field", "invalid"), [
+    ("bot_id", BOT), ("bot_profile", {"id": BOT}), ("hidden", True),
+    ("subtype", "message_changed"), ("subtype", "message_deleted"), ("user", INSTALL.bot_user_id),
+    ("team", "TFOREIGN"), ("user_team", "TFOREIGN"), ("source_team", "TFOREIGN"),
+    ("channel_type", "mpim"), ("channel_type", "channel"), ("channel", ROOM),
+    ("ts", "yesterday"), ("thread_ts", "invalid"), ("text", ""), ("text", "a" * 4097),
+])
+async def test_ignores_nonhuman_or_out_of_scope_direct_events(field, invalid):
+    h = Harness()
+    await h.start()
+    try:
+        raw = envelope("dm")
+        raw["payload"]["event"][field] = invalid
+        await h.feed(raw)
+        assert not h.events
+    finally:
+        await h.stop()
+
+
+@pytest.mark.parametrize(("field", "invalid"), [
+    ("event_id", ""), ("event_time", 1500), ("event_time", 8000),
+    ("is_ext_shared_channel", True), ("team_id", "TFOREIGN"), ("api_app_id", "AOTHER"),
+])
+async def test_acknowledges_and_discards_ineligible_envelopes(field, invalid):
+    h = Harness()
+    await h.start()
+    try:
+        raw = envelope("dm")
+        raw["payload"][field] = invalid
+        await h.feed(raw)
+        assert not h.events
+    finally:
+        await h.stop()
+
+
+@pytest.mark.parametrize(
+    "defect", ["team", "app", "bot", "mixed_pair", "no_authorizations", "enterprise"]
+)
+async def test_unbound_pair_cannot_read_or_send(defect):
+    h = Harness(scopes=SCOPES + ",im:write")
+    if defect in {"team", "app"}:
+        setattr(h.api, defect, "T00000009" if defect == "team" else "A00000009")
+    if defect == "bot":
+        h.api.user = "U00000009"
+    await h.start()
+    try:
+        raw = envelope("dm")
+        if defect == "mixed_pair":
+            raw["payload"]["authorizations"][0]["user_id"] = "U00000009"
+        if defect == "no_authorizations":
+            del raw["payload"]["authorizations"]
+        if defect == "enterprise":
+            raw["payload"]["authorizations"][0]["is_enterprise_install"] = True
+        h.api.frames.put_nowait(raw)
+        await until(lambda: h.api.acks or h.channel.health().state == "reconnecting")
+        assert not h.events and not h.channel.capabilities.proactive
+        with pytest.raises((ValueError, ConnectionError)):
+            await h.channel.send_text("D00000001", "private")
+        with pytest.raises((ValueError, ConnectionError)):
+            await h.channel.open_direct("U00000001")
+        assert not h.api.writes and not h.api.opened
+    finally:
+        await h.stop()
+
+
+async def test_thread_scope_and_optional_proactive_delivery():
+    for additional in ("", ",im:write"):
+        h = Harness(scopes=SCOPES + additional)
+        await h.start()
+        try:
+            await h.bind()
+            await h.feed(envelope("thread-mention"))
+            event = h.events[-1]
+            sent = await h.channel.send_text(
+                event.conversation, "Value: <!channel> &", thread_ts=event.thread_ts
+            )
+            assert sent.conversation == ROOM and sent.id == STAMP
+            posted = h.api.writes[-1]
+            assert posted["thread_ts"] == "2000.800000" and posted["channel"] == ROOM
+            assert posted["mrkdwn"] is False and posted["unfurl_links"] is False
+            assert "<!channel>" not in posted["text"]
+            assert h.channel.capabilities.proactive is bool(additional)
+            if additional:
+                assert await h.channel.open_direct("U00000001") == "D00000001"
+                assert h.api.opened == ["U00000001"]
+            else:
+                with pytest.raises(ValueError):
+                    await h.channel.open_direct("U00000001")
+                assert h.api.opened == []
+        finally:
+            await h.stop()
+
+
+async def test_failed_ack_and_reconnect_require_fresh_binding_before_output():
+    h = Harness()
+    await h.start()
+    try:
+        h.api.reject_ack = True
+        h.api.frames.put_nowait(envelope("dm"))
+        await until(lambda: h.channel.health().state == "reconnecting")
+        assert h.events == [] and h.api.acks == []
+        h.api.reject_ack = False
+        h.retries.put_nowait(None)
+        await until(lambda: h.api.hello_consumed == 2)
+        await h.bind()
+        h.api.frames.put_nowait(ConnectionError())
+        await until(lambda: h.api.closed)
+        with pytest.raises(ConnectionError):
+            await h.channel.send_text(ROOM, "private")
+    finally:
+        await h.stop()
+    assert h.api.closed
+
+
+async def test_bounded_controls_keep_native_room_sender_thread_and_exact_card_then_expire():
+    h = Harness()
+    await h.start()
+    try:
+        await h.bind()
+        await h.feed(envelope("thread-mention"))
+        source = h.events[-1]
+        card = Card(
+            "contacts",
+            (("Name", "Example"),),
+            (
+                Button("First", "pick_contact", "p", 1, "a" * 64),
+                Button("Second", "pick_contact", "q", 1, "b" * 64),
+            ),
+        )
+        sent = await h.channel.reply(source, card)
+        posted = h.api.writes[-1]
+        assert posted["channel"] == source.group and posted["thread_ts"] == source.thread_ts
+        for block in posted["blocks"]:
+            ids = [e["action_id"] for e in block.get("elements", ())]
+            assert len(ids) == len(set(ids))
+        first = next(block["elements"][0] for block in posted["blocks"] if "elements" in block)
+        assert first["value"] not in {"p", "q"}
+        base = envelope("bound-button")
+        base["payload"]["actions"][0]["value"] = first["value"]
+        base["payload"]["message"]["thread_ts"] = source.thread_ts
+        for bad in ("user", "channel", "message", "thread"):
+            raw = copy.deepcopy(base)
+            if bad == "user":
+                raw["payload"]["user"]["id"] = "U00000009"
+            if bad == "channel":
+                raw["payload"]["channel"]["id"] = "C00000009"
+            if bad == "thread":
+                raw["payload"]["message"]["thread_ts"] = "2000.010000"
+            if bad == "message":
+                raw["payload"]["container"]["message_ts"] = "2000.010000"
+            start = len(h.events)
+            await h.feed(raw)
+            assert len(h.events) == start
+        await h.feed(base)
+        assert h.events[-1].reply_to == sent.id and h.events[-1].thread_ts == source.thread_ts
+        await h.feed(dict(base, envelope_id="reissued-envelope"))
+        assert len(h.events) == 3
+        edited = await h.channel.edit(sent, "Done")
+        assert edited == sent
+        await h.feed(base)
+        assert len(h.events) == 3
+        h.now += 700
+        await h.feed(base)
+        assert len(h.events) == 3
+    finally:
+        await h.stop()
+
+
+async def test_disconnect_during_backoff_and_slow_dispatch_does_not_block_second_ack():
+    h = Harness()
+    frozen = asyncio.Event()
+    seen = []
+
+    async def work(e):
+        if not seen:
+            await frozen.wait()
+        seen.append(e)
+
+    await h.channel.start(work)
+    try:
+        await until(lambda: h.api.hello_consumed)
+        h.now = 2002
+        await h.feed(envelope("dm"))
+        await h.feed(envelope("thread-mention"))
+        assert h.api.acks == ["dm", "thread-mention"] and not seen
+        frozen.set()
+        await until(lambda: len(seen) == 2)
+        h.api.frames.put_nowait(ConnectionError())
+        await until(lambda: h.channel.health().state == "reconnecting")
+        await asyncio.wait_for(h.stop(), 1)
+        assert h.api.closed and h.channel.health().state == "stopped"
+    finally:
+        frozen.set()
+        await h.stop()
+
+
+async def test_pinned_sdk_socket_hello_ack_and_web_reply_over_isolated_loopback(monkeypatch):
+    import os
+    from importlib.metadata import version
+    from aiohttp import web
+    from aiohttp.test_utils import TestServer
+    from slack_sdk.web.async_client import AsyncWebClient
+
+    assert version("slack-sdk") == "3.46.0"
+    for key in tuple(os.environ):
+        if key.lower() in {"http_proxy", "https_proxy", "all_proxy"}:
+            monkeypatch.delenv(key)
+    acks = asyncio.Queue()
+    room = asyncio.Queue()
+    accepted = asyncio.Event()
+
+    async def auth(request):
+        assert request.headers["Authorization"] == "Bearer xoxb-fixture"
+        return web.json_response(
+            {"ok": True, "team_id": INSTALL.team_id, "user_id": INSTALL.bot_user_id, "bot_id": BOT},
+            headers={"X-OAuth-Scopes": SCOPES},
+        )
+
+    async def open_socket(request):
+        assert request.headers["Authorization"] == "Bearer xapp-fixture"
+        return web.json_response(
+            {"ok": True, "url": str(server.make_url("/socket")).replace("http:", "ws:", 1)}
+        )
+
+    async def socket(request):
+        ws = web.WebSocketResponse()
+        await ws.prepare(request)
+        await ws.send_json({"type": "hello", "connection_info": {"app_id": INSTALL.app_id}})
+        await ws.send_json(envelope("dm"))
+        async for msg in ws:
+            await acks.put(msg.json())
+        return ws
+
+    async def post(request):
+        assert request.headers["Authorization"] == "Bearer xoxb-fixture"
+        params = await request.json()
+        await room.put(params)
+        return web.json_response({"ok": True, "channel": params["channel"], "ts": STAMP})
+
+    app = web.Application()
+    app.add_routes(
+        [
+            web.post("/api/auth.test", auth),
+            web.post("/api/apps.connections.open", open_socket),
+            web.get("/socket", socket),
+            web.post("/api/chat.postMessage", post),
+        ]
+    )
+    async with TestServer(app, host="127.0.0.1") as server:
+        orig = AsyncWebClient.__init__
+
+        def local_web(self, *args, **kwargs):
+            return orig(self, *args, base_url=str(server.make_url("/api/")), **kwargs)
+
+        monkeypatch.setattr(AsyncWebClient, "__init__", local_web)
+        channel = SlackChannel(
+            installation=INSTALL,
+            app_token="xapp-fixture",
+            bot_token="xoxb-fixture",
+            clock=lambda: 2000,
+        )
+
+        async def handle(e):
+            await channel.reply(e, "safe reply")
+            accepted.set()
+
+        try:
+            await channel.start(handle)
+            await asyncio.wait_for(accepted.wait(), 3)
+            assert await acks.get() == {"envelope_id": "dm"}
+            assert (await room.get())["channel"] == "D00000001"
+        finally:
+            await channel.stop()
+
+
+async def test_group_contact_card_needs_the_specific_approved_audience_and_edits_keep_it():
+    h = Harness()
+    await h.start()
+    try:
+        await h.bind()
+        card = Card(
+            "contacts", (("Value", "example"),), (Button("Pick", "pick_contact", "p", 1, "a" * 64),)
+        )
+        with pytest.raises(ValueError, match="audience"):
+            await h.channel.send_card(ROOM, card)
+        ref = await h.channel.send_card(ROOM, card, audience_user="U00000001")
+        await h.channel.edit(ref, card)
+        value = h.api.writes[-1]["blocks"][-1]["elements"][0]["value"]
+        raw = envelope("bound-button")
+        raw["payload"]["actions"][0]["value"] = value
+        stranger = copy.deepcopy(raw)
+        stranger["payload"]["user"]["id"] = "U00000009"
+        await h.feed(stranger)
+        assert len(h.events) == 1
+        await h.feed(raw)
+        assert h.events[-1].item_id == "p"
+    finally:
+        await h.stop()

@@ -29,6 +29,7 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            ava_bot/requirements.txt
 
       - name: Install dependencies
         run: |
@@ -38,7 +39,9 @@ jobs:
       - name: Check AVA Bot's license boundary and channel contract
         run: |
           python scripts/check_bot_boundary.py
-          python -m pytest -q ava_bot/tests tests/test_bot_license_boundary.py tests/test_optional_bot_packaging.py
+          python -m venv --system-site-packages "$RUNNER_TEMP/ava-bot-tests"
+          "$RUNNER_TEMP/ava-bot-tests/bin/python" -m pip install -r ava_bot/requirements.txt
+          "$RUNNER_TEMP/ava-bot-tests/bin/python" -m pytest -q ava_bot/tests tests/test_bot_license_boundary.py tests/test_optional_bot_packaging.py
 
       - name: Compile sources
         run: |

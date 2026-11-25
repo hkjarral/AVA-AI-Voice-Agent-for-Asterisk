@@ -1,0 +1,439 @@
+# SPDX-License-Identifier: Elastic-2.0
+"""Workspace-scoped Slack DMs and mentions. Core owns current audience grants."""
+
+import asyncio
+from collections import OrderedDict
+from dataclasses import dataclass, replace
+import hashlib
+import re
+import secrets
+import time
+
+from .base import (
+    Button,
+    ButtonPress,
+    Capabilities,
+    Card,
+    ChannelHealth,
+    Message,
+    SentRef,
+    register_channel,
+)
+from .managed import EventDelivery, ManagedChannel
+from .slack_transport import sdk_clients
+
+
+def _id(value, prefixes):
+    return (
+        isinstance(value, str) and re.fullmatch(f"[{prefixes}][A-Z0-9]{{1,31}}", value) is not None
+    )
+
+
+def _ts(value):
+    return isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}\.[0-9]{6}", value) is not None
+
+
+def _literal(text):
+    return text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+@dataclass(frozen=True)
+class SlackInstallation:
+    team_id: str
+    app_id: str
+    bot_user_id: str
+
+    def __post_init__(self):
+        for value, prefix in ((self.team_id, "T"), (self.app_id, "A"), (self.bot_user_id, "U")):
+            if not _id(value, prefix):
+                raise ValueError("invalid_slack_installation")
+
+
+@dataclass(frozen=True)
+class BoundButton:
+    expires: float
+    ref: SentRef
+    thread_ts: str | None
+    audience_user: str | None
+    button: Button
+
+
+class SlackPeer:
+    def __init__(self, installation, clients, clock, capabilities):
+        self.install = installation
+        self.clients = clients
+        self.clock = clock
+        self.capabilities = capabilities
+        self.socket = self.web = None
+        self.bound = False
+        self.proactive = False
+        self.buttons = OrderedDict()
+        self.activation = None
+
+    async def connect(self):
+        self.bound = False
+        self.web, self.socket = self.clients()
+        async with asyncio.timeout(15):
+            auth = await self.web.auth_test()
+            if (
+                auth.get("ok") is not True
+                or auth.get("team_id") != self.install.team_id
+                or auth.get("user_id") != self.install.bot_user_id
+                or not _id(auth.get("bot_id"), "B")
+                or auth.get("is_enterprise_install") is True
+            ):
+                raise ConnectionError("slack_identity_mismatch")
+            self.bot_id = auth["bot_id"]
+            scope_header = next(
+                (v for k, v in auth.headers.items() if k.lower() == "x-oauth-scopes"), ""
+            )
+            scopes = {v.strip() for v in scope_header.split(",")}
+            if not {"chat:write", "app_mentions:read", "im:history"} <= scopes:
+                raise ConnectionError("slack_required_scopes_unavailable")
+            self.proactive = "im:write" in scopes
+            await self.socket.connect()
+            hello = await self.socket.receive()
+            if (
+                hello.get("type") != "hello"
+                or not isinstance(hello.get("connection_info"), dict)
+                or hello["connection_info"].get("app_id") != self.install.app_id
+            ):
+                raise ConnectionError("slack_identity_mismatch")
+
+    async def close(self):
+        self.bound = False
+        self.capabilities(False)
+        self.buttons.clear()
+        socket, self.socket = self.socket, None
+        self.web = None
+        if socket is not None:
+            await socket.close()
+
+    def _message(self, p):
+        if (
+            p.get("type") != "event_callback"
+            or p.get("team_id") != self.install.team_id
+            or p.get("api_app_id") != self.install.app_id
+            or type(p.get("event_time")) is not int
+            or p["event_time"] < int(max(self.activation, self.clock() - 86400))
+            or p["event_time"] > self.clock() + 60
+        ):
+            return
+        auth = p.get("authorizations")
+        if not (
+            isinstance(auth, list)
+            and len(auth) == 1
+            and isinstance(auth[0], dict)
+            and auth[0].get("is_bot") is True
+            and auth[0].get("is_enterprise_install") is False
+            and auth[0].get("user_id") == self.install.bot_user_id
+            and auth[0].get("team_id") == self.install.team_id
+        ):
+            return
+        e = p.get("event")
+        if (
+            not isinstance(e, dict)
+            or e.get("bot_id")
+            or e.get("bot_profile")
+            or e.get("subtype")
+            or e.get("hidden")
+        ):
+            return
+        if any(
+            e.get(key) not in (None, self.install.team_id)
+            for key in ("team", "user_team", "source_team")
+        ):
+            return
+        user, room, ts, text = (e.get(k) for k in ("user", "channel", "ts", "text"))
+        if (
+            not _id(user, "UW")
+            or user == self.install.bot_user_id
+            or not _ts(ts)
+            or not isinstance(text, str)
+        ):
+            return
+        if e.get("type") == "message" and e.get("channel_type") == "im" and _id(room, "D"):
+            group = None
+        elif (
+            e.get("type") == "app_mention"
+            and e.get("channel_type") in (None, "channel", "group")
+            and (_id(room, "C") or (_id(room, "G") and e.get("channel_type") == "group"))
+        ):
+            group = room
+            text = text.removeprefix(f"<@{self.install.bot_user_id}>").lstrip()
+        else:
+            return
+        key, thread = p.get("event_id"), e.get("thread_ts", ts if group else None)
+        if (
+            not isinstance(key, str)
+            or not re.fullmatch(r"Ev[A-Za-z0-9]{1,96}", key)
+            or not 0 < len(text) <= 4096
+        ):
+            return
+        if thread is not None and not _ts(thread):
+            return
+        # A thread's parent is NOT a reference to one particular posted item.
+        return key, float(ts), Message(user, room, group, text, thread_ts=thread)
+
+    def _button(self, p):
+        if (
+            not self.bound
+            or p.get("type") != "block_actions"
+            or p.get("api_app_id") != self.install.app_id
+        ):
+            return
+        fields = [p.get(k) for k in ("team", "user", "container", "message", "channel")]
+        if not all(isinstance(v, dict) for v in fields):
+            return
+        team, actor, container, msg, channel = fields
+        user, room, ts = actor.get("id"), channel.get("id"), msg.get("ts")
+        if (
+            team.get("id") != self.install.team_id
+            or actor.get("team_id") != self.install.team_id
+            or not _id(user, "UW")
+            or user == self.install.bot_user_id
+            or not _id(room, "DCG")
+            or not _ts(ts)
+            or msg.get("bot_id") != self.bot_id
+            or container.get("type") != "message"
+            or container.get("channel_id") != room
+            or container.get("message_ts") != ts
+        ):
+            return
+        actions = p.get("actions")
+        if not isinstance(actions, list) or len(actions) != 1 or not isinstance(actions[0], dict):
+            return
+        action = actions[0]
+        token, at = action.get("value"), action.get("action_ts")
+        if (
+            action.get("type") != "button"
+            or action.get("action_id") != "pick_contact"
+            or not _ts(at)
+            or not isinstance(token, str)
+            or len(token) > 64
+        ):
+            return
+        bound = self.buttons.get(token)
+        if not bound:
+            return
+        button = bound.button
+        if (
+            bound.expires <= self.clock()
+            or bound.ref != SentRef(room, ts)
+            or msg.get("thread_ts") != bound.thread_ts
+            or (bound.audience_user is not None and user != bound.audience_user)
+        ):
+            return
+        key = hashlib.sha256("|".join((user, room, ts, at, token)).encode()).hexdigest()
+        event = ButtonPress(
+            user,
+            room,
+            button.item_id,
+            button.version,
+            button.hash,
+            room if _id(room, "CG") else None,
+            button.action,
+            reply_to=ts,
+            thread_ts=bound.thread_ts,
+        )
+        return key, float(at), event
+
+    async def receive(self):
+        socket = self.socket
+        while True:
+            frame = await socket.receive()
+            if not isinstance(frame, dict) or frame.get("type") in {"hello", "disconnect"}:
+                raise ConnectionError("slack_disconnected")
+            key = frame.get("envelope_id")
+            if not isinstance(key, str) or not 0 < len(key) <= 128:
+                continue
+            data = None
+            p = frame.get("payload")
+            if (
+                isinstance(p, dict)
+                and not p.get("is_ext_shared_channel")
+                and not p.get("is_enterprise_install")
+                and not p.get("enterprise")
+            ):
+                if frame.get("type") == "events_api":
+                    data = self._message(p)
+                elif frame.get("type") == "interactive":
+                    data = self._button(p)
+            if data is None:
+                await socket.ack(key)
+                continue
+            event_id, occurred, event = data
+
+            async def acknowledge():
+                await socket.ack(key)
+                if (
+                    socket is self.socket
+                    and isinstance(event, Message)
+                    and max(self.activation, self.clock() - 86400) <= occurred <= self.clock() + 60
+                ):
+                    self.bound = True
+                    self.capabilities(self.proactive)
+
+            return EventDelivery(event_id, occurred, False, event, acknowledge)
+
+    def _connected(self):
+        if not self.bound or self.web is None:
+            raise ConnectionError("slack_installation_unverified")
+        return self.web
+
+    async def open_direct(self, user):
+        web = self._connected()
+        if not self.proactive or not _id(user, "UW"):
+            raise ValueError("proactive_unsupported")
+        result = await web.conversations_open(users=user)
+        channel = result.get("channel")
+        if (
+            web is not self.web
+            or result.get("ok") is not True
+            or not isinstance(channel, dict)
+            or not _id(channel.get("id"), "D")
+        ):
+            raise ConnectionError("slack_invalid_dm")
+        return channel["id"]
+
+    async def write(self, room, value, *, thread_ts=None, audience_user=None, previous=None):
+        web = self._connected()
+        if not _id(room, "DCG") or (thread_ts is not None and not _ts(thread_ts)):
+            raise ValueError("invalid_slack_destination")
+        text = value
+        bindings = {}
+        if isinstance(value, Card):
+            text = "\n".join(f"{k}: {v}" for k, v in value.fields) or value.kind
+            if len(value.buttons) > 24 or any(
+                b.action != "pick_contact" or not 0 < len(b.label) <= 75 for b in value.buttons
+            ):
+                raise ValueError("unsupported_slack_button")
+            if value.buttons and _id(room, "CG") and not _id(audience_user, "UW"):
+                raise ValueError("slack_contact_audience_required")
+            bindings = {secrets.token_urlsafe(18): b for b in value.buttons}
+        if not isinstance(text, str) or not 0 < len(text) <= 4096:
+            raise ValueError("invalid_slack_message")
+        safe = _literal(text)
+        # Slack's plain-text block has a 3000-character limit. Never expose
+        # raw markup, mentions or automatic previews in the fallback text.
+        params = {"channel": room, "text": safe, "mrkdwn": False}
+        blocks = [
+            {"type": "section", "text": {"type": "plain_text", "text": part}}
+            for part in (text[i : i + 3000] for i in range(0, len(text), 3000))
+        ]
+        if bindings:
+            for token, b in bindings.items():
+                blocks.append(
+                    {
+                        "type": "actions",
+                        "elements": [
+                            {
+                                "type": "button",
+                                "text": {"type": "plain_text", "text": b.label},
+                                "action_id": "pick_contact",
+                                "value": token,
+                            }
+                        ],
+                    }
+                )
+        if previous is None:
+            params.update(unfurl_links=False, unfurl_media=False, parse="none")
+            if thread_ts is not None:
+                params["thread_ts"] = thread_ts
+            result = await web.chat_postMessage(**params, blocks=blocks)
+        else:
+            result = await web.chat_update(**params, blocks=blocks, ts=previous.id)
+        ref = SentRef(room, result.get("ts"))
+        if (
+            web is not self.web
+            or result.get("ok") is not True
+            or result.get("channel") != room
+            or not _ts(ref.id)
+            or (previous is not None and previous != ref)
+        ):
+            raise ConnectionError("slack_invalid_message_reference")
+        self.buttons = OrderedDict(
+            (k, v) for k, v in self.buttons.items() if v.expires > self.clock() and v.ref != ref
+        )
+        for token, button in bindings.items():
+            self.buttons[token] = BoundButton(
+                self.clock() + 600, ref, thread_ts, audience_user, button
+            )
+        while len(self.buttons) > 2048:
+            self.buttons.popitem(last=False)
+        return ref
+
+    async def send(self, room, value):
+        return await self.write(room, value)
+
+    async def edit(self, ref, value):
+        if not _ts(ref.id):
+            raise ValueError("invalid_slack_message_reference")
+        binding = next(
+            (b for b in self.buttons.values() if b.ref == ref and b.expires > self.clock()), None
+        )
+        return await self.write(
+            ref.conversation,
+            value,
+            previous=ref,
+            audience_user=binding.audience_user if binding else None,
+            thread_ts=binding.thread_ts if binding else None,
+        )
+
+
+@register_channel
+class SlackChannel(ManagedChannel):
+    name = "slack"
+    capabilities = Capabilities(buttons=True, proactive=False, groups=True, edit_message=True)
+
+    def __init__(
+        self,
+        *,
+        installation,
+        app_token=None,
+        bot_token=None,
+        clients=None,
+        clock=time.time,
+        **kwargs,
+    ):
+        if not isinstance(installation, SlackInstallation):
+            raise ValueError("slack_installation_required")
+        if clients is None:
+            if not all(
+                isinstance(t, str) and t.startswith(prefix)
+                for t, prefix in ((app_token, "xapp-"), (bot_token, "xoxb-"))
+            ):
+                raise ValueError("invalid_slack_credentials")
+            clients = lambda: sdk_clients(app_token, bot_token)
+        peer = SlackPeer(installation, clients, clock, self._set_proactive)
+        super().__init__(peer, clock=clock, **kwargs)
+
+    def _set_proactive(self, enabled):
+        self.capabilities = replace(self.capabilities, proactive=enabled)
+
+    async def start(self, on_event):
+        if self._task is None:
+            self._peer.activation = self._clock()
+        await super().start(on_event)
+
+    def health(self):
+        status = super().health()
+        if status.state == "ready" and not self._peer.bound:
+            return ChannelHealth("connecting")
+        return status
+
+    async def reply(self, event, value):
+        return await self._peer.write(
+            event.conversation, value, thread_ts=event.thread_ts, audience_user=event.user
+        )
+
+    async def open_direct(self, user):
+        return await self._peer.open_direct(user)
+
+    async def send_text(self, conversation, text, *, thread_ts=None):
+        return await self._peer.write(conversation, text, thread_ts=thread_ts)
+
+    async def send_card(self, conversation, card, *, thread_ts=None, audience_user=None):
+        return await self._peer.write(
+            conversation, card, thread_ts=thread_ts, audience_user=audience_user
+        )
