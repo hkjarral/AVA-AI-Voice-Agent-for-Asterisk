@@ -30,7 +30,7 @@ class ToolSpec:
 
 
 REGISTRY: dict[str, ToolSpec] = {}
-_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.pbx', 'assistant.tools.pbx_catalog', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
+_BUILTINS = ('assistant.tools.calls', 'assistant.tools.system', 'assistant.tools.pbx', 'assistant.tools.pbx_catalog', 'assistant.tools.frogman_reads', 'assistant.tools.agents', 'assistant.tools.changes', 'assistant.tools.propose')
 
 
 PROPOSE_TOOLS = frozenset({"propose_agent_create", "propose_agent_update", "propose_setting_change"})
@@ -44,6 +44,9 @@ def permits_tool(principal, spec):
         return spec.name in COUNT_TOOLS and principal.has(spec.capability)
     if getattr(principal, "audience", None) == "call_content" and spec.name == "get_call_logs":
         return False
+    from services import frogman_reads
+    if spec.name in frogman_reads.ASSISTANT_NAMES:
+        return frogman_reads.can_offer(principal, spec.name)
     if spec.name == "pbx_curated_read":
         from services.chat_authority import ChatPrincipal
         human = getattr(principal, "kind", None) == "user"
@@ -82,13 +85,21 @@ def tool(name: str, *, capability: str, args: type[BaseModel], returns: type[Bas
     return register
 
 
-def tool_schemas(principal: Principal) -> list[dict]:
+def tool_schemas(principal: Principal, *, frogman_available=None) -> list[dict]:
     load_tools()
     if getattr(principal, "kind", None) == "phone":
         return phone_tool_schemas()
+    from services import frogman_reads
+    if frogman_available is None:
+        frogman_available = frogman_reads.available_names(principal)
     schemas = []
     for name, spec in sorted(REGISTRY.items()):
-        if permits_tool(principal, spec):
+        permitted = (
+            name in frogman_available
+            if name in frogman_reads.ASSISTANT_NAMES
+            else permits_tool(principal, spec)
+        )
+        if permitted:
             params = spec.args.model_json_schema()
             if name == "get_call" and not principal.has("calls.content"):
                 for field in ("turns_from", "turns_limit"):

@@ -285,7 +285,29 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
 
     conversation = chat_conversation.active(principal)
     ordinary = not (call_id or review or evaluation_model is not None)
-    schemas = tool_schemas(principal)
+    # One request-local current snapshot, never a cross-request authority cache.
+    # Optional private storage failure withholds Frogman without blocking AVA.
+    from services import frogman_reads
+
+    try:
+        async with asyncio.timeout(5):
+            frogman_available = (
+                await asyncio.to_thread(frogman_reads.available_names, principal)
+                if ordinary
+                else frozenset()
+            )
+    except TimeoutError:
+        frogman_available = frozenset()
+    schemas = tool_schemas(principal, frogman_available=frogman_available)
+    frogman_offers = frogman_reads.offered(
+        principal, question, available=frogman_available
+    )
+    schemas = [
+        schema
+        for schema in schemas
+        if schema["function"]["name"] not in frogman_reads.ASSISTANT_NAMES
+        or schema["function"]["name"] in frogman_offers
+    ]
     actions = ()
     if ordinary and any(spec["function"]["name"] == "propose_agent_update" for spec in schemas):
         from assistant.tools import text_rewrite
@@ -575,6 +597,9 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             # The model only needs the server-issued reference and pending state.
                             value = {"proposal_id":ref.id, "state":"pending"}
                         else:
+                            if frogman_reads.missing_operator_operand(call.name, call.arguments, question):
+                                trace.append(ToolTrace(name=call.name, ok=False))
+                                return Answer(text="Please give the exact Frogman ring group, module name or directory filter you want to read.", model=model, tool_trace=trace, evidence=evidence)
                             if call.name == "pbx_curated_read" and await _missing_display_target(call.arguments, question, conversation):
                                 trace.append(ToolTrace(name=call.name, ok=False))
                                 from pbx_helper.installed_displays import eligible

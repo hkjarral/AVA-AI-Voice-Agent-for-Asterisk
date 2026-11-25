@@ -1,7 +1,7 @@
-"""Core-only, fixed HTTPS catalog discovery for pinned Frogman v2.9.2.
+"""Core-only HTTPS discovery and seven pinned passive Frogman reads.
 
-This module has no tool execution, chat, download, shell or assistant interface.
-A catalog's legacy permission field cannot establish tool safety or authority.
+No changing tool, chat, download, shell or generic dispatch interface. A remote
+catalog's legacy permission/description cannot establish safety or authority.
 """
 
 import asyncio
@@ -101,7 +101,21 @@ def _configuration():
         return Configuration(False, "", "", valid=False, problem="invalid_configuration")
 
 
-def _result(state, *, config=None, version=None, count=None):
+def _result(state, *, config=None, version=None, count=None, reviewed=None):
+    try:
+        from services.frogman_groups import public
+
+        approved = public()["groups"]
+    except (ValueError, OSError):
+        approved = []
+    from services.frogman_reads import TOOLS
+
+    enabled_groups = {group["id"] for group in approved if group["enabled"]}
+    enabled_count = (
+        sum(TOOLS[name][0] in enabled_groups for name in reviewed or ())
+        if state == "catalog_verified"
+        else 0
+    )
     return {
         "state": state,
         "enabled": bool(config and config.enabled),
@@ -111,16 +125,22 @@ def _result(state, *, config=None, version=None, count=None):
         "tested_version": TESTED_VERSION,
         "version": version,
         "catalog_tool_count": count,
-        "enabled_tool_count": 0,
-        "groups": [],
-        "tool_offering": "unavailable",
+        "reviewed_tool_count": len(reviewed) if reviewed is not None else None,
+        "unreviewed_tool_count": (
+            count - len(reviewed)
+            if count is not None and reviewed is not None
+            else None
+        ),
+        "enabled_tool_count": enabled_count,
+        "groups": approved,
+        "tool_offering": "passive_only" if enabled_count else "unavailable",
         "guidance": guidance(state),
     }
 
 
 def guidance(state):
     if state == "catalog_verified":
-        return "Frogman reports the tested version and its catalog was checked. No Frogman tool is enabled or callable; group, permission and root requirements still need a reviewed tool manifest."
+        return "Frogman reports the tested version and its catalog was checked. Only explicitly approved passive groups can be read; every read checks this version and current authority again. Unreviewed catalog entries remain unavailable. No changing tool is offered."
     if state == "untested_version":
         return "This Frogman version has not been tested. Use the tested version or wait for a reviewed connector update. No tools are offered."
     if state == "configuration_changed":
@@ -232,10 +252,92 @@ async def discover(person, *, transport=None):
             count = _catalog(raw)
             if await asyncio.to_thread(_configuration) != config:
                 raise CatalogFailure("configuration_changed")
-            return _result("catalog_verified", config=config, version=TESTED_VERSION, count=count)
+            reviewed = {
+                tool["name"] for tool in json.loads(raw)["tools"]
+            } & PASSIVE_NAMES
+            return _result(
+                "catalog_verified", config=config, version=TESTED_VERSION,
+                count=count, reviewed=reviewed,
+            )
     except CatalogFailure as error:
         return _result(str(error), config=config, version=error.version)
     except (httpx.HTTPError, httpx.StreamError, OSError, TimeoutError, ValueError, RecursionError):
         return _result("unavailable", config=config)
     finally:
         _slots.release()
+
+
+# Reviewed passive interface only. Neither remote descriptions nor request names
+# can introduce any other tool. No changing, preview or generic call operation.
+PASSIVE_NAMES = frozenset(
+    {
+        "fm_count_extensions",
+        "fm_count_trunks",
+        "fm_list_extensions",
+        "fm_list_trunks",
+        "fm_list_ringgroups",
+        "fm_get_ringgroup",
+        "fm_module_status",
+    }
+)
+
+
+async def _wire(client, config, method, command, body=None):
+    async with client.stream(
+        method,
+        config.origin + "/admin/ajax.php",
+        params=(("module", "frogman"), ("command", command)),
+        headers={
+            "X-Frogman-Token": config.token,
+            "Accept": "application/json",
+            "Accept-Encoding": "identity",
+        },
+        **({"json": body} if body is not None else {})
+    ) as response:
+        if (
+            response.status_code != 200
+            or response.is_redirect
+            or response.headers.get("content-encoding", "identity").lower()
+            != "identity"
+            or response.headers.get("content-type", "").split(";")[0].strip().lower()
+            != "application/json"
+        ):
+            raise CatalogFailure("Frogman did not return a supported passive response.")
+        raw = bytearray()
+        limit = MAX_BYTES if command == "catalog" else 65536
+        async for chunk in response.aiter_raw():
+            if len(raw) + len(chunk) > limit:
+                raise CatalogFailure(
+                    "The passive response exceeds its reviewed size limit."
+                )
+            raw.extend(chunk)
+        return raw
+
+
+async def passive_read(config, name, params, *, recheck, transport=None):
+    if name not in PASSIVE_NAMES:
+        raise CatalogFailure("unreviewed_tool")
+    from services.frogman_reads import TOOLS
+
+    params = TOOLS[name][1].model_validate(params).model_dump(exclude_none=True)
+    async with httpx.AsyncClient(
+        timeout=TIMEOUT,
+        follow_redirects=False,
+        trust_env=False,
+        verify=True,
+        transport=transport,
+        limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+    ) as client:
+        raw = await _wire(client, config, "GET", "catalog")
+        _catalog(raw)
+        catalog = json.loads(raw, object_pairs_hook=_object)
+        if name not in {tool["name"] for tool in catalog["tools"]}:
+            raise CatalogFailure("reviewed_tool_absent")
+        await recheck()
+        raw = await _wire(
+            client, config, "POST", "tool", {"tool": name, "params": params}
+        )
+        result = json.loads(raw, object_pairs_hook=_object)
+        if type(result) is not dict or result.get("status") != "success":
+            raise CatalogFailure("passive_read_refused")
+        return result

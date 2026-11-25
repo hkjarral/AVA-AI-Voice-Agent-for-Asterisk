@@ -27,6 +27,10 @@ READ_TOOLS = frozenset({
     "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose", "pbx_curated_read",
     "get_call_logs", "latency_by_stack", "system_health", "provider_health", "list_agents",
     "get_agent", "effective_settings", "list_changes", "get_change",
+    # Pinned passive Frogman reads only; previews and mutations are separate.
+    "fm_count_extensions", "fm_count_trunks", "fm_list_extensions",
+    "fm_list_trunks", "fm_list_ringgroups", "fm_get_ringgroup",
+    "fm_module_status", "frogman_extension_context",
 })
 ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
 _MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action", "prepare_agent_text_update"}

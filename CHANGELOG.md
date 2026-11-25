@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can enable selected Frogman inventory reads and ask about a configured extension from a private chat.
+
 - Phone endpoint checks keep routing and media settings visible after a masked authentication reference.
 
 - The phone reachability approval now identifies the active test request and explains how to verify outbound dialing.

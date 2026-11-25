@@ -22,3 +22,5 @@ MockTransport reproduces the actual HTTP envelope and raw streaming behavior.
 Canary catalog descriptions and links must cause no extra request or tool call.
 These tests establish neither an installed FreePBX runtime nor its TLS setup,
 complete catalog/tool compatibility, token provisioning or behavior on an installed PBX.
+
+The passive-tool fixtures cover the seven permitted requests, strict result shapes, per-group authorization, session revocation and extension-directory coverage. All returned rows and credentials are invented.

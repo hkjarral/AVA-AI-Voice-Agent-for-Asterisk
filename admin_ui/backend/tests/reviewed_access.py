@@ -4,6 +4,7 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("PUT", "/api/frogman/groups"): "A current named administrator approves the full passive group map with group and connection CAS versions, current session-generation fence and audit; no PBX change.",
     ("POST", "/api/frogman/discover"): "A named administrator with current configuration approval can test the saved connection and read its catalog.",
     ("PUT", "/api/frogman/settings"): "An administrator can replace the private connector credential and origin after a fresh version and permission check.",
     ("PUT", "/api/chat/phone-lines/{line_id}/name"): "A named current administrator with configuration approval CAS-saves an audited AVA display alias for an exact freshly verified registration; no PBX configuration changes.",

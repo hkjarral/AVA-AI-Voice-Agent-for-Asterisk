@@ -85,7 +85,7 @@ async def test_fixed_catalog_only_header_and_safe_projection(configured, caplog)
     result = await frogman.discover(ADMIN, transport=httpx.MockTransport(reply))
     assert result['state'] == 'catalog_verified'
     assert result['version'] == '2.9.2' and result['catalog_tool_count'] == 2
-    assert result['enabled_tool_count'] == 0 and result['groups'] == []
+    assert result['enabled_tool_count'] == 0 and len(result['groups']) == 5 and not any(row['enabled'] for row in result['groups'])
     assert result['tool_offering'] == 'unavailable'
     assert len(seen) == 1
     assert TOKEN not in json.dumps(result) + caplog.text

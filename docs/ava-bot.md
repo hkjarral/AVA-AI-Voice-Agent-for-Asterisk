@@ -478,6 +478,12 @@ Core stores the credential in its private Admin volume. Protect backups of that 
 
 For API clients, `GET /api/frogman/settings` returns the saved public settings and token presence. Supply the expected version on `PUT /api/frogman/settings`. At the same origin omit the token to keep it, send a replacement to rotate it, or send null while disabled to remove it. `POST /api/frogman/discover` checks the fixed HTTPS catalog with the current administrator session. `GET /api/frogman/status` returns local state.
 
+### Choose the inventory available to AVA
+
+Tool groups start off. After testing the connection, enable the groups needed for your work and save the changes. Choose from inventory counts, extension directory, trunk directory, ring groups and modules. Changing the connection or its credential requires a new group selection. A catalog can contain additional tools that AVA does not expose.
+
+In a private administrator chat, ask a specific question such as “Why can’t extension 201 dial out?” With the extension directory enabled, AVA can report a matching configured extension and its technology. Missing or partial results leave the extension’s status unknown. A directory entry alone cannot tell you whether a device is reachable or which outbound route the PBX will choose. If the phone reachability action is enabled, a private administrator can separately ask “Qualify 201”, review the target and approve the test.
+
 ### Ring-group changes remain manual
 
 Make membership changes in FreePBX. Frogman 2.9.2 can replace a member list another administrator has just edited. It also cannot identify a duplicate change after the connection drops. Verify the current list in FreePBX before saving.

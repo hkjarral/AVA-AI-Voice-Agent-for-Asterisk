@@ -62,6 +62,10 @@ def field_kind(path):
         return "value"
     if key == "subject" and path[0] == "alerts":
         return "identifier"
+    if path and path[0] == "data" and key in {"extension", "trunkid", "grpnum", "tech", "disabled", "strategy", "members"}:
+        return "identifier"
+    if path and path[0] == "data" and key in {"count", "member_count", "directory_exists", "configured"}:
+        return "value"
     if key in _IDENTIFIER_KEYS or key.endswith("_id"):
         return "identifier"
     if key == "name" and any(part in ("components", "providers", "stages") for part in path):
