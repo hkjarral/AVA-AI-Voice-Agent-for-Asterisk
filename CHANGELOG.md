@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The call export form now walks operators through database permissions, privacy choices, the saved connection probe, queue status and UTC backfill.
+
 - Complete the call-history schema read before competing startup migrations open their write transactions.
 
 - Preserve active SQLite locks and wait for concurrent WAL initialization when opening Change History.

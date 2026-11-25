@@ -368,3 +368,5 @@ displays its ID and a storage warning. If that page has already closed, automati
 recovery is not guaranteed. After returning or reloading, check Recent Runs and
 **Follow job** before retrying an update or rollback. Backend locking and active-call safeguards remain
 in effect; rollback retains its separate active-call safety choice.
+
+[Connect a reporting database, test permissions and check the export queue](call-export.md).

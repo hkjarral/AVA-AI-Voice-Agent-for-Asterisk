@@ -16,6 +16,7 @@ DOC_CATEGORIES = {
         "icon": "📖",
         "description": "Installation, setup, and quick start guides",
         "docs": [
+            {"file": "call-export.md", "title": "Connect a Reporting Database", "description": "Set call privacy, test the saved destination and follow the export queue"},
             {"file": "INSTALLATION.md", "title": "Installation Guide", "description": "Complete setup instructions"},
             {"file": "FreePBX-Integration-Guide.md", "title": "FreePBX Integration", "description": "Dialplan and queue configuration"},
             {"file": "Configuration-Reference.md", "title": "Configuration Reference", "description": "All YAML settings explained"},
