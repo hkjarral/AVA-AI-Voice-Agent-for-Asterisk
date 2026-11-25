@@ -1,8 +1,8 @@
 import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
-import {Button, Toggle, TextInput} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version';
+import {Button, Toggle, TextInput, Select} from '../ui';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -11,6 +11,7 @@ type Observation = {
     data: Record<string, number | string | boolean> | null;
 };
 const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'media_inventory', label: 'Media inventory', command: 'core show codecs' },
     { key: 'version', label: 'Asterisk version', command: 'core show version' },
     { key: 'queues', label: 'Queue display counts', command: 'queue show' },
     { key: 'endpoints', label: 'Endpoint display counts', command: 'pjsip show endpoints' },
@@ -18,6 +19,16 @@ const groups: { key: Key; label: string; command: string }[] = [
     { key: 'uptime', label: 'System uptime', command: 'core show uptime' },
     { key: 'channels', label: 'Channel counts', command: 'core show channels count' },
     { key: 'pjsip_module', label: 'PJSIP module', command: 'module show like res_pjsip.so' },
+];
+const mediaForms = [
+    {command: 'core show codecs', label: 'All codec rows'},
+    {command: 'core show codecs audio', label: 'Audio codec rows'},
+    {command: 'core show codecs video', label: 'Video codec rows'},
+    {command: 'core show codecs image', label: 'Image codec rows'},
+    {command: 'core show codecs text', label: 'Text codec rows'},
+    {command: 'core show channeltypes', label: 'Registered channel drivers'},
+    {command: 'core show file formats', label: 'Registered file formats'},
+    {command: 'core show image formats', label: 'Registered image formats'},
 ];
 function detail(key: Key, value: Observation) {
     if (value.coverage !== 'known' || !value.data) {
@@ -31,6 +42,13 @@ function detail(key: Key, value: Observation) {
         }
     }
     const data = value.data;
+    if (key === 'media_inventory') {
+        if ('registered_channeltypes' in data) return `Asterisk listed ${data.registered_channeltypes} registered channel drivers. Registration does not establish readiness.`;
+        if ('registered_file_formats' in data) return `Asterisk listed ${data.registered_file_formats} registered file formats. Registration does not establish usable media.`;
+        if ('registered_image_formats' in data) return `Asterisk listed ${data.registered_image_formats} registered image formats. Registration does not establish usable media.`;
+        return `Asterisk displayed ${data.observed_codecs} codec rows (${data.audio_codecs} audio, ${data.video_codecs} video, ${data.image_codecs} image, ${data.text_codecs} text). The listing has no total; these counts do not verify configured codecs or call compatibility.`;
+    }
+    if (key === 'version' && 'pjproject_version' in data) return `PJPROJECT version ${data.pjproject_version}. This does not establish provider readiness.`;
     if (key === 'queues')
         return `Asterisk listed ${data.observed_queues} queues with ${data.queued_callers} queued callers and ${data.observed_members} ${data.observed_members === 1 ? 'member' : 'members'}. These counts cover the displayed queues.`;
     if (key === 'endpoints')
@@ -49,6 +67,8 @@ function detail(key: Key, value: Observation) {
 }
 export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const accepted = useRef<Settings | undefined>(undefined);
+    const [mediaForm, setMediaForm] = useState('core show codecs');
+    const [versionForm, setVersionForm] = useState('core show version');
     const [queue, setQueue] = useState('');
     const queueValid = queue === '' || (/^[A-Za-z0-9_][A-Za-z0-9_-]{0,63}$/.test(queue) && queue.toLowerCase() !== 'rules');
     const [reading, setReading] = useState(false);
@@ -75,6 +95,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const choices = form.value?.enabled;
     const busy = form.saving || reading;
     async function read(key: Key, command: string) {
+        if (key === 'media_inventory') command = mediaForm;
+        if (key === 'version') command = versionForm;
         if (key === 'queues' && !queueValid) return;
         if (key === 'queues' && queue !== '') command = `queue show ${queue}`;
         setReading(true);
@@ -124,6 +146,21 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                             <TextInput aria-label="One exact queue (optional)" value={queue} maxLength={64} disabled={busy || !settings.enabled.queues}
                                 onChange={event => {setQueue(event.target.value); setResults(previous => ({...previous, queues: undefined}));}} />
                             <span className="block text-sm">Leave blank for the reviewed queue listing. Queue names are case-sensitive; only letters, digits, underscore and hyphen are supported. Other layouts remain unknown.</span>
+                        </label>}
+                        {group.key === 'media_inventory' && <label className="w-full space-y-1">
+                            <span>Media display</span>
+                            <Select aria-label="Media display" value={mediaForm} disabled={busy || !settings.enabled.media_inventory}
+                                onChange={event => {setMediaForm(event.target.value); setResults(previous => ({...previous, media_inventory: undefined}));}}>
+                                {mediaForms.map(form => <option key={form.command} value={form.command}>{form.label}</option>)}
+                            </Select>
+                        </label>}
+                        {group.key === 'version' && <label className="w-full space-y-1">
+                            <span>Version display</span>
+                            <Select aria-label="Version display" value={versionForm} disabled={busy || !settings.enabled.version}
+                                onChange={event => {setVersionForm(event.target.value); setResults(previous => ({...previous, version: undefined}));}}>
+                                <option value="core show version">Asterisk</option>
+                                <option value="pjsip show version">PJPROJECT</option>
+                            </Select>
                         </label>}
                         <Button variant="secondary"
                             type="button"

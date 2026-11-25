@@ -15,6 +15,15 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Command(Enum):
+    CODECS = "core show codecs"
+    CODECS_AUDIO = "core show codecs audio"
+    CODECS_VIDEO = "core show codecs video"
+    CODECS_IMAGE = "core show codecs image"
+    CODECS_TEXT = "core show codecs text"
+    CHANNELTYPES = "core show channeltypes"
+    FILE_FORMATS = "core show file formats"
+    IMAGE_FORMATS = "core show image formats"
+    PJSIP_VERSION = "pjsip show version"
     UPTIME_SECONDS = "core show uptime seconds"
     CALLS = "core show calls"
     CALLS_UPTIME = "core show calls uptime"

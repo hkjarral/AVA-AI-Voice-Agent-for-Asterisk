@@ -28,6 +28,10 @@ def enabled(key):
 
 
 def validate(key, data):
+    from pbx_helper import catalog_media
+
+    if key in catalog_media.KEYS:
+        return catalog_media.validate(key, data)
     if type(data) is not dict:
         raise ValueError()
     expected = {

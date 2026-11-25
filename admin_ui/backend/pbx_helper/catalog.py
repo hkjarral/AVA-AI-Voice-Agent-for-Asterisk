@@ -4,6 +4,15 @@ import re
 from . import ctl
 
 COMMANDS = {
+    "codecs": ctl.Command.CODECS,
+    "codecs_audio": ctl.Command.CODECS_AUDIO,
+    "codecs_video": ctl.Command.CODECS_VIDEO,
+    "codecs_image": ctl.Command.CODECS_IMAGE,
+    "codecs_text": ctl.Command.CODECS_TEXT,
+    "channeltypes": ctl.Command.CHANNELTYPES,
+    "file_formats": ctl.Command.FILE_FORMATS,
+    "image_formats": ctl.Command.IMAGE_FORMATS,
+    "pjsip_version": ctl.Command.PJSIP_VERSION,
     "version": ctl.Command.VERSION,
     "uptime_seconds": ctl.Command.UPTIME_SECONDS,
     "calls": ctl.Command.CALLS,
@@ -31,6 +40,16 @@ GROUP_FOR = {
     )
     for key in COMMANDS
 }
+
+GROUP_FOR.update(
+    {
+        key: "media_inventory"
+        for key in COMMANDS
+        if key.startswith("codecs")
+        or key in {"channeltypes", "file_formats", "image_formats"}
+    }
+)
+GROUP_FOR["pjsip_version"] = "version"
 
 
 class Refused(ValueError):
@@ -140,6 +159,22 @@ def _duration(text):
 def parse(key, text, *, queue=None):
     if type(text) is not str or len(text.encode()) > 65536 or "\x00" in text:
         raise ctl.UnrecognisedOutput()
+    if key in {
+        "codecs",
+        "codecs_audio",
+        "codecs_video",
+        "codecs_image",
+        "codecs_text",
+        "channeltypes",
+        "file_formats",
+        "image_formats",
+        "pjsip_version",
+    }:
+        from . import catalog_media
+
+        if queue is not None:
+            raise ctl.UnrecognisedOutput()
+        return catalog_media.parse(key, text)
     if key == "queue":
         from . import catalog_queue
 

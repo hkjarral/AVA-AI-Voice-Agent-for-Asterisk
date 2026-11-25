@@ -79,12 +79,52 @@ class Calls(BaseModel):
     uptime_seconds: int | None = Field(default=None, strict=True, ge=0, le=2**53 - 1)
 
 
+class Codecs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    observed_codecs: int = Field(strict=True, ge=1, le=500)
+    audio_codecs: int = Field(strict=True, ge=0, le=500)
+    video_codecs: int = Field(strict=True, ge=0, le=500)
+    image_codecs: int = Field(strict=True, ge=0, le=500)
+    text_codecs: int = Field(strict=True, ge=0, le=500)
+    inventory_complete: Literal[False]
+
+
+class Channeltypes(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    registered_channeltypes: int = Field(strict=True, ge=1, le=500)
+    inventory_complete: Literal[True]
+
+
+class FileFormats(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    registered_file_formats: int = Field(strict=True, ge=1, le=500)
+    inventory_complete: Literal[True]
+
+
+class ImageFormats(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    registered_image_formats: Literal[0]
+    inventory_complete: Literal[True]
+
+
+class PjsipVersion(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    pjproject_version: str = Field(
+        strict=True, pattern=r"^[0-9]{1,3}\.[0-9]{1,3}(?:\.[0-9]{1,3})?$"
+    )
+
+
 class Result(BaseModel):
     model_config = ConfigDict(extra="forbid")
     coverage: Literal["known", "unknown"]
     observed_at: float | None = None
     data: (
-        Version
+        Codecs
+        | Channeltypes
+        | FileFormats
+        | ImageFormats
+        | PjsipVersion
+        | Version
         | Calls
         | Uptime
         | Channels
@@ -97,7 +137,7 @@ class Result(BaseModel):
     ) = None
     reason: str | None = None
     limitations: str = (
-        "Only the requested reviewed display is observed. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only reviewed ringall queue rows (exact named queues may include Local waiting callers), unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
+        "Only the requested reviewed display is observed. Codec counts cover observed rows without a native total and do not establish configured codecs, usable media or call compatibility. Channel-driver and format registration counts establish only what was listed, not readiness. Counts do not establish call success; uptime/reload age does not prove completion of a specific requested operation; res_pjsip status does not establish overall module or phone-line health. Queue and endpoint counts cover parsed displayed rows only, not complete inventory. Only reviewed ringall queue rows (exact named queues may include Local waiting callers), unavailable zero-channel Endpoint/InAuth/Aor rows, and Avail contacts are reviewed; other layouts yield unknown. Do not interpret unknown as offline or empty."
     )
 
 
@@ -126,7 +166,7 @@ async def human(principal):
     capability="config.read",
     args=Read,
     returns=Result,
-    summary="Read an enabled curated PBX display. Accepted forms: core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
+    summary="Read an enabled curated PBX display. Accepted forms: core show codecs; core show codecs audio; core show codecs video; core show codecs image; core show codecs text; core show channeltypes; core show file formats; core show image formats; pjsip show version; core show version; core show uptime; core show uptime seconds; core show calls; core show calls uptime; core show calls uptime seconds; core show channels count; module show like res_pjsip.so; queue show; queue show <one exact queue>; pjsip show endpoints; pjsip show contacts. Queue/endpoints/contact outputs have a restricted reviewed shape and return aggregate counts only. Other forms are refused without execution.",
 )
 async def curated_read(principal, args):
     person = await human(principal)

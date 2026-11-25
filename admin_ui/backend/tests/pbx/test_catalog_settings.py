@@ -15,6 +15,7 @@ def test_default_off_and_strict():
             "endpoints": False,
             "contacts": False,
             "version":False,
+            "media_inventory":False,
         },
     }
     for bad in (
@@ -27,6 +28,7 @@ def test_default_off_and_strict():
             "endpoints": False,
             "contacts": False,
             "version":False,
+            "media_inventory":False,
         },
     ):
         with pytest.raises(ValueError):

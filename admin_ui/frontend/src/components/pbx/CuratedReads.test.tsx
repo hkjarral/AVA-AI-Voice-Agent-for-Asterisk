@@ -6,6 +6,7 @@ import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
+    media_inventory: false,
     version: false,
     uptime: false,
     channels: false,
@@ -124,4 +125,25 @@ it('preserves one exact queue operand and clears old counts when selection chang
     fireEvent.change(input,{target:{value:'Sales_Test; core stop now'}});
     expect(screen.getByRole('button',{name:'Read Queue display counts'})).toBeDisabled();
     expect(axios.post).toHaveBeenCalledTimes(1);
+});
+
+it('groups media forms under one audited opt-in and submits only its selected closed form', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,media_inventory:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{observed_codecs:2,audio_codecs:0,video_codecs:2,image_codecs:0,text_codecs:0,inventory_complete:false}}});
+    render(<CuratedReads canManage={false}/>);
+    fireEvent.change(await screen.findByRole('combobox',{name:'Media display'}),{target:{value:'core show codecs video'}});
+    fireEvent.click(screen.getByRole('button',{name:'Read Media inventory'}));
+    expect(await screen.findByText(/2 codec rows.*not verify configured codecs/)).toBeVisible();
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'core show codecs video'});
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+});
+
+it('keeps PJPROJECT version under the existing version switch', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,version:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{pjproject_version:'2.17'}}});
+    render(<CuratedReads canManage={false}/>);
+    fireEvent.change(await screen.findByRole('combobox',{name:'Version display'}),{target:{value:'pjsip show version'}});
+    fireEvent.click(screen.getByRole('button',{name:'Read Asterisk version'}));
+    expect(await screen.findByText('PJPROJECT version 2.17. This does not establish provider readiness.')).toBeVisible();
+    expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'pjsip show version'});
 });
