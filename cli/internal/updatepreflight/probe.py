@@ -38,8 +38,22 @@ def assess(required, measured):
     ]:
         available = measured[key]
         if available < need:
+            free_gib = available // G
+            needed_gib = (need + G - 1) // G
+            if key == "docker_free":
+                raise Refusal(
+                    f"Docker has {free_gib} GiB free on this server. This update needs {needed_gib} GiB. "
+                    "1. Run `docker system df -v` on the Docker host and look for reclaimable build cache. "
+                    "2. If there is old reclaimable build cache, run `docker builder prune --filter until=168h` "
+                    "and review the confirmation before removing it. "
+                    "3. Check the update again. If space is still short, expand the disk shown by "
+                    "`docker info --format '{{.DockerRootDir}}'`. Keep service images and backups for rollback."
+                )
             raise Refusal(
-                f"Update preflight: {key} available {available/G:.2f} GiB; required {need/G:.2f} GiB planning allowance. Expand the filesystem or move unrelated files to another disk, then retry. Keep running and rollback images."
+                f"The disk holding your AVA installation has {free_gib} GiB free. Saving the update backup needs {needed_gib} GiB. "
+                "1. From the AVA installation directory, run `df -h .` to identify the disk. "
+                "2. Expand that disk or move unrelated files elsewhere, keeping AVA data and backups. "
+                "3. Check the update again."
             )
     if required["local_ai"]:
         available = measured["mem_available"] + measured["swap_free"]

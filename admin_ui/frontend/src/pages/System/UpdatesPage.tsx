@@ -465,7 +465,7 @@ const UpdatesPage = () => {
     try {
       const accepted = await confirm({
         title: 'Cancel this interrupted update?',
-        description: `Job: ${id}\n\nThe server must prove that this exact runner is gone and the shared updater lock is free. This does not stop or kill a runner. A starting request, retained container, unavailable Docker or changed job will be refused. Rollback metadata is retained; rollback is a separate reviewed action.`,
+        description: `Job: ${id}\n\nAVA will check that this job has stopped and nothing else is updating the server. A job marked Starting must have been quiet for 10 minutes. If the checks pass, AVA marks this job cancelled and keeps its backups. You can then review rollback separately.`,
         confirmText: 'Cancel this update and allow rollback', variant: 'destructive',
       });
       if (!accepted || !stillOwned()) return;
@@ -478,7 +478,7 @@ const UpdatesPage = () => {
       }
       setJob(response.data.job);
       setRunning(false);
-      setRecoveryNotice('The interrupted job is cancelled. Review its verified backup and source before selecting Rollback. No rollback was started.');
+      setRecoveryNotice('The interrupted job is cancelled. To roll back, select the earlier update that saved your backup and review its recovery point.');
       await fetchHistory();
     } catch (error) {
       if (mounted.current && activeJobView.current === owner) {
@@ -1205,7 +1205,7 @@ const UpdatesPage = () => {
 
           {job && ['starting', 'running', 'stale'].includes(String(job.status || '').toLowerCase()) && (
             <div className="space-y-2 rounded-md border border-border p-3 text-sm">
-              <p className="text-muted-foreground">A quiet or stale log does not prove an update stopped. Cancellation checks the actual local runner and updater lock; it never stops a process.</p>
+              <p className="text-muted-foreground">If this job seems stuck, follow its latest output. For a job marked Starting, wait 10 minutes after its last activity. AVA checks Docker before it can mark the job cancelled.</p>
               {cancelError && <div role="alert" className="text-destructive">{cancelError}</div>}
               <a href="/help" className="inline-block text-primary underline">Help → Operations &amp; Production → Interrupted Updates</a>
               {job.control_version ? (
@@ -1213,7 +1213,7 @@ const UpdatesPage = () => {
                   className="rounded-md border border-border px-3 py-2 text-left font-medium hover:bg-accent disabled:opacity-50">
                   Cancel this update and allow rollback
                 </button>
-              ) : <p className="text-muted-foreground">This server cannot verify cancellation here. Use the documented host recovery procedure; do not restart another update while state is uncertain.</p>}
+              ) : <p className="text-muted-foreground">AVA cannot confirm that this job has stopped. Open Interrupted Updates and follow the numbered checks on the server.</p>}
             </div>
           )}
 

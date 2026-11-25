@@ -1,6 +1,8 @@
 """Stopped-runner cancellation must never turn uncertain liveness into authority."""
 import fcntl
 import json
+import os
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -59,15 +61,15 @@ def test_any_retained_matching_runner_refuses_including_restartable_stopped_runn
         'State': {'Status': state}, 'HostConfig': {'RestartPolicy': {'Name': 'always'}}})
     admin = client.containers.get('admin_ui')
     client.containers.list = lambda **kwargs: [admin, runner]
-    with pytest.raises(control.Blocked, match='runner.*retained'):
+    with pytest.raises(control.Blocked, match='still has a container'):
         cancel(setup)
 
 
-@pytest.mark.parametrize('status', ['starting', 'unknown', 'failed'])
+@pytest.mark.parametrize('status', ['unknown', 'failed'])
 def test_never_launched_or_terminal_state_cannot_be_cancelled_by_absence(setup, status):
     _, path, job, _ = setup
     job['status'] = status; path.write_text(json.dumps(job))
-    with pytest.raises(control.Blocked, match='launched running'):
+    with pytest.raises(control.Blocked, match='identify an interrupted update'):
         cancel(setup)
 
 
@@ -82,7 +84,7 @@ def test_unreachable_daemon_fails_closed(setup):
 def test_job_daemon_witness_mismatch_refuses(setup):
     _, path, job, _ = setup
     job['runner_daemon_id'] = 'different-daemon';path.write_text(json.dumps(job))
-    with pytest.raises(control.Blocked, match='daemon'):
+    with pytest.raises(control.Blocked, match='serving this AVA installation'):
         cancel(setup)
 
 
@@ -98,7 +100,7 @@ def test_competing_submission_or_cli_lock_refuses_without_relaxing_lock(setup, l
     root, _, _, _ = setup
     with (root / '.agent/updates' / lock_name).open('a+b') as holder:
         fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        with pytest.raises(control.Blocked, match='preparing|shared updater lock'):
+        with pytest.raises(control.Blocked, match='preparing|using this installation'):
             cancel(setup)
 
 
@@ -121,14 +123,14 @@ def test_runner_appears_on_second_inventory_refuses(setup):
     def inventory(**kwargs):
         calls.append(True);return [admin] if len(calls)==1 else [admin,runner]
     client.containers.list = inventory
-    with pytest.raises(control.Blocked, match='runner.*retained'):
+    with pytest.raises(control.Blocked, match='still has a container'):
         cancel(setup)
 
 
 def test_inventory_limit_refuses(setup):
     _, _, _, client = setup
     client.containers.list = lambda **kwargs: [SimpleNamespace(attrs={})] * 1001
-    with pytest.raises(control.Blocked, match='inventory'):
+    with pytest.raises(control.Blocked, match='too many containers'):
         cancel(setup)
 
 
@@ -179,7 +181,7 @@ def test_incomplete_inventory_and_daemon_change_refuse(setup):
     client.containers.list = lambda **kwargs: []
     identities = iter([DAEMON, 'replacement-daemon'])
     client.info = lambda: {'ID': next(identities)}
-    with pytest.raises(control.Blocked, match='daemon changed'):
+    with pytest.raises(control.Blocked, match='connection changed'):
         cancel(setup)
 
 
@@ -276,7 +278,7 @@ async def test_delayed_submission_keeps_cancellation_and_other_admin_out(setup, 
 def test_legacy_custom_hostname_refuses_but_recorded_daemon_can_be_verified(setup, monkeypatch):
     _, path, job, _ = setup
     monkeypatch.setenv('HOSTNAME', 'synthetic-custom-hostname')
-    with pytest.raises(control.Blocked, match='installation and daemon'):
+    with pytest.raises(control.Blocked, match='serving this AVA installation'):
         cancel(setup)
     job['runner_daemon_id'] = DAEMON
     path.write_text(json.dumps(job))
@@ -373,5 +375,78 @@ def test_ambiguous_journal_never_releases_a_web_reservation(setup, monkeypatch, 
     job['status'] = recorded
     path.write_text(json.dumps(job))
     assert system._find_active_update_job()['job_id'] == JOB
-    with pytest.raises(control.Blocked, match='launched running'):
+    with pytest.raises(control.Blocked, match='identify an interrupted update'):
         cancel(setup)
+
+def starting_reservation(setup, *, age=720, kind=None):
+    root, path, job, client = setup
+    job.clear()
+    job.update(job_id=JOB, status="starting", repo_root=str(root),
+               started_at="2026-01-01T00:00:00Z")
+    if kind:
+        job["type"] = kind
+    path.write_text(json.dumps(job))
+    stamp = time.time() - age
+    os.utime(path, (stamp, stamp))
+    return path
+
+
+@pytest.mark.parametrize("kind", [None, "rollback"])
+def test_quiet_starting_reservation_can_be_cancelled_on_first_install(setup, kind):
+    path = starting_reservation(setup, kind=kind)
+    (path.parent.parent / "update.lock").unlink()
+    result = cancel(setup)
+    assert result["status"] == "cancelled"
+    assert "backup_dir_rel" not in result
+    assert cancel(setup) == result
+
+
+@pytest.mark.parametrize("activity", ["state", "log", "heartbeat", "future_start"])
+def test_recent_starting_job_activity_refuses(setup, activity):
+    path = starting_reservation(setup)
+    if activity == "state":
+        path.touch()
+    elif activity == "log":
+        path.with_suffix(".log").touch()
+    else:
+        job = setup[2]
+        job["heartbeat_at" if activity == "heartbeat" else "started_at"] = "2099-01-01T00:00:00Z"
+        path.write_text(json.dumps(job))
+        stamp = time.time() - 720
+        os.utime(path, (stamp, stamp))
+    with pytest.raises(control.Blocked, match="10 minutes"):
+        cancel(setup)
+    assert json.loads(path.read_text())["status"] == "starting"
+
+
+def test_starting_job_log_appears_during_docker_check(setup):
+    path = starting_reservation(setup)
+    client = setup[3]
+    original = client.containers.list
+    def activity(**kwargs):
+        path.with_suffix(".log").touch()
+        return original(**kwargs)
+    client.containers.list = activity
+    with pytest.raises(control.Blocked, match="10 minutes|changed"):
+        cancel(setup)
+    assert json.loads(path.read_text())["status"] == "starting"
+
+@pytest.mark.parametrize("kind", ["log_symlink", "partial_write", "lock_held", "runner_present"])
+def test_starting_job_keeps_reservation_with_unresolved_local_evidence(setup, kind):
+    root, path, job, client = setup
+    starting_reservation(setup)
+    if kind == "lock_held":
+        with control.file_lock(path.parent.parent / "update.lock", "occupied"):
+            with pytest.raises(control.Blocked, match="using this installation"):
+                cancel(setup)
+    else:
+        if kind == "log_symlink":
+            path.with_suffix(".log").symlink_to(path)
+        elif kind == "partial_write":
+            path.with_suffix(".json.tmp").touch()
+        else:
+            client.containers.list = lambda **kwargs: [SimpleNamespace(attrs={
+                "Name": "/aava-update-" + JOB[:12], "State": {"Status": "exited"}})]
+        with pytest.raises(control.Blocked):
+            cancel(setup)
+    assert json.loads(path.read_text()) == job

@@ -44,19 +44,24 @@ def test_local_ai_measured_capacity_and_final_boundary():
         )
 
 
-def test_disk_reports_available_required_without_prune():
-    with pytest.raises(m.Refusal, match="available.*required") as e:
-        m.assess(
-            m.requirements(["admin_ui"]),
-            {
-                "docker_free": G,
-                "project_free": G,
-                "mem_total": 0,
-                "mem_available": 0,
-                "swap_free": 0,
-            },
-        )
-    assert "prune" not in str(e.value)
+@pytest.mark.parametrize("disk", ["docker", "project"])
+def test_disk_refusal_explains_the_correct_disk_without_automatic_cleanup(disk, monkeypatch):
+    monkeypatch.setattr(m, "command", lambda *a: pytest.fail("a capacity refusal ran a command"))
+    with pytest.raises(m.Refusal) as refusal:
+        m.assess(m.requirements(["admin_ui"]), {
+            "docker_free": 6 * G - 1 if disk == "docker" else 6 * G,
+            "project_free": G, "snapshot_required": 2 * G + 1,
+        })
+    message = str(refusal.value)
+    assert "docker_free" not in message and "project_free" not in message
+    assert "docker system prune" not in message
+    if disk == "docker":
+        assert "5 GiB free" in message and "needs 6 GiB" in message
+        assert "docker system df -v" in message and "docker builder prune --filter until=168h" in message
+        assert "reclaimable" in message
+    else:
+        assert "1 GiB free" in message and "needs 3 GiB" in message
+        assert "prune" not in message and "backup" in message.lower()
 
 
 def test_spool_no_follow_and_probe_cleanup(tmp_path):

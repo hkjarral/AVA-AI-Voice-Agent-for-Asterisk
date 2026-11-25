@@ -4140,6 +4140,15 @@ def _read_update_job(job_id: str) -> tuple[dict, str, str]:
     return job, state_path, log_path
 
 
+def _unfinished_update_message(job: dict) -> str:
+    return (
+        f"Update job {job.get('job_id') or 'unknown'} has not finished. "
+        "1. Open System → Updates → Recent Runs and follow that job. "
+        "2. If it stopped making progress, choose Cancel this update and allow rollback. "
+        "AVA checks that the updater has stopped. A job still marked Starting needs 10 quiet minutes first."
+    )
+
+
 def _find_active_update_job() -> Optional[dict]:
     import glob
 
@@ -5899,7 +5908,7 @@ async def updates_run(body: UpdateRunRequest):
     with _update_job_lock():
         active_job = _find_active_update_job()
         if active_job:
-            raise HTTPException(409, f"Another update job is already running: {active_job.get('job_id') or 'unknown'}")
+            raise HTTPException(409, _unfinished_update_message(active_job))
     retry_image = None
     if body.retry is not None:
         from services import update_build_retry as build_retry
@@ -5926,7 +5935,7 @@ async def updates_run(body: UpdateRunRequest):
         if active_job:
             raise HTTPException(
                 status_code=409,
-                detail=f"Update job {active_job.get('job_id') or 'unknown'} has no confirmed terminal result. Wait for preparation or its actual runner to finish. A saved running job whose runner is gone can use Cancel this update and allow rollback. Starting or incomplete records require verified host recovery if they cannot finish; age alone never releases them.",
+                detail=_unfinished_update_message(active_job),
             )
         if body.retry is not None:
             try:
@@ -6199,7 +6208,7 @@ async def updates_rollback(body: UpdateRollbackRequest):
         if active_job:
             raise HTTPException(
                 status_code=409,
-                detail=f"Update job {active_job.get('job_id') or 'unknown'} has no confirmed terminal result. Wait for preparation or its actual runner to finish. A saved running job whose runner is gone can use Cancel this update and allow rollback. Starting or incomplete records require verified host recovery if they cannot finish; age alone never releases them.",
+                detail=_unfinished_update_message(active_job),
             )
         source_status = await asyncio.to_thread(_rollback_source_status, src_job)
         if not source_status["available"]:
