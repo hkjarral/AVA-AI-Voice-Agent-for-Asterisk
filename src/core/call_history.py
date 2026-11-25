@@ -1665,6 +1665,7 @@ class CallHistoryStore:
         *,
         normalize_time: bool = False,
         summary_only: bool = False,
+        by_agent: bool = False,
         **filters: Any,
     ) -> Dict[str, Any]:
         """
@@ -1684,6 +1685,8 @@ class CallHistoryStore:
                 try:
                     if normalize_time:
                         conn.create_function("call_utc", 1, _utc_stamp, deterministic=True)
+                    if by_agent:
+                        conn.execute("BEGIN")  # Keep the capped Agent breakdown and total on one snapshot.
                     cursor = conn.cursor()
                     
                     conditions, params = self._build_filter_conditions(
@@ -1737,6 +1740,11 @@ class CallHistoryStore:
                             ELSE 0 END""", params)
                         stats["answered"] = cursor.fetchone()[0]
                         stats["answer_unknown"] = stats["total_calls"] - stats["answered"]
+                        if by_agent:
+                            cursor.execute(f"""SELECT context_name,COUNT(*) AS n FROM call_records
+                                WHERE {where_clause} GROUP BY context_name
+                                ORDER BY n DESC,context_name LIMIT 8""", params)
+                            stats["agent_counts"] = [(name, count) for name, count in cursor]
                         return stats
 
                     # Provider usage

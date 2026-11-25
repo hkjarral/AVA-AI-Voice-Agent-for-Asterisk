@@ -125,7 +125,7 @@ def test_subscription_owner_routes_are_mounted_and_the_bot_only_gets_the_signed_
     routes = {(r.path, m): r for r in iter_route_contexts(app.routes) for m in methods_for(r)}
     assert "/internal/chat/deliveries" in PATHS
     assert routes["/internal/chat/deliveries","POST"].endpoint.__ava_policy__ == CHAT_SIGNED
-    for method, suffix in (("GET",""),("POST",""),("PUT","/{handle}"),("DELETE","/{handle}"),("POST","/{handle}/send")):
+    for method, suffix in (("GET",""),("POST",""),("PUT","/{handle}"),("DELETE","/{handle}"),("POST","/{handle}/send"),("GET","/{handle}/content")):
         assert routes["/api/chat/me/reports"+suffix, method].endpoint.__ava_policy__ == AUTHENTICATED
 
 
@@ -307,3 +307,94 @@ async def test_alert_lease_rechecks_quiet_hours_and_acknowledgement_before_sendi
     with alerts._db() as db:
         db.execute("UPDATE alerts SET state='acknowledged' WHERE id='event'")
     assert await post("attempt",receipt=next_lease["receipt"]) == {"state":"held"}
+
+
+@pytest.mark.asyncio
+async def test_open_held_cloud_report_revalidates_owner_and_current_occurrence(cloud, monkeypatch):
+    service, peer, handle, clock, post = cloud
+    with AccountStore().transaction() as db:
+        owner = db.execute("SELECT owner FROM chat_subscriptions WHERE handle=?", (handle,)).fetchone()[0]
+    assert await post("claim", handle=handle) == {"state": "held"}
+    initial = service.mine(owner)
+    assert (await service.held_content(owner, handle))["text"].startswith("3 calls")
+    assert service.mine(owner) == initial
+    with pytest.raises((service.Conflict, chat_links.Refused)):
+        await service.held_content("somebody-else", handle)
+
+    async def delayed(actor, occurrence):
+        service.observe_customer(peer, clock[0], **source("whatsapp"))
+        return "discarded due to changed delivery state"
+
+    monkeypatch.setattr(service, "_report_text", delayed)
+    with pytest.raises((service.Conflict, chat_links.Refused)):
+        await service.held_content(owner, handle)
+
+
+@pytest.mark.asyncio
+async def test_opening_held_report_refuses_revoked_current_actor(cloud):
+    service, peer, handle, _, post = cloud
+    assert await post("claim", handle=handle) == {"state": "held"}
+    with AccountStore().transaction() as db:
+        row = db.execute("SELECT owner,link_id FROM chat_subscriptions WHERE handle=?", (handle,)).fetchone()
+        db.execute("DELETE FROM chat_links WHERE id=?", (row["link_id"],))
+    with pytest.raises((service.Conflict, chat_links.Refused)):
+        await service.held_content(row["owner"], handle)
+
+
+@pytest.mark.asyncio
+async def test_mounted_held_report_is_private_and_only_current_owner_session_can_read(cloud):
+    from api import chat
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+    from services.principal import Principal, get_principal
+
+    _, _, handle, _, post = cloud
+    assert await post("claim", handle=handle) == {"state": "held"}
+    with AccountStore().transaction() as db:
+        owner = db.execute("SELECT owner FROM chat_subscriptions WHERE handle=?", (handle,)).fetchone()[0]
+    app = FastAPI()
+    app.include_router(chat.router, prefix="/api/chat")
+    path = "/api/chat/me/reports/" + handle + "/content"
+    with TestClient(app) as client:
+        for kind, ident, caps, code in [
+            ("service", owner, {"calls.read"}, 403),
+            ("user", owner, set(), 403),
+            ("user", "other", {"calls.read"}, 409),
+            ("user", owner, {"calls.read"}, 200),
+        ]:
+            actor = Principal(kind, ident, "synthetic", frozenset(caps), False)
+            app.dependency_overrides[get_principal] = lambda: actor
+            reply = client.get(path)
+            assert reply.status_code == code
+            if code == 200:
+                assert reply.headers["cache-control"] == "no-store"
+                assert reply.json()["text"].startswith("3 calls")
+            else:
+                assert "3 calls" not in reply.text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("prior", [None, 1])
+async def test_old_closed_window_report_uses_its_held_time_without_writing(cloud, monkeypatch, prior):
+    service, _, handle, clock, post = cloud
+    assert await post("claim", handle=handle) == {"state": "held"}
+    with AccountStore().transaction() as db:
+        row = db.execute(
+            "SELECT owner,occurrence FROM chat_subscriptions WHERE handle=?", (handle,)
+        ).fetchone()
+        db.execute(
+            "UPDATE chat_subscriptions SET occurrence=?,last_occurrence=?,window_start=NULL WHERE handle=?", (prior,prior or 0,handle)
+        )
+    clock[0] += 4 * 86400
+
+    async def report(actor, occurrence):
+        assert occurrence == row["occurrence"]
+        return "Original held report"
+
+    monkeypatch.setattr(service, "_report_text", report)
+    assert await service.held_content(row["owner"], handle) == {"text": "Original held report"}
+    with AccountStore().transaction() as db:
+        assert (
+            db.execute("SELECT occurrence FROM chat_subscriptions WHERE handle=?", (handle,)).fetchone()[0]
+            == prior
+        )

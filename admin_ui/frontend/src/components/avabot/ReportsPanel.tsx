@@ -28,6 +28,27 @@ function deliveryState(row:Row) {
 }
 
 type ReportAccess = {named:boolean;admin:boolean;capabilities?:readonly string[]};
+function HeldReport({url}:{url:string}) {
+    const [opened,setOpened]=useState(false);
+    const [text,setText]=useState('');
+    const [failed,setFailed]=useState(false);
+    useEffect(()=>{
+        if(!opened)return;
+        const control=new AbortController();
+        setText('');setFailed(false);
+        axios.get<{text:string}>(url+'/content',{signal:control.signal}).then(({data})=>{
+            if(!control.signal.aborted)setText(data.text);
+        }).catch(()=>{if(!control.signal.aborted)setFailed(true);});
+        return ()=>control.abort();
+    },[opened,url]);
+    return <div className="space-y-2">
+        <Button variant="secondary" aria-expanded={opened} onClick={()=>{
+            setText('');setFailed(false);setOpened(!opened);
+        }}>{opened?'Close held report':'Open held report'}</Button>
+        {opened && <p role="status" className="whitespace-pre-wrap">{failed?'This held report is no longer available.':text || 'Loading held report…'}</p>}
+    </div>;
+}
+
 export default function ReportsPanel({named,admin,capabilities=[]}:ReportAccess) {
     const canReadCalls=capabilities.includes('calls.read');
     const canReadContent=capabilities.includes('calls.content');
@@ -119,6 +140,10 @@ export default function ReportsPanel({named,admin,capabilities=[]}:ReportAccess)
             const link=links.find(item=>item.id===row.link_id);
             const rowKind=row.kind ?? 'scheduled';
             const zone=link?.report?.timezone||'site time';
+            const canOpenHeld=row.state==='held' && !row.paused && !row.group_id && canReadCalls &&
+                (rowKind!=='alert' || canReadConfig) && row.channel==='whatsapp' &&
+                link?.report?.mode==='WHATSAPP-BUSINESS' &&
+                ['awaiting_customer','template_unavailable','customer_window_unverified'].includes(row.reason || '');
             const canSendNow=rowKind==='scheduled' || ['held','uncertain'].includes(row.state);
             return <div key={row.handle} className="space-y-2 border-t pt-3">
                 <p className="font-medium">{reportNames[rowKind]} · {names[row.channel]} · {row.group_id || (link?'Direct chat with '+link.external_id:'Unavailable linked account')}</p>
@@ -126,6 +151,7 @@ export default function ReportsPanel({named,admin,capabilities=[]}:ReportAccess)
                 {rowKind==='after_call' && <p>{row.agent || 'All agents'} · {row.outcome==='failed'?'Failed calls':row.outcome==='transferred'?'Transferred calls':'All outcomes'}</p>}
                 {rowKind==='alert' && <p>{row.quiet_start && row.quiet_end ? 'Quiet hours '+row.quiet_start+'–'+row.quiet_end+' '+zone : 'No quiet hours'}</p>}
                 <p className="capitalize">{deliveryState(row)}</p>
+                {canOpenHeld && <HeldReport key={[row.handle,row.version,revision,canReadContent,canReadConfig].join('/')} url={url}/>}
                 <div className="flex flex-wrap gap-2">
                     <Button variant="secondary" disabled={busy || !link || !canReadCalls} onClick={()=>open(row)}>Edit</Button>
                     <Button variant="secondary" disabled={busy || (row.paused && (!link || !canReadCalls || (rowKind==='alert' && !canReadConfig)))} onClick={()=>void mutate(()=>axios.put(url,{version:row.version,paused:!row.paused}),'Report updated.')}>{row.paused?'Resume':'Pause'}</Button>

@@ -11,7 +11,7 @@ from zoneinfo import ZoneInfo
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from services import chat_authority, chat_links
-from src.core.call_history import get_call_history_store_async
+
 
 LEASE = 60
 _now = time.time
@@ -388,13 +388,16 @@ def _prepare(cmd):
         spec = json.loads(row["event_spec"])
         if not _permit_kind(actor,spec.get("kind","scheduled")):
             return _held(db,row,now,"link_or_grant_changed")
+        after = row["window_start"]
+        if cmd.op == "claim" and not (row["manual"] and occurrence==row["occurrence"] and after is not None):
+            after = max(row["last_occurrence"],row["created"])
         mode = _delivery_mode(db,actor,now)
         if mode is None:
+            if cmd.op == "claim":
+                db.execute("UPDATE chat_subscriptions SET occurrence=?,window_start=? WHERE handle=?",
+                           (occurrence,after,row["handle"]))
             return _held(db,row,now,"customer_window_unverified")
-        after = row["window_start"]
         if cmd.op == "claim":
-            if not (row["manual"] and occurrence==row["occurrence"] and after is not None):
-                after = max(row["last_occurrence"],row["created"])
             receipt = secrets.token_urlsafe(32)
             db.execute("""UPDATE chat_subscriptions SET state='claimed',reason=NULL,receipt=?,occurrence=?,
                        lease_end=?,updated=?,receipt_generation=?,delivery_mode=?,window_start=? WHERE handle=?""",
@@ -406,19 +409,27 @@ def _prepare(cmd):
 
 async def _report_text(principal, occurrence):
     zone = ZoneInfo(_zone())
-    local = datetime.fromtimestamp(occurrence,zone)
-    start = datetime.combine(local.date(),civil_time.min,zone)
-    store = await get_call_history_store_async()
-    stats = await store.get_stats(start_date=start.astimezone(timezone.utc),end_date=local.astimezone(timezone.utc),
-                                  normalize_time=True,summary_only=True)
-    if "total_calls" not in stats:
-        raise Conflict()
-    outcomes = stats.get("outcomes",{})
-    failed = sum(outcomes.get(key,0) for key in ("error","abandoned","failed"))
-    return (f"{local:%Y-%m-%d} through {local:%H:%M} ({zone}): {stats['total_calls']} calls, "
-            f"{stats.get('answered',0)} confirmed answered, {failed} failed, "
-            f"{outcomes.get('transferred',0)} transferred. Average duration "
-            f"{round(stats.get('avg_duration_seconds') or 0)} seconds.")
+    local = datetime.fromtimestamp(occurrence, zone)
+    start = datetime.combine(local.date(), civil_time.min, zone)
+    from assistant.tools.calls import call_stats_window
+    from assistant.dispatcher import ToolError
+
+    try:
+        stats = await call_stats_window(
+            principal, start.astimezone(timezone.utc), local.astimezone(timezone.utc), by_agent=True
+        )
+    except ToolError:
+        raise Conflict() from None
+    text = (
+        f"{local:%Y-%m-%d} through {local:%H:%M} ({zone}): {stats['total']} calls, "
+        f"{stats['answered']} confirmed answered, {stats['failed']} failed, "
+        f"{stats['transferred']} transferred. Average duration "
+        f"{round(stats['avg_duration_seconds'])} seconds."
+    )
+    if stats["by_agent"]:
+        breakdown = ", ".join(f"{item['agent']} ({item['calls']})" for item in stats["by_agent"])
+        text += f" By Agent: {breakdown}."
+    return text
 
 
 def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
@@ -468,3 +479,71 @@ async def exchange(payload):
             from services.chat_report_events import project_event
             text = await project_event(actor,spec,after=after,occurrence=occurrence)
     return await asyncio.to_thread(_authorize_payload,cmd,actor,occurrence,receipt,mode,text)
+
+
+def _held_snapshot(owner, handle):
+    store = chat_links._store()
+    with store.transaction() as db:
+        row = db.execute(
+            """SELECT * FROM chat_subscriptions WHERE owner=? AND handle=?
+            AND channel='whatsapp' AND group_id IS NULL AND paused=0 AND state='held'
+            AND reason IN ('customer_window_unverified','template_unavailable','awaiting_customer')
+            """,
+            (owner, handle),
+        ).fetchone()
+        if not row:
+            raise Conflict()
+        actor = _principal(db, store, row["link_id"], owner, None, row["channel"], row["binding"])
+        spec = json.loads(row["event_spec"])
+        kind = spec.get("kind", "scheduled")
+        if not _permit_kind(actor, kind):
+            raise Conflict()
+        config = db.execute("SELECT settings FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()
+        if not config or json.loads(config[0]).get("mode") != "WHATSAPP-BUSINESS":
+            raise Conflict()
+        if _delivery_mode(db, actor, int(_now())) == {"mode": "text"}:
+            raise Conflict()
+        after = row["window_start"]
+        occurrence = row["occurrence"]
+        if occurrence is None or (
+            row["reason"] == "customer_window_unverified" and occurrence <= row["last_occurrence"]
+        ):
+            # Older closed-window claims did not retain the occurrence. Bound
+            # reconstruction to the original hold time, never today's report.
+            after = max(row["created"], row["last_occurrence"])
+            if kind == "scheduled":
+                occurrence = row["manual"] or latest(
+                    row["updated"], after, _zone(), json.loads(row["weekdays"]), row["local_time"]
+                )
+            else:
+                from services.chat_report_events import latest_event
+
+                occurrence = latest_event(db, actor, spec, after=after, now=row["updated"])
+            if occurrence is None:
+                raise Conflict()
+        return actor, spec, occurrence, after, row["version"]
+
+
+async def held_content(owner, handle, *, session=None):
+    """Open the still-held occurrence without changing channel delivery state."""
+    snapshot = await asyncio.to_thread(_held_snapshot, owner, handle)
+    actor, spec, occurrence, after, _ = snapshot
+    if session is not None:
+        from dataclasses import replace
+
+        actor = replace(actor, capabilities=actor.capabilities & session.capabilities)
+        if not actor.has("calls.read") or not _permit_kind(actor, spec.get("kind", "scheduled")):
+            raise chat_links.Refused()
+    if spec.get("kind", "scheduled") == "scheduled":
+        text = await _report_text(actor, occurrence)
+    else:
+        from services.chat_report_events import project_event
+
+        text = (
+            await project_event(actor, spec, after=after, occurrence=occurrence)
+            if after is not None
+            else None
+        )
+    if not text or snapshot != await asyncio.to_thread(_held_snapshot, owner, handle):
+        raise Conflict()
+    return {"text": text}

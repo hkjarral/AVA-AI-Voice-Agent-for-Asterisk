@@ -120,3 +120,18 @@ it('keeps cancellation available after call-read access is removed',async()=>{
     expect(screen.queryByRole('button',{name:'Schedule report'})).toBeNull();
     expect(screen.getByRole('button',{name:'Send now'})).toBeDisabled();
 });
+
+
+it('opens a held Cloud report on demand without queueing a delivery',async()=>{
+    const cloudLink={...link,channel:'whatsapp',report:{...link.report,mode:'WHATSAPP-BUSINESS'}};
+    const held={...row,channel:'whatsapp',reason:'customer_window_unverified'};
+    serve([cloudLink],[held]);
+    render(<ReportsPanel named admin={false} capabilities={['calls.read']}/>);
+    const open=await screen.findByRole('button',{name:'Open held report'});
+    expect(screen.queryByText('5 calls, 2 answered.')).toBeNull();
+    vi.mocked(axios.get).mockResolvedValueOnce({data:{text:'5 calls, 2 answered.'}});
+    fireEvent.click(open);
+    expect(await screen.findByText('5 calls, 2 answered.')).toBeVisible();
+    expect(axios.get).toHaveBeenCalledWith('/api/chat/me/reports/fixture/content',expect.anything());
+    expect(axios.post).not.toHaveBeenCalled();
+});

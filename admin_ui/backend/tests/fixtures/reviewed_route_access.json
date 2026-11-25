@@ -2,6 +2,7 @@
   "authenticated": [
     "GET /api/chat/me/links",
     "GET /api/chat/me/reports",
+    "GET /api/chat/me/reports/{handle}/content",
     "POST /api/chat/me/reports",
     "PUT /api/chat/me/reports/{handle}",
     "DELETE /api/chat/me/reports/{handle}",

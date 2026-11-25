@@ -270,3 +270,79 @@ def test_open_second_is_not_consumed_before_its_other_calls_can_commit(stores):
             )
             == NOW
         )
+
+
+@pytest.mark.asyncio
+async def test_scheduled_stats_use_exact_window_and_safe_agent_buckets(stores, monkeypatch):
+    from services import chat_subscriptions as reports, agent_writes
+    from assistant.tools import calls
+    from src.core import call_history
+    from contextlib import contextmanager, closing
+
+    monkeypatch.setattr(call_history, "_call_history_store", None)
+
+    @contextmanager
+    def roster():
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE agents(slug TEXT PRIMARY KEY)")
+            db.execute("INSERT INTO agents VALUES('desk')")
+            yield db
+
+    monkeypatch.setattr(agent_writes, "_agent_reader", roster)
+    start, end = [datetime.fromtimestamp(n, timezone.utc) for n in (NOW - 7001, NOW)]
+    with sqlite3.connect(stores[0]) as db:
+        db.execute("UPDATE call_records SET context_name='unverified-note' WHERE context_name='other'")
+    for actor, expected in [
+        (person(), "desk"),
+        (person(audience="counts", content=False), "Agent 1"),
+        (person(audience="call_content", content=False), "Agent 1"),
+    ]:
+        got = await calls.call_stats_window(actor, start, end, by_agent=True)
+        assert got["total"] == 5 and got["failed"] == 3
+        assert sum(item["calls"] for item in got["by_agent"]) == 5
+        assert next(item for item in got["by_agent"] if item["agent"] == expected)["calls"] == 4
+        assert "unverified-note" not in repr(got)
+        if actor.audience == "counts":
+            assert "desk" not in repr(got)
+        monkeypatch.setattr(reports, "_zone", lambda: "UTC")
+        text = await reports._report_text(actor, NOW)
+        assert expected in text and "unverified-note" not in text
+
+
+@pytest.mark.asyncio
+async def test_report_keeps_eight_aggregate_buckets_and_counts_every_call(stores, monkeypatch):
+    from services import agent_writes
+    from assistant.tools import calls
+    from src.core import call_history
+    from contextlib import contextmanager, closing
+
+    labels = [f"queue-{letter}" for letter in "abcdefghij"]
+    hidden = "token-synthetic-label"
+
+    @contextmanager
+    def roster():
+        with closing(sqlite3.connect(":memory:")) as db:
+            db.execute("CREATE TABLE agents(slug TEXT)")
+            db.executemany("INSERT INTO agents VALUES(?)", [(name,) for name in [hidden, *labels]])
+            yield db
+
+    monkeypatch.setattr(agent_writes, "_agent_reader", roster)
+    monkeypatch.setattr(call_history, "_call_history_store", None)
+    with sqlite3.connect(stores[0]) as db:
+        db.execute("DELETE FROM call_records")
+        for i, name in enumerate([hidden] * 3 + labels):
+            db.execute(
+                """INSERT INTO call_records(id,call_id,context_name,start_time,end_time,outcome)
+                VALUES(?,?,?,?,?,?)""",
+                (str(i), f"record-{i}", name, iso(NOW - 10), iso(NOW-1), "completed"),
+            )
+    got = await calls.call_stats_window(
+        person(),
+        datetime.fromtimestamp(NOW - 20, timezone.utc),
+        datetime.fromtimestamp(NOW, timezone.utc),
+        by_agent=True,
+    )
+    assert got["by_agent"] == [{"agent": name, "calls": 1} for name in labels[:7]] + [
+        {"agent": "Other or unassigned", "calls": 6}
+    ]
+    assert got["total"] == 13 and hidden not in repr(got)

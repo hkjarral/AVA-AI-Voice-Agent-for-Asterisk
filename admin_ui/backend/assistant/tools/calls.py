@@ -354,8 +354,6 @@ async def find_contact(principal: Principal, args: ContactArgs):
 @tool("call_stats", capability="calls.read", args=StatsArgs, returns=StatsResult,
       summary="Count calls and calculate average duration in the selected time window and agent.")
 async def call_stats(principal: Principal, args: StatsArgs):
-    _require_public_lookup(principal, agent=args.agent)
-    store = await get_call_history_store_async()
     until = datetime.now(timezone.utc)
     if args.period == "today":
         local = until.astimezone(_get_server_timezone())
@@ -364,16 +362,76 @@ async def call_stats(principal: Principal, args: StatsArgs):
     else:
         start = until - timedelta(hours=args.window_hours)
         window = {"window_hours": args.window_hours}
-    stats = await store.get_stats(start_date=start, end_date=until,
-                                  context_name=args.agent, normalize_time=True, summary_only=True)
+    return {
+        **window,
+        **await call_stats_window(principal, start, until, agent=args.agent, required=bool(args.period)),
+    }
+
+
+def _report_agents(principal, rows, total):
+    from services.agent_writes import _agent_reader
+
+    # Historic routing labels may contain arbitrary operator data. Only current
+    # roster identifiers with an eligible public shape may identify an Agent.
+    candidates = [slug for slug, _ in rows if display_id(slug, None) is not None]
+    known = set()
+    if candidates:
+        try:
+            with _agent_reader() as db:
+                if db is not None:
+                    params = ",".join("?" for _ in candidates)
+                    known = {
+                        row[0]
+                        for row in db.execute(f"SELECT slug FROM agents WHERE slug IN ({params})", candidates)
+                    }
+        except (OSError, sqlite3.Error):
+            pass
+    result = []
+    anonymous = getattr(principal, "audience", None) == "counts" or (
+        getattr(principal, "group_id", None) and not principal.has("calls.content")
+    )
+    for slug, count in rows:
+        if slug in known:
+            label = f"Agent {len(result)+1}" if anonymous else slug
+            result.append({"agent": label, "calls": count})
+    remaining = total - sum(entry["calls"] for entry in result)
+    if remaining > 0:
+        result.append({"agent": "Other or unassigned", "calls": remaining})
+    return result
+
+
+async def call_stats_window(principal, start, until, *, agent=None, by_agent=False, required=True):
+    """Shared, grant-checked projection for the interactive tool and scheduled snapshots."""
+    if not principal.has("calls.read"):
+        raise ToolError("forbidden")
+    _require_public_lookup(principal, agent=agent)
+    store = await get_call_history_store_async()
+    stats = await store.get_stats(
+        start_date=start,
+        end_date=until,
+        context_name=agent,
+        normalize_time=True,
+        summary_only=True,
+        **({"by_agent": True} if by_agent else {}),
+    )
     outcomes = stats.get("outcomes", {})
-    if args.period and "total_calls" not in stats:
+    if required and "total_calls" not in stats:
         raise ToolError("unavailable")
-    return {**window, "total": stats.get("total_calls", 0),
-            "answered": stats.get("answered", 0), "answer_unknown": stats.get("answer_unknown", stats.get("total_calls", 0)),
-            "completed": outcomes.get("completed", 0), "transferred": outcomes.get("transferred", 0),
-            "failed": sum(outcomes.get(name, 0) for name in ("error", "abandoned", "failed")),
-            "avg_duration_seconds": stats.get("avg_duration_seconds", 0)}
+    total = stats.get("total_calls", 0)
+    result = {
+        "total": total,
+        "answered": stats.get("answered", 0),
+        "answer_unknown": stats.get("answer_unknown", total),
+        "completed": outcomes.get("completed", 0),
+        "transferred": outcomes.get("transferred", 0),
+        "failed": sum(outcomes.get(name, 0) for name in ("error", "abandoned", "failed")),
+        "avg_duration_seconds": stats.get("avg_duration_seconds", 0),
+    }
+    if by_agent:
+        result["by_agent"] = await asyncio.to_thread(
+            _report_agents, principal, stats.get("agent_counts", []), total
+        )
+    return result
 
 
 @tool("list_active_calls", capability="calls.read", args=Arguments, returns=ActiveResult,

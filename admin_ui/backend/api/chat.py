@@ -197,3 +197,18 @@ def cancel_report(handle: str, version: int, owner: str = Depends(own)):
 def send_report(handle: str, owner: str = Depends(own)):
     with storage():
         chat_subscriptions.send_now(owner, handle)
+
+
+class HeldContent(BaseModel):
+    text: str = Field(min_length=1, max_length=4096)
+
+
+@router.get("/me/reports/{handle}/content", response_model=HeldContent)
+@policy(AUTHENTICATED)
+async def held_report_content(handle: str, response: Response, principal: Principal = Depends(get_principal)):
+    owner = own(principal)
+    if not principal.has("calls.read"):
+        raise HTTPException(403, "Call reporting permission is required.")
+    response.headers["Cache-Control"] = "no-store"
+    with storage():
+        return await chat_subscriptions.held_content(owner, handle, session=principal)
