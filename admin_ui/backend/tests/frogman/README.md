@@ -21,4 +21,4 @@ No upstream implementation is vendored.
 MockTransport reproduces the actual HTTP envelope and raw streaming behavior.
 Canary catalog descriptions and links must cause no extra request or tool call.
 These tests establish neither an installed FreePBX runtime nor its TLS setup,
-complete catalog/tool compatibility, token provisioning or native Stage 6 exit.
+complete catalog/tool compatibility, token provisioning or behavior on an installed PBX.
