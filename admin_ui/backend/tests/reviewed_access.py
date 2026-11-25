@@ -4,6 +4,8 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("PUT", "/api/chat/business-profile"): "An administrator saves a version-checked operator profile through Change History.",
+    ("DELETE", "/api/chat/me/notes/{number}"): "A named operator may delete only their own saved note.",
     ("POST", "/api/calls/{record_id}/notes"): "A named content-granted operator may create a note on a live ordinary call.",
     ("PATCH", "/api/calls/{record_id}/notes/{note_id}"): "Authors and named administrators may edit a live ordinary call note with a matching version.",
     ("PUT", "/api/chat/approval-settings"): "Administrator changes the installation chat approval policy.",

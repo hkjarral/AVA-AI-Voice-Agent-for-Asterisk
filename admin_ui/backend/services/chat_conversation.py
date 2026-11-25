@@ -15,7 +15,8 @@ from src.core.call_history import ordinary_call_predicate
 
 MEMORY_NOTICE = (
     "AVA keeps the last 10 exchanges in this conversation for 24 hours after your last message. "
-    "Personal notes stay in Core until you delete them or unlink. "
+    "Core stores personal notes until you delete them or unlink. For model-assisted answers, AVA sends relevant history "
+    "to the configured model and includes your saved notes in direct chats. "
     "1. Send “list notes” in your direct chat to see saved notes. "
     "2. Send “forget note” and its number to delete one. "
     "3. Send “forget this conversation” to clear recent messages."

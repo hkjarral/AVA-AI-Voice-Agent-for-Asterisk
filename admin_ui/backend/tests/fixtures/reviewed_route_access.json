@@ -1,5 +1,7 @@
 {
   "authenticated": [
+    "GET /api/chat/me/notes",
+    "DELETE /api/chat/me/notes/{number}",
     "GET /api/chat/me/links",
     "GET /api/chat/me/reports",
     "GET /api/chat/me/reports/{handle}/content",
@@ -108,6 +110,8 @@
     "PUT /api/chat/approval-settings",
     "POST /api/chat/proposal-review",
     "POST /api/chat/bot/retry",
+    "GET /api/chat/business-profile",
+    "PUT /api/chat/business-profile",
     "GET /api/chat/bot",
     "PUT /api/chat/bot",
     "PUT /api/chat/bot/channels/{channel}",

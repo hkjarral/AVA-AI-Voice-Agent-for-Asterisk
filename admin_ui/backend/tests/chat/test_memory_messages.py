@@ -196,7 +196,7 @@ async def test_existing_no_feed_link_learns_memory_before_retention_and_retries_
         db.execute("INSERT INTO chat_memory_first_use VALUES(?)", (actor.link_id,))
     p = dm("Hello", conversation_id="viewer", external_id="viewer", want_receipt=True)
     initial = await gateway.handle_message(p)
-    assert all(s in initial["text"].lower() for s in ("10 exchanges", "list notes", "forget this conversation"))
+    assert all(s in initial["text"].lower() for s in ("10 exchanges", "configured model", "list notes", "forget this conversation"))
     assert not chat_memory.snapshot(actor, "viewer").turns
     retry = await gateway.handle_message(p)
     event = {k: v for k, v in p.items() if k not in ("text", "want_receipt")}

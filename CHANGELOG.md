@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The chat memory notice explains when AVA shares recent context and personal notes with the configured assistant model.
+
 - My Chat and AVA Bot → People let operators view and delete their own notes. Administrators can customize AVA’s name, tone and business details under AVA Bot → Profile, preview the greeting, and undo edits from Change History.
 
 - Linked chats resolve prior calls under current grants, including follow-up counts for yesterday. Core remembers a call card after its native delivery is confirmed. The assistant uses explicitly saved notes and business context with separate authorization for changes.

@@ -3,6 +3,7 @@ import { lazy, Suspense, useEffect } from 'react';
 import { expect, it, vi, beforeEach } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
+import { ConfirmDialogProvider } from '../../hooks/useConfirmDialog';
 import { MemoryRouter, Routes, Route, useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
 import { SetupGuard } from '../../App';
@@ -112,7 +113,7 @@ it('mounts AVA Bot under the single shell main landmark', async () => {
     vi.mocked(axios.get).mockImplementation(async path=>({data:path==='/api/wizard/status'
         ? {configured:true}
         : {generation:0,enabled:false,channel_state:'offline',install_id:'fixture-id',core_version:'fixture'}}));
-    render(<MemoryRouter initialEntries={['/ava-bot']}><SetupGuard><AvaBotPage named/></SetupGuard></MemoryRouter>);
+    render(<MemoryRouter initialEntries={['/ava-bot']}><SetupGuard><ConfirmDialogProvider><AvaBotPage named/></ConfirmDialogProvider></SetupGuard></MemoryRouter>);
     expect(await screen.findByRole('heading',{name:'AVA Bot'})).toBeVisible();
     expect(screen.getAllByRole('main')).toHaveLength(1);
 });
