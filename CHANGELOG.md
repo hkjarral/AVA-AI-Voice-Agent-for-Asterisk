@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- A connection failure or expired first-question deadline stops an unavailable Google evaluation before another question is sent.
+
 - The Knowledge evaluation now retries a temporary Google startup outage before recording a model as unavailable.
 
 - The offline Knowledge evaluation harness records incomplete turns, retries temporary provider errors within each question’s limits and reports when there is insufficient evidence for a release measurement.

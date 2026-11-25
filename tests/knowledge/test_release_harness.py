@@ -419,3 +419,24 @@ async def test_real_google_adapter_first_503_preserves_status_and_error_class(tm
     row = json.loads(text.splitlines()[1])["turn"]
     assert row["failure"] == {"class":"http_error","status":503,"body_class":"UNAVAILABLE"}
     assert "private upstream diagnostic" not in text
+
+
+@pytest.mark.asyncio
+async def test_startup_deadline_stops_google_before_question_two(tmp_path, monkeypatch):
+    import asyncio
+    source, question = inputs(tmp_path)
+    model = gate.TypedProvider("google", "fixture", "fictional")
+    waits = []
+    async def unavailable(messages, schemas):
+        waits.append(True)
+        raise TimeoutError
+    async def pause(_):
+        await asyncio.sleep(1)
+    timeout = asyncio.timeout
+    monkeypatch.setattr(gate.asyncio, "timeout", lambda _: timeout(0.02))
+    monkeypatch.setattr(model, "reply", unavailable)
+    monkeypatch.setattr(gate, "_backoff", pause)
+    with pytest.raises(gate.RunStopped):
+        await gate.record_run("google", "fixture", model, source, [question,question],
+                              ["Desk"], [], tmp_path/"deadline.jsonl")
+    assert waits == [True]

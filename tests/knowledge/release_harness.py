@@ -297,7 +297,10 @@ async def turn(question, tool, model):
     except Exception as exc:
         row["status"] = "incomplete"
         row["failure"] = exc.detail if isinstance(exc,ProviderFailure) else {"class":type(exc).__name__}
-        if isinstance(exc,ProviderFailure) and exc.stop:
+        google_starting = isinstance(model, TypedProvider) and model.provider == "google" and not model.received_success
+        transport_error = isinstance(exc, (TimeoutError, ConnectionError, aiohttp.ClientConnectionError,
+                                           aiohttp.ClientPayloadError))
+        if (isinstance(exc, ProviderFailure) and (exc.stop or google_starting)) or (google_starting and transport_error):
             row["stop_run"] = True
     if row["status"] not in {"ok","incomplete"}:
         row["failure"] = {"class":row["status"]}
