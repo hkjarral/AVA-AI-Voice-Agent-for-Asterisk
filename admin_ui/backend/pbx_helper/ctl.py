@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 from enum import Enum
 import math
+import hashlib
 import re
 import socket
 import time
@@ -12,6 +13,7 @@ _NAME = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 class Command(Enum):
+    REGISTRATIONS = "pjsip show registrations"
     VERSION = "core show version"
     SETTINGS = "core show settings"
     CHANNELS = "core show channels count"
@@ -171,3 +173,45 @@ def parse_config_directory(text: str) -> str:
             part in ("", ".", "..") for part in matches[0].split("/")[1:]):
         raise UnrecognisedOutput()
     return matches[0]
+
+
+def parse_registrations(text: str) -> list[dict]:
+    """Only the evidenced table shape; URI/Auth/raw text never leave this parser."""
+    if (
+        not isinstance(text, str)
+        or len(text.encode("utf-8")) > 65536
+        or any(ord(c) < 32 and c not in "\r\n\t" or ord(c) == 127 for c in text)
+    ):
+        raise UnrecognisedOutput()
+    lines = _lines(text)
+    if lines == ["No objects found."]:
+        return []
+    if (
+        len(lines) < 3
+        or not re.fullmatch(
+            r"<Registration/ServerURI\.+>\s+<Auth\.+>\s+<Status\.+>", lines[0]
+        )
+        or not re.fullmatch(r"={20,200}", lines[1])
+    ):
+        raise UnrecognisedOutput()
+    count = re.fullmatch(r"Objects found: ([0-9]{1,3})", lines[-1])
+    if not count or int(count[1]) != len(lines) - 3 or int(count[1]) > 500:
+        raise UnrecognisedOutput()
+    records, seen = [], set()
+    for line in lines[2:-1]:
+        match = re.fullmatch(
+            r"([A-Za-z0-9_.-]{1,128})/sips?:[^\s<>]{1,1024}\s+"
+            r"[^\s]{1,256}\s+(Registered|Unregistered|Rejected|Stopped)"
+            r"(?:\s+\(exp\. [0-9]{1,10}s\))?",
+            line,
+        )
+        if not match or match[1] in seen:
+            raise UnrecognisedOutput()
+        seen.add(match[1])
+        records.append(
+            {
+                "registration_id": hashlib.sha256(match[1].encode()).hexdigest()[:24],
+                "status": match[2].lower(),
+            }
+        )
+    return records

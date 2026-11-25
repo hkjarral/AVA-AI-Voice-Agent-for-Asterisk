@@ -43,7 +43,7 @@ def exchange(tmp_path,monkeypatch,reply,*,command=None,arg=None,timeout=1):
 
 def test_framing_and_closed_set(tmp_path,monkeypatch):
     assert {c.value for c in ctl.Command} == {'core show version','core show settings','core show channels count',
-        'http show status','dialplan reload','module reload res_ari.so','dialplan show','dialplan show {number}@from-internal','ari show users','ari show apps'}
+        'http show status','pjsip show registrations','dialplan reload','module reload res_ari.so','dialplan show','dialplan show {number}@from-internal','ari show users','ari show apps'}
     def reply(client):
         client.sendall(b'fixture/123/20.20.1\n')
         payload = client.recv(512)

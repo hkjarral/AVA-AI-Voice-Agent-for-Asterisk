@@ -1,0 +1,132 @@
+"""First curated read only: sanitized outbound PJSIP registration evidence.
+
+No command argument, route, chat delivery, background polling or action writer.
+The operator switch defaults off. Human callers need config.read; unattended
+monitoring must define its own explicit authority before consuming this source.
+"""
+
+import asyncio
+import os
+import time
+from typing import Literal
+
+from fastapi import HTTPException
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from services import pbx_detect, pbx_launcher
+
+
+class Registration(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    registration_id: str = Field(strict=True, pattern=r"^[0-9a-f]{24}$")
+    status: Literal["registered", "unregistered", "rejected", "stopped"]
+
+
+class RegistrationObservation(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    schema_version: Literal[1] = 1
+    observed_at: float
+    coverage: Literal["known", "unknown"]
+    registrations: list[Registration] = Field(default_factory=list, max_length=500)
+    reason: (
+        Literal[
+            "disabled",
+            "busy",
+            "remote_host",
+            "unavailable",
+            "invalid_evidence",
+            "socket_identity_unverified",
+        ]
+        | None
+    ) = None
+
+    @model_validator(mode="after")
+    def coherent(self):
+        ids = [r.registration_id for r in self.registrations]
+        if len(ids) != len(set(ids)) or (
+            self.coverage == "unknown" and self.registrations
+        ):
+            raise ValueError("Invalid registration evidence")
+        return self
+
+
+def _unknown(reason):
+    return RegistrationObservation(
+        observed_at=time.time(), coverage="unknown", reason=reason
+    )
+
+
+async def _local():
+    return await asyncio.to_thread(pbx_detect._local_ari_host)
+
+
+async def _observe():
+    try:
+        if not await _local():
+            return _unknown("remote_host")
+        paths = pbx_launcher.HostPaths(config=None, socket=pbx_detect.DEFAULT_SOCKET)
+        probe = await pbx_launcher.run_helper(
+            {"op": "probe_socket"},
+            paths=paths,
+            ids=pbx_launcher.HostIds(65534, 65534),
+            read_only=True,
+        )
+        if (
+            not isinstance(probe, dict)
+            or probe.get("ok") is not True
+            or not isinstance(probe.get("result"), dict)
+        ):
+            return _unknown("unavailable")
+        identity = probe["result"]
+        if (
+            set(identity) != {"socket_uid", "socket_gid", "socket_mode"}
+            or any(
+                type(identity[k]) is not int or not 0 < identity[k] < 2**32 - 1
+                for k in ("socket_uid", "socket_gid")
+            )
+            or type(identity["socket_mode"]) is not int
+            or not 0 <= identity["socket_mode"] <= 0o7777
+        ):
+            return _unknown("socket_identity_unverified")
+        reply = await pbx_launcher.run_helper(
+            {"op": "registrations"},
+            paths=paths,
+            ids=pbx_launcher.HostIds(identity["socket_uid"], identity["socket_gid"]),
+            read_only=True,
+        )
+        if not isinstance(reply, dict) or reply.get("ok") is not True:
+            return _unknown("unavailable")
+        data = reply.get("result")
+        if (
+            not isinstance(data, dict)
+            or set(data) != {"registrations"}
+            or not isinstance(data["registrations"], list)
+        ):
+            return _unknown("invalid_evidence")
+        return RegistrationObservation(
+            observed_at=time.time(),
+            coverage="known",
+            registrations=data["registrations"],
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        # Never return socket paths, server URIs, auth names or helper stderr.
+        return _unknown("unavailable")
+
+
+_pending = None
+
+
+async def read_registrations(principal):
+    global _pending
+    if principal.kind != "user" or not principal.has("config.read"):
+        raise HTTPException(403, "Configuration read permission is required.")
+    if os.getenv("AAVA_PBX_REGISTRATION_READ_ENABLED", "").lower() != "true":
+        return _unknown("disabled")
+    # One bounded helper sequence per process, with no queued requests. Keep it
+    # owned after caller cancellation because a launcher thread can still run.
+    if _pending is not None and not _pending.done():
+        return _unknown("busy")
+    _pending = asyncio.create_task(_observe(), name="pbx-registration-read")
+    return await asyncio.shield(_pending)
