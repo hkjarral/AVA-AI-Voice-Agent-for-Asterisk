@@ -110,7 +110,7 @@ SHAPES = {
     for label in (
         "webhook-path", "url-query", "header-apikey", "header-x-auth", "query-code",
         "query-sig", "body-bearer", "template-provider-key", "mcp-env", "mcp-arg",
-        "url-userinfo", "service-account-json", "ws-extra-header",
+        "url-userinfo", "service-account-json", "ws-extra-header", "frogman-token",
     )
 }
 
@@ -686,6 +686,19 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
     assert status == 200
     _assert_clean(response)
     assert json.loads(response)["coverage"] == "unknown"
+    status, response = await _request(app, "/api/frogman/settings", named_admin_token)
+    assert status == 200
+    status, response = await _request(
+        app, "/api/frogman/settings", named_admin_token, method="PUT",
+        payload={"enabled": False, "expected": json.loads(response)["version"],
+                 "origin": "https://connector.example.invalid", "token": SHAPES["frogman-token"]},
+    )
+    assert status == 200 and json.loads(response)["token_set"] is True
+    _assert_clean(response)
+    for route in ("/api/frogman/groups", "/api/frogman/settings", "/api/frogman/status"):
+        status, response = await _request(app, route, named_admin_token)
+        assert status == 200
+        _assert_clean(response)
     form = urlencode({"username": viewer.username, "password": password}).encode()
     status, body = await _request(app, "/api/auth/login", form=form)
     assert status == 200, "Synthetic viewer login failed"
@@ -960,9 +973,10 @@ async def _scan(root, report):
                 _assert_clean(json.dumps(projection).encode())
             else:
                 _assert_clean(body)
-            # This scan uses the recovery account. The phone directory requires
-            # a named administrator, whose successful response is checked above.
-            expected = 403 if path == "/api/chat/phone-lines" else OFFLINE_STATUS.get(path, 200)
+            # The recovery account cannot read these named-administrator views.
+            # Both successful responses are scanned with a named account above.
+            named_admin_only = {"/api/chat/phone-lines", "/api/frogman/groups"}
+            expected = 403 if path in named_admin_only else OFFLINE_STATUS.get(path, 200)
             assert status == expected
             if status == 422:
                 assert not isinstance(json.loads(body).get("detail"), list), "required query input failed validation"
