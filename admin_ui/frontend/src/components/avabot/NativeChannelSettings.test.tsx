@@ -63,3 +63,12 @@ it('requires a zero-parameter Cloud notification acknowledgement and clears all 
     await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({
         template_name:null,template_language:null,template_layout:null})));
 });
+it('shows explicit operator commands for the local profile and saves only its internal origin',async()=>{
+    vi.mocked(axios.put).mockResolvedValue({});
+    render(<NativeChannelSettings channel="whatsapp" status={{...base,api_key_set:true,instance:'fixture',sending_number:'10000000000'}} refresh={vi.fn()}/>);
+    fireEvent.change(screen.getByLabelText('Evolution hosting'),{target:{value:'local'}});
+    expect(screen.getByText(/create-instance INSTANCE/)).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button',{name:'Save WhatsApp settings'}));
+    await waitFor(()=>expect(axios.put).toHaveBeenCalledWith('/api/chat/bot/channels/whatsapp',expect.objectContaining({url:'http://evolution-api:8080'})));
+});

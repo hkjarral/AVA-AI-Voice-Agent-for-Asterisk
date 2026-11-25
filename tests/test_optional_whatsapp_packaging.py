@@ -1,0 +1,232 @@
+"""Offline operator package checks. The real Compose resolver never starts a service."""
+
+import json
+import os
+from pathlib import Path
+import shutil
+import runpy
+import subprocess
+import sys
+
+import pytest
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def test_whatsapp_profile_is_optional_and_isolates_native_server_from_signed_bridge():
+    base = yaml.safe_load((ROOT / "docker-compose.yml").read_text())
+    overlay = yaml.safe_load((ROOT / "docker-compose.whatsapp.yml").read_text())
+    assert set(overlay["services"]) == {
+        "evolution-api",
+        "whatsapp-db",
+        "whatsapp-cache",
+    }
+    for service in overlay["services"].values():
+        assert service["profiles"] == ["whatsapp"] and "@sha256:" in service["image"]
+        assert not {"ports", "privileged", "network_mode", "devices"} & service.keys()
+        assert "bot_bridge" not in service["networks"]
+    assert base["networks"]["whatsapp_client"]["internal"] is True
+    assert "whatsapp_client" in base["services"]["ava_bot"]["networks"]
+    assert all(
+        "whatsapp_client" not in (s.get("networks") or {})
+        for n, s in base["services"].items()
+        if n != "ava_bot"
+    )
+    assert overlay["networks"]["whatsapp_data"]["internal"] is True
+    assert set(overlay["services"]["whatsapp-db"]["networks"]) == {"whatsapp_data"}
+    assert set(overlay["services"]["whatsapp-cache"]["networks"]) == {"whatsapp_data"}
+    assert set(overlay["services"]["evolution-api"]["networks"]) == {
+        "whatsapp_client",
+        "whatsapp_data",
+        "whatsapp_egress",
+    }
+
+
+def test_private_setup_and_real_compose_resolution_without_a_daemon(tmp_path):
+    private = tmp_path / "private"
+    project = tmp_path / "project"
+    project.mkdir()
+    for name in ("docker-compose.yml", "docker-compose.whatsapp.yml"):
+        shutil.copyfile(ROOT / name, project / name)
+    (project / ".env").write_text("COMPOSE_PROJECT_NAME=fixture_whatsapp\n")
+    tool = [
+        sys.executable,
+        str(ROOT / "scripts" / "optional-whatsapp.py"),
+        "--state-dir",
+        str(private),
+    ]
+    first = subprocess.run([*tool, "init"], capture_output=True, text=True, check=True)
+    key = (
+        (private / "evolution.env")
+        .read_text()
+        .split("AUTHENTICATION_API_KEY=")[1]
+        .splitlines()[0]
+    )
+    assert len(key) >= 32 and key not in first.stdout + first.stderr
+    assert private.stat().st_mode & 0o077 == 0
+    for file in private.iterdir():
+        assert file.stat().st_mode & 0o077 == 0
+    original = (private / "postgres.env").read_text()
+    subprocess.run([*tool, "init"], capture_output=True, check=True)
+    assert (private / "postgres.env").read_text() == original
+    binary = shutil.which("docker-compose")
+    if not binary and not shutil.which("docker"):
+        pytest.skip("Compose CLI unavailable")
+    compose = [binary] if binary else ["docker", "compose"]
+    if subprocess.run([*compose, "version"], capture_output=True).returncode:
+        pytest.skip("Compose CLI unavailable")
+    env = {**os.environ, "AVA_WHATSAPP_STATE_DIR": str(private)}
+
+    def model(*args):
+        out = subprocess.check_output(
+            [
+                *compose,
+                "-f",
+                "docker-compose.yml",
+                "-f",
+                "docker-compose.whatsapp.yml",
+                *args,
+                "config",
+                "--format",
+                "json",
+            ],
+            cwd=project,
+            env=env,
+        )
+        return json.loads(out)
+
+    env["AVA_WHATSAPP_STATE_DIR"] = str(tmp_path / "unconfigured")
+    default = model()
+    env["AVA_WHATSAPP_STATE_DIR"] = str(private)
+    assert "evolution-api" not in default["services"]
+    enabled = model("--profile", "ava-bot", "--profile", "whatsapp")
+    assert enabled["name"] == "fixture_whatsapp"
+    assert (
+        enabled["services"]["evolution-api"]["environment"]["AUTHENTICATION_API_KEY"]
+        == key
+    )
+    assert all(
+        key not in repr(s)
+        for n, s in enabled["services"].items()
+        if n != "evolution-api"
+    )
+
+
+def test_only_explicit_local_commands_touch_the_operator_project_and_instance_key_stays_private(
+    tmp_path,
+):
+    private = tmp_path / "private"
+    commands = tmp_path / "actions.jsonl"
+    docker = tmp_path / "docker"
+    docker.write_text("""#!/usr/bin/env python3
+import json, os, pathlib, sys
+args=sys.argv[1:]
+record={'operation':next(i for i in ('up','stop','exec') if i in args),'project':os.environ['COMPOSE_PROJECT_NAME']}
+if record['operation']=='exec':
+    payload=json.load(sys.stdin)
+    key=(pathlib.Path(os.environ['AVA_WHATSAPP_STATE_DIR'])/'frontdesk.key').read_text().strip()
+    assert key==payload['token'] and key not in repr(args)
+    assert 'AUTHENTICATION_API_KEY' in args[-1] and payload['integration']=='WHATSAPP-BAILEYS'
+    record['events']=sorted(payload['websocket']['events'])
+    print('Private native response must stay hidden')
+else:
+    record['services']=args[-3:]
+with open(os.environ['FIXTURE_COMPOSE_ACTIONS'],'a') as out:out.write(json.dumps(record)+'\\n')
+""")
+    docker.chmod(0o700)
+    env = {
+        **os.environ,
+        "PATH": str(tmp_path) + os.pathsep + os.environ["PATH"],
+        "COMPOSE_PROJECT_NAME": "fixture_whatsapp",
+        "FIXTURE_COMPOSE_ACTIONS": str(commands),
+    }
+    tool = [
+        sys.executable,
+        str(ROOT / "scripts" / "optional-whatsapp.py"),
+        "--state-dir",
+        str(private),
+    ]
+    subprocess.run([*tool, "init"], env=env, capture_output=True, check=True)
+    assert not commands.exists()
+    for args in (
+        ["start"],
+        ["create-instance", "frontdesk"],
+        ["create-instance", "frontdesk"],
+        ["stop"],
+    ):
+        result = subprocess.run(
+            [*tool, *args], env=env, capture_output=True, text=True, check=True
+        )
+        assert "Private native response" not in result.stdout + result.stderr
+    receipts = [json.loads(line) for line in commands.read_text().splitlines()]
+    assert [r["operation"] for r in receipts] == ["up", "exec", "exec", "stop"]
+    assert all(r["project"] == "fixture_whatsapp" for r in receipts)
+    assert (
+        receipts[0]["services"]
+        == receipts[-1]["services"]
+        == ["evolution-api", "whatsapp-db", "whatsapp-cache"]
+    )
+    assert receipts[1]["events"] == [
+        "CONNECTION_UPDATE",
+        "MESSAGES_UPSERT",
+        "QRCODE_UPDATED",
+    ]
+    assert (private / "frontdesk.key").stat().st_mode & 0o077 == 0
+
+
+@pytest.mark.parametrize("scenario", ["new", "repeated", "claimed"])
+def test_native_instance_provisioner_uses_only_its_requested_scopes(tmp_path, scenario):
+    node = shutil.which("node")
+    if not node:
+        pytest.skip("Node CLI unavailable")
+    program = runpy.run_path(str(ROOT / "scripts" / "optional-whatsapp.py"))[
+        "CREATE_INSTANCE"
+    ]
+    transport = tmp_path / "transport.cjs"
+    transport.write_text("""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+global.fetch = async (address, options) => {
+    const url = new URL(address);
+    assert.equal(url.origin, 'http://127.0.0.1:8080');
+    fs.appendFileSync(process.env.TEST_CALLS, url.pathname + '\\n');
+    if (url.pathname === '/instance/fetchInstances') {
+        assert.equal(options.headers.apikey, 'fixture-instance');
+        assert.equal(url.searchParams.get('instanceName'), 'frontdesk');
+        if (process.env.TEST_SCENARIO === 'repeated') {
+            return {ok:true, json:async()=>[{name:'frontdesk',integration:'WHATSAPP-BAILEYS'}]};
+        }
+        return {ok:false,status:401};
+    }
+    assert.equal(url.pathname, '/instance/create');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.apikey, 'fixture-global');
+    assert.equal(JSON.parse(options.body).token, 'fixture-instance');
+    return {ok:process.env.TEST_SCENARIO === 'new'};
+};
+""")
+    calls = tmp_path / "calls"
+    result = subprocess.run(
+        [node, "-r", str(transport), "-e", program],
+        input=json.dumps(
+            {
+                "instanceName": "frontdesk",
+                "token": "fixture-instance",
+                "integration": "WHATSAPP-BAILEYS",
+            }
+        ),
+        env={
+            **os.environ,
+            "AUTHENTICATION_API_KEY": "fixture-global",
+            "TEST_SCENARIO": scenario,
+            "TEST_CALLS": str(calls),
+        },
+        capture_output=True,
+        text=True,
+    )
+    assert calls.read_text().splitlines() == ["/instance/fetchInstances"] + (
+        [] if scenario == "repeated" else ["/instance/create"]
+    )
+    assert result.returncode == (1 if scenario == "claimed" else 0)
+    assert result.stdout == result.stderr == ""

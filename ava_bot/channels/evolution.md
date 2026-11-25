@@ -13,3 +13,26 @@ Show this notice before pairing and while the channel remains selected. **Linked
 Official Cloud API mode is built to Meta’s and Evolution’s documentation and has not been exercised against a live Meta account by the AVA project. Configure the official webhook on the Evolution server. The adapter initially reports the selected mode as connecting and confirms readiness after receiving a current inbound direct message on the authenticated installation. AVA connects out to the Evolution namespace and does not expose a public webhook.
 
 Outside the customer’s 24-hour window, the scheduler sends only the configured approved notification template in its configured language, with no parameters or customer content. If no template is available or the provider explicitly rejects it, the report is held for the next inbound customer message. If acceptance cannot be determined, the delivery is marked uncertain and the scheduler does not resend it automatically.
+
+## Host a linked-device instance with the optional profile
+
+Select **Local Compose profile** on the WhatsApp card when the deployment operator will host Evolution alongside AVA. The profile supplies Evolution API 2.3.8, PostgreSQL 15.20 and Redis 7.4.12. It uses the deployment’s existing Compose project name. PostgreSQL and Redis share a private data network. The bot reaches Evolution through an internal network separate from its signed connection to Core. Evolution reaches WhatsApp using its own egress network. These services have no published host ports. Use an existing HTTPS Evolution server for official Cloud mode, including the operator’s Meta webhook.
+
+From the deployment checkout, choose a dedicated private state directory outside all project and bind-mounted paths. Use a separate directory for each installation. For example:
+
+```sh
+state_dir="$HOME/.ava-whatsapp"
+python3 scripts/optional-whatsapp.py --state-dir "$state_dir" init
+python3 scripts/optional-whatsapp.py --state-dir "$state_dir" start
+python3 scripts/optional-whatsapp.py --state-dir "$state_dir" create-instance frontdesk
+```
+
+The first command creates mode-0600 database and Evolution credentials in the mode-0700 directory. Repeating it preserves the credentials. The second starts the three optional services. The third creates or verifies the dedicated linked-device instance and stores its scoped key in `frontdesk.key`. Select the local profile in **AVA Bot → Channels → WhatsApp**, enter the instance name and dedicated number, and paste the contents of that instance key into **Evolution API key**. Acknowledge the linked-device risk, enable WhatsApp, and open the current pairing image. Back up the private directory and Docker volumes together. Recreate or update the optional bot with the shipped bot installer if upgrading an older installation, so the bot joins the private client network.
+
+To stop local WhatsApp hosting while preserving the instance and database:
+
+```sh
+python3 scripts/optional-whatsapp.py --state-dir "$state_dir" stop
+```
+
+The pinned versions and their configuration are based on the published [Evolution 2.3.8 release](https://github.com/evolution-foundation/evolution-api/releases/tag/2.3.8), [Evolution environment reference](https://github.com/evolution-foundation/evolution-api/blob/2.3.8/.env.example), [official PostgreSQL image](https://hub.docker.com/_/postgres) and [official Redis image](https://hub.docker.com/_/redis).

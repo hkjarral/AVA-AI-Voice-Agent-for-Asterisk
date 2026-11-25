@@ -172,6 +172,7 @@ services:
     networks:
       bot_bridge:
         ipv4_address: "${AVA_CHAT_BOT_PEER_IP:-172.31.248.2}"
+      whatsapp_client: {}
     restart: unless-stopped
 
   admin_ui:
@@ -219,6 +220,8 @@ services:
     restart: unless-stopped
 
 networks:
+  whatsapp_client:
+    internal: true
   bot_bridge:
     driver: bridge
     ipam:
