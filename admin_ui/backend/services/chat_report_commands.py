@@ -2,9 +2,13 @@
 import re
 from services import chat_links, chat_subscriptions as subs
 
-_SCHEDULE = re.compile(
-    r"(?:send (?:me|us) (?:the |a )?(?:day['’]s summary|daily (?:summary|report)) at |/reports schedule )"
-    r"(\d{1,2})(?::(\d{2}))?\s*(am|pm)? (?:on )?(weekdays|daily|every day)"
+_WEEKDAYS = ("monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday")
+_DAY = r"(?P<days>every day|daily|(?:every )?weekdays?|" + "|".join(_WEEKDAYS) + r")"
+_TIME = r"(?P<hours>\d{1,2})(?::(?P<minutes>\d{2}))?\s*(?P<period>am|pm)?"
+_REQUEST = r"send (?:me|us) (?:(?:the|a) )?(?:day['’]s summary|daily (?:summary|report))"
+_SCHEDULE = (
+    re.compile(rf"(?:{_REQUEST} at |/reports schedule ){_TIME}\s+(?:on )?{_DAY}"),
+    re.compile(rf"(?:{_REQUEST} )?(?:every )?{_DAY} at {_TIME}"),
 )
 _MANAGE = re.compile(r"/reports (pause|resume|cancel|send) ([a-f0-9]{32})")
 _AFTER_CALL = re.compile(r"/reports after-call (all|failed|transferred)(?: for ([a-z0-9_-]{1,64}))?")
@@ -20,21 +24,29 @@ def handle(principal, text):
     confirmed = command.endswith(_CONFIRM)
     if confirmed:
         command = command.removesuffix(_CONFIRM)
-    schedule = _SCHEDULE.fullmatch(command)
+    schedule = next((match for pattern in _SCHEDULE if (match := pattern.fullmatch(command))), None)
     if not schedule and not (command == "/reports" or command.startswith("/reports ")):
         return None
     owner = principal.on_behalf_of.id
     try:
         if schedule:
-            hours, minutes, period, days = schedule.groups()
+            parts = schedule.groupdict()
+            hours, minutes, period = parts["hours"], parts["minutes"], parts["period"]
+            days = parts["days"].removeprefix("every ")
             hour = int(hours)
             if (period and not 1 <= hour <= 12) or (not period and hour>23) or int(minutes or 0)>59:
                 return _HELP
             if period:
                 hour = hour % 12 + (12 if period=="pm" else 0)
             clock = f"{hour:02}:{int(minutes or 0):02}"
-            settings = {"weekdays":list(range(5 if days=="weekdays" else 7)),"local_time":clock}
-            confirmation = f"Report scheduled for {days} at {clock} ({subs._zone()})."
+            if days in _WEEKDAYS:
+                weekdays, label = [_WEEKDAYS.index(days)], f"every {days.title()}"
+            elif days in {"weekday", "weekdays"}:
+                weekdays, label = list(range(5)), "weekdays"
+            else:
+                weekdays, label = list(range(7)), "every day"
+            settings = {"weekdays": weekdays, "local_time": clock}
+            confirmation = f"Report scheduled for {label} at {clock} ({subs._zone()}). Send /reports to manage it."
         elif match := _AFTER_CALL.fullmatch(command):
             settings = {"kind":"after_call","outcome":match[1],"agent":match[2]}
             confirmation = "After-call posts enabled for this conversation."
@@ -54,7 +66,7 @@ def handle(principal, text):
                 return _HELP
             op,handle = action.groups()
             if handle not in rows:
-                return "That subscription is unavailable in this conversation."
+                return "That subscription belongs to another chat or has been removed. Send /reports to see this chat’s subscriptions."
             version = rows[handle]["version"]
             if op=="cancel":
                 subs.cancel(owner,handle,version,actor=principal)

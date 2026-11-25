@@ -237,7 +237,7 @@ async def test_gateway_only_sends_code_built_contact_choices_to_the_same_human(s
     handle = presented["card"]["buttons"][0]["item_id"]
     stranger = {**data, "external_id":"other", "conversation_id":"other", "text":"pick " + handle}
     denied = await gateway.handle_message(stranger)
-    assert denied["text"] == "That card is not yours or has expired."
+    assert denied["text"] == "That card is for another chat or has expired. Repeat your request to get a new one."
     fake.assert_awaited_once()
 
 

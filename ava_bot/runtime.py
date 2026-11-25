@@ -407,13 +407,14 @@ class ChannelSession:
             safe_refusals = (
                 NO_ACCESS,
                 UNAVAILABLE_CHANGE,
-                "That card is not yours or has expired.",
+                "That card is for another chat or has expired. Repeat your request to get a new one.",
                 "Searching contacts by name requires the call content permission.",
                 "AVA cannot read its call history right now. Open AVA, go to System and check the connection list.",
                 "AVA cannot check live calls right now. Open AVA, go to System and check the engine connection.",
                 "AVA cannot read system status right now. Open AVA and check System.",
                 "This question needs a permission your chat does not have. Ask your AVA administrator to check your access.",
-                "Ask AVA is off. Try Calls today, Live calls or System status. For other questions, ask an administrator to enable Ask AVA on the Providers page.",
+                "Ask AVA is off. Try Calls today, Live calls or System status. Send /reports for scheduled summaries. For other questions, ask an administrator to enable Ask AVA on the Providers page.",
+                "The assistant model did not finish. Try your question again. Check the chosen model on the Providers page.",
                 "Too many requests. Please try again later.",
             )
             if result.get("kind") != "text" or reason not in safe_refusals:

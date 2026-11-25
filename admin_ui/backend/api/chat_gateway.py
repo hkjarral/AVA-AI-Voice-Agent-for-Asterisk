@@ -27,7 +27,7 @@ HISTORY_UNREADABLE = "AVA cannot read its call history right now. Open AVA, go t
 LIVE_UNREADABLE = "AVA cannot check live calls right now. Open AVA, go to System and check the engine connection."
 STATUS_UNREADABLE = "AVA cannot read system status right now. Open AVA and check System."
 NO_PERMISSION = "This question needs a permission your chat does not have. Ask your AVA administrator to check your access."
-CHAT_HELP = "Try Calls today, Live calls or System status."
+CHAT_HELP = "Try Calls today, Live calls or System status. Send /reports for scheduled summaries."
 MODEL_HELP = f"Ask AVA is off. {CHAT_HELP} For other questions, ask an administrator to enable Ask AVA on the Providers page."
 TRY_AGAIN = "AVA could not confirm this request. Try again, or open AVA and check System."
 
@@ -231,9 +231,7 @@ async def handle_message(payload):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
         review = re.fullmatch(r"review proposal ([0-9a-f]{32})", question)
         feed_reply = await asyncio.to_thread(chat_call_feed.handle, principal, body.text)
-        report_reply = None
-        if question.startswith(("/reports", "send me ", "send us ")):
-            report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
+        report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
         if feed_reply is not None:
             text, outcome = feed_reply, "completed"
         elif report_reply is not None:
@@ -257,7 +255,7 @@ async def handle_message(payload):
                 if card:
                     outcome, text = "completed", ""
                 elif re.fullmatch(r"pick cc_[a-z]{24}", body.text.strip()):
-                    outcome, text = "withheld", "That card is not yours or has expired."
+                    outcome, text = "withheld", "That card is for another chat or has expired. Repeat your request to get a new one."
                 else:
                     answer = await ask(principal, body.text)
                     card = lookup.card()

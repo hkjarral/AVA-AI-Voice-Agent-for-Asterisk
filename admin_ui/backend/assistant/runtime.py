@@ -124,6 +124,7 @@ def _finding(stage_data, trace, disclosure, *, commentary=None, model=None):
 
 
 ASK_DISABLED = "Ask AVA is off. An administrator can enable it and choose a text provider on the Providers page."
+MODEL_INCOMPLETE = "The assistant model did not finish. Try your question again."
 _CALL_TOOLS = {"get_call", "get_call_stages", "get_call_logs", "compare_calls"}
 
 
@@ -262,7 +263,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                           tool_trace=trace, evidence=evidence)
         return None
 
-    def fallback(reason="The model did not finish."):
+    def fallback(reason=MODEL_INCOMPLETE):
         if model or delivery == "confirmed":
             disclosure = (f"Call data was sent to {label}." if call_id else
                           f"The request was sent to {label}.")

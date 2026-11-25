@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Chat reports accept ordinary scheduling phrases like every weekday at 6pm. Chat now explains how to recover from an expired card, a missing subscription or an incomplete model reply.
+
 - Linked administrators can receive a scoped call card through the existing signed chat delivery scheduler. Call details are projected again just before sending.
 
 - Call feed cards show the recorded outcome, local time, agent, and duration. Caller details and optional model-selected topic summaries follow the linked chat’s permissions. Missed-call filters read the recorded verdict without loading caller identity or transcript columns.
