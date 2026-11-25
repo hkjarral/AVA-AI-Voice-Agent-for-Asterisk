@@ -217,13 +217,24 @@ async def test_home_checks_return_immediately_and_coalesce_cold_and_expired_refr
         return [svc.Check(id="test_call", title="Test", status="pass", detail="Reached.", fix="", source="PBX")]
     monkeypatch.setattr(svc, "run_checks", slow)
     monkeypatch.setattr(svc, "_cache_clock", lambda: now[0])
-    for idx in range(2):
-        assert await asyncio.wait_for(asyncio.gather(svc.cached_checks(), svc.cached_checks()), .2) == [[], []]
-        assert runs == list(range(idx+1))
-        gates[idx].set()
-        await asyncio.sleep(0)
-        assert (await svc.cached_checks())[0].status == "pass"
-        now[0] += 60
+    async def pair():
+        return await asyncio.wait_for(asyncio.gather(svc.cached_checks(), svc.cached_checks()), .2)
+    assert await pair() == [[], []]
+    assert runs == [0]
+    gates[0].set()
+    await asyncio.sleep(0)
+    last = await svc.cached_checks()
+    assert last[0].status == "pass"
+    now[0] = 15
+    assert await pair() == [last, last]
+    now[0] = 74.99
+    assert await pair() == [last, last]
+    now[0] = 75.01
+    assert await pair() == [[], []]
+    assert runs == [0, 1]
+    gates[1].set()
+    await asyncio.sleep(0)
+    assert (await svc.cached_checks())[0].status == "pass"
     await svc.stop_cached_checks()
 
 

@@ -397,26 +397,30 @@ async def run_checks() -> list[Check]:
 
 
 # Each Admin worker has one bounded refresh on its own event loop. Home reads
-# never wait for an ARI login, and never display expired evidence as current.
+# never wait for an ARI login. Serve the last sample briefly during refresh.
 _home_cache = WeakKeyDictionary()
+_HOME_REFRESH_SECONDS = 15
+_HOME_STALE_SECONDS = 60
 
 
 async def cached_checks():
     loop = asyncio.get_running_loop()
-    state = _home_cache.setdefault(loop, {"expires": 0, "checks": [], "task": None})
-    if _cache_clock() < state["expires"]:
-        return state["checks"]
-    if state["task"] is None:
+    state = _home_cache.setdefault(loop, {"refresh_at": 0, "discard_at": 0, "checks": [], "task": None})
+    now = _cache_clock()
+    if now >= state["refresh_at"] and state["task"] is None:
         async def refresh():
             try:
-                state["checks"] = await run_checks()
+                checks = await run_checks()
+                if checks:
+                    state["checks"] = checks
+                    state["discard_at"] = _cache_clock() + _HOME_REFRESH_SECONDS + _HOME_STALE_SECONDS
             except Exception:
-                state["checks"] = []
+                pass  # A failed refresh cannot extend the lifetime of the previous sample.
             finally:
-                state["expires"] = _cache_clock() + 15
+                state["refresh_at"] = _cache_clock() + _HOME_REFRESH_SECONDS
                 state["task"] = None
         state["task"] = loop.create_task(refresh())
-    return []
+    return state["checks"] if now < state["discard_at"] else []
 
 
 async def stop_cached_checks():
