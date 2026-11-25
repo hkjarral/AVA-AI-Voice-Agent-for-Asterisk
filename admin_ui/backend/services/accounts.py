@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 21
+_SCHEMA_VERSION = 22
 
 
 class AccountStore:
@@ -327,6 +327,14 @@ class AccountStore:
                 lease_end INTEGER, updated INTEGER NOT NULL, version INTEGER NOT NULL DEFAULT 1)""")
             db.execute("CREATE INDEX IF NOT EXISTS chat_subscription_channel ON chat_subscriptions(channel,binding)")
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(21,?)", (self._now(),))
+            cols = {column["name"] for column in db.execute("PRAGMA table_info(chat_subscriptions)")}
+            for column, declaration in (("delivery_mode","TEXT"),("notice_accepted","INTEGER NOT NULL DEFAULT 0"),
+                                        ("receipt_generation","INTEGER")):
+                if column not in cols:
+                    db.execute(f"ALTER TABLE chat_subscriptions ADD COLUMN {column} {declaration}")
+            if "last_customer_at" not in {column["name"] for column in db.execute("PRAGMA table_info(chat_links)")}:
+                db.execute("ALTER TABLE chat_links ADD COLUMN last_customer_at INTEGER")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(22,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):

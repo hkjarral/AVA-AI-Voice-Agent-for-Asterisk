@@ -81,6 +81,52 @@ def _zone():
     return str(_get_server_timezone())
 
 
+def report_capabilities(db):
+    timezone_name = _zone()
+    result = {"telegram":{"timezone":timezone_name,"proactive":True,"mode":None,"template_verified":False}}
+    for row in db.execute("SELECT channel,settings,proactive,template_verified FROM chat_channel_settings"):
+        channel = row["channel"]
+        result[channel] = {"timezone":timezone_name,
+            "proactive": bool(row["proactive"]) if channel=="slack" else True,
+            "mode":json.loads(row["settings"]).get("mode") if channel=="whatsapp" else None,
+            "template_verified":bool(row["template_verified"]) if channel=="whatsapp" else False}
+    return result
+
+
+def observe_customer(peer, occurred, *, generation, installation_binding):
+    now = int(_now())
+    if type(occurred) is not int or not now-86400 < occurred <= now:
+        return
+    with chat_links._store().transaction() as db:
+        if not chat_links.active(db,"whatsapp",generation=generation,installation_binding=installation_binding):
+            return
+        link = db.execute("""UPDATE chat_links SET last_customer_at=? WHERE channel='whatsapp'
+            AND external_id=? AND installation_binding=? AND COALESCE(last_customer_at,0)<? RETURNING id""",
+                          (occurred,peer,installation_binding,occurred)).fetchone()
+        if link:
+            db.execute("""UPDATE chat_subscriptions SET state='due',notice_accepted=0,reason=NULL,updated=?
+                WHERE link_id=? AND state='held' AND reason IN
+                ('customer_window_unverified','awaiting_customer','template_unavailable')""",
+                       (now,link[0]))
+
+
+def _delivery_mode(db, actor, now):
+    if actor.channel != "whatsapp":
+        return {"mode":"text"}
+    row = db.execute("SELECT settings FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()
+    config = json.loads(row[0])
+    if config.get("mode") == "WHATSAPP-BAILEYS":
+        return {"mode":"text"}
+    if config.get("mode") != "WHATSAPP-BUSINESS" or actor.group_id:
+        return None
+    stamp = db.execute("SELECT last_customer_at FROM chat_links WHERE id=?",(actor.link_id,)).fetchone()[0]
+    if stamp is not None and now-86400 < stamp <= now:
+        return {"mode":"text"}
+    if config.get("template_layout")=="report_notice_no_parameters" and config.get("template_name") and config.get("template_language"):
+        return {"mode":"template", "template":{"name":config["template_name"],"language":config["template_language"]}}
+    return None
+
+
 def latest(now, after, zone_name, weekdays, clock):
     """Most recent eligible civil minute. Fold zero is the first repeated minute."""
     zone = ZoneInfo(zone_name)
@@ -189,7 +235,7 @@ def send_now(owner, handle):
     with chat_links._store().transaction() as db:
         now = int(_now())
         _expire(db,now)
-        changed = db.execute("""UPDATE chat_subscriptions SET manual=?,state='due',reason=NULL,receipt=NULL,
+        changed = db.execute("""UPDATE chat_subscriptions SET manual=?,state='due',reason=NULL,receipt=NULL,notice_accepted=0,
             updated=? WHERE handle=? AND owner=? AND paused=0 AND state NOT IN ('claimed','attempted')
             AND binding IN (SELECT binding FROM active_chat_installations)""",(now,now,handle,owner))
         if not changed.rowcount:
@@ -197,7 +243,7 @@ def send_now(owner, handle):
 
 
 def _due(row, now, zone):
-    if row["paused"] or row["state"] in {"claimed","attempted"}:
+    if row["paused"] or row["notice_accepted"] or row["state"] in {"claimed","attempted"}:
         return None
     if row["state"] == "held" and now < row["updated"] + LEASE:
         return None
@@ -236,18 +282,30 @@ def _prepare(cmd):
             row = db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? AND handle=?",
                              (*scope,cmd.handle)).fetchone()
         else:
-            row = db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? AND receipt=?",
-                             (*scope,_digest(cmd.receipt))).fetchone()
+            row = db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? AND receipt=? AND receipt_generation=?",
+                             (*scope,_digest(cmd.receipt),cmd.generation)).fetchone()
         if not row:
             raise Conflict()
         state, occurrence = row["state"], row["occurrence"]
         if cmd.op == "finish":
+            if state=="held" and row["notice_accepted"] and cmd.outcome=="sent":
+                return {"state":"sent"}
             if state == cmd.outcome:
                 return {"state":state}
             if state != "attempted" and not (state=="claimed" and cmd.outcome=="held"):
                 raise Conflict()
             if cmd.outcome=="held":
-                return _held(db,row,now,"delivery_unavailable")
+                reason = "template_unavailable" if row["delivery_mode"]=="template" else "delivery_unavailable"
+                return _held(db,row,now,reason)
+            if cmd.outcome=="sent" and row["delivery_mode"]=="template":
+                db.execute("UPDATE chat_channel_settings SET template_verified=1 WHERE channel='whatsapp'")
+                db.execute("UPDATE chat_subscriptions SET notice_accepted=1 WHERE handle=?", (row["handle"],))
+                _held(db,row,now,"awaiting_customer")
+                # An inbound customer message can land between native acceptance and finish.
+                actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],*scope)
+                if actor and _delivery_mode(db,actor,now)=={"mode":"text"}:
+                    db.execute("UPDATE chat_subscriptions SET notice_accepted=0,reason=NULL,state='due' WHERE handle=?",(row["handle"],))
+                return {"state":"sent"}
             db.execute("""UPDATE chat_subscriptions SET state=?,lease_end=NULL,reason=?,updated=?,manual=NULL,
                        last_occurrence=max(last_occurrence,occurrence) WHERE handle=?""",
                        (cmd.outcome,"unknown_delivery" if cmd.outcome=="uncertain" else None,now,row["handle"]))
@@ -261,17 +319,17 @@ def _prepare(cmd):
         actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],*scope)
         if actor is None:
             return _held(db,row,now,"link_or_grant_changed")
-        if cmd.channel == "whatsapp":
-            settings = db.execute("SELECT settings FROM chat_channel_settings WHERE channel='whatsapp'").fetchone()
-            if not settings or json.loads(settings[0]).get("mode") != "WHATSAPP-BAILEYS":
-                return _held(db,row,now,"customer_window_unverified")
+        mode = _delivery_mode(db,actor,now)
+        if mode is None:
+            return _held(db,row,now,"customer_window_unverified")
         if cmd.op == "claim":
             receipt = secrets.token_urlsafe(32)
             db.execute("""UPDATE chat_subscriptions SET state='claimed',reason=NULL,receipt=?,occurrence=?,
-                       lease_end=?,updated=? WHERE handle=?""",(_digest(receipt),occurrence,now+LEASE,now,row["handle"]))
+                       lease_end=?,updated=?,receipt_generation=?,delivery_mode=? WHERE handle=?""",
+                       (_digest(receipt),occurrence,now+LEASE,now,cmd.generation,mode["mode"],row["handle"]))
         else:
             receipt = cmd.receipt
-        return actor, occurrence, receipt
+        return actor, occurrence, receipt, mode
 
 
 async def _report_text(principal, occurrence):
@@ -291,7 +349,7 @@ async def _report_text(principal, occurrence):
             f"{round(stats.get('avg_duration_seconds') or 0)} seconds.")
 
 
-def _authorize_payload(cmd, actor, occurrence, receipt, text):
+def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
     # Projection can perform I/O. Check the same lease, identity and current grants afterwards.
     store = chat_links._store()
     with store.transaction() as db:
@@ -303,11 +361,13 @@ def _authorize_payload(cmd, actor, occurrence, receipt, text):
             raise Conflict()
         if row["paused"] or not chat_authority.current_in(db,store,actor):
             return _held(db,row,now,"link_or_grant_changed")
+        if _delivery_mode(db,actor,now) != mode:
+            return _held(db,row,now,"customer_window_unverified")
         if cmd.op=="attempt":
-            db.execute("UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=? WHERE handle=?",
-                       (now+LEASE,now,row["handle"]))
+            db.execute("UPDATE chat_subscriptions SET state='attempted',lease_end=?,updated=?,delivery_mode=? WHERE handle=?",
+                       (now+LEASE,now,mode["mode"],row["handle"]))
         return {"receipt":receipt,"destination":actor.group_id or actor.external_id,
-                "destination_kind":"group" if actor.group_id else "direct","mode":"text","text":text}
+                "destination_kind":"group" if actor.group_id else "direct",**mode,**({"text":text} if mode["mode"]=="text" else {})}
 
 
 async def exchange(payload):
@@ -315,6 +375,6 @@ async def exchange(payload):
     prepared = await asyncio.to_thread(_prepare,cmd)
     if isinstance(prepared,dict):
         return prepared
-    actor, occurrence, receipt = prepared
-    text = await _report_text(actor,occurrence)
-    return await asyncio.to_thread(_authorize_payload,cmd,actor,occurrence,receipt,text)
+    actor, occurrence, receipt, mode = prepared
+    text = await _report_text(actor,occurrence) if mode["mode"]=="text" else None
+    return await asyncio.to_thread(_authorize_payload,cmd,actor,occurrence,receipt,mode,text)

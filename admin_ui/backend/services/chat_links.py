@@ -123,7 +123,10 @@ def list_links(owner=None):
         if owner is not None:
             sql += " AND account_id=?"
             params = (owner,)
-        return [dict(row) for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
+        from services.chat_subscriptions import report_capabilities
+        capabilities = report_capabilities(db)
+        return [{**dict(row), "report":capabilities[row["channel"]]}
+                for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
 
 
 def remove_link(link_id, *, owner=None):

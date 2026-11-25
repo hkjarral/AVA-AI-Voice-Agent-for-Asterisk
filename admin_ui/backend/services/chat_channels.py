@@ -33,6 +33,9 @@ class Slack(Update):
 
 
 class WhatsApp(Update):
+    template_name: str | None = Field(None, pattern=r"^[a-z0-9_]{1,128}$")
+    template_language: str | None = Field(None, pattern=r"^[a-z]{2,3}(?:_[A-Z]{2})?$")
+    template_layout: Literal["report_notice_no_parameters"] | None = None
     url: str | None = Field(None, max_length=512)
     instance: str | None = Field(None, pattern=r"^[A-Za-z0-9_-]{1,80}$")
     mode: Literal["WHATSAPP-BAILEYS", "WHATSAPP-BUSINESS"] | None = None
@@ -101,6 +104,10 @@ def configure(channel, payload, *, actor):
         old = json.loads(row["settings"])
         updates = body.model_dump(exclude={"expected", "enabled"}, exclude_unset=True)
         config = {k:v for k,v in {**old, **updates}.items() if v is not None}
+        if channel == "whatsapp":
+            template_fields = {"template_name","template_language","template_layout"}
+            if config.keys() & template_fields and not template_fields <= config.keys():
+                raise ValueError("Set the approved template name, language and fixed layout together.")
         if channel == "whatsapp" and any(old.get(k) != config.get(k) for k in ("url","instance","mode","sending_number")):
             config["risk_acknowledged"] = updates.get("risk_acknowledged") is True
         enabled = bool(row["enabled"]) if body.enabled is None else body.enabled

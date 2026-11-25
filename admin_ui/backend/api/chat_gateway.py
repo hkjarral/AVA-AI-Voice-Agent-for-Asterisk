@@ -61,6 +61,14 @@ class Delivery(Sender):
 
 
 class Message(Sender):
+    customer_message_at: int | None = Field(default=None, gt=0, lt=2**53)
+
+    @model_validator(mode="after")
+    def customer_event(self):
+        if self.customer_message_at is not None and (self.channel != "whatsapp" or self.is_group):
+            raise ValueError("A customer timestamp requires a WhatsApp direct message")
+        return self
+
     want_receipt: bool = False
     text: str = Field(min_length=1, max_length=4000)
 
@@ -129,6 +137,9 @@ async def handle_message(payload):
         await asyncio.to_thread(assistant_actions.count_unlinked, body.channel, generation=body.generation,
                                 installation_binding=body.installation_binding)
         return reply(UNLINKED)
+    if body.customer_message_at is not None:
+        await asyncio.to_thread(chat_subscriptions.observe_customer,body.external_id,body.customer_message_at,
+                                generation=body.generation,installation_binding=body.installation_binding)
     if not await asyncio.to_thread(chat_authority.admit, account_id, body.channel):
         return await finish("rate_limited", SLOW)
     card = None
