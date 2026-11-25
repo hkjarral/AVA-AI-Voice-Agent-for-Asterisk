@@ -5,6 +5,7 @@ import asyncio
 import hashlib
 import re
 import time
+from collections import OrderedDict
 
 from .channels.base import Button, ButtonPress, Card
 from .channels.telegram import TelegramChannel
@@ -16,6 +17,7 @@ REDEEM = "/internal/chat/redeem"
 MESSAGE = "/internal/chat/message"
 POLL_SECONDS = 15
 LAPSED = "Your AVA Bot license has lapsed. Ask your administrator to extend it in AVA Bot settings."
+NO_ACCESS = "This chat has no access. Link your account in AVA or ask your administrator."
 LINK = re.compile(r"avl_[a-zA-Z0-9_-]{22}")
 HANDLE = re.compile(r"cc_[a-z]{24}")
 
@@ -66,10 +68,12 @@ def _card(obj):
 
 
 class Runtime:
-    def __init__(self, core, *, make_channel=_channel, clock=time.time):
+    def __init__(self, core, *, make_channel=_channel, clock=time.time, monotonic=time.monotonic):
         self.core = core
         self.make_channel = make_channel
         self.clock = clock
+        self.monotonic = monotonic
+        self.denied = OrderedDict()
         self.channel = None
         self.binding = None
         self.authority = None
@@ -79,6 +83,7 @@ class Runtime:
         self.count = 0
 
     async def close(self):
+        self.denied.clear()
         channel, self.channel = self.channel, None
         self.binding = self.authority = self.first = self.key = None
         self.invalid_key = False
@@ -131,6 +136,7 @@ class Runtime:
                     if self.channel is not channel:
                         raise ValueError("expired_channel")
                     # Invalidate in-flight business work even when the same Telegram bot reconnects.
+                    self.denied.clear()
                     self.authority = None
                     cmd = {**binding, "op": "connected", "bot_id": str(bot_id)}
                     if username is not None:
@@ -194,12 +200,15 @@ class Runtime:
             text = "pick " + event.item_id
         else:
             text = event.text.strip()
+        cache_key = (event.user, event.conversation)
         code = text.removeprefix("/start ")
         if text.startswith("/start avl_") or text.startswith("avl_"):
             linked = False
             if event.group is None and LINK.fullmatch(code):
                 result = await self.core.post(REDEEM, {**sender, "code": code})
                 linked = result.get("linked") is True
+                if linked and self.authority is authority:
+                    self.denied.pop(cache_key, None)
             if self.authority is authority:
                 await channel.send_text(
                     event.conversation,
@@ -209,6 +218,8 @@ class Runtime:
                         else "Send a current linking code in a direct chat."
                     ),
                 )
+            return
+        if event.group is None and self.denied.get(cache_key, 0) > self.monotonic():
             return
         if event.group is None and text == "/start ava_test_calls":
             text = "How many calls today?"
@@ -226,11 +237,16 @@ class Runtime:
         if not isinstance(receipt, str) or not re.fullmatch(r"[a-zA-Z0-9_-]{32}", receipt):
             reason = result.get("text")
             safe_refusals = (
-                "This chat has no access. Link your account in AVA or ask your administrator.",
+                NO_ACCESS,
                 "Too many requests. Please try again later.",
             )
             if result.get("kind") != "text" or reason not in safe_refusals:
                 reason = "This request is unavailable."
+            if reason == NO_ACCESS and event.group is None:
+                self.denied[cache_key] = self.monotonic() + 5
+                self.denied.move_to_end(cache_key)
+                if len(self.denied) > 4096:
+                    self.denied.popitem(last=False)
             await channel.send_text(event.conversation, reason)
             return
         admission = await self.core.post(

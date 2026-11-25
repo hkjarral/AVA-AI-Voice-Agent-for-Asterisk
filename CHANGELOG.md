@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Chat adapters now serve up to four distinct senders concurrently, retain order per sender, and briefly suppress repeated direct requests from an unlinked sender.
+
 - The signed bot handshake returns the latest time Core has observed, including after a restart or a backward host-clock adjustment.
 
 - AVA Bot can verify installation-specific extensions with the offline issuer’s public key.

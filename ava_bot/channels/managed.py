@@ -4,7 +4,7 @@
 import asyncio
 import math
 import time
-from collections import OrderedDict
+from collections import OrderedDict, deque
 from dataclasses import dataclass
 from typing import Awaitable, Callable, Protocol
 from .base import Capabilities, Card, ChannelHealth, Event, OnEvent, SentRef
@@ -25,6 +25,47 @@ class Peer(Protocol):
     async def close(self) -> None: ...
     async def send(self, conversation: str, value: str | Card) -> SentRef: ...
     async def edit(self, ref: SentRef, value: str | Card) -> SentRef: ...
+
+
+class SenderWork:
+    """Round-robin across ready senders; one active handler per sender."""
+
+    def __init__(self):
+        self.lanes = {}
+        self.ready = asyncio.Queue(maxsize=64)
+        self.size = 0
+        self.space = asyncio.Event()
+        self.space.set()
+
+    async def admit(self, event):
+        if len(self.lanes.get(event.user, ())) >= 4:
+            return False
+        await self.space.wait()
+        return True
+
+    def submit(self, event):
+        lane = self.lanes.get(event.user)
+        if lane is None:
+            lane = self.lanes[event.user] = deque()
+            self.ready.put_nowait(event.user)
+        lane.append(event)
+        self.size += 1
+        if self.size == 64:
+            self.space.clear()
+
+    async def next(self):
+        user = await self.ready.get()
+        return self.lanes[user][0]
+
+    def finish(self, event):
+        lane = self.lanes[event.user]
+        lane.popleft()
+        self.size -= 1
+        self.space.set()
+        if lane:
+            self.ready.put_nowait(event.user)
+        else:
+            del self.lanes[event.user]
 
 
 class ManagedChannel:
@@ -67,7 +108,7 @@ class ManagedChannel:
     async def edit(self, ref: SentRef, value: str | Card) -> SentRef:
         return await self._peer.edit(ref, value)
 
-    async def _deliver(self, delivery, activated, seen, queue, slots):
+    async def _deliver(self, delivery, activated, seen, work):
         now = self._clock()
         while seen and next(iter(seen.values())) < now - self._max_age - 60:
             seen.popitem(last=False)
@@ -86,18 +127,16 @@ class ManagedChannel:
         if len(seen) >= self._max_seen:
             # Never acknowledge unseen work when the dedupe window is full.
             raise ConnectionError
-        await slots.acquire()
-        try:
-            await delivery.acknowledge()
-        except BaseException:
-            slots.release()
-            raise
+        admitted = await work.admit(delivery.event)
+        await delivery.acknowledge()
         seen[delivery.id] = now
-        queue.put_nowait(delivery.event)
+        # An overloaded sender's repeats must not refill a lane or starve another sender.
+        if admitted:
+            work.submit(delivery.event)
 
-    async def _process(self, on_event, queue, slots):
+    async def _process(self, on_event, work):
         while True:
-            event = await queue.get()
+            event = await work.next()
             try:
                 await on_event(event)
                 if self._health.state == "degraded":
@@ -106,16 +145,16 @@ class ManagedChannel:
                 if self._health.state in {"ready", "degraded"}:
                     self._health = ChannelHealth("degraded", "handler_failed")
             finally:
-                slots.release()
+                work.finish(event)
 
     async def _run(self, activated, on_event):
-        queue = asyncio.Queue(maxsize=64)
-        slots = asyncio.Semaphore(queue.maxsize)
+        work = SenderWork()
         async with asyncio.TaskGroup() as group:
-            group.create_task(self._process(on_event, queue, slots))
-            await self._receive(activated, queue, slots)
+            for _ in range(4):
+                group.create_task(self._process(on_event, work))
+            await self._receive(activated, work)
 
-    async def _receive(self, activated, queue, slots):
+    async def _receive(self, activated, work):
         seen = OrderedDict()
         delay = 1
         while True:
@@ -124,7 +163,7 @@ class ManagedChannel:
                 self._health = ChannelHealth("ready", self._health.last_error)
                 while True:
                     delivery = await self._peer.receive()
-                    await self._deliver(delivery, activated, seen, queue, slots)
+                    await self._deliver(delivery, activated, seen, work)
                     delay = 1
             except Exception:
                 self._health = ChannelHealth("reconnecting", "connection_failed")
