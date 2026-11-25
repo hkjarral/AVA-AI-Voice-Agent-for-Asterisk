@@ -209,3 +209,101 @@ def test_stale_or_future_customer_evidence_cannot_open_the_window(cloud):
     service.observe_customer(peer,clock[0],**{**origin,"generation":origin["generation"]+1})
     with AccountStore().transaction() as db:
         assert db.execute("SELECT last_customer_at FROM chat_links WHERE external_id=?",(peer,)).fetchone()[0] is None
+
+
+@pytest.mark.parametrize(("clock","quiet"), [("22:00",True),("03:00",True),("06:00",False),("14:30",False)])
+def test_quiet_hours_wrap_midnight_without_suppressing_the_end_minute(clock, quiet):
+    from services.chat_subscriptions import quiet_now
+    n = datetime.fromisoformat("2026-11-24T"+clock+"+00:00").timestamp()
+    assert quiet_now(n,"UTC","22:00","06:00") == quiet
+
+
+def test_after_call_subscriptions_round_trip_the_filter_and_reject_invalid_combinations(reports):
+    from pydantic import ValidationError
+    service, owner, link, *_ = reports
+    spec = service.ReportInput(link_id=link,kind="after_call",agent="front-desk",outcome="failed")
+    key = service.subscribe(owner,spec)["handle"]
+    assert key == service.subscribe(owner,spec)["handle"]
+    item = next(r for r in service.mine(owner) if r["handle"]==key)
+    assert (item["kind"],item["agent"],item["outcome"]) == ("after_call","front-desk","failed")
+    with pytest.raises(ValidationError):
+        service.ReportInput(link_id=link,kind="alert",quiet_start="07:30")
+    with pytest.raises(ValidationError):
+        service.ReportInput(link_id=link,kind="scheduled",weekdays=[0],local_time="08:00",outcome="failed")
+
+
+@pytest.mark.asyncio
+async def test_scheduled_numbers_preview_but_optional_narrative_only_on_text_attempt(reports, monkeypatch):
+    from services import chat_report_events
+    from unittest.mock import AsyncMock
+    _, _, _, handle, _, post = reports
+    narrative = AsyncMock(return_value="A tested highlight.")
+    monkeypatch.setattr(chat_report_events, "report_narrative", narrative)
+    preview = await post("claim",handle=handle)
+    assert "highlight" not in preview["text"]
+    narrative.assert_not_awaited()
+    fresh = await post("attempt",receipt=preview["receipt"])
+    assert fresh["text"].endswith("A tested highlight.")
+    narrative.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_real_event_lease_coalesces_filtered_burst_and_deduplicates_after_finish(reports,tmp_path,monkeypatch):
+    import sqlite3
+    from src.core.call_history import CallHistoryStore
+    service, owner, link, _, clock, post = reports
+    path = tmp_path / "calls.db"
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(path))
+    assert CallHistoryStore(str(path))._initialized
+    handle = service.subscribe(owner,service.ReportInput(link_id=link,kind="after_call",agent="one",outcome="failed"))["handle"]
+    def insert(idx, slug, outcome):
+        stamp=datetime.fromtimestamp(clock[0],timezone.utc).isoformat()
+        with sqlite3.connect(path) as db:
+            db.execute("""INSERT INTO call_records(id,call_id,start_time,end_time,context_name,outcome)
+                         VALUES(?,?,?,?,?,?)""",(str(idx),str(idx),stamp,stamp,slug,outcome))
+    async def due():
+        return any(item["handle"]==handle for item in (await post("list"))["items"])
+    clock[0] += 2
+    insert(1,"one","failed")
+    assert not await due()
+    clock[0] += 1
+    assert await due()
+    first = await post("claim",handle=handle)
+    assert first["text"].startswith("1 call finished")
+    await post("attempt",receipt=first["receipt"])
+    await post("finish",receipt=first["receipt"],outcome="sent")
+    clock[0] += 4
+    insert(2,"one","error")
+    insert(3,"other","error")
+    insert(4,"one","abandoned")
+    insert(5,"one","completed")
+    clock[0] += 2
+    assert not await due()
+    clock[0] += 61
+    again = await post("claim",handle=handle)
+    assert (await post("attempt",receipt=again["receipt"]))["text"].startswith("2 calls finished. 2 failed")
+    await post("finish",receipt=again["receipt"],outcome="sent")
+    assert not await due()
+
+
+@pytest.mark.asyncio
+async def test_alert_lease_rechecks_quiet_hours_and_acknowledgement_before_sending(reports, monkeypatch):
+    from services import alerts
+    service, owner, link, _, clock, post = reports
+    day = datetime.fromtimestamp(clock[0],timezone.utc).replace(hour=21,minute=59,second=42)
+    clock[0] = int(day.timestamp())
+    spec = service.ReportInput(link_id=link,kind="alert",quiet_start="22:00",quiet_end="06:00")
+    handle = service.subscribe(owner,spec)["handle"]
+    with alerts._db() as db:
+        db.execute("""INSERT INTO alerts(id,kind,subject,severity,summary,detail,first_seen,last_seen,state)
+                     VALUES('event','provider_down','fixture','danger','','',?,?,'open')""",(clock[0]+1,clock[0]+1))
+    clock[0] += 5
+    leased = await post("claim",handle=handle)
+    assert "Provider unavailable" in leased["text"]
+    clock[0] += 18
+    assert await post("attempt",receipt=leased["receipt"]) == {"state":"held"}
+    clock[0] += 8*3600
+    next_lease = await post("claim",handle=handle)
+    with alerts._db() as db:
+        db.execute("UPDATE alerts SET state='acknowledged' WHERE id='event'")
+    assert await post("attempt",receipt=next_lease["receipt"]) == {"state":"held"}

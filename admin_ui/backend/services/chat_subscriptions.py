@@ -9,7 +9,7 @@ from typing import Annotated, Literal
 import uuid
 from zoneinfo import ZoneInfo
 
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from services import chat_authority, chat_links
 from src.core.call_history import get_call_history_store_async
 
@@ -30,8 +30,25 @@ class Strict(BaseModel):
 class ReportInput(Strict):
     link_id: Handle
     group_id: str | None = Field(default=None, pattern=r"^[!-~]{1,200}$")
-    weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(min_length=1, max_length=7)
-    local_time: str = Field(pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    kind: Literal["scheduled","after_call","alert"] = "scheduled"
+    agent: str | None = Field(default=None,pattern=r"^[a-zA-Z0-9_-]{1,64}$")
+    outcome: Literal["all","failed","transferred"] = "all"
+    quiet_start: str | None = Field(default=None,pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    quiet_end: str | None = Field(default=None,pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+    weekdays: list[Annotated[int, Field(ge=0, le=6)]] = Field(default_factory=lambda:list(range(7)),min_length=1,max_length=7)
+    local_time: str = Field(default="18:00",pattern=r"^([01][0-9]|2[0-3]):[0-5][0-9]$")
+
+    @model_validator(mode="after")
+    def check_filters(self):
+        if self.kind != "after_call" and (self.agent is not None or self.outcome!="all"):
+            raise ValueError("Call filters require after-call posts.")
+        if self.quiet_start or self.quiet_end:
+            if self.kind!="alert" or not (self.quiet_start and self.quiet_end) or self.quiet_start==self.quiet_end:
+                raise ValueError("Choose distinct start and end times for alert quiet hours.")
+        return self
+
+    def event_spec(self):
+        return self.model_dump(include={"kind","agent","outcome","quiet_start","quiet_end"})
 
     @field_validator("weekdays")
     @classmethod
@@ -156,20 +173,47 @@ def _principal(db, store, link_id, owner, group, channel, binding):
     return actor
 
 
-def subscribe(owner, spec):
+def quiet_now(now, zone_name, start, end):
+    if not start or not end:
+        return False
+    local = datetime.fromtimestamp(now,ZoneInfo(zone_name)).strftime("%H:%M")
+    if start < end:
+        return start <= local < end
+    return local >= start or local < end
+
+
+def _permit_kind(actor, kind):
+    return actor and (kind != "alert" or (actor.has("config.read") and actor.audience=="direct"))
+
+
+def _check_chat_actor(db, store, actor, owner):
+    if actor is not None and (actor.on_behalf_of.id != owner or not chat_authority.current_in(db,store,actor)):
+        raise chat_links.Refused()
+
+
+def subscribe(owner, spec, *, actor=None):
     store = chat_links._store()
     with store.transaction() as db:
+        _check_chat_actor(db,store,actor,owner)
         link = db.execute("SELECT channel,installation_binding FROM chat_links WHERE id=? AND account_id=?",
                           (spec.link_id,owner)).fetchone()
-        if not link or not _principal(db,store,spec.link_id,owner,spec.group_id,*link):
+        if not link or not _permit_kind(_principal(db,store,spec.link_id,owner,spec.group_id,*link),spec.kind):
             raise chat_links.Refused()
+        event_spec = json.dumps(spec.event_spec(), sort_keys=True)
+        weekdays = json.dumps(spec.weekdays)
+        existing = db.execute("""SELECT handle FROM chat_subscriptions WHERE owner=? AND link_id=?
+            AND group_id IS ? AND weekdays=? AND local_time=? AND
+            (event_spec=? OR (event_spec='{}' AND ?='scheduled'))""",
+            (owner,spec.link_id,spec.group_id,weekdays,spec.local_time,event_spec,spec.kind)).fetchone()
+        if existing:
+            return {"handle":existing[0]}
         if db.execute("SELECT count(*) FROM chat_subscriptions WHERE owner=?", (owner,)).fetchone()[0] >= 32:
             raise chat_links.RateLimited()
         handle = uuid.uuid4().hex
         now = int(_now())
         db.execute("""INSERT INTO chat_subscriptions(handle,owner,link_id,channel,binding,group_id,
-                   weekdays,local_time,created,updated) VALUES(?,?,?,?,?,?,?,?,?,?)""",
-                   (handle,owner,spec.link_id,*link,spec.group_id,json.dumps(spec.weekdays),spec.local_time,now,now))
+                   weekdays,local_time,created,updated,event_spec) VALUES(?,?,?,?,?,?,?,?,?,?,?)""",
+                   (handle,owner,spec.link_id,*link,spec.group_id,weekdays,spec.local_time,now,now,event_spec))
         return {"handle":handle}
 
 
@@ -187,12 +231,13 @@ def mine(owner):
     with store.transaction() as db:
         _expire(db,int(_now()))
         rows = db.execute("""SELECT s.handle, s.link_id, s.channel, s.group_id, s.local_time, s.weekdays,
-            s.version, s.paused, s.state, s.reason, s.last_occurrence, i.binding IS NULL AS inactive
+            s.event_spec, s.version, s.paused, s.state, s.reason, s.last_occurrence, i.binding IS NULL AS inactive
             FROM chat_subscriptions s LEFT JOIN active_chat_installations i
             ON s.channel=i.channel AND s.binding=i.binding WHERE s.owner=? ORDER BY s.created,s.handle""",(owner,))
         result = []
         for row in rows:
             item = dict(row)
+            item.update({"kind":"scheduled",**json.loads(item.pop("event_spec"))})
             item["weekdays"] = json.loads(item["weekdays"])
             if item.pop("inactive"):
                 item.update(paused=True,reason="installation_changed")
@@ -201,10 +246,11 @@ def mine(owner):
         return result
 
 
-def edit(owner, handle, cmd):
+def edit(owner, handle, cmd, *, actor=None):
     store = chat_links._store()
     with store.transaction() as db:
         now = int(_now())
+        _check_chat_actor(db,store,actor,owner)
         _expire(db, now)
         row = db.execute("SELECT * FROM chat_subscriptions WHERE owner=? AND handle=? AND version=?",
                          (owner,handle,cmd.version)).fetchone()
@@ -213,17 +259,21 @@ def edit(owner, handle, cmd):
         spec = cmd.schedule
         if spec and (spec.link_id != row["link_id"] or spec.group_id != row["group_id"]):
             raise Conflict()
-        if not cmd.paused and not _principal(db,store,row["link_id"],owner,row["group_id"],row["channel"],row["binding"]):
+        kind = spec.kind if spec else json.loads(row["event_spec"]).get("kind","scheduled")
+        if not cmd.paused and not _permit_kind(_principal(db,store,row["link_id"],owner,row["group_id"],row["channel"],row["binding"]),kind):
             raise chat_links.Refused()
         db.execute("""UPDATE chat_subscriptions SET weekdays=?,local_time=?,paused=?,receipt=NULL,
-            lease_end=NULL,manual=NULL,state='scheduled',reason=NULL,created=?,updated=?,version=version+1
+            lease_end=NULL,manual=NULL,state='scheduled',reason=NULL,notice_accepted=0,event_spec=?,created=?,updated=?,version=version+1
             WHERE handle=?""",(json.dumps(spec.weekdays) if spec else row["weekdays"],
-            spec.local_time if spec else row["local_time"],int(cmd.paused),now,now,handle))
+            spec.local_time if spec else row["local_time"],int(cmd.paused),
+            json.dumps(spec.event_spec(),sort_keys=True) if spec else row["event_spec"],now,now,handle))
         return {"version":cmd.version+1}
 
 
-def cancel(owner, handle, version):
-    with chat_links._store().transaction() as db:
+def cancel(owner, handle, version, *, actor=None):
+    store = chat_links._store()
+    with store.transaction() as db:
+        _check_chat_actor(db,store,actor,owner)
         _expire(db,int(_now()))
         changed = db.execute("DELETE FROM chat_subscriptions WHERE owner=? AND handle=? AND version=? "
                              "AND state!='attempted'",(owner,handle,version))
@@ -231,22 +281,40 @@ def cancel(owner, handle, version):
             raise Conflict()
 
 
-def send_now(owner, handle):
-    with chat_links._store().transaction() as db:
+def send_now(owner, handle, *, actor=None):
+    store = chat_links._store()
+    with store.transaction() as db:
+        _check_chat_actor(db,store,actor,owner)
         now = int(_now())
         _expire(db,now)
         changed = db.execute("""UPDATE chat_subscriptions SET manual=?,state='due',reason=NULL,receipt=NULL,notice_accepted=0,
             updated=? WHERE handle=? AND owner=? AND paused=0 AND state NOT IN ('claimed','attempted')
+            AND (COALESCE(json_extract(event_spec,'$.kind'),'scheduled')='scheduled'
+                 OR (state IN ('held','uncertain') AND occurrence IS NOT NULL))
             AND binding IN (SELECT binding FROM active_chat_installations)""",(now,now,handle,owner))
         if not changed.rowcount:
             raise Conflict()
 
 
-def _due(row, now, zone):
+def _due(db, store, row, now, zone):
     if row["paused"] or row["notice_accepted"] or row["state"] in {"claimed","attempted"}:
         return None
     if row["state"] == "held" and now < row["updated"] + LEASE:
         return None
+    spec = json.loads(row["event_spec"])
+    kind = spec.get("kind","scheduled")
+    if kind != "scheduled":
+        from services.chat_report_events import latest_event
+        actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],row["channel"],row["binding"])
+        if not _permit_kind(actor,kind):
+            return None
+        if row["manual"] and row["occurrence"]:
+            return row["occurrence"]
+        if quiet_now(now,zone,spec.get("quiet_start"),spec.get("quiet_end")):
+            return None
+        if kind=="after_call" and row["last_occurrence"] and now-row["updated"]<60:
+            return None
+        return latest_event(db,actor,spec,after=max(row["created"],row["last_occurrence"]),now=now)
     return row["manual"] or latest(now,max(row["created"],row["last_occurrence"]),zone,
                                    json.loads(row["weekdays"]),row["local_time"])
 
@@ -273,7 +341,7 @@ def _prepare(cmd):
         if cmd.op == "list":
             items = []
             for row in db.execute("SELECT * FROM chat_subscriptions WHERE channel=? AND binding=? ORDER BY updated,handle", scope):
-                if _due(row,now,zone) is not None:
+                if _due(db,store,row,now,zone) is not None:
                     items.append({"handle":row["handle"],"state":"held" if row["state"]=="held" else "due"})
                 if len(items) == 32:
                     break
@@ -311,25 +379,29 @@ def _prepare(cmd):
                        (cmd.outcome,"unknown_delivery" if cmd.outcome=="uncertain" else None,now,row["handle"]))
             return {"state":cmd.outcome}
         if cmd.op == "claim":
-            occurrence = _due(row,now,zone)
+            occurrence = _due(db,store,row,now,zone)
             if occurrence is None:
                 raise Conflict()
         elif state != "claimed":
             raise Conflict()
         actor = _principal(db,store,row["link_id"],row["owner"],row["group_id"],*scope)
-        if actor is None:
+        spec = json.loads(row["event_spec"])
+        if not _permit_kind(actor,spec.get("kind","scheduled")):
             return _held(db,row,now,"link_or_grant_changed")
         mode = _delivery_mode(db,actor,now)
         if mode is None:
             return _held(db,row,now,"customer_window_unverified")
+        after = row["window_start"]
         if cmd.op == "claim":
+            if not (row["manual"] and occurrence==row["occurrence"] and after is not None):
+                after = max(row["last_occurrence"],row["created"])
             receipt = secrets.token_urlsafe(32)
             db.execute("""UPDATE chat_subscriptions SET state='claimed',reason=NULL,receipt=?,occurrence=?,
-                       lease_end=?,updated=?,receipt_generation=?,delivery_mode=? WHERE handle=?""",
-                       (_digest(receipt),occurrence,now+LEASE,now,cmd.generation,mode["mode"],row["handle"]))
+                       lease_end=?,updated=?,receipt_generation=?,delivery_mode=?,window_start=? WHERE handle=?""",
+                       (_digest(receipt),occurrence,now+LEASE,now,cmd.generation,mode["mode"],after,row["handle"]))
         else:
             receipt = cmd.receipt
-        return actor, occurrence, receipt, mode
+        return actor, occurrence, receipt, mode, spec, after
 
 
 async def _report_text(principal, occurrence):
@@ -361,6 +433,11 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text):
             raise Conflict()
         if row["paused"] or not chat_authority.current_in(db,store,actor):
             return _held(db,row,now,"link_or_grant_changed")
+        spec = json.loads(row["event_spec"])
+        if spec.get("kind") == "alert" and quiet_now(now, _zone(), spec.get("quiet_start"), spec.get("quiet_end")):
+            return _held(db, row, now, "quiet_hours")
+        if mode["mode"]=="text" and not text:
+            return _held(db,row,now,"source_unavailable")
         if _delivery_mode(db,actor,now) != mode:
             return _held(db,row,now,"customer_window_unverified")
         if cmd.op=="attempt":
@@ -375,6 +452,19 @@ async def exchange(payload):
     prepared = await asyncio.to_thread(_prepare,cmd)
     if isinstance(prepared,dict):
         return prepared
-    actor, occurrence, receipt, mode = prepared
-    text = await _report_text(actor,occurrence) if mode["mode"]=="text" else None
+    actor, occurrence, receipt, mode, spec, after = prepared
+    text = None
+    if mode["mode"]=="text":
+        if spec.get("kind","scheduled")=="scheduled":
+            text = await _report_text(actor,occurrence)
+            if cmd.op == "attempt":
+                from services.chat_report_events import report_narrative
+                end = datetime.fromtimestamp(occurrence, ZoneInfo(_zone()))
+                start = datetime.combine(end.date(), civil_time.min, end.tzinfo)
+                highlight = await report_narrative(actor, start, end)
+                if highlight:
+                    text += " " + highlight
+        else:
+            from services.chat_report_events import project_event
+            text = await project_event(actor,spec,after=after,occurrence=occurrence)
     return await asyncio.to_thread(_authorize_payload,cmd,actor,occurrence,receipt,mode,text)

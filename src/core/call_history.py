@@ -138,9 +138,20 @@ def _migrate_v3(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE call_records ADD COLUMN record_version INTEGER NOT NULL DEFAULT 1")
 
 
+# This expression is shared with the read-only after-call subscription query.
+# Excluding SQLite's special "now" token keeps the maintained index deterministic.
+CALL_END_SECOND = ("CASE WHEN end_time GLOB '[0-9][0-9][0-9][0-9]-*' "
+                   "THEN CAST(strftime('%s', end_time) AS INTEGER) END")
+
+
+def _migrate_v7(conn: sqlite3.Connection) -> None:
+    conn.execute(f"CREATE INDEX IF NOT EXISTS idx_call_records_end_second ON call_records({CALL_END_SECOND})")
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
+    (7, _migrate_v7),
 ]
 
 

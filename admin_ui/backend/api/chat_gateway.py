@@ -13,6 +13,7 @@ from assistant.dispatcher import ToolError
 from assistant.limits import Limited
 from assistant.redaction import redact_for
 from assistant.runtime import ask
+from services import chat_report_commands
 from services import assistant_actions, bot_control, chat_authority, chat_links, chat_subscriptions, contact_candidates
 from services.admin_state import AdminStateError
 from services.chat_boundary import verified_chat_body
@@ -148,7 +149,12 @@ async def handle_message(payload):
         if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
                 and not principal.has("calls.content")):
             return await finish("withheld", "Searching contacts by name requires the call content permission.")
-        if question == "how many calls today":
+        report_reply = None
+        if question.startswith(("/reports", "send me ", "send us ")):
+            report_reply = await asyncio.to_thread(chat_report_commands.handle, principal, body.text)
+        if report_reply is not None:
+            text, outcome = report_reply, "completed"
+        elif question == "how many calls today":
             stats = await dispatcher.call_tool(principal, "call_stats", {"period": "today"})
             total = stats.get("total")
             if type(total) is not int or total < 0:

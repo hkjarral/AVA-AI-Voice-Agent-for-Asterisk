@@ -125,7 +125,7 @@ def account_db_path() -> Path:
     return state_path("accounts.db", legacy=Path(auth.USERS_PATH).with_name("accounts.db"))
 
 
-_SCHEMA_VERSION = 23
+_SCHEMA_VERSION = 24
 
 
 class AccountStore:
@@ -338,6 +338,11 @@ class AccountStore:
             from services.chat_approval import create_tables as create_chat_decisions
             create_chat_decisions(db)
             db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(23,?)", (self._now(),))
+            subscription_columns = {r["name"] for r in db.execute("PRAGMA table_info(chat_subscriptions)")}
+            for field, definition in (("event_spec", "TEXT NOT NULL DEFAULT '{}'"), ("window_start", "INTEGER")):
+                if field not in subscription_columns:
+                    db.execute(f"ALTER TABLE chat_subscriptions ADD COLUMN {field} {definition}")
+            db.execute("INSERT OR IGNORE INTO schema_migrations(version,applied_at) VALUES(24,?)", (self._now(),))
             db.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
 
     def accept_legacy_version(self, username, fingerprint):
