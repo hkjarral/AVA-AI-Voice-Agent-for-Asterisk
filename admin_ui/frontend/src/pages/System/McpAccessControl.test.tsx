@@ -39,3 +39,13 @@ it('reloads the actual setting after a conflicting write', async () => {
     expect(await screen.findByText(/another administrator changed/i)).toBeVisible();
     expect(toggle).toBeChecked();
 });
+
+it('shows and copies the full client URL independently of the settings page', async () => {
+    const user = userEvent.setup();
+    render(<ApiTokensCard/>);
+    await screen.findByRole('switch', {name:'Enable MCP server'});
+    const url = window.location.origin + '/api/v1/mcp';
+    expect(screen.getByDisplayValue(url)).toBeVisible();
+    await user.click(screen.getByRole('button',{name:'Copy MCP URL'}));
+    expect(await navigator.clipboard.readText()).toBe(url);
+});

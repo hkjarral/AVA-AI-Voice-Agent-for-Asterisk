@@ -2,11 +2,11 @@
 
 An administrator can enable **MCP server** on the **Users & Roles** API tokens card. Issue a token with the `mcp` scope and the read scopes the client needs. The client acts as that token. Disable the switch to close the endpoint, or revoke a token to end its access.
 
-Set your client’s transport to **Streamable HTTP**, the URL to your Admin HTTPS origin followed by `/mcp`, and the Authorization header to `Bearer` followed by the issued token. Here is an example for clients that support environment-variable headers:
+Copy the full client URL from the API tokens card. Set the transport to **Streamable HTTP**, the URL to your Admin HTTPS origin followed by `/api/v1/mcp`, and the Authorization header to `Bearer` followed by the issued token. Here is an example for clients that support environment-variable headers:
 
 ```toml
 [mcp_servers.ava]
-url = "https://ava.example.org/mcp"
+url = "https://ava.example.org/api/v1/mcp"
 bearer_token_env_var = "AVA_MCP_TOKEN"
 ```
 

@@ -11,7 +11,7 @@ from assistant.dispatcher import ToolError, call_tool
 from assistant.registry import tool_schemas
 from services import mcp_settings, token_reads
 from services.principal import Principal, get_principal
-from services.route_policy import MCP_TOKEN, policy
+from services.route_policy import MCP_PATH, MCP_TOKEN, policy
 
 router = APIRouter()
 VERSION = "2025-11-25"
@@ -30,10 +30,10 @@ class MCPBoundary:
         self.app = app
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] != "http" or scope["path"].rstrip("/") != "/mcp":
+        if scope["type"] != "http" or scope["path"].rstrip("/") != MCP_PATH:
             return await self.app(scope, receive, send)
         headers = Headers(scope=scope)
-        if scope["path"] != "/mcp" or not await asyncio.to_thread(mcp_settings.is_enabled):
+        if scope["path"] != MCP_PATH or not await asyncio.to_thread(mcp_settings.is_enabled):
             response = Response(status_code=404)
         elif "origin" in headers:
             response = Response(status_code=403)
@@ -103,7 +103,7 @@ async def _discovery(principal, operation, params):
     return {"protocolVersion": VERSION, "capabilities": {"tools": {}}, "serverInfo": {"name": "AVA", "version": "1"}}
 
 
-@router.post("/mcp", include_in_schema=False)
+@router.post(MCP_PATH, include_in_schema=False)
 @policy(MCP_TOKEN)
 async def rpc(request: Request, principal: Principal = Depends(get_principal)):
     if not _accepts(request.headers.get("accept","")):

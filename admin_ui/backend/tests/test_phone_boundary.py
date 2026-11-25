@@ -150,7 +150,7 @@ async def test_bad_identity_or_target_never_reads_body_or_uses_general_authority
     )[0] == 401
     for other in [
         "/api/v1/health",
-        "/mcp",
+        "/api/v1/mcp",
         "/api/assistant/chat",
         "/api/assistant/proposals/1/approve",
         "/internal/tools/system_health",

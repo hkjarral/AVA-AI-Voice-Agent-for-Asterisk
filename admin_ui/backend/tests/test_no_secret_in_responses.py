@@ -776,7 +776,7 @@ async def _scan_viewer_and_tools(app, report, record, revision, paths, schema, q
         headers = {"Accept":"application/json, text/event-stream", "MCP-Protocol-Version":VERSION}
         for name, arguments in inputs.items():
             payload = {"jsonrpc":"2.0", "id":1, "method":"tools/call", "params":{"name":name,"arguments":arguments}}
-            status, body = await _request(app, "/mcp", issued, payload=payload, extra_headers=headers)
+            status, body = await _request(app, "/api/v1/mcp", issued, payload=payload, extra_headers=headers)
             _assert_clean(body)
             assert status == 200 and issued.encode() not in body
             message = json.loads(body)

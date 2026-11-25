@@ -129,6 +129,6 @@
     "WS /api/agents/{slug}/test/audio"
   ],
   "token(mcp)": [
-    "POST /mcp"
+    "POST /api/v1/mcp"
   ]
 }

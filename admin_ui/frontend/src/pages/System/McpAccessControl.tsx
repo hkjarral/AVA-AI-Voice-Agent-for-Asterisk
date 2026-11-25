@@ -6,6 +6,8 @@ import HelpTooltip from '../../components/ui/HelpTooltip';
 const path = '/api/users/mcp-server';
 
 export default function McpAccessControl() {
+    const url = new URL('/api/v1/mcp', window.location.origin).href;
+    const [copyMessage, setCopyMessage] = useState('');
     const [enabled, setEnabled] = useState<boolean|null>(null);
     const [attempt, setAttempt] = useState(0);
     const [busy, setBusy] = useState(false);
@@ -45,8 +47,23 @@ export default function McpAccessControl() {
                 <Toggle checked={enabled === true} disabled={enabled === null || busy} onChange={change}/>
                 Enable MCP server
             </label>
-            <HelpTooltip content="External MCP clients can use /mcp with a token that has the MCP scope and the read permissions they need."/>
+            <HelpTooltip content="External MCP clients can use this URL with a token that has the MCP scope and the read permissions they need."/>
         </div>
+        <div className="mt-3 flex flex-wrap items-end gap-2">
+            <label className="min-w-0 flex-1 text-sm">MCP client URL
+                <input type="url" readOnly value={url} className="mt-1 block w-full rounded-md border bg-background px-3 py-2"
+                    onFocus={event => event.currentTarget.select()} />
+            </label>
+            <Button variant="secondary" onClick={async () => {
+                try {
+                    await navigator.clipboard.writeText(url);
+                    setCopyMessage('MCP URL copied.');
+                } catch {
+                    setCopyMessage('Select the URL and copy it manually.');
+                }
+            }}>Copy MCP URL</Button>
+        </div>
+        {copyMessage && <p role="status" className="mt-1 text-sm">{copyMessage}</p>}
         {message && <p role="status" className="mt-1 text-sm">{message} {enabled === null &&
             <Button variant="secondary" onClick={() => setAttempt(value => value+1)}>Reload</Button>}</p>}
     </div>;

@@ -145,7 +145,7 @@ async def _bearer_principal(request, rule):
             raise HTTPException(403, "Credential not allowed here")
         return await asyncio.to_thread(_service, token, request.headers.get("x-ava-on-behalf-of"))
     if token.startswith("ava_"):
-        if not (request.url.path.startswith("/api/v1/") or (request.url.path == "/mcp" and rule == MCP_TOKEN)):
+        if not request.url.path.startswith("/api/v1/"):
             raise HTTPException(403, "Credential not allowed here")
         from services.api_tokens import verify_token
         identity = await asyncio.to_thread(verify_token, token)

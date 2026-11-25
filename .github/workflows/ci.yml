@@ -214,6 +214,21 @@ jobs:
         working-directory: admin_ui/frontend
         run: npm run build
 
+      - name: Set up Python for the mounted frontend check
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+          cache: pip
+          cache-dependency-path: |
+            admin_ui/backend/requirements.txt
+            requirements-dev.txt
+
+      - name: Check direct navigation and refresh against the built Admin UI
+        run: |
+          python -m pip install -r admin_ui/backend/requirements.txt -r requirements-dev.txt
+          test -f admin_ui/frontend/dist/index.html
+          PYTHONPATH=admin_ui/backend:. python -m pytest -q admin_ui/backend/tests/test_spa_navigation.py
+
   # ─────────────────────────────────────────────────────────────────────────────
   # Docker Image Size Check (AAVA-113)
   # Ensures images don't exceed size budgets
