@@ -211,7 +211,7 @@ def _bounded_private(db, columns, reference):
     return result
 
 
-def read_call(reference, viewer):
+def read_call(reference, viewer, *, include_content=True):
     """Read at most one finished ordinary history row by its durable internal id."""
     if (
         not _can_read(viewer)
@@ -255,12 +255,22 @@ def read_call(reference, viewer):
                         record[key] = json.loads(record[key])
                     except (ValueError, RecursionError):
                         record[key] = None
-            private = _bounded_private(db, columns, reference) if _has_content(viewer) else None
+            private = (
+                _bounded_private(db, columns, reference)
+                if include_content and _has_content(viewer)
+                else None
+            )
             if private:
                 record.update(private)
             return _project(record, viewer, private_ok=private is not None)
     except (OSError, sqlite3.Error, ValueError, TypeError, RecursionError):
         return None
+
+
+def read_classification(reference, viewer):
+    """Evaluate the feed filter without reading caller identity or transcript columns."""
+    row = read_call(reference, viewer, include_content=False)
+    return classify(row) if row is not None else None
 
 
 def _time(value, zone):

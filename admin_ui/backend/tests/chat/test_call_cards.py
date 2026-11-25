@@ -289,3 +289,16 @@ async def test_model_selects_only_redacted_observed_topics_no_free_outcome_or_pr
     for principal in (actor("counts"), actor(caps={"calls.read"})):
         assert await cards.summarize_call(record, principal) is None
     assert complete.await_count == 2 and release.await_count == 2
+
+
+def test_classification_read_never_loads_transcript_or_identity(history, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("a feed filter loaded caller content")
+
+    monkeypatch.setattr(cards, "_bounded_private", unexpected)
+    assert cards.read_classification("ordinary", actor()) == "handled"
+    with sqlite3.connect(history) as db:
+        db.execute("UPDATE call_records SET outcome='no_input_timeout' WHERE id='ordinary'")
+    assert cards.read_classification("ordinary", actor()) == "missed"
+    assert cards.read_classification("phone", actor()) is None
+    assert cards.read_classification("ordinary", actor(caps=set())) is None
