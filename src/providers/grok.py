@@ -2206,7 +2206,11 @@ class GrokProvider(AIProviderInterface):
                 logger.info(
                     "📝 User transcript received",
                     call_id=self._call_id,
-                    transcript_preview=transcript[:100] if len(transcript) > 100 else transcript
+                    transcript_length=len(transcript),
+                )
+                logger.debug(
+                    "Caller transcript preview", call_id=self._call_id,
+                    transcript_preview=transcript[:100],
                 )
                 await self._emit_transcript(transcript, is_final=True, role="user")
                 # Track user conversation for email tools and call history

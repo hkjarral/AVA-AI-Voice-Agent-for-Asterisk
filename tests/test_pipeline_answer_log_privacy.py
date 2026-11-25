@@ -205,3 +205,19 @@ def test_pipeline_tts_previews_are_only_emitted_at_debug():
                 if any(field.arg == "text_preview" for field in node.keywords):
                     violations.append(f"{file.name}:{node.lineno}")
     assert not violations, violations
+
+
+def test_caller_transcript_previews_stay_out_of_routine_and_warning_logs():
+    source = Path(__file__).resolve().parents[1] / "src"
+    violations = []
+    for file in sorted(source.rglob("*.py")):
+        code = file.read_text()
+        if "transcript_preview" not in code:
+            continue
+        for node in ast.walk(ast.parse(code)):
+            if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
+                continue
+            if node.func.attr in {"info", "warning", "error", "critical", "exception"}:
+                if any(field.arg == "transcript_preview" for field in node.keywords):
+                    violations.append(f"{file.relative_to(source)}:{node.lineno}")
+    assert not violations, violations

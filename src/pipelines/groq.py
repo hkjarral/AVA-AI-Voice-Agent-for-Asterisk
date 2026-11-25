@@ -288,7 +288,11 @@ class GroqSTTAdapter(STTComponent):
             call_id=call_id,
             request_id=request_id,
             latency_ms=round(latency_ms, 2),
-            transcript_preview=(transcript or "")[:80],
+            transcript_length=len(transcript or ''),
+        )
+        logger.debug(
+            "Caller transcript preview", call_id=call_id,
+            transcript_preview=(transcript or '')[:80],
         )
         return transcript or ""
 

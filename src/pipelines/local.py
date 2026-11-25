@@ -873,8 +873,12 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
                     "Local STT final received by adapter",
                     component=self.component_key,
                     call_id=session.call_id,
-                    transcript_preview=text[:80],
+                    transcript_length=len(text),
                     receiver_restart_count=session.receiver_restart_count,
+                )
+                logger.debug(
+                    "Caller transcript preview", call_id=session.call_id,
+                    transcript_preview=text[:80],
                 )
                 try:
                     queue.put_nowait(text)
@@ -997,6 +1001,10 @@ class LocalSTTAdapter(_LocalAdapterBase, STTComponent):
                 component=self.component_key,
                 call_id=call_id,
                 latency_ms=round(latency_ms, 2),
+                transcript_length=len(transcript),
+            )
+            logger.debug(
+                "Caller transcript preview", call_id=call_id,
                 transcript_preview=transcript[:80],
             )
             return transcript

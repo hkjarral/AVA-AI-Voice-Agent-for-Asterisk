@@ -16434,6 +16434,10 @@ class Engine:
                                     "Dropping hangup_call tool call from local LLM (no end-of-call intent detected)",
                                     call_id=call_id,
                                     guardrail_mode=policy_mode,
+                                    transcript_length=len(user_text),
+                                )
+                                logger.debug(
+                                    "Caller transcript preview", call_id=call_id,
                                     transcript_preview=user_text[:160],
                                 )
 
@@ -18655,9 +18659,13 @@ class Engine:
                             logger.warning(
                                 "Dropping hangup_call tool call (no end-of-call intent detected)",
                                 call_id=call_id,
-                                transcript_preview=normalized_user_text[:120],
+                                transcript_length=len(normalized_user_text),
                                 guardrail_mode=effective_mode,
                                 markers_source=end_markers_source,
+                            )
+                            logger.debug(
+                                "Caller transcript preview", call_id=call_id,
+                                transcript_preview=normalized_user_text[:120],
                             )
                         if not response_text and not tool_calls:
                             try:
