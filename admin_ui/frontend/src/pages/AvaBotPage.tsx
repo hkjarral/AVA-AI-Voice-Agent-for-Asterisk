@@ -1,3 +1,4 @@
+import PhoneLines from '../components/avabot/PhoneLines';
 import AlertSettings from '../components/avabot/AlertSettings';
 import ChatOperations from '../components/avabot/ChatOperations';
 import CallingControls from '../components/avabot/CallingControls';
@@ -98,7 +99,8 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
                             <TelegramGroups key={status.channels!.slack.installation_epoch} channel="slack" epoch={status.channels!.slack.installation_epoch}/>}
                     </div>)}</>}
                 {tab === 'Operations' && <ChatOperations/>}
-                {tab === 'Alerts' && <AlertSettings/>}
+                {tab === 'Alerts' && <><AlertSettings/>{named && capabilities.includes('config.read') &&
+                    <PhoneLines canName={capabilities.includes('config.approve')}/>}</>}
                 {tab === 'Profile' && <BusinessProfile/>}
                 {tab === 'People' && <BotPeople key={[status?.installation_epoch,status?.channels?.slack.installation_epoch,status?.channels?.whatsapp.installation_epoch].join("-")} named={named}/>}
                 {tab === 'Activity' && <AssistantActivity/>}

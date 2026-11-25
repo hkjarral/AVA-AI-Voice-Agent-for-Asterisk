@@ -89,3 +89,13 @@ it('opens Alerts from its deep link and keeps unsaved rule edits on a tab change
     expect(screen.getByLabelText('Queue or transfer wait (seconds)')).toHaveValue(90);
     window.history.replaceState(null,'','/');
 });
+
+it('offers verified phone lines in Alerts to a named administrator with configuration access',async()=>{
+    window.history.replaceState(null,'','/ava-bot#alerts');
+    vi.mocked(axios.get).mockImplementation(async url=>({data:url==='/api/chat/phone-lines'
+        ? {version:1,coverage:'known',lines:[],reason:null}
+        : {generation:1,channel_state:'disabled'}}));
+    render(<AvaBotPage named capabilities={['config.read','config.approve']}/>);
+    expect(await screen.findByText('No outgoing phone lines were found.')).toBeVisible();
+    window.history.replaceState(null,'','/');
+});

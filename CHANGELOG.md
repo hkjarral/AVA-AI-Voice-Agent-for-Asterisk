@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The AVA Bot Alerts tab shows verified phone lines and lets an authorized administrator name a line or restore its default name.
 - Add a separate default-off dialplan application registration check with bounded aggregate counts or exact operator-selected status, without sharing native help or claiming call readiness.
 - Administrators can opt into counts from reviewed bridge membership and technology displays. Counts cover displayed rows only, omit bridge/channel identities, and do not claim complete inventory or call health. Active membership reads recheck current configuration-read and call-read access before disclosure.
 
