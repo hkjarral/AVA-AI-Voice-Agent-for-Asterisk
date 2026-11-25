@@ -484,6 +484,16 @@ Tool groups start off. After testing the connection, enable the groups needed fo
 
 In a private administrator chat, ask a specific question such as “Why can’t extension 201 dial out?” With the extension directory enabled, AVA can report a matching configured extension and its technology. Missing or partial results leave the extension’s status unknown. A directory entry alone cannot tell you whether a device is reachable or which outbound route the PBX will choose. If the phone reachability action is enabled, a private administrator can separately ask “Qualify 201”, review the target and approve the test.
 
+### Requesting a membership preview
+
+A current named administrator needs configuration-read, configuration-approval and private-content permission for the complete membership preview. Use AVA or a linked **private** operator chat; groups, counts-only audiences, services and revoked links cannot receive it. Enable and save the reviewed **Ring groups** and **Extension directory** groups first.
+
+In Operations, choose the membership operation and enter the exact configured ring-group number and existing internal extension, then select **Get membership preview**. Save or reset unsaved connection/group settings first. In private chat, explicitly state the operation and both numbers, for example “Preview adding extension 202 to ring group 600,” after substituting your actual configured identifiers. AVA asks for a missing target instead of inferring it from notes, earlier replies or another tool’s output.
+
+The preview itself records upstream token-use and audit metadata, potentially including its inputs and result. Frogman requires its write tier even for this dry run. AVA uses only the credential already configured, never sends confirmation and never commits the membership change. Keep the read-level token recommended for passive reads; if that token cannot obtain a preview, use the manual steps below rather than changing credentials for it.
+
+The complete preview is displayed as **untrusted data**, with the manual steps afterward. Its text cannot authorize another tool or a change. The preview is withheld entirely if members, privacy, scope or the full result cannot be verified; AVA does not show a partial or masked member list. Only small complete previews fit this path. A changed connection or group setting invalidates the result. A timeout or ambiguous response remains unknown and is not retried automatically. Delivered preview details are not retained as ordinary chat prose.
+
 ### Ring-group changes remain manual
 
 Make membership changes in FreePBX. Frogman 2.9.2 can replace a member list another administrator has just edited. It also cannot identify a duplicate change after the connection drops. Verify the current list in FreePBX before saving.

@@ -341,3 +341,105 @@ async def passive_read(config, name, params, *, recheck, transport=None):
         if type(result) is not dict or result.get("status") != "success":
             raise CatalogFailure("passive_read_refused")
         return result
+
+
+class PreviewAmbiguous(CatalogFailure):
+    pass
+
+
+async def ringgroup_preview(
+    config, operation, group_id, member, *, recheck, transport=None
+):
+    """Pinned dry-run only. No caller can supply a tool, URL, params or confirm."""
+    names = {"add": "fm_ringgroup_add_member", "remove": "fm_ringgroup_remove_member"}
+    if (
+        operation not in names
+        or type(group_id) is not str
+        or type(member) is not str
+        or not re.fullmatch(r"[0-9]{1,6}", group_id)
+        or not re.fullmatch(r"[0-9]{1,6}", member)
+        or group_id == "0"
+        or member == "0"
+        or not isinstance(config, Configuration)
+        or not config.valid
+        or not config.enabled
+        or validate_origin(config.origin) != config.origin
+        or not config.token
+    ):
+        raise CatalogFailure("preview_unavailable")
+    if not _slots.acquire(blocking=False):
+        raise CatalogFailure("busy")
+    try:
+        async with asyncio.timeout(TIMEOUT):
+            async with httpx.AsyncClient(
+                timeout=TIMEOUT,
+                follow_redirects=False,
+                trust_env=False,
+                verify=True,
+                transport=transport,
+                limits=httpx.Limits(max_connections=1, max_keepalive_connections=0),
+            ) as client:
+
+                async def receive(method, command, body=None):
+                    async with client.stream(
+                        method,
+                        config.origin + "/admin/ajax.php",
+                        params=(("module", "frogman"), ("command", command)),
+                        headers={
+                            "X-Frogman-Token": config.token,
+                            "Accept": "application/json",
+                            "Accept-Encoding": "identity",
+                        },
+                        **({"json": body} if body is not None else {})
+                    ) as response:
+                        if response.status_code != 200 or response.is_redirect:
+                            if command == "tool" and response.status_code >= 500:
+                                raise PreviewAmbiguous("preview_unknown")
+                            raise CatalogFailure("preview_unavailable")
+                        if (
+                            response.headers.get("content-encoding", "identity").lower()
+                            != "identity"
+                            or response.headers.get("content-type", "")
+                            .split(";", 1)[0]
+                            .strip()
+                            .lower()
+                            != "application/json"
+                        ):
+                            raise (
+                                PreviewAmbiguous("preview_unknown")
+                                if command == "tool"
+                                else CatalogFailure("preview_unavailable")
+                            )
+                        raw = bytearray()
+                        async for chunk in response.aiter_raw():
+                            if len(raw) + len(chunk) > (
+                                MAX_BYTES if command == "catalog" else 8192
+                            ):
+                                raise (
+                                    PreviewAmbiguous("preview_unknown")
+                                    if command == "tool"
+                                    else CatalogFailure("preview_unavailable")
+                                )
+                            raw.extend(chunk)
+                        return raw
+
+                catalog = await receive("GET", "catalog")
+                _catalog(catalog)
+                document = json.loads(catalog, object_pairs_hook=_object)
+                name = names[operation]
+                if name not in {row["name"] for row in document["tools"]}:
+                    raise CatalogFailure("preview_unavailable")
+                await recheck()
+                # Omission is deliberate: source only mutates if confirm is literal true.
+                # No generic invocation, arbitrary body, retry or confirmed branch exists.
+                raw = await receive(
+                    "POST",
+                    "tool",
+                    {"tool": name, "params": {"id": group_id, "member": member}},
+                )
+                try:
+                    return json.loads(raw, object_pairs_hook=_object)
+                except (ValueError, UnicodeError, RecursionError):
+                    raise PreviewAmbiguous("preview_unknown") from None
+    finally:
+        _slots.release()

@@ -33,7 +33,8 @@ READ_TOOLS = frozenset({
     "fm_module_status", "frogman_extension_context",
 })
 ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
-_MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action", "prepare_agent_text_update"}
+PREVIEW_TOOLS = frozenset({"frogman_ringgroup_preview"})
+_MODEL_TOOLS = ASSISTANT_TOOLS | PREVIEW_TOOLS | {"request_action", "prepare_agent_text_update"}
 _MAX_BODY = 128 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Named administrators can save connector tool groups and preview ring-group membership changes in AVA or a linked private chat. FreePBX remains the place to apply a membership change.
+
 - After reading Frogman data, the assistant can summarize the result. Any additional check or change requires a new operator message.
 
 - The administrator response audit now checks Frogman group settings with both named and recovery accounts and verifies that the saved token stays private.

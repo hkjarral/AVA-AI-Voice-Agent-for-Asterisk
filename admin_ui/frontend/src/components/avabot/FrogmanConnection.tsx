@@ -1,5 +1,6 @@
 import axios from 'axios';
-import { useEffect, useRef, useState } from 'react';
+import FrogmanPreview from './FrogmanPreview';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useSettingsForm } from '../../hooks/useSettingsForm';
 import { Button, TextInput, Toggle } from '../ui';
 import HelpTooltip from '../ui/HelpTooltip';
@@ -156,7 +157,19 @@ function guidance(state: string) {
     }
 }
 
-export default function FrogmanConnection({ canManage }: { canManage: boolean }) {
+export default function FrogmanConnection({
+    canManage,
+    canPreview = false,
+    groupRevision,
+    onConnectionChange,
+    groupPanel,
+}: {
+    canManage: boolean;
+    canPreview?: boolean;
+    groupRevision?: number;
+    onConnectionChange?: (version: number | null) => void;
+    groupPanel?: ReactNode;
+}) {
     const [token, setToken] = useState('');
     const [remove, setRemove] = useState(false);
     const [needsReload, setNeedsReload] = useState(false);
@@ -236,6 +249,9 @@ export default function FrogmanConnection({ canManage }: { canManage: boolean })
         setTestError('');
         form.setValue(old => ({ ...old, ...next }));
     }
+    useEffect(() => {
+        onConnectionChange?.(!dirty && !disabled ? (value?.version ?? null) : null);
+    }, [dirty, disabled, value?.version, onConnectionChange]);
     async function test() {
         if (!canManage || disabled || dirty || !value?.enabled || !value.token_set) return;
         const controller = new AbortController();
@@ -286,7 +302,7 @@ export default function FrogmanConnection({ canManage }: { canManage: boolean })
             <p>
                 Only tools in a reviewed tool manifest may be offered. Saving or testing this
                 connection does not enable tools. Group availability comes from the checked backend;
-                this screen has no group switches.
+                its controls are separate from this connection test.
             </p>
             <ol className="list-decimal space-y-1 pl-5 text-sm">
                 <li>
@@ -462,7 +478,7 @@ export default function FrogmanConnection({ canManage }: { canManage: boolean })
                     )}
                     <p>
                         This is not a test of call service, an upstream source-hash verification or
-                        permission to run tools. No group editing controls are available here.
+                        permission to run tools. The connection test does not change group settings.
                     </p>
                 </div>
             )}
@@ -473,29 +489,12 @@ export default function FrogmanConnection({ canManage }: { canManage: boolean })
             >
                 Reload connection settings
             </Button>
-            <section aria-labelledby="frogman-manual-title" className="space-y-2 border-t pt-3">
-                <h3 id="frogman-manual-title" className="font-semibold">
-                    Change ring group members in FreePBX
-                </h3>
-                <p>
-                    AVA will not commit this change remotely: Frogman cannot reliably detect a
-                    competing edit or a duplicate execution after a lost receipt. Make the change in
-                    FreePBX so you can review the current member list.
-                </p>
-                <ol className="list-decimal space-y-1 pl-5 text-sm">
-                    <li>Open Applications.</li>
-                    <li>Open Ring Groups.</li>
-                    <li>Choose the group.</li>
-                    <li>Edit the member list.</li>
-                    <li>Select Submit.</li>
-                    <li>Select Apply Config.</li>
-                </ol>
-                <p>
-                    A bounded preview and reviewed read tools are separate from committing a change.
-                    Extension diagnosis that qualifies a device sends a test request to the phone
-                    and must use approval actions; it is never an ordinary read.
-                </p>
-            </section>
+            {groupPanel}
+            <FrogmanPreview
+                canPreview={canManage && canPreview}
+                connectionVersion={!dirty && !disabled ? (value?.version ?? null) : null}
+                groupRevision={groupRevision}
+            />
             <p className="text-sm">
                 Setup guidance recorded 25 November 2026. The token stays in Admin-private storage;
                 protect its backups as credentials. It is never returned by these settings or sent

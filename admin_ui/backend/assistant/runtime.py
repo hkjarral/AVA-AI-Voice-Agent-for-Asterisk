@@ -319,6 +319,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
         if schema["function"]["name"] not in frogman_reads.ASSISTANT_NAMES
         or schema["function"]["name"] in frogman_offers
     ]
+    preview_source_binding = None
+    if ordinary and any(s["function"]["name"] == "frogman_ringgroup_preview" for s in schemas):
+        from assistant.frogman_preview import capture_binding
+        preview_source_binding = await asyncio.to_thread(capture_binding, principal)
     actions = ()
     if ordinary and any(spec["function"]["name"] == "propose_agent_update" for spec in schemas):
         from assistant.tools import text_rewrite
@@ -504,6 +508,35 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                 if dispatched + len(requested) > 12:
                     break
                 dispatched += len(requested)
+                if any(call.name == "frogman_ringgroup_preview" for call in requested):
+                    from assistant import frogman_preview
+
+                    if not ordinary or "frogman_ringgroup_preview" not in allowed:
+                        return Answer(
+                            text="Membership previews require a current named administrator in a private conversation with full configuration, approval and private-content permission. Use the manual FreePBX path.",
+                            model=model,
+                            tool_trace=trace,
+                        )
+                    if len(requested) != 1:
+                        return Answer(text=frogman_preview.MISSING, model=model, tool_trace=trace)
+                    if conversation:
+                        conversation.private = True
+                        conversation.call_content_observed = True
+                    text, ok = await frogman_preview.current_request(
+                        principal,
+                        question,
+                        complete=_complete,
+                        recognition=completion,
+                        conversation=conversation,
+                        source_binding=preview_source_binding,
+                    )
+                    trace.append(ToolTrace(name="frogman_ringgroup_preview", ok=ok))
+                    return Answer(
+                        text=text,
+                        model=model,
+                        tool_trace=trace,
+                        evidence=["frogman_ringgroup_preview"] if ok else [],
+                    )
                 if ordinary and conversation and any(call.name == "request_action" and call.arguments.get("name") == "call.place" for call in requested):
                     conversation.action_name = "call.place"
                     conversation.private = True

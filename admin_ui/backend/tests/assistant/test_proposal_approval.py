@@ -373,11 +373,11 @@ def test_worker_crash_before_starting_resource_write_allows_safe_retry(site):
 
 def test_decisions_are_absent_from_model_http_and_dispatch_tables():
     from assistant.registry import load_tools, tool_schemas, REGISTRY
-    from src.core.assistant_model import ASSISTANT_TOOLS
+    from src.core.assistant_model import ASSISTANT_TOOLS, PREVIEW_TOOLS
     load_tools()
     names = set(REGISTRY)
     offered = {entry["function"]["name"] for entry in tool_schemas(ADMIN)}
-    assert names == ASSISTANT_TOOLS and len(names) == 32
+    assert names == ASSISTANT_TOOLS | PREVIEW_TOOLS and len(names) == 33
     optional_reads = {
         "fm_count_extensions", "fm_count_trunks", "fm_list_extensions", "fm_list_trunks",
         "fm_list_ringgroups", "fm_get_ringgroup", "fm_module_status", "frogman_extension_context",
