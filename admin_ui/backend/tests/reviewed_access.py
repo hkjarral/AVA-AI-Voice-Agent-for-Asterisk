@@ -4,6 +4,8 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("POST", "/api/pbx/catalog/read"): "A human with configuration read access requests one enabled display from the closed grammar; channel and queue counts also require call read access.",
+    ("PUT", "/api/pbx/catalog/settings"): "An administrator session with configuration approval saves version-checked display groups and an access audit entry.",
     ("PUT", "/api/chat/alert-settings"): "An administrator session with configuration approval saves version-checked operator alert kinds, eligible transfer extensions and bounded thresholds through the access audit outbox.",
     ("PUT", "/api/chat/business-profile"): "An administrator saves a version-checked operator profile through Change History.",
     ("DELETE", "/api/chat/me/notes/{number}"): "A named operator may delete only their own saved note.",

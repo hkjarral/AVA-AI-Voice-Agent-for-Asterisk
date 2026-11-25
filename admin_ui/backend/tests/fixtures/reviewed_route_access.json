@@ -64,6 +64,7 @@
     "GET /api/home/agents",
     "GET /api/home/checklist",
     "GET /api/pbx/audio-confirmation",
+    "GET /api/pbx/catalog/settings",
     "GET /api/pbx/detect",
     "GET /api/pbx/selftest/{id}",
     "GET /api/providers/health",
@@ -74,7 +75,8 @@
     "GET /api/v1/agents/{slug}",
     "GET /api/v1/changes",
     "GET /api/v1/changes/{rev}",
-    "GET /api/v1/health"
+    "GET /api/v1/health",
+    "POST /api/pbx/catalog/read"
   ],
   "credential(engine-phone)": [
     "POST /internal/call-ava/revoke",
@@ -154,6 +156,7 @@
     "PUT /api/chat/calling",
     "PUT /api/chat/calling/suppression",
     "PUT /api/chat/groups",
+    "PUT /api/pbx/catalog/settings",
     "WS /api/agents/test/audio",
     "WS /api/agents/{slug}/test/audio"
   ],

@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
-import {Button} from '../ui';
+import {Button, Toggle} from '../ui';
 type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
@@ -100,8 +100,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                         <h3>{group.label}</h3>
                         {canManage && (
                             <label>
-                                <input
-                                    type="checkbox"
+                                <Toggle
+                                    role="checkbox"
                                     aria-label={`Enable ${group.label}`}
                                     checked={choices[group.key]}
                                     disabled={busy}
