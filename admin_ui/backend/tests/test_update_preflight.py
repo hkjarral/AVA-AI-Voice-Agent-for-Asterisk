@@ -38,6 +38,7 @@ def test_refusal_is_normal_actionable_error(monkeypatch):
     with pytest.raises(HTTPException) as e:
         update_preflight.check("/install")
     assert e.value.status_code == 409
+    assert "refused before it started" in e.value.detail
     assert "available 1" in e.value.detail
 
 

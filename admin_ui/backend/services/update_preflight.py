@@ -17,6 +17,7 @@ def check(host_root: str, services=()):
             os.environ.get("PROJECT_ROOT") or Path(__file__).resolve().parents[3]
         )
         script = root / "cli/internal/updatepreflight/probe.py"
+    refused = "The update was refused before it started. Your code, configuration and running services stayed as they were. "
     try:
         result = subprocess.run(
             [
@@ -36,12 +37,11 @@ def check(host_root: str, services=()):
         if result.returncode or value.get("ok") is not True:
             raise HTTPException(
                 409,
-                value.get("detail")
-                or "Update preflight could not verify host resources; use the normal Docker-host CLI update.",
+                refused + (value.get("detail") or "Check host resources using the installation’s CLI."),
             )
         return value["measured"]
     except (OSError, ValueError, subprocess.TimeoutExpired) as e:
         raise HTTPException(
             409,
-            "Update preflight unavailable. On the installation host, run the normal agent update with Python 3 available; no update or build was started.",
+            refused + "On the installation host, run the normal agent update with Python 3 available.",
         ) from e

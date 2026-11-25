@@ -1,0 +1,29 @@
+// @vitest-environment jsdom
+import '@testing-library/jest-dom/vitest';
+import { cleanup, render, screen } from '@testing-library/react';
+import { afterEach, expect, it } from 'vitest';
+import FailedBuildEvidence from './FailedBuildEvidence';
+
+afterEach(cleanup);
+const old = '1'.repeat(40);
+const target = '2'.repeat(40);
+const service = { image: 'sha256:'+'3'.repeat(64), container: '4'.repeat(64), health: 'healthy' };
+const before = { head: old, settings_hash: '5'.repeat(64), services: { ai_engine: service } };
+const proof = { before, after: {...before, head: target}, settings_match: true, target_on_disk: true, old_services_healthy: true };
+it('distinguishes a refused preflight from an image build that reached the target', () => {
+    const { rerender } = render(<FailedBuildEvidence stage="resource_preflight" reason="1 GiB available, 2 GiB required." />);
+    expect(screen.getByText(/refused before it started/i)).toBeVisible();
+    expect(screen.getByText(/1 GiB available/)).toBeVisible();
+    rerender(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." evidence={proof} />);
+    expect(screen.getByText(/previous containers were still healthy/i)).toBeVisible();
+    expect(screen.getByText(/code on disk matched the update target/i)).toBeVisible();
+    expect(screen.getByText(/operator configuration matched/i)).toBeVisible();
+    expect(screen.getByText('ai_engine')).toBeVisible();
+    expect(screen.getByText(/roll back/i)).toBeVisible();
+    expect(screen.getByText(/retry the build/i)).toBeVisible();
+});
+it('shows unavailable evidence for older jobs and does not assert the running version', () => {
+    render(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." />);
+    expect(screen.getByText(/could not verify/i)).toBeVisible();
+    expect(screen.queryByText(/previous containers were still healthy/i)).toBeNull();
+});

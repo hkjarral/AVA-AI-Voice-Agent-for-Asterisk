@@ -115,6 +115,8 @@ def function(runner, name, following):
             "update command failed",
         ),
         ("synthetic unknown failure\n", 7, "failed", "update", "update command failed"),
+        ("Update resource check refused before checkout: available 1 GiB; required 8 GiB\n",
+         2, "failed", "resource_preflight", "available 1 GiB; required 8 GiB"),
         (RESTORED + "Check: OK\n", 0, "success", None, None),
     ],
 )
@@ -142,6 +144,9 @@ exit "$SYNTHETIC_EXIT"
     # only emits this fixture log; no Docker or real Git executable is invoked.
     script = """set -euo pipefail
 acquire_job_control() { :; }
+read_update_runtime_snapshot() {
+  if [ "$1" = before ]; then echo '{}'; else cat >/dev/null; echo '{"settings_match":false}'; fi
+}
 now_iso() { printf '2026-01-01T00:00:00Z'; }
 git() {
   case "$*" in
@@ -182,6 +187,10 @@ prune_job_logs() { :; }
     assert saved["status"] == status and saved["exit_code"] == exit_code
     assert saved.get("failed_stage") == stage
     assert saved.get("failure_reason") == reason
+    if reason in (BUILD_REASON, COMPILER_REASON):
+        assert saved["build_failure"] == {"settings_match": False}
+    else:
+        assert "build_failure" not in saved
     assert saved["pre_update_branch"] == "aava-pre-update-fixture-job"
     assert saved["backup_dir_rel"] == ".agent/update-backups/fixture-job"
     assert (jobs / "fixture-job.log").read_text() == output

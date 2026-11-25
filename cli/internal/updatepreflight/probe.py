@@ -499,8 +499,11 @@ def main():
                 }
             )
         )
-    except (Refusal, OSError, ValueError, subprocess.TimeoutExpired) as e:
+    except Refusal as e:
         print(json.dumps({"ok": False, "detail": str(e)}))
+        return 2
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        print(json.dumps({"ok": False, "detail": "Docker host capacity or job-directory access could not be verified. Check the installation host and retry."}))
         return 2
     return 0
 

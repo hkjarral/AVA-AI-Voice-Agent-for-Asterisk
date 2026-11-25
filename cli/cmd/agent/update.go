@@ -192,7 +192,7 @@ func runUpdate() (retErr error) {
 
 	if !updatePlan {
 		if err := checkUpdateResources(repoRoot, nil); err != nil {
-			return err
+			return fmt.Errorf("Update resource check refused before checkout: %w", err)
 		}
 		if updateSelfUpdate {
 			maybeSelfUpdateAndReexec()
@@ -331,7 +331,7 @@ func runUpdate() (retErr error) {
 		return err
 	}
 	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild)); err != nil {
-		return err
+		return fmt.Errorf("Update resource check refused before checkout: %w", err)
 	}
 	printUpdateStep("Creating backups")
 	if err := createUpdateBackups(ctx); err != nil {

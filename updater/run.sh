@@ -595,6 +595,10 @@ verify_rollback_source() {
   fi
 }
 
+read_update_runtime_snapshot() {
+  python3 /usr/local/lib/aava-update-runtime-evidence.py "$1" "${PROJECT_ROOT}" 2>/dev/null
+}
+
 run_update() {
   if [ -z "${JOB_ID}" ]; then
     echo "ERR: AAVA_UPDATE_JOB_ID is required for run mode" >&2
@@ -677,6 +681,10 @@ run_update() {
     echo "${meta_patch}" > "${state_file}"
   fi
 
+  # Only bounded fingerprints, immutable IDs and health words cross this boundary.
+  local before_build
+  before_build="$(read_update_runtime_snapshot before)" || before_build='{}'
+
   write_job_state "running" ""
 
   install_agent_if_needed
@@ -704,7 +712,12 @@ run_update() {
     # Earlier warnings can be recovered. The CLI prints the terminal error last.
     local terminal_error
     terminal_error="$(tail -c 8192 "${JOB_LOG_PATH}" | awk 'NF { last=$0 } END { print last }')"
-    if grep -q "Check: FAIL" "${JOB_LOG_PATH}" 2>/dev/null; then
+    local build_failure=null
+    if [[ "${terminal_error}" == "Update resource check refused before checkout: "* ]]; then
+      failure_stage="resource_preflight"
+      failure_reason="${terminal_error#Update resource check refused before checkout: }"
+      failure_reason="${failure_reason:0:2000}"
+    elif grep -q "Check: FAIL" "${JOB_LOG_PATH}" 2>/dev/null; then
       failure_status="validation_failed"
       failure_stage="post_update_check"
       failure_reason="post-update agent check failed"
@@ -724,6 +737,8 @@ run_update() {
             "${terminal_error}" == "docker compose build failed:"* ||
             "${terminal_error}" == "compose build failed; pending Docker actions retained for retry:"* ]]; then
       failure_stage="docker_failure"
+      build_failure="$(jq -cn --argjson before "${before_build}" --argjson plan "${plan_json:-null}" \
+        '[$before, ($plan.new_sha // null)]' | read_update_runtime_snapshot after)" || build_failure=null
       failure_reason="An image build failed. Open the update log for the build error."
       if grep -Eqi 'fatal error: Killed signal terminated program (cc1|cc1plus)' "${JOB_LOG_PATH}"; then
         failure_reason="An image build failed because the compiler was killed. Check available memory and swap before retrying."
@@ -733,9 +748,10 @@ run_update() {
       failure_reason="docker compose operation failed"
     fi
     failure_patch="$(jq -n \
+      --argjson build_failure "${build_failure:-null}" \
       --arg failed_stage "${failure_stage}" \
       --arg failure_reason "${failure_reason}" \
-      '{failed_stage: $failed_stage, failure_reason: $failure_reason}')"
+      '{failed_stage: $failed_stage, failure_reason: $failure_reason} + (if $build_failure == null then {} else {build_failure: $build_failure} end)')"
     jq -s '.[0] * .[1]' "${JOBS_DIR}/${JOB_ID}.json" <(echo "${failure_patch}") > "${JOBS_DIR}/${JOB_ID}.json.tmp" \
       && mv "${JOBS_DIR}/${JOB_ID}.json.tmp" "${JOBS_DIR}/${JOB_ID}.json" 2>/dev/null || true
     write_job_state "${failure_status}" "${code}"

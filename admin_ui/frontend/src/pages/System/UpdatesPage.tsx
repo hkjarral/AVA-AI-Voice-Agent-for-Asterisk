@@ -1,3 +1,4 @@
+import FailedBuildEvidence from './FailedBuildEvidence';
 import { Select, TextInput, Toggle } from '@/components/ui';
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowUpCircle, RefreshCw, Play, AlertTriangle, CheckCircle2, XCircle } from 'lucide-react';
@@ -1152,10 +1153,7 @@ const UpdatesPage = () => {
           )}
 
           {job?.failure_reason && (
-            <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
-              <div className="font-medium text-destructive">{job.failed_stage ? String(job.failed_stage).replace(/_/g, ' ') : 'Failure reason'}</div>
-              <div className="mt-1 text-muted-foreground">{job.failure_reason}</div>
-            </div>
+            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure}/>
           )}
 
           <div className="border border-border rounded-lg bg-card/30 p-3">
