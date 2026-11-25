@@ -288,3 +288,15 @@ async def propose_setting_change(principal, args):
         reasons,
         "Change " + ("barge-in" if args.section == "barge_in" else "VAD") + " settings",
     )
+
+async def submit_text_rewrite(principal, prepared, value, session):
+    """Submit a snapshot-bound text rewrite through the grouped proposal writer."""
+    from assistant.tools.text_rewrite import authorize
+    await asyncio.to_thread(authorize, principal)
+    current = {prepared.field: prepared.current_value}
+    session.seen.add(json.dumps(["agent_update", "agent:" + prepared.slug, current], sort_keys=True))
+    session.scoped_fields.add(("agent_update", "agent:" + prepared.slug, (prepared.field,)))
+    return await asyncio.to_thread(
+        _create, principal, "agent_update", "agent:" + prepared.slug,
+        {prepared.field:value}, {prepared.field:prepared.instruction},
+        "Update Agent " + prepared.slug, expected_text=prepared)

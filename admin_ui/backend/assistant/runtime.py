@@ -416,7 +416,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         if len(requested) != 1 or turn_number >= 5 or bound_candidates != keys:
                             return Answer(text=_CLARIFY_CHANGE, model=model, tool_trace=trace)
                         from assistant.tools import text_rewrite
-                        from assistant.tools.propose import completion_identity
+                        from assistant.tools.propose import completion_identity, submit_text_rewrite
                         identity_token = completion_identity.set((completion.provider, completion.model, completion.qualification))
                         session_token = active_session.set(drafts)
                         try:
@@ -446,7 +446,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             current = await asyncio.to_thread(settings)
                             if not current["enabled"] or current["provider"] != provider:
                                 raise ToolError("forbidden")
-                            stored = await asyncio.to_thread(text_rewrite.save, principal, prepared, value, drafts)
+                            stored = await submit_text_rewrite(principal, prepared, value, drafts)
                             ref = ProposalRef(id=stored["proposal_id"], version=stored["version"],
                                               content_hash=stored["content_hash"], summary=stored["summary"])
                             references[ref.id] = ref

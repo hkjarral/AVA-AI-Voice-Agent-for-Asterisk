@@ -1,7 +1,6 @@
 """Exact-field preparation for an isolated text rewrite; never executes a change."""
 import asyncio
 import hashlib
-import json
 from typing import Literal
 
 from pydantic import Field
@@ -85,14 +84,3 @@ def unique_scope(words, slug, field):
     with AgentsStore() as store:
         named = {agent["slug"] for agent in store.list_all() if _agent_target(words, agent["slug"])}
     return named == {slug}
-
-
-def save(principal, prepared, value, session):
-    from assistant.tools.propose import _create
-    authorize(principal)
-    current = {prepared.field: prepared.current_value}
-    session.seen.add(json.dumps(["agent_update", "agent:" + prepared.slug, current], sort_keys=True))
-    session.scoped_fields.add(("agent_update", "agent:" + prepared.slug, (prepared.field,)))
-    return _create(principal, "agent_update", "agent:" + prepared.slug,
-                   {prepared.field:value}, {prepared.field:prepared.instruction},
-                   "Update Agent " + prepared.slug, expected_text=prepared)
