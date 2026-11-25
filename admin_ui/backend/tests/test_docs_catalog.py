@@ -11,6 +11,7 @@ RELEASE_GUIDES = {
     "OpenAI-Compatible-Transcription.md", "HTTP-Tool-Templates.md",
     "call-export.md",
     "tool-integration-setup.md", "provider-credentials.md", "configuration-backup.md",
+    "engine-pairing.md",
     "Appointment-booking-providers.md", "Calendly-calendar-tool.md", "In-Call-Summaries.md", "AGENTS.md",
     "ARI-Endpoint-Discovery.md", "Microsoft-teams-verification.md",
     "browser-audio.md", "call-ava.md", "mcp-client.md", "http-endpoint-setup.md", "MIGRATION.md", "INTEGRATION_BACKUPS.md", "AGENTS_EXPERIENCE_ROLLOUT.md",
@@ -57,3 +58,7 @@ def test_provider_setup_guide_matches_the_provider_forms():
 
 def test_external_tool_guide_matches_the_packaged_application():
     assert (ROOT / "docs/tool-integration-setup.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/tool-integration-setup.md").read_bytes()
+
+
+def test_engine_pairing_help_matches_the_operator_form():
+    assert (ROOT / "docs/engine-pairing.md").read_bytes() == (ROOT / "admin_ui/frontend/src/content/engine-pairing.md").read_bytes()

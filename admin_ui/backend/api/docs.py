@@ -20,6 +20,7 @@ DOC_CATEGORIES = {
             {"file": "call-export.md", "title": "Connect a Reporting Database", "description": "Set call privacy, test the saved destination and follow the export queue"},
             {"file": "provider-credentials.md", "title": "Set Up Provider Credentials", "description": "Create a provider credential, store it in AVA and verify access"},
             {"file": "configuration-backup.md", "title": "Back Up or Restore AVA Configuration", "description": "Review and restore a configuration ZIP or protected operator account snapshot"},
+            {"file": "engine-pairing.md", "title": "Check or Restore Engine Pairing", "description": "Verify same-host signing, trust mounts and key ownership"},
             {"file": "INSTALLATION.md", "title": "Installation Guide", "description": "Complete setup instructions"},
             {"file": "FreePBX-Integration-Guide.md", "title": "FreePBX Integration", "description": "Dialplan and queue configuration"},
             {"file": "Configuration-Reference.md", "title": "Configuration Reference", "description": "All YAML settings explained"},

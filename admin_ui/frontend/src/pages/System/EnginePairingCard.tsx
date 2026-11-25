@@ -1,4 +1,6 @@
 import {useEffect,useRef,useState} from 'react';
+import ReactMarkdown from 'react-markdown';
+import pairingGuide from '../../content/engine-pairing.md?raw';
 import axios from 'axios';
 import {Button} from '../../components/ui';
 import {useConfirmDialog} from '../../hooks/useConfirmDialog';
@@ -46,6 +48,12 @@ export default function EnginePairingCard() {
 
     return <section aria-label="Engine pairing" className="space-y-3 rounded-lg border border-border p-4">
         <h2 className="font-semibold">Engine pairing</h2>
+        <details className="text-sm">
+            <summary className="cursor-pointer font-medium">Check or restore engine pairing</summary>
+            <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                <ReactMarkdown>{pairingGuide}</ReactMarkdown>
+            </div>
+        </details>
         {state && <p role="status">{labels[state.status]}</p>}
         {state?.mounts==='unsafe' && <p>Correct the trust volume mounts and recreate the Admin and engine containers.</p>}
         {state?.mounts==='unverified' && <p>Container mount permissions could not be verified.</p>}

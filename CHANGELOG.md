@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 - Local AI build checks now show available memory and the next steps. Stopped update runners point operators to their saved recovery point.
 - Administrators can release a stalled **Starting** update after ten quiet minutes once AVA checks the exact job, Docker containers and both updater locks. Disk warnings identify which disk is short and give operator-controlled recovery steps.
+- Engine pairing shows the same-host trust requirements, Compose and native ownership checks, and confirmed key-replacement steps at the point of repair.
+
+- Google typed Agent tests preserve the link between each tool result and its own model turn when the conversation needs more than one lookup.
+
+- Upgrade guidance now identifies when an older cached Web updater may omit Admin, including an explicitly cleared UI option.
 
 ### Added
 - Updates show whether a replacement service started and failed its health check. Retrying a failed build checks the running services again and stops after three failed retries.
