@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Proposal reviews can show the operator’s quoted wording alongside the proposed change. Editing the proposal invalidates its earlier evidence and approval proof.
+
 - The engine can originate a single approved outbound attempt through Asterisk. It verifies the answered leg, applies the reviewed instructions and tool scope to that call, and reconciles uncertain outcomes against channel and history evidence.
 
 - Added a durable outbound call draft and attempt store. It binds approved wording to the selected agent, enforces calling hours, suppression and per-account limits, and prevents reissuing a claimed attempt after a restart.

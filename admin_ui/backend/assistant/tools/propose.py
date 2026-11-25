@@ -206,6 +206,7 @@ def _create(principal, kind, target, requested, reasons, summary, *, expected_te
                     summary,
                     requested_by=principal.on_behalf_of if chat else principal,
                     requested_via=principal.channel if chat else "web",
+                    **({"operator_quotes": session.operator_quotes} if session and session.operator_quotes else {}),
                 )
 
             if session:

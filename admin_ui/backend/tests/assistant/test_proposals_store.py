@@ -193,3 +193,21 @@ def test_safe_request_source_is_separate_from_account_identity(site):
     with pytest.raises(ValueError, match='secret_in_proposal'):
         site.create(*args, requested_by=ADMIN, requested_via='fixture-hidden-value')
     assert site.list() == [proto]
+
+
+def test_review_quotes_bind_the_card_and_do_not_survive_an_edit(site):
+    from services.chat_approval import _render
+    values = [change()]
+    quotes = {"slug": "Desk", "changes.greeting": "Welcome"}
+    item = site.create("agent_update", "agent:desk", values, {"greeting":"Requested."}, "Change greeting",
+                       requested_by=ADMIN, requested_via="web", operator_quotes=quotes)
+    assert item["operator_quotes"] == quotes
+    assert item["content_hash"] != draft(site, values)["content_hash"]
+    card, proof = _render(site.get(item["id"]))
+    assert proof["hash"] == item["content_hash"]
+    assert any(key.startswith("You said") and "Welcome" in value for key, value in card["card"]["fields"])
+    edited = site.revise(item["id"], [change(after="Hello")], {"greeting":"Edited."}, by=ADMIN)
+    assert edited["operator_quotes"] == {}
+    with pytest.raises(ValueError):
+        site.create("agent_update", "agent:desk", values, {"greeting":"Requested."}, "Change greeting",
+                    requested_by=ADMIN, requested_via="web", operator_quotes={"slug":"fixture-hidden-value"})

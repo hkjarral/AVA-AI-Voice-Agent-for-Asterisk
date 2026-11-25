@@ -9,6 +9,7 @@ export type Proposal = ProposalRef & {
     state: string;
     changes: Change[];
     reasons: Record<string, string>;
+    operator_quotes?: Record<string, string>;
     apply_plan?: ApplyPlan;
     agent_slug?: string;
     applied_revs?: number[];
@@ -108,6 +109,8 @@ export function reviewed(value: Proposal, ref: ProposalRef): Proposal {
                 const flags = value.changes.filter(c => c.path === path);
                 return flags.length === 1 && !!creationEffect(flags[0]);
             })) ||
+        (value.operator_quotes !== undefined && (!value.operator_quotes || typeof value.operator_quotes !== 'object' ||
+            Array.isArray(value.operator_quotes) || !Object.values(value.operator_quotes).every(q => typeof q === 'string'))) ||
         !Object.values(value.reasons).every(r => typeof r === 'string')
     )
         throw new Error('Unreviewable proposal');

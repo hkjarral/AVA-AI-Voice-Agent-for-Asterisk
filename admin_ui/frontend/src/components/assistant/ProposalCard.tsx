@@ -120,6 +120,17 @@ export default function ProposalCard({ reference }: { reference: ProposalRef }) 
                                 </div>
                             ))}
                         </dl>
+                        {p.operator_quotes && Object.keys(p.operator_quotes).length > 0 && (
+                            <section aria-label="Your request">
+                                <h4 className="font-medium">You said</h4>
+                                <dl>{Object.entries(p.operator_quotes).map(([operand, quote]) => (
+                                    <div key={operand}>
+                                        <dt className="text-xs text-muted-foreground">{operand}</dt>
+                                        <dd className="whitespace-pre-wrap [overflow-wrap:anywhere]">{quote}</dd>
+                                    </div>
+                                ))}</dl>
+                            </section>
+                        )}
                         {describeApply(p.apply_plan, p.kind).map(line => (
                             <p key={line} className="text-sm">
                                 {line}

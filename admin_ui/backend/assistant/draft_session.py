@@ -17,6 +17,7 @@ class DraftSession:
     review: ReviewSetting | None = None
     directory: list[dict] | None = None
     directory_words: tuple[str, ...] = ()
+    operator_quotes: dict[str, str] = field(default_factory=dict)
     seen: set[str] = field(default_factory=set)
     pending: set[str] = field(default_factory=set)
     scoped_fields: set[tuple] = field(default_factory=set)
@@ -53,7 +54,7 @@ class DraftSession:
         # Validation and the proposal store use the same live target under writer_lock.
         canonical = sorted(changes, key=lambda change: change["path"])
         key = json.dumps(
-            [kind, target, canonical], sort_keys=True, separators=(",", ":")
+            [kind, target, canonical, self.operator_quotes], sort_keys=True, separators=(",", ":")
         )
         if key in self.created:
             saved = get(self.created[key])

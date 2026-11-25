@@ -62,7 +62,7 @@ def _ensure_tables(store):
         objects = {row[0] for row in db.execute("""SELECT name FROM sqlite_master
             WHERE name IN ('proposals_v2_on_commit','proposals_v2_on_insert','proposal_decisions')""")}
         columns = {row["name"] for row in db.execute("PRAGMA table_info(proposals)")}
-        if len(objects) == 3 and {"revised_by", "installation_tag"} <= columns:
+        if len(objects) == 3 and {"revised_by", "installation_tag", "operator_quotes"} <= columns:
             return
         db.execute("BEGIN IMMEDIATE")
         db.execute("""CREATE TABLE IF NOT EXISTS proposal_decisions(
@@ -76,6 +76,8 @@ def _ensure_tables(store):
             decided_by TEXT, decided_at TEXT, applied_revs TEXT NOT NULL DEFAULT '[]', fail_reason TEXT,
             revised_by TEXT, installation_tag TEXT)""")
         columns = {row["name"] for row in db.execute("PRAGMA table_info(proposals)")}
+        if "operator_quotes" not in columns:
+            db.execute("""ALTER TABLE proposals ADD COLUMN operator_quotes TEXT NOT NULL DEFAULT '{}'""")
         if "installation_tag" not in columns:
             db.execute("ALTER TABLE proposals ADD COLUMN installation_tag TEXT")
         if "revised_by" not in columns:
@@ -120,7 +122,7 @@ def _decode(row):
         return None
     result = dict(row)
     result.pop("installation_tag", None)
-    for key in ("changes", "reasons", "applied_revs"):
+    for key in ("changes", "reasons", "applied_revs", "operator_quotes"):
         result[key] = json.loads(result[key])
     return result
 
@@ -253,17 +255,21 @@ def _validate(kind, target, changes, reasons, summary, *, source=None):
         raise ValueError("not_proposable")
 
 
-def _hash(kind, target, base_rev, changes):
+def _hash(kind, target, base_rev, changes, operator_quotes=None):
     payload = dict(kind=kind, target=target, base_rev=base_rev, changes=changes)
+    if operator_quotes:
+        payload["operator_quotes"] = operator_quotes
     return hashlib.sha256(_json(payload).encode()).hexdigest()
 
 
-def create(kind, target, changes, reasons, summary, *, requested_by, requested_via, expected_base_rev=None):
+def create(kind, target, changes, reasons, summary, *, requested_by, requested_via, expected_base_rev=None, operator_quotes=None):
     store = RevisionStore()
     with writer_lock(store):
         _validate(kind, target, changes, reasons, summary, source=requested_via)
         if requested_via is None or not requested_by.id:
             raise ValueError("not_proposable")
+        from assistant.review_quotes import checked_quotes
+        operator_quotes = checked_quotes(operator_quotes)
         tag = _ensure_schema(store)
         base = current_revision(target)
         if expected_base_rev is not None and expected_base_rev != base:
@@ -272,11 +278,11 @@ def create(kind, target, changes, reasons, summary, *, requested_by, requested_v
         now = _utc()
         with store._connect() as db:
             db.execute("""INSERT INTO proposals(id,kind,target,base_rev,changes,reasons,summary,version,
-                content_hash,state,requested_by,requested_via,created_at,expires_at,installation_tag)
-                VALUES(?,?,?,?,?,?,?,1,?,'pending',?,?,?,?,?)""",
+                content_hash,state,requested_by,requested_via,created_at,expires_at,installation_tag,operator_quotes)
+                VALUES(?,?,?,?,?,?,?,1,?,'pending',?,?,?,?,?,?)""",
                 (proposal_id, kind, target, base, _json(changes), _json(reasons), summary,
-                 _hash(kind, target, base, changes), requested_by.id, requested_via,
-                 now.isoformat(), (now+timedelta(hours=24)).isoformat(), tag))
+                 _hash(kind, target, base, changes, operator_quotes), requested_by.id, requested_via,
+                 now.isoformat(), (now+timedelta(hours=24)).isoformat(), tag, _json(operator_quotes)))
             return _row(db, proposal_id)
 
 
@@ -301,7 +307,7 @@ def revise(id, changes, reasons, *, by, expected_version=None, expected_content_
             if ((expected_version is not None and expected_version != row["version"])
                     or (expected_content_hash is not None and expected_content_hash != row["content_hash"])):
                 raise ValueError("stale_proof")
-            db.execute("""UPDATE proposals SET changes=?,reasons=?,base_rev=?,version=version+1,
+            db.execute("""UPDATE proposals SET changes=?,reasons=?,base_rev=?,operator_quotes='{}',version=version+1,
                 content_hash=?,revised_by=? WHERE id=?""", (_json(changes), _json(reasons), base,
                 _hash(row["kind"], row["target"], base, changes), by.id, id))
             return _row(db,id)
