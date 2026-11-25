@@ -57,9 +57,10 @@ def issue_code(body: CodeInput, response: Response, owner: str = Depends(own)):
 
 @router.get("/me/links")
 @policy(AUTHENTICATED)
-def own_links(owner: str = Depends(own)):
+def own_links(response: Response, include_readiness: bool = False, owner: str = Depends(own)):
+    response.headers["Cache-Control"] = "no-store"
     with storage():
-        return chat_links.list_links(owner)
+        return chat_links.list_links(owner, include_readiness=include_readiness)
 
 
 def remove(link_id, owner=None):

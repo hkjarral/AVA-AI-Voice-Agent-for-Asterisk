@@ -1,6 +1,7 @@
 """Core-owned links between named operator accounts and channel identities."""
 from contextlib import closing
 import hashlib
+import json
 import re
 import secrets
 import time
@@ -11,6 +12,7 @@ from services.admin_state import AdminStateError, validate_admin_state
 
 _now = time.time
 CHANNELS = {"telegram", "slack", "whatsapp"}
+MAX_ACTIVE_CODES = 5
 AUDIENCES = {"counts", "call_content"}
 
 
@@ -78,7 +80,7 @@ def issue(owner, channel):
             raise Refused()
         db.execute("DELETE FROM chat_link_codes WHERE expires<=?", (now,))
         count = db.execute("SELECT COUNT(*) FROM chat_link_codes WHERE account_id=?", (owner,)).fetchone()[0]
-        if count >= 5:
+        if count >= MAX_ACTIVE_CODES:
             raise RateLimited()
         value = "avl_" + secrets.token_urlsafe(16)
         expires = now + 600
@@ -115,8 +117,41 @@ def redeem(channel, external_id, code, *, generation, installation_binding):
         return inserted.rowcount == 1
 
 
-def list_links(owner=None):
+def _link_readiness(db, owner):
+    if not _enabled(db, owner):
+        raise Refused()
+    now = _now()
+    count = db.execute("SELECT count(*) FROM chat_link_codes WHERE account_id=? AND expires>?",
+                       (owner, now)).fetchone()[0]
+    states = {channel: "waiting" for channel in CHANNELS}
+    from services.bot_control import API_VERSION
+    observations = db.execute("""
+        SELECT channel, health, last_seen_at, (SELECT api_version FROM bot_install WHERE id=1) FROM active_chat_installations
+        JOIN (
+            SELECT 'telegram' AS channel, health, last_seen_at FROM bot_install
+            UNION ALL SELECT channel, health, last_seen_at FROM chat_channel_settings
+        ) AS reports USING(channel)
+    """)
+    for channel, health, last_seen, version in observations:
+        states[channel] = "not_ready"
+        if version != API_VERSION or not last_seen or not 0 <= now - last_seen <= 60:
+            continue
+        try:
+            report = json.loads(health or "{}")
+        except (ValueError, TypeError):
+            continue
+        if not isinstance(report, dict) or report.get("state") != "ready":
+            continue
+        if report.get("license_state") == "lapsed" or report.get("last_error") == "invalid_license":
+            states[channel] = "paused"
+        elif report.get("license_state") in {"trial", "licensed", "grace"}:
+            states[channel] = "limited" if count >= MAX_ACTIVE_CODES else "ready"
+    return states
+
+
+def list_links(owner=None, *, include_readiness=False):
     with closing(_store()._connect()) as db:
+        db.execute("BEGIN")
         sql = "SELECT id,account_id,channel,external_id,linked_at,last_used_at FROM chat_links "
         sql += "WHERE installation_binding IN (SELECT binding FROM active_chat_installations)"
         params = ()
@@ -125,8 +160,11 @@ def list_links(owner=None):
             params = (owner,)
         from services.chat_subscriptions import report_capabilities
         capabilities = report_capabilities(db)
-        return [{**dict(row), "report":capabilities[row["channel"]]}
-                for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
+        links = [{**dict(row), "report":capabilities[row["channel"]]}
+                 for row in db.execute(sql + " ORDER BY channel,linked_at,id", params)]
+        if include_readiness:
+            return {"links": links, "readiness": _link_readiness(db, owner)}
+        return links
 
 
 def remove_link(link_id, *, owner=None):

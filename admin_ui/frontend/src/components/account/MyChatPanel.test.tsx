@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
@@ -7,9 +7,11 @@ import MyChatPanel from './MyChatPanel';
 vi.mock('axios');
 afterEach(() => vi.resetAllMocks());
 
+const available = (links: unknown[] = []) => ({data:{links,readiness:{telegram:'ready',slack:'ready',whatsapp:'ready'}}});
+
 describe('My chat', () => {
     it('shows the single-use code only for its channel and clears it when switching channels', async () => {
-        vi.mocked(axios.get).mockResolvedValue({ data: [] });
+        vi.mocked(axios.get).mockResolvedValue(available());
         vi.mocked(axios.post).mockResolvedValue({
             data: { code: 'synthetic-once', expires_at: Date.now() / 1000 + 600 },
         });
@@ -27,10 +29,8 @@ describe('My chat', () => {
     });
     it('only removes a selected own link after confirmation and refreshes from Core', async () => {
         vi.mocked(axios.get)
-            .mockResolvedValueOnce({
-                data: [{ id: 'own', channel: 'telegram', external_id: 'fixture-sender' }],
-            })
-            .mockResolvedValue({ data: [] });
+            .mockResolvedValueOnce(available([{ id:'own', channel:'telegram', external_id:'fixture-sender' }]))
+            .mockResolvedValue(available());
         vi.mocked(axios.delete).mockResolvedValue({});
         render(<MyChatPanel named />);
         fireEvent.click(await screen.findByRole('button', { name: 'Unlink fixture-sender' }));
@@ -51,7 +51,7 @@ describe('My chat', () => {
     });
 });
 it('shows the shared numbered direct-link check next to the named account controls',async()=>{
-    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    vi.mocked(axios.get).mockResolvedValue(available());
     render(<MyChatPanel named/>);
     const steps=(await screen.findByText('Link your own chat account',{selector:'summary'})).closest('details')!;
     expect(steps.querySelectorAll('ol > li')).toHaveLength(7);
@@ -65,7 +65,7 @@ it.each([
     [401, /sign in again/i],
     [0, /connection.*Create linking code/i],
 ])('gives a next step when issuing a code returns %i',async(status,expected)=>{
-    vi.mocked(axios.get).mockResolvedValue({data:[]});
+    vi.mocked(axios.get).mockResolvedValue(available());
     vi.mocked(axios.isAxiosError).mockReturnValue(true);
     vi.mocked(axios.post).mockRejectedValue({response:{status,data:{detail:'private-error-canary'}}});
     render(<MyChatPanel named/>);
@@ -80,7 +80,7 @@ it.each([false,true])('walks through the private Telegram link, copy fallback an
     vi.stubGlobal('navigator',Object.assign(Object.create(navigator),{clipboard:{writeText:copy}}));
     const value='avl_synthetic_code_0123456';
     const expires=Math.floor(Date.now()/1000)+599;
-    vi.mocked(axios.get).mockResolvedValueOnce({data:[]}).mockResolvedValue({data:[{id:'new',channel:'telegram',external_id:'synthetic-sender'}]});
+    vi.mocked(axios.get).mockResolvedValueOnce(available()).mockResolvedValue(available([{id:'new',channel:'telegram',external_id:'synthetic-sender'}]));
     vi.mocked(axios.post).mockResolvedValue({data:{code:value,expires_at:expires,start_url:'https://t.me/FixtureBot?start='+value}});
     try {
         render(<MyChatPanel named telegramOnly={telegramOnly}/>);
@@ -101,5 +101,45 @@ it.each([false,true])('walks through the private Telegram link, copy fallback an
         expect(screen.queryByText(value)).toBeNull();
     } finally {
         vi.unstubAllGlobals();
+    }
+});
+
+it('keeps creation disabled until Core verifies this channel and rechecks without submitting a code', async()=>{
+    const snapshot=(state:string)=>({data:{links:[],readiness:{telegram:state,slack:'waiting',whatsapp:'limited'}}});
+    vi.mocked(axios.get).mockResolvedValueOnce(snapshot('waiting')).mockResolvedValue(snapshot('ready'));
+    render(<MyChatPanel named/>);
+    const action=screen.getByRole('button',{name:'Create linking code'});
+    expect(action).toBeDisabled();
+    expect(await screen.findByText(/Telegram has not verified this connection yet/)).toBeVisible();
+    fireEvent.click(screen.getByRole('button',{name:'Check again'}));
+    await waitFor(()=>expect(action).toBeEnabled());
+    fireEvent.change(screen.getByLabelText('Chat app'),{target:{value:'whatsapp'}});
+    expect(action).toBeDisabled();
+    expect(screen.getByText(/too many linking codes/i)).toBeVisible();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('polls for a verified connection and explains code expiry without exposing the old code', async()=>{
+    vi.useFakeTimers();
+    const snapshot=(state:string)=>({data:{links:[],readiness:{telegram:state}}});
+    vi.mocked(axios.get).mockResolvedValueOnce(snapshot('not_ready')).mockResolvedValue(snapshot('ready'));
+    vi.mocked(axios.post).mockResolvedValue({data:{code:'fixture-expiring',expires_at:(Date.now()+2000)/1000}});
+    try {
+        await act(async()=>{render(<MyChatPanel named/>);});
+        const action=screen.getByRole('button',{name:'Create linking code'});
+        expect(action).toBeDisabled();
+        expect(screen.getByText(/waiting for Telegram to report that it is ready/)).toBeVisible();
+        await act(async()=>{await vi.advanceTimersByTimeAsync(5000);});
+        expect(action).toBeEnabled();
+        await act(async()=>{fireEvent.click(action);});
+        expect(screen.queryByText('fixture-expiring')).toBeNull();
+        vi.mocked(axios.post).mockResolvedValue({data:{code:'fixture-current',expires_at:(Date.now()+2000)/1000}});
+        await act(async()=>{fireEvent.click(action);});
+        expect(screen.getByText('fixture-current')).toBeVisible();
+        await act(async()=>{await vi.advanceTimersByTimeAsync(2000);});
+        expect(screen.getByText(/This linking code expired/)).toBeVisible();
+        expect(screen.queryByText('fixture-current')).toBeNull();
+    } finally {
+        vi.useRealTimers();
     }
 });

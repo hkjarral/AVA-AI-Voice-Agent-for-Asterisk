@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- My Chat enables code creation after Core confirms the current channel can accept links. Both the wizard and account page recheck automatically and explain how to renew expired codes.
+
 - Linked chats can answer Calls today, Live calls and System status without an assistant model. Replies explain where operators can check a failed history or engine connection.
 
 - My Chat and the setup wizard show each Telegram linking step separately, with a primary bot link, a copyable private code and its expiry time. Done refreshes the connected account list.

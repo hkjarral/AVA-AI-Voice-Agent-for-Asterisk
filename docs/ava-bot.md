@@ -187,7 +187,7 @@ Checked on November 24, 2026 against AVA's account-linking screens. Each operato
 
 1. Open **My Chat** in AVA, or open **AVA Bot → People → My chat** if you are an administrator.
 2. Choose the service you use under **Chat app**.
-3. Wait for your administrator to confirm the selected channel shows **ready** in AVA Bot, then select **Create linking code**. The displayed code is private, works once and expires in ten minutes.
+3. Wait for **Create linking code** to become available, then select it. My Chat checks the selected connection again automatically. Use **Check again** to refresh immediately. The displayed code is private, works once and expires in ten minutes.
 4. For Telegram, select **Link in Telegram** and press **Start** in the bot's direct conversation. You can also select **Copy code** and paste it into that chat. For Slack, open the installed app's **Messages** tab. For WhatsApp, open a direct chat with the dedicated number. Use **Copy code** and send the code in that conversation before the displayed expiry time.
 5. Look for **Your AVA account is linked.**
 6. Return to **My Chat** and select **Done** below the code. Your chat account should appear in the list.

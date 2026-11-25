@@ -6,6 +6,8 @@ import { Button, Field, Select } from '../ui';
 const apps = { telegram: 'Telegram', slack: 'Slack', whatsapp: 'WhatsApp' };
 type Channel = keyof typeof apps;
 type Link = { id: string; channel: Channel; external_id: string };
+type Readiness = Partial<Record<Channel,'ready'|'waiting'|'not_ready'|'limited'|'paused'>>;
+type LinkSnapshot = {links: Link[]; readiness: Readiness};
 type Code = { code: string; expires_at: number; start_url?: string };
 
 function LinkingSteps({code, channel, done}: {code: Code; channel: Channel; done: () => void}) {
@@ -51,6 +53,15 @@ function LinkingSteps({code, channel, done}: {code: Code; channel: Channel; done
     </div>;
 }
 
+function readinessMessage(channel: Channel, state: Readiness[Channel], loading: boolean) {
+    const location = channel === 'telegram' ? 'Overview' : 'Channels';
+    if (state === 'limited') return 'Too many linking codes. Use a code you already have or try again in ten minutes.';
+    if (state === 'paused') return 'AVA Bot has paused chat. Ask an administrator to check the license under AVA Bot → Overview. This page will check again.';
+    if (state === 'not_ready') return `AVA is waiting for ${apps[channel]} to report that it is ready. Ask an administrator to check AVA Bot → ${location}. This page will check again.`;
+    if (state === 'waiting') return `${apps[channel]} has not verified this connection yet. Ask an administrator to check AVA Bot → ${location}. This page will check again.`;
+    return loading ? 'Checking whether you can create a linking code…' : 'AVA could not confirm whether this chat can be linked. Check the connection again.';
+}
+
 function linkingError(status: number | undefined, channel: Channel, removing: boolean) {
     if (status === 401) return 'Your session has expired. Sign in again with your named operator account.';
     if (status === 503) return 'Chat link storage is unavailable. Ask your administrator to check Admin storage, then retry.';
@@ -69,6 +80,9 @@ function linkingError(status: number | undefined, channel: Channel, removing: bo
 export default function MyChatPanel({ named, telegramOnly = false }: { named: boolean; telegramOnly?: boolean }) {
     const [channel, setChannel] = useState<Channel>('telegram');
     const [links, setLinks] = useState<Link[] | null>(null);
+    const [readiness, setReadiness] = useState<Readiness>({});
+    const [loadError, setLoadError] = useState(false);
+    const [expired, setExpired] = useState(false);
     const [code, setCode] = useState<Code | null>(null);
     const [removing, setRemoving] = useState<string | null>(null);
     const [busy, setBusy] = useState(false);
@@ -79,35 +93,48 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
     useEffect(() => {
         if (!named) return;
         const controller = new AbortController();
-        setError('');
-        axios
-            .get<Link[]>('/api/chat/me/links', { signal: controller.signal })
-            .then(({ data }) => {
-                if (!controller.signal.aborted) {
-                    if (!Array.isArray(data)) throw new Error();
-                    setLinks(data);
-                }
-            })
-            .catch(() => {
-                if (!controller.signal.aborted) setError('AVA could not load your linked chats. Check your Admin connection and select Refresh links.');
-            });
-        return () => controller.abort();
-    }, [named, revision]);
+        let timer: number;
+        async function refresh() {
+            let delay = 5000;
+            try {
+                const {data} = await axios.get<LinkSnapshot | Link[]>('/api/chat/me/links', {
+                    params: {include_readiness:true}, signal:controller.signal,
+                });
+                if (controller.signal.aborted) return;
+                const rows = Array.isArray(data) ? data : data?.links;
+                if (!Array.isArray(rows)) throw new Error();
+                const availability = Array.isArray(data) ? {} : (data.readiness ?? {});
+                setLinks(rows);
+                setReadiness(availability);
+                setLoadError(false);
+                if (availability[channel] === 'ready') delay = 15000;
+                if (availability[channel] === 'waiting') setCode(null);
+            } catch {
+                if (controller.signal.aborted) return;
+                setLoadError(true);
+                setReadiness({});
+            }
+            if (!controller.signal.aborted) timer = window.setTimeout(refresh, delay);
+        }
+        void refresh();
+        return () => { controller.abort(); window.clearTimeout(timer); };
+    }, [named, channel, revision]);
     useEffect(() => () => mutation.current?.abort(), []);
     useEffect(() => {
         if (!code) return;
         const timer = window.setTimeout(
-            () => setCode(null),
+            () => { setCode(null); setExpired(true); },
             Math.max(0, code.expires_at * 1000 - Date.now())
         );
         return () => window.clearTimeout(timer);
     }, [code]);
 
     async function change(linkId?: string) {
-        if (mutation.current || !named) return;
+        if (mutation.current || !named || (!linkId && readiness[channel] !== 'ready')) return;
         const controller = new AbortController();
         mutation.current = controller;
         setBusy(true);
+        setExpired(false);
         setError('');
         setCode(null);
         try {
@@ -125,12 +152,20 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                     { channel },
                     { signal: controller.signal }
                 );
-                if (!controller.signal.aborted && data.expires_at * 1000 > Date.now())
-                    setCode(data);
+                if (!controller.signal.aborted) {
+                    if (data.expires_at * 1000 > Date.now()) setCode(data);
+                    else setExpired(true);
+                }
             }
         } catch (e) {
-            if (!controller.signal.aborted)
-                setError(linkingError(axios.isAxiosError(e) ? e.response?.status : undefined, channel, !!linkId));
+            if (!controller.signal.aborted) {
+                const status = axios.isAxiosError(e) ? e.response?.status : undefined;
+                setError(linkingError(status, channel, !!linkId));
+                if (!linkId && (status === 403 || status === 429)) {
+                    setReadiness(current => ({...current, [channel]:status === 429 ? 'limited' : 'waiting'}));
+                    setRevision(v => v + 1);
+                }
+            }
         } finally {
             if (!controller.signal.aborted) setBusy(false);
             mutation.current = null;
@@ -157,6 +192,8 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                                 onChange={e => {
                                     setChannel(e.target.value as Channel);
                                     setCode(null);
+                                    setError('');
+                                    setExpired(false);
                                 }}
                             >
                                 {Object.entries(apps).filter(([key]) => !telegramOnly || key === 'telegram').map(([key, name]) => (
@@ -166,23 +203,30 @@ export default function MyChatPanel({ named, telegramOnly = false }: { named: bo
                                 ))}
                             </Select>
                         </Field>
-                        {!code && <Button variant="secondary" disabled={busy} onClick={() => void change()}>
+                        {!code && <Button variant="secondary" disabled={busy || readiness[channel] !== 'ready'} onClick={() => void change()}>
                             Create linking code
                         </Button>}
                     </div>
+                    {!code && !error && !loadError && readiness[channel] !== 'ready' && <div className="space-y-2">
+                        <p role="status">
+                            {readinessMessage(channel, readiness[channel], links === null)}
+                        </p>
+                        {links !== null && <Button variant="secondary" onClick={()=>setRevision(v=>v+1)}>Check again</Button>}
+                    </div>}
+                    {expired && <p role="status">This linking code expired. Select Create linking code and use the new code in your bot’s private chat.</p>}
                     {code && <LinkingSteps key={code.code} code={code} channel={channel} done={() => {
                         setCode(null);
                         setRevision(v => v + 1);
                     }}/>}
-                    {error && (
+                    {(error || loadError) && (
                         <p role="alert">
-                            {error}{' '}
-                            <Button variant="ghost" onClick={() => setRevision(v => v + 1)}>
+                            {error || 'AVA could not load your linked chats. Check your Admin connection and select Refresh links.'}{' '}
+                            <Button variant="ghost" onClick={() => { setError(''); setRevision(v => v + 1); }}>
                                 Refresh links
                             </Button>
                         </p>
                     )}
-                    {links === null && !error && <p>Loading linked chats…</p>}
+                    {links === null && !error && !loadError && <p>Loading linked chats…</p>}
                     {links?.length === 0 && <p>You have no linked chats.</p>}
                     {links && links.length > 0 && (
                         <ul className="divide-y">

@@ -85,3 +85,61 @@ def test_channel_credentials_require_admin_and_are_hidden_in_every_admin_respons
     status = client.get("/api/chat/bot")
     assert status.json()["channels"]["slack"]["generation"] == 1 and secret not in status.text
     assert client.put(endpoint,json=data).status_code == 409
+
+def test_own_link_readiness_requires_fresh_health_and_current_installation(site):
+    import time
+    client, who, _ = site
+    store = chat_links._store()
+    path = '/api/chat/me/links?include_readiness=true'
+    waiting = {'telegram':'waiting','slack':'waiting','whatsapp':'waiting'}
+    def projection():
+        res=client.get(path)
+        assert res.status_code==200 and res.headers['Cache-Control']=='no-store'
+        assert set(res.json())=={'links','readiness'}
+        return res.json()['readiness']
+    assert projection()=={**waiting,'telegram':'not_ready'}
+    with store.transaction() as db:
+        db.execute("UPDATE bot_install SET api_version=2,health=?,last_seen_at=?", ('{"state":"ready","license_state":"trial"}', int(time.time())))
+    assert projection()=={**waiting,'telegram':'ready'}
+    with store.transaction() as db:
+        db.execute("UPDATE bot_install SET health=?", ('{"state":"ready","license_state":"lapsed"}',))
+    assert projection()=={**waiting,'telegram':'paused'}
+    with store.transaction() as db:
+        db.execute("UPDATE bot_install SET health=?", ('{"state":"ready","license_state":"trial"}',))
+    for _ in range(5):
+        assert client.post('/api/chat/me/codes',json={'channel':'telegram'}).status_code==200
+    assert projection()=={**waiting,'telegram':'limited'}
+    who[0]='admin'
+    assert projection()=={**waiting,'telegram':'ready'}
+    assert client.get('/api/chat/me/links').json()==[]
+    with store.transaction() as db:
+        db.execute('UPDATE bot_install SET last_seen_at=?',(int(time.time())-65,))
+    assert projection()=={**waiting,'telegram':'not_ready'}
+    with store.transaction() as db:
+        db.execute('UPDATE bot_install SET api_version=1,last_seen_at=?',(int(time.time()),))
+    assert projection()=={**waiting,'telegram':'not_ready'}
+    with store.transaction() as db:
+        db.execute('UPDATE bot_install SET api_version=2,generation=generation+1,last_seen_at=?',(int(time.time()),))
+    assert projection()==waiting
+    for identity in ('recovery','api-token','assistant','gateway'):
+        who[0]=identity
+        assert client.get(path).status_code==403
+
+@pytest.mark.parametrize("channel",["slack","whatsapp"])
+def test_native_channel_readiness_requires_matching_enabled_generation(site,channel):
+    import time
+    client, _, _ = site
+    store = chat_links._store()
+    with store.transaction() as db:
+        db.execute("UPDATE bot_install SET api_version=2")
+        db.execute("UPDATE chat_channel_settings SET enabled=1,generation=3,health=?,last_seen_at=? WHERE channel=?",
+                   ('{"state":"ready","license_state":"trial"}',int(time.time()),channel))
+    path='/api/chat/me/links?include_readiness=true'
+    assert client.get(path).json()['readiness'][channel]=='waiting'
+    with store.transaction() as db:
+        chat_links.bind_verified(db, channel, 'synthetic-install', 3)
+    assert client.get(path).json()['readiness'][channel]=='ready'
+    assert client.post('/api/chat/me/codes',json={'channel':channel}).status_code==200
+    with store.transaction() as db:
+        db.execute("UPDATE chat_channel_settings SET generation=generation+1 WHERE channel=?",(channel,))
+    assert client.get(path).json()['readiness'][channel]=='waiting'
