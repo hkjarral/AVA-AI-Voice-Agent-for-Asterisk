@@ -310,8 +310,7 @@ def _note_ref(name, info, folder=None):
                    info.st_size, info.st_mtime_ns)
 
 
-def _list_notes_at(root: int, *, strict=False) -> list[NoteRef]:
-    notes = []
+def _note_entries(root: int, *, strict=False):
     for name, info in _entries(root, strict=strict):
         if stat.S_ISDIR(info.st_mode):
             try:
@@ -319,7 +318,7 @@ def _list_notes_at(root: int, *, strict=False) -> list[NoteRef]:
                     for child_name, child_info in _entries(folder, strict=strict):
                         note = _note_ref(child_name, child_info, name)
                         if note:
-                            notes.append(note)
+                            yield note, child_info
             except (FileNotFoundError, VaultPathError):
                 if strict:
                     raise
@@ -327,8 +326,17 @@ def _list_notes_at(root: int, *, strict=False) -> list[NoteRef]:
         else:
             note = _note_ref(name, info)
             if note:
-                notes.append(note)
-    return sorted(notes, key=lambda note: note.path)
+                yield note, info
+
+
+def _list_notes_at(root: int, *, strict=False) -> list[NoteRef]:
+    return sorted((ref for ref, _ in _note_entries(root, strict=strict)), key=lambda note: note.path)
+
+
+def note_versions(root_fd: int) -> dict[str, tuple[int, int, int, int, int]]:
+    """Private scan metadata, including replacements that preserve size and modification time."""
+    return {ref.path: (ref.size, ref.mtime_ns, info.st_dev, info.st_ino, info.st_ctime_ns)
+            for ref, info in _note_entries(root_fd, strict=True)}
 
 
 def list_notes(*, data_dir: Path | str | None = None, root_fd: int | None = None) -> list[NoteRef]:

@@ -4,6 +4,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 import logging
 import os
+import sqlite3
 import stat
 from time import monotonic as _monotonic
 from uuid import uuid4
@@ -70,24 +71,74 @@ class VaultScanner:
         self.vault_generation = None
         self.last_full_at = None
 
+    def _hash_snapshot(self, layout):
+        # No note bodies leave the read phase. A concurrent save may make any
+        # result stale; the writer phase only uses it to nominate a fresh read.
+        hashes = {}
+        empty = self.store.document_digest(writes.document_hash({}))
+        with writes._area("vault") as directory:
+            identity = os.fstat(directory)
+            generation = _verify_vault(identity, layout)
+            for path, version in vault.note_versions(directory).items():
+                try:
+                    note = vault.read_note(path, root_fd=directory)
+                except (FileNotFoundError, vault.VaultNoteError, vault.VaultPathError):
+                    hashes[path] = (version, None, empty)
+                else:
+                    doc = writes.note_document(self.store, note)
+                    hashes[path] = (version, note.sha256, self.store.document_digest(writes.document_hash(doc)))
+            if generation != _verify_vault(identity, layout):
+                raise OSError("The knowledge vault changed during the hourly check.")
+        return generation, hashes
+
     def run(self, *, full=False):
         store = self.store
         layout = writes._layout()
+        now = _monotonic()
+        hourly = (not full and self.last_full_at is not None and now - self.last_full_at >= FULL_HASH_SECONDS)
+        snapshot = self._hash_snapshot(layout) if hourly else None
         with writer_lock(store), writes._area("vault") as directory:
             identity = os.fstat(directory)
             generation = _verify_vault(identity, layout)
-            refs = vault.list_notes(root_fd=directory)
-            stamps = {r.path: (r.size, r.mtime_ns) for r in refs}
+            if snapshot is not None:
+                if snapshot[0] != generation:
+                    raise OSError("The knowledge vault changed before the hourly check could finish.")
+                versions = vault.note_versions(directory)
+                stamps = {p: v[:2] for p, v in versions.items()}
+            else:
+                stamps = {r.path: (r.size, r.mtime_ns) for r in vault.list_notes(root_fd=directory)}
             index_identity = _identity(layout.index)
-            now = _monotonic()
-            due = self.last_full_at is None or now - self.last_full_at >= FULL_HASH_SECONDS
-            rebuild = (full or due or index_identity is None or index_identity != self.index_identity
-                       or generation != self.vault_generation)
-            changed = set(stamps) if rebuild else {p for p in stamps if stamps[p] != self.stamps.get(p)}
+            backend = FTSBackend(layout.index)
+            rebuild = (full or self.last_full_at is None or index_identity is None
+                       or index_identity != self.index_identity or generation != self.vault_generation)
+            changed = {p for p in stamps if stamps[p] != self.stamps.get(p)}
             removed = self.stamps.keys() - stamps.keys()
+            if snapshot is not None and not rebuild:
+                try:
+                    indexed = backend.indexed_notes()
+                except sqlite3.DatabaseError:
+                    # Reuse schema upgrade/rebuild behavior of a cold scan.
+                    rebuild = True
+                else:
+                    _, tracked = store.knowledge_observation_targets()
+                    hashes = snapshot[1]
+                    for path, version in versions.items():
+                        current = (version, indexed.get(path), tracked.get("knowledge:" + path))
+                        if hashes.get(path) != current:
+                            changed.add(path)
+                    removed.update(indexed.keys() - stamps.keys())
+                    empty = store.document_digest(writes.document_hash({}))
+                    removed.update(target.removeprefix("knowledge:") for target, digest in tracked.items()
+                                   if digest != empty and target.endswith(".md")
+                                   and target.removeprefix("knowledge:") not in stamps and writes.valid_target(target))
+            if rebuild:
+                changed = set(stamps)
+            examined = len(stamps) if hourly else len(changed)
             _verify_vault(identity, layout)
             if not (changed or removed or rebuild):
-                return ScanResult(len(stamps), 0, 0, False)
+                if hourly:
+                    self.last_full_at = now
+                return ScanResult(len(stamps), examined, 0, False)
 
             docs = {p: {} for p in removed}
 
@@ -105,7 +156,6 @@ class VaultScanner:
                 # A missing/replaced mount must roll back the whole index transaction.
                 _verify_vault(identity, layout)
 
-            backend = FTSBackend(layout.index)
             if rebuild:
                 backend.rebuild(entries())
             else:
@@ -114,9 +164,9 @@ class VaultScanner:
             self.stamps = stamps
             self.index_identity = _identity(layout.index)
             self.vault_generation = generation
-            if rebuild:
+            if rebuild or hourly:
                 self.last_full_at = now
-            return ScanResult(len(stamps), len(changed), count, rebuild)
+            return ScanResult(len(stamps), examined, count, rebuild)
 
     def _observe(self, docs, *, full):
         store = self.store

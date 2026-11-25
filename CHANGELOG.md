@@ -335,6 +335,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The hourly Knowledge check reads note contents while operators can continue saving. It reconciles changed files against the current vault, search index and change history before publishing.
+
 - Knowledge checks document isolation before accepting an upload. On unsupported hosts, setup, upgrade checks and the Knowledge page explain how to paste a note or enable file import. Missing notes, storage problems and stale edit versions now include a recovery step.
 
 - Calls keep working after a source-only engine update. Connection Check explains how to rebuild an older engine image to enable Knowledge. A call skips a deleted source immediately, and routine pipeline logs omit private tool results and spoken answers.

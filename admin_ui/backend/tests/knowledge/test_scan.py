@@ -170,3 +170,117 @@ def test_on_demand_observation_records_removal_after_index_deleted_and_restart(s
     assert outcome.rebuilt and outcome.external_revisions == 1
     assert rows(history)[-1][1:4] == ("knowledge:Desk.md", "external", "committed")
     assert FTSBackend(layout.index).stats()["notes"] == 0
+
+
+def test_operator_can_save_during_hourly_hash_without_reverting_note_or_journal(site, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    layout, history = site
+    previous = writes.create_note("Desk.md", "first version", actor=OPERATOR)
+    worker = scan.VaultScanner(history)
+    worker.run(full=True)
+    worker.last_full_at -= scan.FULL_HASH_SECONDS + 1
+    read = vault.read_note
+    hashed, release = threading.Event(), threading.Event()
+
+    def pause_scanner(path, **kwargs):
+        note = read(path, **kwargs)
+        if threading.current_thread().name.startswith("hourly") and not hashed.is_set():
+            hashed.set()
+            assert release.wait(5)
+        return note
+
+    monkeypatch.setattr(vault, "read_note", pause_scanner)
+    with ThreadPoolExecutor(1, thread_name_prefix="hourly") as scanner, ThreadPoolExecutor(1) as operator:
+        scanning = scanner.submit(worker.run)
+        assert hashed.wait(3)
+        saving = operator.submit(writes.save_note, "Desk.md", "new version", actor=OPERATOR,
+                                 expected_sha256=previous.sha256)
+        try:
+            latest = saving.result(timeout=1.5)
+        finally:
+            release.set()
+        result = scanning.result(timeout=5)
+    assert not result.rebuilt and result.examined == 1 and result.external_revisions == 0
+    assert FTSBackend(layout.index).indexed_notes() == {"Desk.md": latest.sha256}
+    assert all(r[2] != "external" for r in rows(history))
+
+
+def test_hourly_compares_canonical_hash_with_live_index_and_journal(site):
+    import os
+    from src.knowledge.passages import split
+
+    layout, history = site
+    (layout.vault / "Desk.md").write_text("first version")
+    worker = scan.VaultScanner(history)
+    worker.run(full=True)
+    index = FTSBackend(layout.index)
+    index.remove_note("Desk.md")
+    worker.last_full_at -= scan.FULL_HASH_SECONDS + 1
+    result = worker.run()
+    assert not result.rebuilt and result.external_revisions == 0
+    assert index.search("version", ["General"], 4)
+    # An out-of-band reindex can see an edit before the journal.
+    note = layout.vault / "Desk.md"
+    before = note.stat()
+    note.write_text("other version")
+    os.utime(note, ns=(before.st_atime_ns, before.st_mtime_ns))
+    observed = vault.read_note("Desk.md", data_dir=layout.root.parent)
+    index.index_note(observed, split(observed))
+    worker.last_full_at -= scan.FULL_HASH_SECONDS + 1
+    assert worker.run().external_revisions == 1
+    assert rows(history)[-1][1:4] == ("knowledge:Desk.md", "external", "committed")
+
+
+@pytest.mark.parametrize("recreate", [False, True])
+def test_hourly_observes_removal_or_replacement_after_hash_snapshot(site, monkeypatch, recreate):
+    import os
+    layout, history = site
+    path = layout.vault / "Desk.md"
+    path.write_text("before")
+    original = path.stat()
+    worker = scan.VaultScanner(history)
+    worker.run(full=True)
+    worker.last_full_at -= scan.FULL_HASH_SECONDS + 1
+    capture = worker._hash_snapshot
+
+    def replace_after_capture(layout):
+        snapshot = capture(layout)
+        if recreate:
+            replacement = layout.vault / "replacement"
+            replacement.write_text("latest")
+            os.utime(replacement, ns=(original.st_atime_ns, original.st_mtime_ns))
+            replacement.replace(path)
+        else:
+            path.unlink()
+        return snapshot
+
+    monkeypatch.setattr(worker, "_hash_snapshot", replace_after_capture)
+    result = worker.run()
+    assert result.external_revisions == 1
+    index = FTSBackend(layout.index)
+    assert not index.search("before", ["General"], 1)
+    assert bool(index.search("latest", ["General"], 1)) is recreate
+    assert bool(index.indexed_notes()) is recreate
+    assert rows(history)[-1][1:4] == ("knowledge:Desk.md", "external", "committed")
+
+
+def test_replaced_vault_between_hourly_phases_preserves_index_and_history(site, monkeypatch):
+    layout, history = site
+    (layout.vault / "Desk.md").write_text("owned")
+    worker = scan.VaultScanner(history)
+    worker.run(full=True)
+    worker.last_full_at -= scan.FULL_HASH_SECONDS + 1
+    baseline = FTSBackend(layout.index).indexed_notes(), rows(history)
+    capture = worker._hash_snapshot
+
+    def detach(layout):
+        snapshot = capture(layout)
+        layout.vault.rename(layout.root / "offline")
+        layout.vault.mkdir()
+        (layout.vault / "Other.md").write_text("replacement")
+        return snapshot
+
+    monkeypatch.setattr(worker, "_hash_snapshot", detach)
+    with pytest.raises(OSError):
+        worker.run()
+    assert (FTSBackend(layout.index).indexed_notes(), rows(history)) == baseline

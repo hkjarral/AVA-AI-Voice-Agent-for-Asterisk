@@ -338,3 +338,32 @@ def test_invalid_utf8_is_excluded_from_count_but_bound_to_review(adoption):
     preview = action.preview_adoption(user, store=store)
     assert action.adopt_vault(user,proof=preview["proof"],store=store)["note_count"] == 1
     assert invalid.read_bytes() == b"\xfe" and set(FTSBackend(layout.index).indexed_notes()) == {"Replacement.md"}
+
+
+def test_hourly_scan_never_publishes_old_snapshot_across_an_approved_adoption(site, monkeypatch):
+    from services import knowledge_adoption
+    from services.principal import Principal
+
+    layout, store, scanner = site
+    scanner.last_full_at -= scan.FULL_HASH_SECONDS + 1
+    capture = scanner._hash_snapshot
+    accepted_rows = []
+
+    def adopt_after_capture(layout):
+        old_snapshot = capture(layout)
+        layout.vault.rename(layout.root / "retired")
+        layout.vault.mkdir()
+        (layout.vault / "N0.md").write_text("new operating hours")
+        user = Principal("user", "synthetic-admin", "operator", frozenset(), True)
+        preview = knowledge_adoption.preview_adoption(user, store=store)
+        knowledge_adoption.adopt_vault(user, proof=preview["proof"], store=store)
+        accepted_rows.extend(records(store))
+        return old_snapshot
+
+    monkeypatch.setattr(scanner, "_hash_snapshot", adopt_after_capture)
+    with pytest.raises(OSError, match="changed before the hourly check"):
+        scanner.run()
+    assert records(store) == accepted_rows
+    backend = FTSBackend(layout.index)
+    assert set(backend.indexed_notes()) == {"N0.md"}
+    assert backend.search("operating hours", ["General"], 1)
