@@ -12,6 +12,7 @@ import { AlertsCard } from './AlertsCard';
 import { AgentsHealthCard } from './AgentsHealthCard';
 import { AttentionBanner } from './AttentionBanner';
 import { ChecklistCard } from './ChecklistCard';
+import WhatsNewCard from './WhatsNewCard';
 import { MetricTiles } from './MetricTiles';
 import { RecentCallsCard } from './RecentCallsCard';
 import { SystemSummaryCard } from './SystemSummaryCard';
@@ -31,7 +32,7 @@ function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (va
 }
 
 export default function Home() {
-    const { isAdmin, capabilities } = useAuth();
+    const { isAdmin, capabilities, user } = useAuth();
     const config = isAdmin || capabilities.includes('config.read');
     const calls = isAdmin || capabilities.includes('calls.read');
     const [question, setQuestion] = useState('');
@@ -70,7 +71,7 @@ export default function Home() {
         }, 60_000);
         return () => window.clearInterval(timer);
     }, [store]);
-    async function update(kind: 'alerts' | 'checklist' | 'chat', url: string) {
+    async function update(kind: 'alerts' | 'checklist' | 'chat' | 'whats-new', url: string) {
         if (!isAdmin || job) return;
         setJob(kind);
         setError('');
@@ -83,7 +84,8 @@ export default function Home() {
             setError(
                 kind === 'alerts'
                     ? 'Could not acknowledge this alert.'
-                    : kind === 'chat' ? 'Could not dismiss the chat card.' : 'Could not dismiss the checklist.'
+                    : kind === 'chat' ? 'Could not dismiss the chat card.'
+                    : kind === 'whats-new' ? 'Could not dismiss the 8.0 card. Try again.' : 'Could not dismiss the checklist.'
             );
         } finally {
             setJob('');
@@ -151,6 +153,9 @@ export default function Home() {
                 </p>
             )}
             {config && <AttentionBanner alert={alerts.data?.attention} canUndo={isAdmin}/>}
+            {config && <WhatsNewCard value={checklist.data?.whats_new} access={{isAdmin, capabilities}}
+                named={user?.is_recovery === false} busy={Boolean(job)}
+                dismiss={() => void update('whats-new', '/api/home/checklist/dismiss?item=whats-new-8.0')}/>}
             {isAdmin && checklist.data?.show_chat_card && (
                 <Card title="Put AVA in your chat app" actions={<Button variant="ghost" size="sm" disabled={Boolean(job)}
                     onClick={() => void update('chat', '/api/home/checklist/dismiss?item=chat')}>Dismiss chat card</Button>}>

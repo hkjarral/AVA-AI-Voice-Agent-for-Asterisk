@@ -404,3 +404,73 @@ async def test_explicit_setup_observations_drive_checklist_independently_of_hist
     facts = states(await svc.read())
     assert facts["pbx"] == "unknown" and facts["dialplan"] == "done"
     assert facts["test_agent"] == "todo" and facts["test_call"] == "unknown"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage,configured,resume,available', [
+    ('not_started', False, False, False),
+    ('in_progress', False, True, False),
+    ('configuration_saved', True, True, False),
+    ('verified', True, False, True),
+    ('manual', True, False, True),
+    ('existing', True, False, True),
+])
+async def test_release_card_is_neutral_configured_help_not_upgrade_evidence(setup, monkeypatch, stage, configured, resume, available):
+    from services import onboarding
+    service, _, _ = setup
+    monkeypatch.setattr(onboarding, 'status', lambda: {'stage': stage, 'configured': configured, 'resume_required': resume})
+    result = await service.read()
+    assert result['whats_new'] == {'available': available, 'dismissed': False}
+    assert 'upgraded' not in result and 'upgrade_complete' not in result
+
+
+@pytest.mark.asyncio
+async def test_release_dismissal_is_installation_scoped_persistent_and_independent(setup, monkeypatch):
+    from services import onboarding
+    service, _, _ = setup
+    monkeypatch.setattr(onboarding, 'status', lambda: {'configured': True, 'resume_required': False})
+    service.dismiss('checklist')
+    service.dismiss('chat')
+    assert (await service.read())['whats_new']['dismissed'] is False
+    service.dismiss('whats-new-8.0')
+    assert (await service.read())['whats_new'] == {'available': True, 'dismissed': True}
+    # A new reader sees the stored installation choice; linking another person
+    # or reconnecting a bot is not a completion signal for this neutral card.
+    assert service._release_card()['dismissed'] is True
+    assert (await service.read())['dismissed'] is True
+
+
+@pytest.mark.asyncio
+async def test_release_card_status_failure_does_not_block_existing_home(setup, monkeypatch):
+    from services import onboarding
+    service, _, _ = setup
+    monkeypatch.setattr(onboarding, 'status', lambda: (_ for _ in ()).throw(OSError('private synthetic detail')))
+    result = await service.read()
+    assert result['whats_new'] == {'available': False, 'dismissed': False}
+    assert 'private synthetic detail' not in str(result)
+    assert 'items' in result
+
+
+def test_release_dismissal_preserves_home_admin_authority(setup):
+    from api import alerts as routes
+    app = FastAPI(dependencies=[Depends(enforce)])
+    app.include_router(routes.router, prefix='/api')
+    actor = [Principal('user', 'viewer', 'viewer', frozenset({'config.read'}), False)]
+    app.dependency_overrides[get_principal] = lambda: actor[0]
+    with TestClient(app) as client:
+        assert client.post('/api/home/checklist/dismiss?item=whats-new-8.0').status_code == 403
+        actor[0] = Principal('user', 'admin', 'admin', frozenset({'config.read'}), True)
+        assert client.post('/api/home/checklist/dismiss?item=whats-new-8.0').status_code == 200
+
+
+def test_release_dismissal_does_not_cross_installations(setup, monkeypatch):
+    from services import onboarding
+    service, _, tmp = setup
+    monkeypatch.setattr(onboarding, 'status', lambda: {'configured': True, 'resume_required': False})
+    service.dismiss('whats-new-8.0')
+    service.dismiss('whats-new-8.0')
+    assert service._release_card()['dismissed'] is True
+    other = tmp / 'other-installation'
+    other.mkdir(mode=0o700)
+    monkeypatch.setenv('AAVA_ADMIN_STATE_DIR', str(other))
+    assert service._release_card() == {'available': True, 'dismissed': False}

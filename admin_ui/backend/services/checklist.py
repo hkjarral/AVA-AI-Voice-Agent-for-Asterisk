@@ -255,14 +255,30 @@ def _dismissed():
 
 def dismiss(item="checklist"):
     with _db() as db:
-        if item == "chat":
+        if item in {"chat", "whats-new-8.0"}:
             db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
-            db.execute("INSERT OR IGNORE INTO home_card_dismissals VALUES('chat')")
+            db.execute("INSERT OR IGNORE INTO home_card_dismissals VALUES(?)", (item,))
         elif item == "checklist":
             db.execute("CREATE TABLE IF NOT EXISTS checklist_dismissal (id INTEGER PRIMARY KEY CHECK(id=1))")
             db.execute("INSERT OR IGNORE INTO checklist_dismissal VALUES(1)")
         else:
             raise ValueError("Unknown Home item")
+
+
+def _release_card():
+    """Neutral release help, not evidence that an upgrade was performed.
+
+    Reuse the installation's Home dismissal store; never infer personal chat
+    completion from the installation's bot status or another person's link.
+    """
+    from services.onboarding import status
+
+    progress = status()
+    available = progress.get("configured") is True and progress.get("resume_required") is False
+    with _db() as db:
+        db.execute("CREATE TABLE IF NOT EXISTS home_card_dismissals (card TEXT PRIMARY KEY)")
+        hidden = db.execute("SELECT 1 FROM home_card_dismissals WHERE card=?", ("whats-new-8.0",)).fetchone()
+    return {"available": available, "dismissed": bool(hidden)}
 
 
 def _chat_progress():
@@ -290,9 +306,9 @@ def _local(component):
 async def read():
     from api.live_status import get_live_status
     from services.connection_check import cached_checks
-    snapshot, agent, dismissed, checks, chat = await asyncio.gather(
+    snapshot, agent, dismissed, checks, chat, release = await asyncio.gather(
         get_live_status(), asyncio.to_thread(_agents), asyncio.to_thread(_dismissed), cached_checks(),
-        asyncio.to_thread(_chat_progress),
+        asyncio.to_thread(_chat_progress), asyncio.to_thread(_release_card),
         return_exceptions=True,
     )
     components = snapshot.get("components",{}) if isinstance(snapshot,dict) else {}
@@ -307,6 +323,7 @@ async def read():
     facts = {"pbx": observed.get("asterisk_connected"), "dialplan": observed.get("dialplan_loaded"),
              "test_agent": observed.get("test_call"), "provider": provider, "agent": agent,
              "test_call": completed, "chat": connected}
-    return {"dismissed":checklist_hidden, "show_chat_card":ever_connected is False and not chat_hidden, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
+    return {"whats_new": {"available": False, "dismissed": False} if isinstance(release, Exception) else release,
+            "dismissed":checklist_hidden, "show_chat_card":ever_connected is False and not chat_hidden, "items":[{"id":ident,"label":label,"detail":detail,"href":href,
             "state":"done" if facts[ident] is True else ("todo" if facts[ident] is False else "unknown")}
             for ident,label,detail,href in _ITEMS]}

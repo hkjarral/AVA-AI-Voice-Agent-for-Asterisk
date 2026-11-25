@@ -8,7 +8,7 @@ import Home from './Home';
 import { QueryContext, QueryStore } from '../../lib/query';
 
 vi.mock('axios');
-const access = vi.hoisted(() => ({ isAdmin: false, capabilities: ['calls.read', 'config.read'] }));
+const access = vi.hoisted(() => ({ isAdmin: false, capabilities: ['calls.read', 'config.read'], user: null as null | {is_recovery: boolean} }));
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => access }));
 const ask = vi.hoisted(() => vi.fn());
 vi.mock('../../components/assistant/AskAvaDrawer', () => ({ openAskAva: ask }));
@@ -53,6 +53,7 @@ function page() {
 beforeEach(() => {
     vi.resetAllMocks();
     access.isAdmin = false;
+    access.user = null;
     access.capabilities = ['calls.read', 'config.read'];
     data = Object.fromEntries(
         paths.map((url, i) => [
@@ -307,4 +308,37 @@ it('lets only an administrator dismiss the optional chat card independently of o
     fireEvent.click(screen.getByRole('button',{name:'Dismiss chat card'}));
     await waitFor(()=>expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull());
     expect(axios.post).toHaveBeenCalledWith('/api/home/checklist/dismiss?item=chat');
+});
+
+it('keeps the neutral 8.0 card separate from prior Home dismissals and persists its own explicit dismissal', async () => {
+    access.isAdmin = true;
+    access.user = {is_recovery: false};
+    data[paths[1]] = {items: [], dismissed: true, show_chat_card: false, whats_new: {available: true, dismissed: false}};
+    vi.mocked(axios.post).mockImplementation(async url => {
+        expect(url).toBe('/api/home/checklist/dismiss?item=whats-new-8.0');
+        data[paths[1]] = {items: [], dismissed: true, whats_new: {available: true, dismissed: true}};
+        return {data: {dismissed: true}};
+    });
+    page();
+    await screen.findByText("What's new in 8.0");
+    expect(screen.getByText('Needs attention').compareDocumentPosition(screen.getByText("What's new in 8.0")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(screen.queryByText('Getting started')).toBeNull();
+    expect(screen.getByRole('link', {name: 'Link your own chat'})).toHaveAttribute('href', '/my-chat');
+    expect(axios.post).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', {name: "Dismiss what's new"}));
+    await waitFor(() => expect(screen.queryByText("What's new in 8.0")).toBeNull());
+    expect(axios.post).toHaveBeenCalledTimes(1);
+});
+
+it('keeps failed release dismissal visible and never replaces the existing fresh checklist', async () => {
+    access.isAdmin = true;
+    data[paths[1]] = {items: [{...item, state: 'todo'}], dismissed: false, whats_new: {available: true, dismissed: false}};
+    vi.mocked(axios.post).mockRejectedValue(new Error('private response'));
+    page();
+    await screen.findByText("What's new in 8.0");
+    fireEvent.click(screen.getByRole('button', {name: "Dismiss what's new"}));
+    await screen.findByText('Could not dismiss the 8.0 card. Try again.');
+    expect(screen.getByText("What's new in 8.0")).toBeVisible();
+    expect(screen.getByText('Getting started')).toBeVisible();
+    expect(screen.queryByText('private response')).toBeNull();
 });

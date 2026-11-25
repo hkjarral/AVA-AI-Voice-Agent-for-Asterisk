@@ -24,6 +24,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Guided Asterisk setup explains when a FreePBX-managed custom file has a different owner or group from the Asterisk account.
 ### Added
 
+- Home now guides operators through reviewing agents, checking Asterisk and linking a personal chat. An administrator can dismiss the release checklist independently of first-run setup.
+
 - Existing installations have a numbered 8.0 upgrade guide and a separate AI-assistant procedure covering previews, local edits and historical recovery limits.
 
 - Connection checks can report a recently observed managed dialplan block for the same Asterisk target without launching a helper on dashboard refresh. Other workers and stale observations remain unknown.
