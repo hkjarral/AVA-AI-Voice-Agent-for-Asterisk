@@ -35,8 +35,8 @@ def outcomes(value):
     if not isinstance(rows, list) or len(rows) > 400:
         return {}
     requested = set()
-    failed = set()
-    answered = set()
+    terminal = {}
+    contradictory = set()
     for row in rows:
         if not isinstance(row, dict):
             continue
@@ -48,8 +48,9 @@ def outcomes(value):
         identity = kind, attempt
         if row.get("state") == "requested":
             requested.add(identity)
+            continue
         elif row.get("state") == "answered" and row.get("source") == "asterisk":
-            answered.add(identity)
+            outcome = "answered"
         elif (
             kind == "attended_transfer"
             and identity in requested
@@ -57,13 +58,13 @@ def outcomes(value):
             and row.get("outcome") == "unanswered"
             and row.get("source") in ("engine", "asterisk")
         ):
-            failed.add(identity)
+            outcome = "unanswered"
+        else:
+            continue
+        if terminal.setdefault(identity, outcome) != outcome:
+            contradictory.add(identity)
     # Contradictory terminal observations are unknown, never completion proof.
-    return {
-        identity: ("unanswered" if identity in failed else "answered")
-        for identity in (failed & requested) | answered
-        if not (identity in failed and identity in answered)
-    }
+    return {identity: outcome for identity, outcome in terminal.items() if identity not in contradictory}
 
 
 def capture(db, record_id):
