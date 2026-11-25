@@ -1,5 +1,6 @@
 """Persist real run_update failures using synthetic CLI output, never Git/Docker."""
 
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -138,9 +139,16 @@ def test_recorded_failure_tracks_terminal_error_not_recovered_warning(
     log.write_text(output)
     agent = tmp_path / "synthetic-agent"
     agent.write_text("""#!/bin/sh
+[ "$1" = update ] || exit 99
+planned=false
 for value in "$@"; do
-  if [ "$value" = --plan ]; then printf '{}\\n'; exit 0; fi
+  case "$value" in
+    update|-v|--self-update=false|--plan-json|--remote=fixture-origin|--ref=fixture-release|--checkout=false|--include-ui=true|--local-changes=retain|--backup-id=fixture-job) ;;
+    --plan) planned=true ;;
+    *) printf 'unexpected synthetic CLI argument\\n' >&2; exit 99 ;;
+  esac
 done
+if [ "$planned" = true ]; then printf '{}\\n'; exit 0; fi
 cat "$SYNTHETIC_LOG"
 exit "$SYNTHETIC_EXIT"
 """)
@@ -162,11 +170,44 @@ git() {
     *) printf 'unexpected Git call\\n' >&2; return 99;;
   esac
 }
-compose_running_services() { printf 'ai_engine\\n'; }
+# A fixed local selector stands in for Go's verified Docker-label discovery.
+# Validate the exact normal envelope; never consult a daemon or an installation.
+bind_compose_selection() {
+  local selected arg
+  selected="$(jq -nc --arg root "$PROJECT_ROOT" '["compose","--project-directory",$root,"-p","fixture-project","-f",($root + "/docker-compose.yml")]')"
+  selected="$(jq -ce --arg root "$PROJECT_ROOT" '
+    select(type == "array" and length == 7 and
+      .[0:4] == ["compose","--project-directory",$root,"-p"] and
+      .[4] == "fixture-project" and .[5] == "-f" and
+      .[6] == ($root + "/docker-compose.yml") and
+      all(.[]; type == "string" and length > 0 and (explode | all(. >= 32))))' <<<"$selected")" || return 99
+  if [ -n "${compose_selection:-}" ] && [ "$compose_selection" != "$selected" ]; then
+    return 99
+  fi
+  compose_selection="$selected"
+  compose_args=()
+  while IFS= read -r arg; do compose_args+=("$arg"); done < <(jq -r '.[]' <<<"$selected")
+  printf '%s\\n' "$selected" >> "$SYNTHETIC_SELECTIONS"
+}
+docker() {
+  local actual index=0
+  local expected=(compose --project-directory "$PROJECT_ROOT" -p fixture-project
+    -f "$PROJECT_ROOT/docker-compose.yml" ps --services --status running)
+  [ "$#" -eq "${#expected[@]}" ] || return 99
+  for actual in "$@"; do
+    [ "$actual" = "${expected[$index]}" ] || return 99
+    index=$((index + 1))
+  done
+  printf 'running-services\\n' >> "$SYNTHETIC_DISPATCHES"
+  printf 'ai_engine\\n'
+}
 install_agent_if_needed() { :; }
 sync_agent_cli() { :; }
 prune_job_logs() { :; }
 """
+    script += function(runner, "compose_selection_sha", "bound_compose") + "\n"
+    script += function(runner, "bound_compose", "bound_compose_build") + "\n"
+    script += function(runner, "compose_running_services", "ensure_dirs") + "\n"
     script += function(runner, "write_job_state", "run_plan") + "\n"
     script += function(runner, "run_update", "run_rollback") + "\nrun_update\n"
     env = dict(
@@ -185,12 +226,33 @@ prune_job_logs() { :; }
         SYNTHETIC_LOG=str(log),
         SYNTHETIC_EXIT=str(exit_code),
         SYNTHETIC_RUNTIME_STATE=runtime_state,
+        SYNTHETIC_SELECTIONS=str(tmp_path / "selections.jsonl"),
+        SYNTHETIC_DISPATCHES=str(tmp_path / "dispatches.log"),
     )
     result = subprocess.run(
         ["bash", "-c", script], env=env, text=True, capture_output=True, timeout=15
     )
     assert result.returncode == exit_code, result.stdout + result.stderr
     saved = json.loads((jobs / "fixture-job.json").read_text())
+    selection = [
+        "compose", "--project-directory", str(tmp_path), "-p",
+        "fixture-project", "-f", str(tmp_path / "docker-compose.yml"),
+    ]
+    encoded_selection = json.dumps(
+        selection, separators=(",", ":"), ensure_ascii=False
+    )
+    assert saved["pre_update_compose_sha256"] == hashlib.sha256(
+        encoded_selection.encode("utf-8")
+    ).hexdigest()
+    assert saved["pre_update_running_services"] == ["ai_engine"]
+    observed_selections = [
+        json.loads(line)
+        for line in (tmp_path / "selections.jsonl").read_text().splitlines()
+    ]
+    assert observed_selections == [selection, selection]
+    assert (tmp_path / "dispatches.log").read_text().splitlines() == [
+        "running-services"
+    ]
     assert saved["status"] == status and saved["exit_code"] == exit_code
     if stage == "runtime_uncertain" and runtime_state == "started_unhealthy":
         stage = "started_unhealthy"
