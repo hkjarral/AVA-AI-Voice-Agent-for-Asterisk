@@ -25,6 +25,7 @@ DOC_CATEGORIES = {
             {"file": "Appointment-booking-providers.md", "title": "Appointment Booking Providers", "description": "Self-hosted MCP booking and optional provider adapters"},
             {"file": "Calendly-calendar-tool.md", "title": "Optional Calendly Adapter", "description": "Paid-provider booking, confirmation and uncertain outcomes"},
             {"file": "In-Call-Summaries.md", "title": "In-call Summaries", "description": "Generated summaries for supported tools"},
+            {"file": "elevenlabs-knowledge.md", "title": "Connect Hosted ElevenLabs to AVA Knowledge", "description": "Configure a hosted client tool and verify the Agent’s assigned sources"},
             {"file": "knowledge-upload.md", "title": "Import a Knowledge Document", "description": "Review and verify a document before adding it to an Agent’s knowledge"},
             {"file": "knowledge-restore.md", "title": "Restore the Knowledge Vault", "description": "Review an extracted backup before adopting the restored notes"},
             {"file": "AGENTS.md", "title": "Agents", "description": "Agent workspace, permissions and appearance"},

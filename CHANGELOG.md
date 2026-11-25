@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Hosted ElevenLabs Agents show the dashboard steps for declaring the Knowledge client tool, enabling a local prompt and checking the assigned passages.
+
 - Google Knowledge evaluation receipts preserve recognized quota limits and retry delays on rate-limited responses, without recording raw provider messages or project identifiers.
 
 - Knowledge now guides operators through document review, local source checks and private backup adoption, with matching instructions in Help.

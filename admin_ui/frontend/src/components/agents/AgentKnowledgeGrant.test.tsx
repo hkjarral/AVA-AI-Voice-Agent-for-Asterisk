@@ -29,6 +29,7 @@ it('changes only the folder grant in the serialized Agent payload', async () => 
         );
     }
     render(<Harness />);
+    expect(screen.queryByText('Set up ElevenLabs Knowledge search')).toBeNull();
     const field = (await screen.findByLabelText('Knowledge folders')) as HTMLSelectElement;
     expect([...field.selectedOptions].map(o => o.value)).toEqual(['Desk']);
     expect(field.disabled).toBe(true);
@@ -68,6 +69,10 @@ it.each([false, true])(
         );
         expect(await screen.findByText('search_knowledge(query: string)')).toBeTruthy();
         expect(screen.getByText(/local prompt.*ElevenLabs dashboard/i)).toBeTruthy();
+        const guide = screen.getByText('Set up ElevenLabs Knowledge search', {selector:'summary'}).closest('details')!;
+        expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(7);
+        for (const label of ['System prompt','Add Tool','Client','query','Wait for response','Search as','No matching passages'])
+            expect(guide.textContent).toContain(label);
         expect(Boolean(screen.queryByText(/Knowledge is inactive.*local prompt/i))).toBe(!hasLocalPrompt);
     }
 );

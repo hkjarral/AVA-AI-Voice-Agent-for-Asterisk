@@ -309,5 +309,5 @@ def test_documented_host_extraction_roundtrips_the_confidential_snapshot(client,
 def test_operator_knowledge_procedures_match_the_text_packaged_in_admin():
     from pathlib import Path
     root = Path(__file__).resolve().parents[3]
-    for filename in ("knowledge-upload.md", "knowledge-restore.md"):
+    for filename in ("knowledge-upload.md", "knowledge-restore.md", "elevenlabs-knowledge.md"):
         assert (root / "docs" / filename).read_bytes() == (root / "admin_ui/frontend/src/content" / filename).read_bytes()

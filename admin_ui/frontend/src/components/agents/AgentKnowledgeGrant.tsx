@@ -1,4 +1,6 @@
 import { useEffect, useState } from 'react';
+import ReactMarkdown from 'react-markdown';
+import hostedGuide from '../../content/elevenlabs-knowledge.md?raw';
 import axios from 'axios';
 import { Button, Field, Select } from '../ui';
 import type { AgentToolState } from './agentToolConfig';
@@ -52,6 +54,12 @@ export function AgentKnowledgeGrant({
                         tool in the ElevenLabs dashboard with signature{' '}
                         <code>search_knowledge(query: string)</code>.
                     </p>
+                    <details>
+                        <summary className="cursor-pointer font-medium">Set up ElevenLabs Knowledge search</summary>
+                        <div className="mt-2 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                            <ReactMarkdown>{hostedGuide}</ReactMarkdown>
+                        </div>
+                    </details>
                     {!hasLocalPrompt && selected.length > 0 && (
                         <p role="status">
                             Knowledge is inactive until you save a local prompt on this Agent.
