@@ -6,6 +6,7 @@ with a single, thread-safe store that enforces invariants.
 """
 
 import asyncio
+from copy import deepcopy
 from collections import OrderedDict
 import time
 from dataclasses import dataclass
@@ -27,6 +28,9 @@ _answer_clock = time.monotonic
 GREETING_RELEASE_TTL = 60
 PERSISTED_HANGUP_TTL = 120
 MAX_RELEASE_OBSERVATIONS = 1024
+MAX_ONESHOT_RUNTIME = 128
+MAX_ONESHOT_OBSERVATIONS = 2048
+ONESHOT_RETIRED_TTL = 30
 _release_clock = time.monotonic
 
 
@@ -81,6 +85,9 @@ class SessionStore:
         self._playbacks: Dict[str, PlaybackRef] = {}
         self._provider_sessions: Dict[str, ProviderSession] = {}
         
+        self._oneshots = {}
+        self._oneshot_retired = OrderedDict()
+        self._oneshot_recovery_due = OrderedDict()
         self._phone_call = None
         self._pre_registration_answers: OrderedDict[str, float] = OrderedDict()
 
@@ -92,6 +99,133 @@ class SessionStore:
         
         logger.info("SessionStore initialized")
     
+    def _oneshot_available(self, call_id):
+        now = time.monotonic()
+        while (
+            self._oneshot_retired and next(iter(self._oneshot_retired.values())) <= now
+        ):
+            self._oneshot_retired.popitem(last=False)
+        return call_id not in self._oneshot_retired and (
+            call_id in self._oneshots or len(self._oneshots) < MAX_ONESHOT_RUNTIME
+        )
+
+    async def claim_oneshot_start(self, call_id):
+        async with self._lock:
+            if not self._oneshot_available(call_id):
+                return None
+            state = self._oneshots.setdefault(call_id, {})
+            if (
+                state.get("start_token")
+                or state.get("terminal")
+                or state.get("answered")
+            ):
+                return None
+            token = object()
+            state["start_token"] = token
+            return token
+
+    async def end_oneshot_start(self, call_id, token):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is not None and state.get("start_token") is token:
+                state.pop("start_token")
+                if not state:
+                    self._oneshots.pop(call_id)
+
+    async def update_oneshot(self, call_id, *, token=None, **fields):
+        allowed = {"originated", "override", "answered", "cap", "outcome", "terminal"}
+        if not set(fields) <= allowed:
+            raise ValueError("Unknown one-shot runtime field")
+        async with self._lock:
+            if not self._oneshot_available(call_id):
+                return False
+            state = self._oneshots.get(call_id)
+            if token is not None and (
+                state is None or state.get("start_token") is not token
+            ):
+                return False
+            state = self._oneshots.setdefault(call_id, {})
+            for key, value in fields.items():
+                state[key] = deepcopy(value) if key == "override" else value
+            return True
+
+    async def oneshot(self, call_id):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is None:
+                return None
+            return {
+                key: deepcopy(value) if key == "override" else value
+                for key, value in state.items()
+            }
+
+    async def oneshot_items(self, field):
+        async with self._lock:
+            return [
+                (key, deepcopy(value[field]) if field == "override" else value[field])
+                for key, value in self._oneshots.items()
+                if value.get(field) is not None
+            ]
+
+    async def pop_oneshot(self, call_id):
+        async with self._lock:
+            state = self._oneshots.pop(call_id, None)
+            if state is None:
+                return None
+            self._oneshot_retired[call_id] = time.monotonic() + ONESHOT_RETIRED_TTL
+            self._oneshot_retired.move_to_end(call_id)
+            while len(self._oneshot_retired) > MAX_ONESHOT_OBSERVATIONS:
+                self._oneshot_retired.popitem(last=False)
+            return state
+
+    async def retire_oneshot_text(self, call_id):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is not None:
+                state.pop("override", None)
+                if not state:
+                    self._oneshots.pop(call_id)
+
+    async def replace_oneshot_cap(self, call_id, task):
+        async with self._lock:
+            state = self._oneshots.get(call_id)
+            if state is None or call_id in self._oneshot_retired:
+                return task
+            previous = state.get("cap")
+            state["cap"] = task
+            return previous
+
+    async def retry_oneshot_terminal(self, call_id, outcome, channel_id):
+        async with self._lock:
+            if (
+                call_id not in self._oneshots
+                and len(self._oneshots) >= MAX_ONESHOT_RUNTIME
+            ):
+                return False
+            self._oneshot_retired.pop(call_id, None)
+            self._oneshots[call_id] = {"terminal": (outcome, channel_id)}
+            return True
+
+    async def clear_oneshots(self):
+        async with self._lock:
+            states = list(self._oneshots.values())
+            self._oneshots.clear()
+            self._oneshot_retired.clear()
+            self._oneshot_recovery_due.clear()
+            return states
+
+    async def claim_oneshot_recovery(self, attempts, now):
+        async with self._lock:
+            eligible = []
+            for attempt in attempts:
+                if self._oneshot_recovery_due.get(attempt, 0) <= now:
+                    eligible.append(attempt)
+                    self._oneshot_recovery_due[attempt] = now + 30
+                    self._oneshot_recovery_due.move_to_end(attempt)
+            while len(self._oneshot_recovery_due) > MAX_ONESHOT_OBSERVATIONS:
+                self._oneshot_recovery_due.popitem(last=False)
+            return set(eligible)
+
     async def claim_phone(self, state):
         """Reserve the single authenticated operator-call slot before the first ARI await."""
         async with self._lock:
@@ -387,6 +521,11 @@ class SessionStore:
         """Remove a call session and all its channel mappings."""
         async with self._lock:
             session = self._sessions_by_call_id.pop(call_id, None)
+            # Keep the independent cap for a primary transferred outside Stasis,
+            # while retiring its frozen private text at session cleanup.
+            state = self._oneshots.get(call_id)
+            if state is not None:
+                state.pop("override", None)
             if not session:
                 return None
             

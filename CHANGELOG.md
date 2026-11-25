@@ -264,6 +264,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Outbound calls release their private instructions when setup fails or the call ends. While idle, the engine checks for new chat calls every ten seconds. Active work keeps its shorter polling interval.
+
 - Chat reports when a safety check stops a restart before it is sent. Call settings and default-agent messages explain which permission, agent or setting to check.
 - Chat can switch from one agent to another in a conversation and accept a one-word clarification. A name inside a replacement greeting stays part of the greeting. AVA asks for the missing agent or wording when a request is incomplete.
 - Direct-chat action requests explain when an authorized administrator must request the card. Suspended cards give their original approver web Undo guidance, and safe operator-typed draft requests remain available for follow-ups while bot replies stay neutral.

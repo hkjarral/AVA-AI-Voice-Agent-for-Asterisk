@@ -6981,10 +6981,11 @@ class Engine:
     async def _handle_caller_stasis_start_hybrid(self, caller_channel_id: str, channel: dict):
         """Handle caller channel entering Stasis - Hybrid ARI approach."""
         caller_info = channel.get('caller', {})
+        oneshot_state = await self.session_store.oneshot(caller_channel_id)
         logger.info("🎯 HYBRID ARI - Caller channel entered Stasis", 
                     channel_id=caller_channel_id,
-                    caller_name=None if caller_channel_id in getattr(self, "_oneshot_overrides", {}) else caller_info.get('name'),
-                    caller_number=None if caller_channel_id in getattr(self, "_oneshot_overrides", {}) else caller_info.get('number'))
+                    caller_name=None if bool(oneshot_state and oneshot_state.get("override")) else caller_info.get('name'),
+                    caller_number=None if bool(oneshot_state and oneshot_state.get("override")) else caller_info.get('number'))
 
         # Outbound calls are already answered (StasisStart arrives on answer); skip answer() to avoid noisy 409s.
         is_outbound = False
@@ -7077,7 +7078,8 @@ class Engine:
             if answered:
                 session.stage_events.mark("caller_answered", source="asterisk")
             session.tool_runtime_generation = getattr(self, "_tool_generation", None)
-            frozen_oneshot = getattr(self, "_oneshot_overrides", {}).get(caller_channel_id)
+            state = await self.session_store.oneshot(caller_channel_id)
+            frozen_oneshot = state.get("override") if state else None
             if frozen_oneshot:
                 session.oneshot_attempt_id = caller_channel_id
                 session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
@@ -7085,7 +7087,7 @@ class Engine:
             self._resolve_session_tool_runtime(session)
             session.is_outbound = bool(is_outbound)
             from .core.oneshot_admission import text_overrides as oneshot_text
-            session.provider_overrides.update(oneshot_text(self, caller_channel_id))
+            session.provider_overrides.update(await oneshot_text(self, caller_channel_id))
             # Per-provider VAD decision: local VAD active only when appropriate for this provider
             use_local = self._should_use_local_vad(session.provider_name)
             session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
@@ -11765,6 +11767,7 @@ class Engine:
             # step fails. Only the invocation that acquired cleanup ownership
             # may close handles or release the in-memory guard.
             if resolved_call_id and cleanup_owned:
+                await self.session_store.retire_oneshot_text(resolved_call_id)
                 self._last_transcript_ts.pop(resolved_call_id, None)
                 caller_id = session.caller_channel_id
                 getattr(self, "_audiosocket_frame_count", {}).pop(caller_id, None)
@@ -17587,7 +17590,7 @@ class Engine:
                     llm_options = {**llm_options, "system_prompt": prompt}
                     prompt_source = {"agent": "context_injection", "llm_defaults": "global_llm_config"}.get(origin, "builtin")
                 from .core.oneshot_admission import text_overrides as oneshot_text
-                frozen_text = oneshot_text(self, call_id)
+                frozen_text = await oneshot_text(self, call_id)
                 if frozen_text:
                     llm_options = {**llm_options, "system_prompt": frozen_text["prompt"]}
                     prompt_source = "one_shot"
@@ -17788,7 +17791,7 @@ class Engine:
                 )
                 greeting_source = {"agent": "context_injection", "llm_defaults": "global_llm_config"}.get(origin, "none")
                 from .core.oneshot_admission import text_overrides as oneshot_text
-                frozen_text = oneshot_text(self, call_id)
+                frozen_text = await oneshot_text(self, call_id)
                 if frozen_text:
                     greeting = frozen_text["greeting"]
                     greeting_source = "one_shot"
@@ -19985,8 +19988,9 @@ class Engine:
     def _agent_provider_text(self, context, session):
         prepared = prepare_agent_text(context, lambda text: self._apply_prompt_template_substitution(text, session),
                                       session=session)
-        from .core.oneshot_admission import text_overrides
-        return {**prepared, **text_overrides(self, session.call_id)}
+        if getattr(session, "oneshot_attempt_id", None):
+            prepared.update({key:session.provider_overrides[key] for key in ("greeting","prompt") if key in session.provider_overrides})
+        return prepared
 
     async def _resolve_audio_profile(self, session: CallSession, channel_id: str) -> None:
         """
@@ -20043,7 +20047,8 @@ class Engine:
         # AI_AGENT (new) takes precedence over the legacy AI_CONTEXT variable.
         # When neither is set, fall back to the agents.db default agent slug
         # (None when no agents.db — preserves the existing YAML/headless behavior).
-        frozen_oneshot = getattr(self, "_oneshot_overrides", {}).get(channel_id)
+        state = await self.session_store.oneshot(channel_id)
+        frozen_oneshot = state.get("override") if state else None
         if frozen_oneshot:
             # Admission already proved the exact approved agent. Later mutable
             # channel variables cannot redirect this call to another persona.
@@ -20057,8 +20062,13 @@ class Engine:
             from .core.oneshot_content import agent_hash
             from .core.oneshot_jobs import agent_row
             if (resolved_context != frozen_oneshot["agent_slug"] or session.routing_method != "ai_agent"
-                    or self.transport_orchestrator.get_context_config(resolved_context, "ai_agent") is None
-                    or agent_hash(agent_row(resolved_context)) != frozen_oneshot["baseline"]):
+                    or self.transport_orchestrator.get_context_config(resolved_context, "ai_agent") is None):
+                raise ValueError("Approved outbound agent changed during startup")
+            try:
+                current_agent_hash = await asyncio.to_thread(lambda: agent_hash(agent_row(resolved_context)))
+            except ValueError:
+                raise ValueError("Approved outbound agent changed during startup") from None
+            if current_agent_hash != frozen_oneshot["baseline"]:
                 raise ValueError("Approved outbound agent changed during startup")
         session.context_name = resolved_context
         if session.routing_method == "ai_context" and not getattr(self, "_legacy_context_warning_emitted", False):
@@ -21947,7 +21957,7 @@ class Engine:
                     cfg.update(prompt=prompt, instructions=prompt)
                 elif prompt:
                     # Some providers call this "prompt", others "instructions"
-                    if session.call_id in getattr(self, "_oneshot_overrides", {}):
+                    if getattr(session, "oneshot_attempt_id", None):
                         cfg.update(prompt=prompt, instructions=prompt)
                     else:
                         cfg.setdefault("prompt", prompt)

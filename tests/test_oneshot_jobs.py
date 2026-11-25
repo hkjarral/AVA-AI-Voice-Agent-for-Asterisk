@@ -137,3 +137,40 @@ def test_bot_restart_with_unclaimed_approval_requires_fresh_version(site):
     jobs.reset_unclaimed("binding")
     assert not jobs.can_originate(new["attempt_id"])
     assert not jobs.claim_dispatch(new["attempt_id"])
+
+
+def test_different_drafts_share_one_dispatch_slot_and_keep_distinct_running_calls(site):
+    from threading import Barrier
+
+    path, _, first = site
+    second = jobs.create_draft(
+        "account", "binding", "updates",
+        content.CallContent(number="2025550199", recipient="Example", message="A second update.", greeting="Hello.", prompt="Help."),
+    )
+    ready = Barrier(2)
+
+    def authorize(draft):
+        return jobs.authorize(draft["job_id"], "account", "binding", draft["version"], draft["content_hash"])
+
+    def race(draft):
+        ready.wait(timeout=5)
+        try:
+            return authorize(draft)["attempt_id"]
+        except ValueError as exc:
+            assert "Another call is being dispatched" in str(exc)
+            return None
+
+    with ThreadPoolExecutor(2) as pool:
+        outcomes = list(pool.map(race, (first, second)))
+    assert outcomes.count(None) == 1
+    waiting = (first, second)[outcomes.index(None)]
+    winner = next(attempt for attempt in outcomes if attempt)
+    assert jobs.get(waiting["job_id"])["state"] == "draft"
+    assert jobs.claim_dispatch(winner)
+    jobs.mark_running(winner)
+    next_attempt = authorize(waiting)["attempt_id"]
+    assert next_attempt != winner and jobs.claim_dispatch(next_attempt)
+    jobs.mark_running(next_attempt)
+    with sqlite3.connect(path) as db:
+        assert db.execute("SELECT count(*) FROM chat_oneshot_jobs WHERE state='running'").fetchone()[0] == 2
+        assert db.execute("SELECT sum(used) FROM chat_calling_usage").fetchone()[0] == 2

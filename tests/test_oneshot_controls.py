@@ -105,3 +105,24 @@ def test_competing_accounts_admissions_respect_single_daily_charge(tmp_path):
                 return False
     with ThreadPoolExecutor(2) as pool:
         assert sorted(pool.map(admit, range(2))) == [False, True]
+
+
+def test_repeated_local_hour_shares_the_daily_cap(db):
+    db.execute("UPDATE chat_calling_settings SET window_start='01:00',window_end='02:00',daily_cap=1")
+    # Both instants are 01:30 on the same Los Angeles date at fall-back.
+    first, second = (datetime(2026, 11, 1, hour, 30, tzinfo=timezone.utc) for hour in (8, 9))
+    controls.check_in(db, "operator", "2025550113", first)
+    with pytest.raises(controls.CallingRefused, match="daily"):
+        controls.check_in(db, "operator", "2025550113", second)
+
+
+def test_overnight_window_uses_local_midnight_and_skips_nonexistent_hour(db):
+    db.execute("UPDATE chat_calling_settings SET window_start='23:00',window_end='03:00',daily_cap=1")
+    # March 8 jumps from 01:59 to 03:00. The end of the window is exclusive.
+    for hour in (7, 8):
+        controls.check_in(db, "operator", "2025550113", datetime(2026, 3, 8, hour, 30, tzinfo=timezone.utc))
+    with pytest.raises(controls.CallingRefused, match="hours"):
+        controls.check_in(db, "operator", "2025550113", datetime(2026, 3, 8, 10, tzinfo=timezone.utc))
+    assert [tuple(row) for row in db.execute("SELECT day,used FROM chat_calling_usage ORDER BY day")] == [
+        ("2026-03-07", 1), ("2026-03-08", 1),
+    ]

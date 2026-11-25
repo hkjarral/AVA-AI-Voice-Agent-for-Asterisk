@@ -30,30 +30,47 @@ def variables(bound):
     }
 
 
-def text_overrides(engine, call_id):
-    bound = getattr(engine, "_oneshot_overrides", {}).get(call_id)
+async def text_overrides(engine, call_id):
+    state = await engine.session_store.oneshot(call_id)
+    bound = state.get("override") if state else None
     return (
-        {"greeting": bound["greeting"], "prompt": bound.get("effective_prompt", bound["prompt"])}
+        {
+            "greeting": bound["greeting"],
+            "prompt": bound.get("effective_prompt", bound["prompt"]),
+        }
         if bound
         else {}
     )
 
 
+async def _discard_runtime(engine, attempt):
+    state = await engine.session_store.pop_oneshot(attempt)
+    task = state.get("cap") if state else None
+    if task and task is not asyncio.current_task():
+        task.cancel()
+    return state
+
+
 async def _finish(engine, attempt, outcome, channel_id=None):
     from . import oneshot_jobs
 
+    await _discard_runtime(engine, attempt)
     try:
-        await asyncio.to_thread(oneshot_jobs.finish, attempt, outcome, channel_id=channel_id)
+        await asyncio.to_thread(
+            oneshot_jobs.finish, attempt, outcome, channel_id=channel_id
+        )
     except Exception:
-        engine.__dict__.setdefault("_oneshot_terminal_pending", {})[attempt] = (outcome, channel_id)
+        await engine.session_store.retry_oneshot_terminal(attempt, outcome, channel_id)
 
 
 async def expire(engine, attempt):
     # Absolute PBX timeout remains in force if Core crashes or transfer removes
     # the session. This independent timer also enforces the cap while Core runs.
     try:
-        engine.__dict__.setdefault("_oneshot_outcomes", {})[attempt] = "timeout"
-        confirmed = await asyncio.wait_for(engine.ari_client.hangup_channel(attempt), timeout=3)
+        await engine.session_store.update_oneshot(attempt, outcome="timeout")
+        confirmed = await asyncio.wait_for(
+            engine.ari_client.hangup_channel(attempt), timeout=3
+        )
         if confirmed is True:
             await _finish(engine, attempt, "timeout", channel_id=attempt)
         await engine._cleanup_call(attempt, force_caller_hangup=True)
@@ -61,38 +78,51 @@ async def expire(engine, attempt):
         raise
     except Exception:
         logger.warning("One-shot cap could not confirm release", attempt_id=attempt)
+    finally:
+        state = await engine.session_store.oneshot(attempt)
+        if state and not state.get("terminal"):
+            await _discard_runtime(engine, attempt)
 
 
-def _schedule_cap(engine, attempt, seconds):
-    caps = engine.__dict__.setdefault("_oneshot_caps", {})
-    previous = caps.pop(attempt, None)
-    if previous and previous is not asyncio.current_task():
-        previous.cancel()
-
+async def _schedule_cap(engine, attempt, seconds):
     async def cap():
         await asyncio.sleep(seconds)
         await expire(engine, attempt)
 
     task = asyncio.create_task(cap(), name="oneshot-duration-cap")
-    caps[attempt] = task
+    try:
+        previous = await engine.session_store.replace_oneshot_cap(attempt, task)
+    except BaseException:
+        task.cancel()
+        raise
+    if previous and previous is not asyncio.current_task():
+        previous.cancel()
 
 
 async def poll_once(engine):
     from . import oneshot_jobs
 
-    pending_terminals = getattr(engine, "_oneshot_terminal_pending", {})
-    for attempt, (outcome, channel) in list(pending_terminals.items())[:32]:
+    pending_terminals = await engine.session_store.oneshot_items("terminal")
+    for attempt, (outcome, channel) in pending_terminals[:32]:
         try:
-            await asyncio.to_thread(oneshot_jobs.finish, attempt, outcome, channel_id=channel)
+            await asyncio.to_thread(
+                oneshot_jobs.finish, attempt, outcome, channel_id=channel
+            )
         except Exception:
             continue
-        pending_terminals.pop(attempt, None)
+        await engine.session_store.pop_oneshot(attempt)
     await asyncio.to_thread(oneshot_jobs.reconcile)
-    await reconcile_runtime(engine)
+    observed = await reconcile_runtime(engine)
     pending = await asyncio.to_thread(oneshot_jobs.pending_dispatches, limit=8)
     caller = _caller_id(engine)
+    busy = bool(
+        pending_terminals
+        or pending
+        or observed
+        or await engine.session_store.oneshot_items("originated")
+    )
     if caller is None or getattr(engine, "_tool_generation", None) is None:
-        return
+        return busy
     for row in pending:
         attempt = row.get("attempt_id")
         if not isinstance(attempt, str) or not _ID.fullmatch(attempt):
@@ -109,14 +139,20 @@ async def poll_once(engine):
                 or not _PHONE.fullmatch(bound["canonical_number"])
             ):
                 raise ValueError("Invalid durable originate binding")
-            engine.__dict__.setdefault("_oneshot_originated", {})[attempt] = bound
+            if not await engine.session_store.update_oneshot(attempt, originated=True):
+                await asyncio.to_thread(oneshot_jobs.mark_unknown, attempt)
+                continue
             ring = int(bound["ring_timeout_seconds"])
             maximum = int(bound["max_duration_seconds"])
+            await _schedule_cap(engine, attempt, ring + maximum)
             values = variables(bound)
             values["TIMEOUT(absolute)"] = str(ring + maximum)
-            inherited = {"__" + key: value for key, value in values.items() if "(" not in key}
+            inherited = {
+                "__" + key: value for key, value in values.items() if "(" not in key
+            }
             if not await asyncio.to_thread(oneshot_jobs.can_originate, attempt):
                 await asyncio.to_thread(oneshot_jobs.mark_unknown, attempt)
+                await _discard_runtime(engine, attempt)
                 continue
             response = await asyncio.wait_for(
                 engine.ari_client.send_command(
@@ -139,8 +175,6 @@ async def poll_once(engine):
                 await asyncio.to_thread(oneshot_jobs.mark_unknown, attempt)
                 continue
             await asyncio.to_thread(oneshot_jobs.mark_running, attempt)
-            if attempt not in getattr(engine, "_oneshot_overrides", {}):
-                _schedule_cap(engine, attempt, ring + maximum)
         except asyncio.CancelledError:
             await asyncio.to_thread(oneshot_jobs.mark_unknown, attempt)
             raise
@@ -148,30 +182,41 @@ async def poll_once(engine):
             # Even an HTTP failure may follow PBX acceptance. No blind retry.
             await asyncio.to_thread(oneshot_jobs.mark_unknown, attempt)
 
+    return busy
+
 
 async def run(engine):
     while True:
+        busy = False
         try:
-            await poll_once(engine)
+            busy = await poll_once(engine)
         except asyncio.CancelledError:
             raise
         except Exception:
             logger.warning("One-shot dispatch observation unavailable")
-        await asyncio.sleep(1)
+        await asyncio.sleep(1 if busy else 10)
 
 
 async def start_oneshot(engine, channel, args):
     from . import oneshot_jobs
 
     channel_id = str(channel.get("id") or "")
-    starting = engine.__dict__.setdefault("_oneshot_starting", set())
-    if channel_id in starting or channel_id in engine._seen_caller_stasis_channels:
+    if not _ID.fullmatch(channel_id):
+        await engine.ari_client.hangup_channel(channel_id)
         return
-    starting.add(channel_id)
+    if channel_id in engine._seen_caller_stasis_channels:
+        return
+    token = await engine.session_store.claim_oneshot_start(channel_id)
+    if token is None:
+        existing = await engine.session_store.oneshot(channel_id)
+        if existing is None:
+            await engine.ari_client.hangup_channel(channel_id)
+        return
     admitted = False
     try:
         match = re.fullmatch(
-            r"Local/(\+?[0-9]{1,15})@from-internal-[0-9a-f]+;1", str(channel.get("name") or "")
+            r"Local/(\+?[0-9]{1,15})@from-internal-[0-9a-f]+;1",
+            str(channel.get("name") or ""),
         )
         if (
             not _ID.fullmatch(channel_id)
@@ -202,7 +247,9 @@ async def start_oneshot(engine, channel, args):
                     params={"variable": key},
                     tolerate_statuses=[404],
                 )
-                values[key] = response.get("value") if isinstance(response, dict) else None
+                values[key] = (
+                    response.get("value") if isinstance(response, dict) else None
+                )
             return values
 
         values = await asyncio.wait_for(read(), timeout=5)
@@ -221,9 +268,16 @@ async def start_oneshot(engine, channel, args):
         data = json.loads(raw)
         if not isinstance(data, dict) or data.get("job_id") != values["AAVA_LEAD_ID"]:
             raise ValueError("Invalid approved data")
-        bound = await asyncio.to_thread(oneshot_jobs.admit, channel_id, channel_id, values)
+        bound = await asyncio.to_thread(
+            oneshot_jobs.admit, channel_id, channel_id, values
+        )
         if not bound:
             raise ValueError("No exact approved answered attempt")
+        if not await engine.session_store.update_oneshot(
+            channel_id, token=token, originated=True
+        ):
+            raise ValueError("Primary already released")
+        await _schedule_cap(engine, channel_id, int(bound["max_duration_seconds"]))
         from .oneshot_content import agent_hash
 
         agent = await asyncio.to_thread(oneshot_jobs.agent_row, bound["agent_slug"])
@@ -232,13 +286,16 @@ async def start_oneshot(engine, channel, args):
         bound = {
             **bound,
             "agent_tool_configs": json.loads(agent["tool_configs_json"]),
-            "agent_hangup_policy": json.loads(agent.get("hangup_policy_json") or "null"),
+            "agent_hangup_policy": json.loads(
+                agent.get("hangup_policy_json") or "null"
+            ),
         }
-        engine.__dict__.setdefault("_oneshot_originated", {})[channel_id] = bound
         maximum = str(int(bound["max_duration_seconds"]))
 
         async def limit():
-            await engine.ari_client.set_channel_var(channel_id, "TIMEOUT(absolute)", maximum)
+            await engine.ari_client.set_channel_var(
+                channel_id, "TIMEOUT(absolute)", maximum
+            )
             response = await engine.ari_client.send_command(
                 "GET",
                 f"channels/{channel_id}/variable",
@@ -246,38 +303,42 @@ async def start_oneshot(engine, channel, args):
                 tolerate_statuses=[404],
             )
             try:
-                remaining = float(response.get("value")) if isinstance(response, dict) else 0
+                remaining = (
+                    float(response.get("value")) if isinstance(response, dict) else 0
+                )
             except (TypeError, ValueError):
                 return False
             return 0 < remaining <= int(maximum)
 
         if not await asyncio.wait_for(limit(), timeout=5):
             raise ValueError("Duration cap unconfirmed")
-        engine.__dict__.setdefault("_oneshot_overrides", {})[channel_id] = bound
-        _schedule_cap(engine, channel_id, int(maximum))
+        if not await engine.session_store.update_oneshot(
+            channel_id, token=token, override=bound, answered=True
+        ):
+            raise ValueError("Primary already released")
         engine._seen_caller_stasis_channels.add(channel_id)
         admitted = True
         await engine._handle_caller_stasis_start_hybrid(channel_id, channel)
     except asyncio.CancelledError:
         if admitted:
-            engine.__dict__.setdefault("_oneshot_outcomes", {})[channel_id] = "cancelled"
+            await engine.session_store.update_oneshot(channel_id, outcome="cancelled")
         if admitted:
             await engine._cleanup_call(channel_id, force_caller_hangup=True)
-        else:
-            await engine.ari_client.hangup_channel(channel_id)
+        await _retire_failed_start(engine, channel_id, "cancelled")
         raise
     except Exception:
         logger.warning(
             "One-shot primary admission or startup refused",
             attempt_id=channel_id if _ID.fullmatch(channel_id) else None,
         )
-        engine.__dict__.setdefault("_oneshot_outcomes", {})[channel_id] = "failed"
+        await engine.session_store.update_oneshot(
+            channel_id, token=token, outcome="failed"
+        )
         if admitted:
             await engine._cleanup_call(channel_id, force_caller_hangup=True)
-        else:
-            await engine.ari_client.hangup_channel(channel_id)
+        await _retire_failed_start(engine, channel_id, "failed")
     finally:
-        starting.discard(channel_id)
+        await engine.session_store.end_oneshot_start(channel_id, token)
 
 
 def _caller_id(engine):
@@ -285,29 +346,63 @@ def _caller_id(engine):
     if not isinstance(number, str) or not _PHONE.fullmatch(number):
         return None
     name = os.getenv("AAVA_OUTBOUND_CALLERID_NAME", "Asterisk AI").strip()
-    if not name or len(name) > 80 or any(not char.isprintable() or char in '<>"\\' for char in name):
+    if (
+        not name
+        or len(name) > 80
+        or any(not char.isprintable() or char in '<>"\\' for char in name)
+    ):
         return None
     return f"{name} <{number}>"
 
 
 def _cause_outcome(event, answered):
     cause = event.get("cause") if isinstance(event, dict) else None
-    return {17: "busy", 1: "no_route", 3: "no_route", 18: "no_answer", 19: "no_answer", 21: "failed"}.get(
-        cause, "completed" if answered and cause == 16 else "unknown"
+    return {
+        17: "busy",
+        1: "no_route",
+        3: "no_route",
+        18: "no_answer",
+        19: "no_answer",
+        21: "failed",
+    }.get(cause, "completed" if answered and cause == 16 else "unknown")
+
+
+async def _retire_failed_start(engine, channel_id, outcome):
+    state = await engine.session_store.oneshot(channel_id)
+    if not state or not state.get("originated"):
+        await engine.session_store.pop_oneshot(channel_id)
+        await engine.ari_client.hangup_channel(channel_id)
+        return
+    await engine.session_store.update_oneshot(
+        channel_id, override=None, outcome=outcome
     )
+    try:
+        confirmed = await engine.ari_client.hangup_channel(channel_id)
+    except Exception:
+        logger.warning("One-shot startup release unconfirmed", attempt_id=channel_id)
+        return
+    if confirmed is True:
+        await _finish(engine, channel_id, outcome, channel_id=channel_id)
 
 
 async def channel_destroyed(engine, channel_id, event=None):
-    # Unrecognized inbound/media IDs have no one-shot store side effects.
-    known = getattr(engine, "_oneshot_originated", {}).pop(channel_id, None)
-    override = getattr(engine, "_oneshot_overrides", {}).pop(channel_id, None)
-    if not known and not override:
+    if not callable(
+        getattr(type(getattr(engine, "session_store", None)), "pop_oneshot", None)
+    ):
         return
-    task = getattr(engine, "_oneshot_caps", {}).pop(channel_id, None)
+    state = await engine.session_store.pop_oneshot(channel_id)
+    if not state or not (state.get("originated") or state.get("override")):
+        return
+    task = state.get("cap")
     if task and task is not asyncio.current_task():
         task.cancel()
-    outcome = getattr(engine, "_oneshot_outcomes", {}).pop(channel_id, None)
-    await _finish(engine, channel_id, outcome or _cause_outcome(event, bool(override)), channel_id=channel_id)
+    outcome = state.get("outcome")
+    await _finish(
+        engine,
+        channel_id,
+        outcome or _cause_outcome(event, state.get("answered", False)),
+        channel_id=channel_id,
+    )
 
 
 def _history_terminal(row):
@@ -324,10 +419,15 @@ def _history_terminal(row):
         path = path.resolve(strict=True)
         if not stat.S_ISREG(path.stat().st_mode):
             return None
-        with closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)) as db:
+        with closing(
+            sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=1)
+        ) as db:
             db.row_factory = sqlite3.Row
             fields = {item[1] for item in db.execute("PRAGMA table_info(call_records)")}
-            if not {"call_id", "end_time", "outcome", "context_name", "caller_number"} <= fields:
+            if (
+                not {"call_id", "end_time", "outcome", "context_name", "caller_number"}
+                <= fields
+            ):
                 return None
             records = db.execute(
                 "SELECT call_id,end_time,outcome,context_name,caller_number FROM call_records WHERE call_id=? LIMIT 2",
@@ -342,12 +442,17 @@ def _history_terminal(row):
         ):
             return None
         ended = datetime.fromisoformat(record["end_time"].replace("Z", "+00:00"))
-        if ended.tzinfo is None or not row["claimed"] <= ended.timestamp() <= time.time() + 5:
+        if (
+            ended.tzinfo is None
+            or not row["claimed"] <= ended.timestamp() <= time.time() + 5
+        ):
             return None
         outcome = record["outcome"]
-        outcome = {"error": "failed", "abandoned": "hangup", "no_input_timeout": "timeout"}.get(
-            outcome, outcome
-        )
+        outcome = {
+            "error": "failed",
+            "abandoned": "hangup",
+            "no_input_timeout": "timeout",
+        }.get(outcome, outcome)
         if outcome in {
             "completed",
             "failed",
@@ -369,17 +474,12 @@ async def reconcile_runtime(engine):
 
     rows = await asyncio.to_thread(oneshot_jobs.recovery_attempts, limit=32)
     now = time.time()
-    due = engine.__dict__.setdefault("_oneshot_recovery_due", {})
-    eligible = [row for row in rows if due.get(row["attempt_id"], 0) <= now]
+    selected = await engine.session_store.claim_oneshot_recovery(
+        [row["attempt_id"] for row in rows], now
+    )
+    eligible = [row for row in rows if row["attempt_id"] in selected]
     if not eligible:
         return
-    # Durable facade rotates bounded pages. Backoff bounds repeated observations
-    # of unknown old attempts without excluding other pages or new jobs.
-    for row in eligible:
-        due[row["attempt_id"]] = now + 30
-    if len(due) > 2048:
-        for key in sorted(due, key=due.get)[:1024]:
-            due.pop(key, None)
     try:
         channels = await asyncio.wait_for(
             engine.ari_client.send_command("GET", "channels", private=True), timeout=3
@@ -401,7 +501,9 @@ async def reconcile_runtime(engine):
             live
             and live.get("accountcode") == row["job_id"]
             and re.fullmatch(
-                r"Local/" + re.escape(row["canonical_number"]) + r"@from-internal-[0-9a-f]+;1",
+                r"Local/"
+                + re.escape(row["canonical_number"])
+                + r"@from-internal-[0-9a-f]+;1",
                 str(live.get("name") or ""),
             )
         )
@@ -411,25 +513,39 @@ async def reconcile_runtime(engine):
             else row["claimed"] + row["ring_timeout_seconds"]
         ) + 10
         if exact:
-            engine.__dict__.setdefault("_oneshot_originated", {})[attempt] = row
+            if not await engine.session_store.update_oneshot(attempt, originated=True):
+                continue
             if now >= deadline:
                 await expire(engine, attempt)
-            elif attempt not in getattr(engine, "_oneshot_caps", {}):
-                _schedule_cap(engine, attempt, max(1, deadline - now))
+            else:
+                current = await engine.session_store.oneshot(attempt)
+                cap = current.get("cap") if current else None
+                if current and (cap is None or cap.done()):
+                    await _schedule_cap(engine, attempt, max(1, deadline - now))
             continue
         # A live, mismatched identity never permits touching that channel. Only
         # independently terminal history can settle the exact stored attempt.
-        terminal = await asyncio.to_thread(_history_terminal, row) if live is None else None
+        terminal = (
+            await asyncio.to_thread(_history_terminal, row) if live is None else None
+        )
         if terminal:
             await _finish(engine, attempt, terminal, channel_id=attempt)
         elif now >= deadline:
-            await asyncio.to_thread(oneshot_jobs.mark_unknown, attempt, after_deadline=True)
+            await asyncio.to_thread(
+                oneshot_jobs.mark_unknown, attempt, after_deadline=True
+            )
+
+    return True
 
 
 async def close(engine):
-    tasks = list(getattr(engine, "_oneshot_caps", {}).values())
+    if not callable(
+        getattr(type(getattr(engine, "session_store", None)), "clear_oneshots", None)
+    ):
+        return
+    states = await engine.session_store.clear_oneshots()
+    tasks = [state["cap"] for state in states if state.get("cap")]
     for task in tasks:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    getattr(engine, "_oneshot_caps", {}).clear()

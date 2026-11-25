@@ -81,6 +81,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 from src.core import oneshot_admission as admission,oneshot_jobs as jobs
+from src.core.session_store import SessionStore
 from src.core.call_history import CallHistoryStore,CallRecord
 from src.tools.runtime_config import ToolRuntimeGeneration
 attempt=os.environ['ATTEMPT']
@@ -99,7 +100,7 @@ class ARI:
     async def set_channel_var(self,channel,key,value):self.values[key]=value;return True
     async def hangup_channel(self,channel):self.channel=None;return True
 async def run():
-    e=SimpleNamespace()
+    e=SimpleNamespace(session_store=SessionStore())
     e._pre_stasis_channels=set();e._seen_caller_stasis_channels=set();e._seen_aux_channels=set()
     e.pending_local_channels={};e.pending_audiosocket_channels={};e.pending_websocket_channels={};e.websocket_media_channels={};e.call_media_lifecycle=None
     e.config=SimpleNamespace(asterisk=SimpleNamespace(app_name='fixture'))
@@ -107,7 +108,7 @@ async def run():
     e._tool_generation=ToolRuntimeGeneration.build(generation_id=1,config={})
     e.ari_client=ARI()
     async def startup(channel_id,channel):
-        frozen=admission.text_overrides(e,channel_id)
+        frozen=await admission.text_overrides(e,channel_id)
         assert frozen['greeting']=='Hello Alex.' and 'The synthetic package arrived.' in frozen['prompt']
         record=CallRecord(id=str(uuid4()),call_id=channel_id,caller_number='15555550123',context_name='outbound',
           start_time=datetime.now(timezone.utc),end_time=datetime.now(timezone.utc),duration_seconds=3,

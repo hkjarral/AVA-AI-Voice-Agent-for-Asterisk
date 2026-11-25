@@ -21,8 +21,14 @@ AGENT = {
     "tools_json": json.dumps(sorted(TOOLS)),
     "tool_configs_json": json.dumps(
         {
-            "transfer": {"destination_policy": "selected", "destination_keys": ["desk"]},
-            "microsoft_calendar": {"account_policy": "selected", "account_keys": ["main"]},
+            "transfer": {
+                "destination_policy": "selected",
+                "destination_keys": ["desk"],
+            },
+            "microsoft_calendar": {
+                "account_policy": "selected",
+                "account_keys": ["main"],
+            },
         }
     ),
     "extra_json": "{}",
@@ -81,6 +87,9 @@ def fixture(monkeypatch):
     values = admission.variables(BOUND)
     values["TIMEOUT(absolute)"] = "30"
     e = Engine.__new__(Engine)
+    from src.core.session_store import SessionStore
+
+    e.session_store = SessionStore()
     e._pre_stasis_channels = set()
     e._seen_caller_stasis_channels = set()
     e._seen_aux_channels = set()
@@ -89,7 +98,9 @@ def fixture(monkeypatch):
     e.pending_websocket_channels = {}
     e.websocket_media_channels = {}
     e.call_media_lifecycle = None
-    e.config = SimpleNamespace(asterisk=SimpleNamespace(app_name="asterisk-ai-voice-agent"))
+    e.config = SimpleNamespace(
+        asterisk=SimpleNamespace(app_name="asterisk-ai-voice-agent")
+    )
     e._outbound_extension_identity = "6789"
     e._tool_generation = SimpleNamespace()
     monkeypatch.setenv("AAVA_OUTBOUND_CALLERID_NAME", "Asterisk AI")
@@ -122,8 +133,13 @@ def fixture(monkeypatch):
 async def test_marked_answered_primary_uses_normal_caller_lifecycle(fixture):
     e, jobs, _, admission = fixture
     await e._handle_stasis_start(event())
-    e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(ATTEMPT, event()["channel"])
-    assert admission.text_overrides(e, ATTEMPT) == {"greeting": BOUND["greeting"], "prompt": BOUND["prompt"]}
+    e._handle_caller_stasis_start_hybrid.assert_awaited_once_with(
+        ATTEMPT, event()["channel"]
+    )
+    assert await admission.text_overrides(e, ATTEMPT) == {
+        "greeting": BOUND["greeting"],
+        "prompt": BOUND["prompt"],
+    }
     e._handle_local_stasis_start_hybrid.assert_not_awaited()
     await admission.close(e)
 
@@ -235,10 +251,12 @@ async def test_cancelled_read_closes_leg_and_propagates(fixture):
 async def test_duration_cap_survives_transfer_and_uses_absolute_pbx_limit(fixture):
     e, jobs, _, admission = fixture
     await e._handle_stasis_start(event())
-    e.ari_client.set_channel_var.assert_awaited_once_with(ATTEMPT, "TIMEOUT(absolute)", "30")
+    e.ari_client.set_channel_var.assert_awaited_once_with(
+        ATTEMPT, "TIMEOUT(absolute)", "30"
+    )
     # Timer ownership is separate from per-call cleanup tasks cancelled when a
     # transfer hands the caller to the dialplan.
-    assert ATTEMPT in e._oneshot_caps
+    assert (await e.session_store.oneshot(ATTEMPT))["cap"]
     await admission.expire(e, ATTEMPT)
     e.ari_client.hangup_channel.assert_awaited_once_with(ATTEMPT)
     await admission.close(e)
@@ -263,7 +281,9 @@ async def test_startup_failure_and_cancellation_use_normal_cleanup(fixture):
 
 
 @pytest.mark.asyncio
-async def test_admission_cancellation_after_start_closes_through_normal_cleanup(fixture):
+async def test_admission_cancellation_after_start_closes_through_normal_cleanup(
+    fixture,
+):
     e, jobs, _, admission = fixture
     e._handle_caller_stasis_start_hybrid.side_effect = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
@@ -272,7 +292,10 @@ async def test_admission_cancellation_after_start_closes_through_normal_cleanup(
     await admission.close(e)
 
 
-def test_frozen_text_is_call_local_and_agent_database_bytes_are_unchanged(tmp_path, fixture):
+@pytest.mark.asyncio
+async def test_frozen_text_is_call_local_and_agent_database_bytes_are_unchanged(
+    tmp_path, fixture
+):
     import sqlite3
     from src.core.transport_orchestrator import ContextConfig
     from src.core.models import CallSession
@@ -281,12 +304,17 @@ def test_frozen_text_is_call_local_and_agent_database_bytes_are_unchanged(tmp_pa
     path = tmp_path / "agents.db"
     with sqlite3.connect(path) as db:
         db.execute("CREATE TABLE agents(slug TEXT,prompt TEXT,greeting TEXT)")
-        db.execute("INSERT INTO agents VALUES('desk','Saved instructions','Saved greeting')")
+        db.execute(
+            "INSERT INTO agents VALUES('desk','Saved instructions','Saved greeting')"
+        )
     before = path.read_bytes()
     context = ContextConfig(prompt="Saved instructions", greeting="Saved greeting")
-    e._oneshot_overrides = {ATTEMPT: dict(BOUND)}
+    await e.session_store.update_oneshot(ATTEMPT, override=dict(BOUND))
     e._apply_prompt_template_substitution = lambda text, session: text
-    own = CallSession(call_id=ATTEMPT, caller_channel_id=ATTEMPT)
+    own = CallSession(
+        call_id=ATTEMPT, caller_channel_id=ATTEMPT, oneshot_attempt_id=ATTEMPT
+    )
+    own.provider_overrides.update(await admission.text_overrides(e, ATTEMPT))
     inbound = CallSession(call_id="inbound", caller_channel_id="inbound")
     own.provider_overrides = e._agent_provider_text(context, own)
     assert (
@@ -294,11 +322,18 @@ def test_frozen_text_is_call_local_and_agent_database_bytes_are_unchanged(tmp_pa
         and own.provider_overrides["prompt"] == BOUND["prompt"]
     )
     fresh = e._agent_provider_text(context, inbound)
-    assert fresh["greeting"] == "Saved greeting" and fresh["prompt"] == "Saved instructions"
-    provider = SimpleNamespace(config={"prompt": "Saved instructions", "greeting": "Saved greeting"})
+    assert (
+        fresh["greeting"] == "Saved greeting"
+        and fresh["prompt"] == "Saved instructions"
+    )
+    provider = SimpleNamespace(
+        config={"prompt": "Saved instructions", "greeting": "Saved greeting"}
+    )
     e._apply_provider_overrides(provider, own)
     assert provider.config["prompt"] == BOUND["prompt"]
-    assert context.prompt == "Saved instructions" and context.greeting == "Saved greeting"
+    assert (
+        context.prompt == "Saved instructions" and context.greeting == "Saved greeting"
+    )
     assert path.read_bytes() == before
 
 
@@ -317,7 +352,9 @@ async def test_invalid_trusted_caller_id_or_boot_fence_never_originates(fixture)
 
 
 @pytest.mark.asyncio
-async def test_missing_immutable_tool_runtime_refuses_before_claim_or_originate(fixture):
+async def test_missing_immutable_tool_runtime_refuses_before_claim_or_originate(
+    fixture,
+):
     e, jobs, _, admission = fixture
     e._tool_generation = None
     await admission.poll_once(e)
@@ -326,11 +363,15 @@ async def test_missing_immutable_tool_runtime_refuses_before_claim_or_originate(
 
 
 @pytest.mark.asyncio
-async def test_one_shot_never_runs_global_hooks_or_nonapproved_incall_tools(fixture, monkeypatch):
+async def test_one_shot_never_runs_global_hooks_or_nonapproved_incall_tools(
+    fixture, monkeypatch
+):
     from src.core.models import CallSession
 
     e, jobs, _, _ = fixture
-    session = CallSession(call_id=ATTEMPT, caller_channel_id=ATTEMPT, oneshot_attempt_id=ATTEMPT)
+    session = CallSession(
+        call_id=ATTEMPT, caller_channel_id=ATTEMPT, oneshot_attempt_id=ATTEMPT
+    )
     e.config = SimpleNamespace(
         default_provider="local",
         tools={
@@ -339,7 +380,9 @@ async def test_one_shot_never_runs_global_hooks_or_nonapproved_incall_tools(fixt
         },
         mcp={"enabled": True},
     )
-    e._tool_registry_for_session = Mock(side_effect=AssertionError("Global hooks must not resolve"))
+    e._tool_registry_for_session = Mock(
+        side_effect=AssertionError("Global hooks must not resolve")
+    )
     assert await Engine._execute_pre_call_tools(e, ATTEMPT, session) == {}
     assert await Engine._execute_post_call_tools(e, ATTEMPT, session) is None
     e._tool_registry_for_session.assert_not_called()
@@ -358,28 +401,40 @@ async def test_one_shot_never_runs_global_hooks_or_nonapproved_incall_tools(fixt
     e._call_providers = {}
     session.allowed_tools = names
     monkeypatch.setattr("src.engine.record_in_call_tool_result", AsyncMock())
-    result = await Engine._execute_provider_tool(e, ATTEMPT, "unsafe_http", "tool1", {}, session)
+    result = await Engine._execute_provider_tool(
+        e, ATTEMPT, "unsafe_http", "tool1", {}, session
+    )
     assert result["status"] == "error" and "not allowed" in result["message"]
     registry.get.assert_not_called()
 
 
 @pytest.mark.asyncio
-async def test_persona_resolution_cannot_fall_back_to_a_broader_or_default_agent(fixture, monkeypatch):
+async def test_persona_resolution_cannot_fall_back_to_a_broader_or_default_agent(
+    fixture, monkeypatch
+):
     from src.core.models import CallSession
 
     e, jobs, _, _ = fixture
     jobs.agent_row = Mock(return_value=None)
-    e._oneshot_overrides = {ATTEMPT: {**BOUND, "baseline": "frozen"}}
-    e.transport_orchestrator = SimpleNamespace(agent_store=None, get_context_config=Mock())
+    await e.session_store.update_oneshot(
+        ATTEMPT, override={**BOUND, "baseline": "frozen"}
+    )
+    e.transport_orchestrator = SimpleNamespace(
+        agent_store=None, get_context_config=Mock()
+    )
     e._save_session = AsyncMock()
     monkeypatch.setattr("src.engine.agent_selector", lambda *args: ("other", "default"))
-    session = CallSession(call_id=ATTEMPT, caller_channel_id=ATTEMPT, oneshot_attempt_id=ATTEMPT)
+    session = CallSession(
+        call_id=ATTEMPT, caller_channel_id=ATTEMPT, oneshot_attempt_id=ATTEMPT
+    )
     with pytest.raises(ValueError, match="Approved outbound agent changed"):
         await Engine._resolve_audio_profile(e, session, ATTEMPT)
     e._save_session.assert_not_awaited()
 
 
-def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_scope(fixture):
+def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_scope(
+    fixture,
+):
     from src.core.models import CallSession
     from src.tools.runtime_config import resolve_agent_tool_config
 
@@ -393,7 +448,10 @@ def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_sco
                 }
             },
             "microsoft_calendar": {
-                "accounts": {"main": {"calendar_id": "main"}, "other": {"calendar_id": "other"}}
+                "accounts": {
+                    "main": {"calendar_id": "main"},
+                    "other": {"calendar_id": "other"},
+                }
             },
         }
     }
@@ -417,6 +475,10 @@ def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_sco
         in_call_http_tools={"new_hook": {"enabled": True}},
     )
     Engine._resolve_session_tool_runtime(e, session, context)
-    assert set(session.tool_runtime_config["tools"]["transfer"]["destinations"]) == {"desk"}
-    assert session.tool_runtime_config["tools"]["microsoft_calendar"]["selected_accounts"] == ["main"]
+    assert set(session.tool_runtime_config["tools"]["transfer"]["destinations"]) == {
+        "desk"
+    }
+    assert session.tool_runtime_config["tools"]["microsoft_calendar"][
+        "selected_accounts"
+    ] == ["main"]
     assert "other" in global_config["tools"]["transfer"]["destinations"]

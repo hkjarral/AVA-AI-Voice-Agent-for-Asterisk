@@ -39,7 +39,13 @@ async def test_restarted_running_attempt_uses_exact_terminal_installed_history(
         )
         db.execute(
             "INSERT INTO call_records VALUES(?,?,?,?,?)",
-            (ATTEMPT, datetime.now(timezone.utc).isoformat(), "completed", "desk", BOUND["canonical_number"]),
+            (
+                ATTEMPT,
+                datetime.now(timezone.utc).isoformat(),
+                "completed",
+                "desk",
+                BOUND["canonical_number"],
+            ),
         )
     await admission.reconcile_runtime(e)
     jobs.finish.assert_called_once_with(ATTEMPT, "completed", channel_id=ATTEMPT)
@@ -49,7 +55,12 @@ async def test_restarted_running_attempt_uses_exact_terminal_installed_history(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "observation", [None, [], [{"id": ATTEMPT, "accountcode": "wrong", "name": event()["channel"]["name"]}]]
+    "observation",
+    [
+        None,
+        [],
+        [{"id": ATTEMPT, "accountcode": "wrong", "name": event()["channel"]["name"]}],
+    ],
 )
 async def test_no_terminal_evidence_never_reports_completion_or_hangs_up_other_identity(
     fixture, tmp_path, monkeypatch, observation
@@ -79,9 +90,13 @@ async def test_positive_live_attempt_is_released_at_cap_after_engine_restart(fix
 
 
 @pytest.mark.asyncio
-async def test_recent_active_originate_not_downgraded_and_unknowns_back_off(fixture, tmp_path, monkeypatch):
+async def test_recent_active_originate_not_downgraded_and_unknowns_back_off(
+    fixture, tmp_path, monkeypatch
+):
     e, jobs, _, admission = fixture
-    jobs.recovery_attempts.return_value = [candidate(claimed=time.time(), answered=None, state="dispatching")]
+    jobs.recovery_attempts.return_value = [
+        candidate(claimed=time.time(), answered=None, state="dispatching")
+    ]
     e.ari_client.send_command.side_effect = None
     e.ari_client.send_command.return_value = []
     monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(tmp_path / "missing.db"))
@@ -93,26 +108,37 @@ async def test_recent_active_originate_not_downgraded_and_unknowns_back_off(fixt
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "cause,outcome", [(17, "busy"), (1, "no_route"), (18, "no_answer"), (None, "unknown"), (16, "unknown")]
+    "cause,outcome",
+    [
+        (17, "busy"),
+        (1, "no_route"),
+        (18, "no_answer"),
+        (None, "unknown"),
+        (16, "unknown"),
+    ],
 )
-async def test_nonadmitted_destroy_uses_cause_without_guessing_no_answer(fixture, cause, outcome):
+async def test_nonadmitted_destroy_uses_cause_without_guessing_no_answer(
+    fixture, cause, outcome
+):
     e, jobs, _, admission = fixture
-    e._oneshot_originated = {ATTEMPT: dict(BOUND)}
+    await e.session_store.update_oneshot(ATTEMPT, originated=True)
     await admission.channel_destroyed(e, ATTEMPT, {"cause": cause})
     jobs.finish.assert_called_once_with(ATTEMPT, outcome, channel_id=ATTEMPT)
 
 
 @pytest.mark.asyncio
-async def test_unavailable_terminal_store_never_prevents_cleanup_and_is_retried(fixture):
+async def test_unavailable_terminal_store_never_prevents_cleanup_and_is_retried(
+    fixture,
+):
     e, jobs, _, admission = fixture
-    e._oneshot_originated = {ATTEMPT: dict(BOUND)}
+    await e.session_store.update_oneshot(ATTEMPT, originated=True)
     jobs.finish.side_effect = RuntimeError("synthetic unavailable store")
     await admission.channel_destroyed(e, ATTEMPT, {"cause": 17})
-    assert e._oneshot_terminal_pending[ATTEMPT] == ("busy", ATTEMPT)
+    assert (await e.session_store.oneshot(ATTEMPT))["terminal"] == ("busy", ATTEMPT)
     jobs.finish.side_effect = None
     jobs.pending_dispatches.return_value = []
     await admission.poll_once(e)
-    assert not e._oneshot_terminal_pending
+    assert not await e.session_store.oneshot_items("terminal")
 
 
 @pytest.mark.asyncio
