@@ -189,7 +189,7 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    git config --get remote.origin.url
    ```
 
-   Confirm that the URL is the project or reviewed release mirror; do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.0`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.5.
+   The official origin is `https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git` (SSH form: `git@github.com:hkjarral/AVA-AI-Voice-Agent-for-Asterisk.git`). Confirm that the printed URL is this project or an explicitly reviewed release mirror; stop on an unfamiliar origin rather than silently replacing it. Do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.0`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.5.
 
    ```bash
    git fetch origin tag v8.0.0 &&
@@ -216,7 +216,11 @@ Allow about 10–30 minutes for a small backup, longer for large recordings, mod
    bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
    ```
 
-   Check the reported path, project, ordered Compose files, source, running services, images and storage. `required_bytes` is the tool's estimated temporary free-space need; `available_bytes` is free space on the backup parent's filesystem. Available must cover required. Budget roughly **twice the installation size plus the saved images**, with extra space for named-volume capture and verification (the tool includes three times their measured contents plus a margin). On a one-disk server, backup storage and the later build consume the **same free space**: after making the copy, repeat `df` and still leave the [update allowance](UPGRADE_8.md#capacity-numbers-to-check). The first job started by 7.7.5 may not reject a low-disk build; your own check is required.
+   Check the reported path, project, ordered Compose files, source, running services, images and storage. `required_bytes` is the tool's estimated temporary free-space need; `available_bytes` is free space on the backup parent's filesystem. Available must cover required. Budget roughly **twice the installation size plus the saved images**, with extra space for named-volume capture and verification (the tool includes three times their measured contents plus a margin). On a one-disk server, backup storage and the later build consume the **same free space**. **Before starting the backup**, require at least `required_bytes + 14 GiB` free for engine + Admin, or `required_bytes + 30 GiB` with Local AI; 1 GiB = 1,073,741,824 bytes. These include only the minimum later-update allowances; larger snapshot inputs need more. After making the copy, repeat `df` and still leave the [update allowance](UPGRADE_8.md#capacity-numbers-to-check). The first job started by 7.7.5 may not reject a low-disk build; your own check is required.
+
+   Read the preview's `engine_running_at_backup`, `not_running_at_backup` and `service_restore_notice`. Backup and restore resume only the services running at backup. A stopped or missing `ai_engine` is a legitimate saved state, but restore will not start it; a verified backup is not an engine-ready recovery point. Do not start extra services just to make the count look complete.
+
+   The `absent_configured_images` list names each configured image alias with no image at backup. If 8.0 creates one later, restore refuses before changing the installation; AVA never automatically deletes or substitutes that newer image. Arrange a separately verified image recovery plan **before upgrading** if those aliases may be created.
 
    A refused layout is not a usable recovery point. Keep the running installation unchanged and [get upgrade help](../README.md#community-and-support) if the tool cannot map its actual files, project or storage. Do not bypass a refusal or hand-edit its metadata.
 
@@ -279,7 +283,7 @@ Allow about 10–30 minutes for a small restore, longer for image loading and la
 
    The one-liner prints the saved service image IDs. Sign in using an original account and check the installed version, original Agent and Call History. Account counts do not prove a successful login, and container health does not prove a phone call.
 
-5. **Test saved-image selection with the exact generated host command.** Copy and save the printed host command from the successful restore; run **that exact command** on the Docker host, then inspect the engine again:
+5. **Test saved-image selection with the exact generated host command.** Copy and save the printed host command from the successful restore. It recreates only `ai_engine`, not all services; it is also saved under `host_engine_recreate_command` in the private `.ava-restore-*/result.json` beside the installation. If the saved engine was stopped or missing, keep it stopped and skip this start test until a separate start/readiness plan is approved. Otherwise run **that exact command** on the Docker host, then inspect the engine again:
 
    ```bash
    docker inspect --format '{{.Id}} {{.Image}}' ai_engine
@@ -293,16 +297,37 @@ Allow about 10–30 minutes for a small restore, longer for image loading and la
 
 ### If a recovery command was interrupted
 
-Keep calls blocked. Log in again using the account that started the session. If you originally used `sudo -i`, run `sudo -i` again, then `tmux attach -t ava-upgrade` (or `screen -r ava-upgrade`). Inspect the existing session first. Do not start a second updater or remove transaction files. If the restore process has actually ended, rerun the **identical restore paths** with `--dry-run`:
+Both backup and restore dry runs print tmux/screen setup advice. Ctrl-C in a dry run means no installation changes were made **by that dry run**; it does not undo a prior interrupted command. Keep calls blocked. Log in again using the account that started the session. If you originally used `sudo -i`, run `sudo -i` again, then `tmux attach -t ava-upgrade` (or `screen -r ava-upgrade`). Inspect the existing session first. Do not start a second updater or remove transaction files. If the restore process has actually ended, rerun the **identical restore paths** with `--dry-run`:
 
 ```bash
 cd / &&
 bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
 ```
 
+If the interrupted command included `--accept-stale-job`, repeat that option and its original job ID on **both** the dry run and the apply command.
+
 If it reports `state: interrupted_restore`, preserve the printed private `transaction.json` path. In tmux/screen, run the same `--apply` command. It separately asks for **`BACK OUT <transaction suffix>`**; type exactly the phrase it prints. This action first puts back the version that was running **before the interrupted restore**, then returns `backed_out` and exits. It does not continue into a fresh restore. Verify that prior version's source, service images and access before reviewing another restore dry run. Calls remain blocked until readiness is established.
 
 If the transaction is older, incomplete or cannot be verified, stop and [get upgrade help](../README.md#community-and-support) with the printed private record path and the safe cause text. Do not post private record contents or credentials, hand-edit the journal, move the directories back yourself, or keep repeating apply. After an interrupted backup, confirm original services resumed before choosing a new backup path; an existing partial folder is not a verified copy.
+
+### If an interrupted backup refuses a new copy
+
+Keep calls blocked and preserve the original partial folder and private record. First independently restore the same source, settings, image names, storage and original running/stopped services. Use the tool's actual instructions; do not delete its record, change which services should run or manually invent recovery metadata.
+
+A current record with complete historical proof can admit **equivalent recreated containers** only through the exact selector printed by the refusal. An older record without that proof still refuses. Set `BACKUP` to a **new, unused path** as in the recovery-copy step above; the selector does not authorize reusing or erasing the partial folder. Replace `RECORD` below with the printed **64-character lowercase hexadecimal record digest**, not a job ID or container prefix:
+
+```bash
+RECORD=replace-with-the-exact-64-character-record-digest
+bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run --accept-interrupted-backup "$RECORD"
+```
+
+Review the successful preview, then have the operator run the same paths and selector interactively:
+
+```bash
+bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --apply --accept-interrupted-backup "$RECORD"
+```
+
+This option selects one unchanged record; it does not bypass live-idle, source, image, settings, storage or service-set checks and does not start a missing/stopped engine. The operator still types the normal call-drain and exact-path confirmations. If any proof is unavailable or the selector changes, stop and [get upgrade help](../README.md#community-and-support). After a successful new copy, repeat its restore dry run while still on 7.7.5.
 
 ### If an old job blocks restore
 

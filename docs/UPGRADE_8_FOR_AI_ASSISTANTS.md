@@ -6,7 +6,7 @@ Read [the operator upgrade guide](UPGRADE_8.md) and applicable repository instru
 
 1. Identify the exact installation path, current source SHA/branch, installed `agent` version/help, Compose project/files, Docker context/daemon, actual service image IDs and topology. Inspect dirty, untracked and ignored custom files, local commits, environment/YAML overlays and configured database paths without exposing secrets. A checkout SHA is not a running-image identity.
 2. Use v7.7.5 as the starting release for the 8.0 update. Older installations first use their historical supported route to v7.7.5. Do not invent an unpublished 8.0 tag or describe historical tools as having current guards. Detached HEAD, diverged forks, no Git history and unsupported storage/layouts need a reviewed manual migration, not a force option.
-3. Before either version update, arrange paused inbound routing and wait for current calls to finish. Follow [Make and test a recovery copy](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading): the versioned `ava-upgrade-backup.sh --install ABS --backup ABS --dry-run` checks the proposed installation and private recovery location; reviewed `--apply` must be handed to the operator in their own terminal, inside tmux or screen. The operator, not the assistant, types `CALLS BLOCKED AND FINISHED` and the exact installation path. It stops services that write data before copying source, edits, configuration, SQLite stores, extra Compose files, private Admin state and images. Do not describe this procedure as an online backup or copy only SQLite main files while services can still write journal files. The script generates recovery metadata; never hand-build it. The updater's smaller backup does not cover every custom file, volume or relocated store. Save `$BACKUP/operator-summary.json`, then require the restore script's `--dry-run` to pass on that copy while still on 7.7.5. Use the operator guide's `TOOLS`, `INSTALL` and `BACKUP` variables, original local Docker daemon and root/rootless shell. A package upgrade requires a fresh backup afterwards; do not assume its Docker daemon ID survived.
+3. Before either version update, arrange paused inbound routing and wait for current calls to finish. Follow [Make and test a recovery copy](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading): the versioned `ava-upgrade-backup.sh --install ABS --backup ABS --dry-run` checks the proposed installation and private recovery location; reviewed `--apply` must be handed to the operator in their own terminal, inside tmux or screen. The operator, not the assistant, types `CALLS BLOCKED AND FINISHED` and the exact installation path. It stops services that write data before copying source, edits, configuration, SQLite stores, extra Compose files, private Admin state and images. Do not describe this procedure as an online backup or copy only SQLite main files while services can still write journal files. The script generates recovery metadata; never hand-build it. The updater's smaller backup does not cover every custom file, volume or relocated store. Save `$BACKUP/operator-summary.json`, then require the restore script's `--dry-run` to pass on that copy while still on 7.7.5. Use the `TOOLS`, `INSTALL` and `BACKUP` variables defined in the linked recovery-copy procedure in `MIGRATION.md`, original local Docker daemon and root/rootless shell. A package upgrade requires a fresh backup afterwards; do not assume its Docker daemon ID survived. Review the saved running/stopped service set: restore resumes only services running at backup and will not start an engine that was stopped or missing. Review absent configured image aliases before upgrade; if 8.0 creates one, restore refuses rather than automatically deleting or substituting the newer image. Arrange the compatible image recovery plan first.
 
 ## Read the plan exactly
 
@@ -96,13 +96,15 @@ This is a maintenance procedure for local commits based on **v7.7.5**, not permi
    agent update --plan --plan-json --ref "$RELEASE" --local-changes=retain --include-ui=true
    ```
 
-   Confirm engine and Admin rebuild selection, Docker 23+, capacity, zero calls and original Compose settings. The operator then runs:
+   **Dockerfile checkpoint — before apply:** inspect retained working-tree Dockerfile edits and the exported Dockerfile patches against the selected 8.0 build requirements. A retained old Dockerfile can omit the new dependencies even when the source advances. Stop here until the operator approves a compatible Dockerfile or reviewed override `build:` path; do not defer that decision until after this build. Exported patches not yet reapplied still need review before their later build.
+
+   Confirm engine and Admin rebuild selection, Docker 23+, capacity, zero calls and original Compose settings. Allow the operator guide's 20–60 minutes or longer for this apply; that is a planning range, not a job timeout. The operator then runs:
 
    ```bash
    agent update --ref "$RELEASE" --local-changes=retain --include-ui=true
    ```
 
-   Follow that job to completion. Inspect the actual source, images and saved edits. If retain reported a conflict or left changes only in a stash, stop; do not silently continue with custom behavior missing.
+   Follow that job to completion. Inspect the actual source, images and saved edits. If retain reported a conflict or left changes only in a stash, stop; do not silently continue with custom behavior missing. The engine may fail readiness **between steps 3 and 5** when saved configuration references custom code that has not been reapplied yet. This is still not ready for calls. Do not skip checks: stop at that result, record the exact cause and source/images, verify the job has ended, and obtain the operator's approval before continuing the reviewed adaptation. Other or unexplained failures require a separate recovery decision.
 
 4. **Adapt the exported commits one at a time.** `git am` needs a clean tracked working tree. If retained uncommitted edits are present, temporarily stash them again and record the new exact ID:
 
@@ -111,7 +113,11 @@ This is a maintenance procedure for local commits based on **v7.7.5**, not permi
    git rev-parse refs/stash > "$upgrade_record/retained-stash-id.txt"
    ```
 
-   Review each numbered exported patch against 8.0, then run `git am` on **one actual reviewed filename at a time**. For example, replace the filename below with the first file actually exported; do not run it unchanged:
+   First run `git var GIT_COMMITTER_IDENT` and review the committer name/email privately. Git may guess an identity, and a root shell may have none. If it is missing or not operator-approved, stop and arrange an approved repository-local identity; do not invent one or change global/root Git settings silently.
+
+   Port approved settings from **committed `config/ai-agent.yaml` edits** into the effective `config/ai-agent.local.yaml` using the reviewed settings workflow; do not apply that base-YAML change with `git am`. Compare release defaults and the local overlay together. If a patch mixes base YAML with code, stop and have that adaptation split/reviewed before applying either part. Do not hand-edit Agents rows or migration markers.
+
+   Review each numbered code patch against 8.0, then run `git am` on **one actual reviewed filename at a time**. For example, replace the filename below with the first file actually exported; do not run it unchanged:
 
    ```bash
    git am "$upgrade_record/local-commits/0001-reviewed-change.patch"
@@ -125,7 +131,7 @@ This is a maintenance procedure for local commits based on **v7.7.5**, not permi
 
    Again stop on conflict. Keep both stash records. A successful patch application is not proof that the custom behavior or dependencies work.
 
-5. **Rebuild the adapted source and finish verification.** Review the normal update plan again with all installed/selected images rebuilt, accounting for Local AI capacity when selected:
+5. **Rebuild the adapted source and finish verification.** Patch review in step 4 has no dependable duration. Budget another build (20–60 minutes or longer) plus the operator guide's 5–10-minute result/test-call checks here; do not count the intermediate update as final verification. Review the normal update plan again with all installed/selected images rebuilt, accounting for Local AI capacity when selected:
 
    ```bash
    agent update --plan --plan-json --ref "$RELEASE" --local-changes=retain --include-ui=true --rebuild=all
