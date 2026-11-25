@@ -27,7 +27,10 @@ BOUND = "omitted truncated"
 
 PROPOSAL = "proposal_id version content_hash summary changes.path changes.before changes.after reasons warnings"
 
+PBX = "state source limitations observed_at unknown_since endpoints.technology endpoints.resource endpoints.state endpoints.since omitted registration live_channels queued_callers waits.state waits.wait_seconds cause"
+
 INVENTORY = {
+    **{name: PBX for name in ("pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose")},
     "propose_agent_create": PROPOSAL,
     "propose_agent_update": PROPOSAL,
     "propose_setting_change": PROPOSAL,
@@ -57,7 +60,7 @@ CLASSES = {
     "phone": "called_number caller_number",
     "identifier": "proposal_id content_hash id subject call_id context_name pipeline_name provider_name context pipeline provider failing_stage name other_call_id rev stack section audio_profile slug voice next_after next_before",
     "value": "version count answered answer_unknown avg_duration_seconds completed failed total transferred window_hours omitted original_length truncated avg_turn_latency_ms duration_seconds total_turns active_calls available next_turn turns_from turns_total found at_ms legacy revisions_available median_ms p95_ms samples ready is_active is_default has_secret_change",
-    "text": "handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix",
+    "text": "handle match observed_on period reasons warnings kind severity href end_time outcome start_time conversation_state status content role detail source evidence next_step not_observed basis field other this ts category level message state settings display_name reason actor_type summary target after before path title fix limitations observed_at unknown_since technology resource since registration live_channels queued_callers wait_seconds cause",
 }
 
 

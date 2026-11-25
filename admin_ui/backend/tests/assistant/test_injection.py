@@ -88,10 +88,13 @@ async def test_all_fifteen_tool_results_are_scanned_before_the_next_completion(m
         "get_call_stages":{"call_id":"selected"}, "compare_calls":{"call_id":"selected"}, "get_call_logs":{"call_id":"selected"},
         "latency_by_stack":{}, "system_health":{}, "provider_health":{}, "list_agents":{},"get_agent":{"slug":"fixture"},
         "effective_settings":{"section":"llm"}, "list_changes":{},"get_change":{"rev":1}}
+    from services.pbx_state import PBXStateClient, PBXState
+    monkeypatch.setattr(PBXStateClient,"read",AsyncMock(return_value=PBXState(coverage={"state":"unknown","since":1000.0})))
+    inputs.update(pbx_trunk_status={},pbx_extension_status={},pbx_live_calls={},pbx_diagnose={"subject":"pbx"})
     principal = FakePrincipal("calls.read", "calls.content", "config.read")
     assert set(inputs) == {schema["function"]["name"] for schema in tool_schemas(principal)}
     names = list(inputs)
-    for start in (0, 8):
+    for start in range(0,len(names),8):
         batch = names[start:start+8]
         async def scripted(body):
             messages = body["messages"]

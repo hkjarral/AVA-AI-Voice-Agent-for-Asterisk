@@ -24,6 +24,7 @@ from aiohttp import web
 
 READ_TOOLS = frozenset({
     "list_calls", "find_contact", "call_stats", "list_active_calls", "get_call", "get_call_stages", "compare_calls",
+    "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose",
     "get_call_logs", "latency_by_stack", "system_health", "provider_health", "list_agents",
     "get_agent", "effective_settings", "list_changes", "get_change",
 })

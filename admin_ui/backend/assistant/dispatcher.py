@@ -139,6 +139,10 @@ async def call_tool(principal: Principal, name: str, raw_args: dict) -> dict:
         if getattr(principal, "audience", None) == "counts" and name in {"list_active_calls","system_health"}:
             from services.call_ava_tools import live_counts
             return await live_counts(name)
+        if getattr(principal, "audience", None) == "counts":
+            from assistant.tools.pbx import NAMES, health_word
+            if name in NAMES:
+                return await health_word(name, args)
         raw = await spec.handler(principal, args)
         if isinstance(raw, spec.returns):
             raw = raw.model_dump(mode='json', by_alias=True)

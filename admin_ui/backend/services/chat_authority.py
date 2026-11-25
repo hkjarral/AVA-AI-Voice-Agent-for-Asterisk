@@ -9,7 +9,7 @@ from services.principal import Principal
 _now = time.time
 PER_ACCOUNT = 20
 PER_CHANNEL = 120
-COUNT_TOOLS = frozenset({"call_stats", "list_active_calls", "system_health"})
+COUNT_TOOLS = frozenset({"call_stats", "list_active_calls", "system_health", "pbx_trunk_status", "pbx_extension_status", "pbx_live_calls", "pbx_diagnose"})
 
 
 @dataclass(frozen=True)
