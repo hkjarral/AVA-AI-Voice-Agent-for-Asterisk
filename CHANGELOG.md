@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Administrators can control chat approval on the AVA Bot page, make an exact proposal available to their own linked direct chat, and review chat revisions and Undo from Home.
+
 - Telegram now gives numbered account-linking steps the first time an unlinked operator sends /start in a direct chat.
 
 - Chat proposal reviews require an exact conversation or an administrator’s explicit browser invitation. Core warns before sharing the first diff, limits successful chat applies to five per installation per UTC day, and records refused decisions without message content.

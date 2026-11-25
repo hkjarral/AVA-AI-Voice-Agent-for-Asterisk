@@ -212,3 +212,58 @@ async def held_report_content(handle: str, response: Response, principal: Princi
     response.headers["Cache-Control"] = "no-store"
     with storage():
         return await chat_subscriptions.held_content(owner, handle, session=principal)
+
+
+class ApprovalSetting(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    expected: int = Field(ge=1, lt=2**63)
+    enabled: bool
+
+
+class ChatReviewGrant(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    link_id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    id: str = Field(pattern=r"^[a-f0-9]{32}$")
+    version: int = Field(ge=1, lt=2**63)
+    content_hash: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
+def approval_admin(principal: Principal = Depends(get_principal)):
+    from services.route_policy import permits
+
+    if not permits(SESSION_APPROVAL, principal, ""):
+        raise HTTPException(403, "An administrator session is required.")
+    return principal
+
+
+@router.get("/approval-settings")
+@policy(SESSION_APPROVAL)
+def approval_settings(principal: Principal = Depends(approval_admin)):
+    from services import chat_approval_settings
+
+    with storage():
+        return chat_approval_settings.read()
+
+
+@router.put("/approval-settings")
+@policy(SESSION_APPROVAL)
+def set_approval_settings(body: ApprovalSetting, principal: Principal = Depends(approval_admin)):
+    from services import chat_approval_settings
+
+    with storage():
+        try:
+            return chat_approval_settings.configure(body.enabled, expected=body.expected, actor=principal)
+        except chat_approval_settings.Stale:
+            raise HTTPException(409, "Chat approval settings changed. Refresh to review them.") from None
+
+
+@router.post("/proposal-review", status_code=204)
+@policy(SESSION_APPROVAL)
+def make_review_available(body: ChatReviewGrant, principal: Principal = Depends(approval_admin)):
+    from services import chat_approval
+
+    with storage():
+        if not chat_approval.allow_review_from_browser(
+            principal, body.link_id, body.id, body.version, body.content_hash
+        ):
+            raise HTTPException(409, "The proposal or linked chat is unavailable.")

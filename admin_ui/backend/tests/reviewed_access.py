@@ -4,6 +4,8 @@ from pathlib import Path
 
 # Body-based reads need a separate review even when listed in the access fixture.
 NON_READ_CAPABILITIES = {
+    ("PUT", "/api/chat/approval-settings"): "Administrator changes the installation chat approval policy.",
+    ("POST", "/api/chat/proposal-review"): "Administrator permits one exact proposal in their own linked direct chat.",
     ("POST", "/api/chat/me/reports"): "Create an owned report for a linked recipient.",
     ("PUT", "/api/chat/me/reports/{handle}"): "Change an owned report schedule or pause it.",
     ("DELETE", "/api/chat/me/reports/{handle}"): "Cancel an owned report.",

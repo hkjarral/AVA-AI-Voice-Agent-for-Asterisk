@@ -1,3 +1,4 @@
+import ChatProposalReview from './ChatProposalReview';
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import axios from 'axios';
@@ -136,6 +137,7 @@ export default function ProposalCard({ reference }: { reference: ProposalRef }) 
                                 >
                                     Dismiss
                                 </Button>
+                                <ChatProposalReview key={p.id+':'+p.version+':'+p.content_hash} proposal={p}/>
                             </div>
                         ) : p.state === 'approved' ? (
                             <div role="status" className="flex flex-wrap items-center gap-2">

@@ -150,7 +150,7 @@ export default function Home() {
                     {error}
                 </p>
             )}
-            {config && <AttentionBanner alert={alerts.data?.attention} />}
+            {config && <AttentionBanner alert={alerts.data?.attention} canUndo={isAdmin}/>}
             {isAdmin && checklist.data?.show_chat_card && (
                 <Card title="Put AVA in your chat app" actions={<Button variant="ghost" size="sm" disabled={Boolean(job)}
                     onClick={() => void update('chat', '/api/home/checklist/dismiss?item=chat')}>Dismiss chat card</Button>}>

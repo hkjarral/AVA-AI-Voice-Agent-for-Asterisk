@@ -2,7 +2,7 @@ import { Link } from 'react-router-dom';
 import { Pill } from '../../components/ui';
 import type { Alert } from './types';
 
-export function AttentionBanner({ alert }: { alert?: Alert | null }) {
+export function AttentionBanner({ alert, canUndo = false }: { alert?: Alert | null; canUndo?: boolean }) {
     if (!alert) return null;
     return (
         <section
@@ -17,7 +17,7 @@ export function AttentionBanner({ alert }: { alert?: Alert | null }) {
                 </p>
             </div>
             <Link className="col-start-2 row-start-1 text-sm font-semibold text-brand-text underline" to={alert.href}>
-                View details
+                {alert.kind === 'chat_change' ? (canUndo ? 'Review revision and Undo' : 'Review revision') : 'View details'}
             </Link>
         </section>
     );

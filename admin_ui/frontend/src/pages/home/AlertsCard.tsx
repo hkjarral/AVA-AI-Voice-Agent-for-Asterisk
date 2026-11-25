@@ -1,3 +1,4 @@
+import {Link} from 'react-router-dom';
 import { Button, Card, Pill } from '../../components/ui';
 import type { Alert } from './types';
 
@@ -39,6 +40,12 @@ export function AlertsCard({
                                         {new Date(row.last_seen).toLocaleString()}
                                     </time>
                                 </p>
+                                {row.kind === 'chat_change' && <>
+                                    <p className="text-sm">{row.detail}</p>
+                                    <Link className="text-sm text-brand-text underline" to={row.href}>
+                                        Review {row.subject}{canEdit ? ' and Undo' : ''}
+                                    </Link>
+                                </>}
                             </div>
                             {canEdit && row.state === 'open' && (
                                 <Button

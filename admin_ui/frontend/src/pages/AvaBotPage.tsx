@@ -1,3 +1,4 @@
+import ChatApprovalSettings from '../components/avabot/ChatApprovalSettings';
 import ExternalSetupGuide from '../components/avabot/ExternalSetupGuide';
 import axios from 'axios';
 import { useState } from 'react';
@@ -60,6 +61,7 @@ export default function AvaBotPage({named,capabilities=[]}: {named:boolean;capab
             <div className="space-y-4 pt-4">
                 {error && <p role="alert">{error}</p>}
                 {tab === 'Overview' && <>
+                    <ChatApprovalSettings/>
                     {status && <><section className="space-y-2 rounded-lg border bg-card p-4">
                         <h2 className="text-lg font-semibold">Connection</h2>
                         <p>Telegram · {status.channel_state.replace(/_/g,' ')}</p>
