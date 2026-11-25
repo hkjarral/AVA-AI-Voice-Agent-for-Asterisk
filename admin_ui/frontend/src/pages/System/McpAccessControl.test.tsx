@@ -49,3 +49,13 @@ it('shows and copies the full client URL independently of the settings page', as
     await user.click(screen.getByRole('button',{name:'Copy MCP URL'}));
     expect(await navigator.clipboard.readText()).toBe(url);
 });
+
+it('renders the client setup beside the real URL and uses a local vault reference', async () => {
+    render(<ApiTokensCard/>);
+    await screen.findByRole('button',{name:'Create token'});
+    const guide=screen.getByText('Connect a read-only MCP client',{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(7);
+    for (const term of ['Connect through MCP','Read configuration','Local Vault','get_agent','2025-11-25','found','Revoke'])
+        expect(guide).toHaveTextContent(term);
+    expect(guide).toHaveTextContent('{{vault:ava-mcp}}');
+});

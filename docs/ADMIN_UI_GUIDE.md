@@ -429,3 +429,5 @@ Ask AVA starts disabled. In **Providers → Ask AVA**, an administrator can enab
 The chosen provider receives questions and the tool results allowed by the signed-in user's grants. These can include call identifiers, recorded stages, transcript excerpts, phone numbers, logs or redacted configuration changes. Each account can make twenty requests per ten minutes and run two concurrently. Four requests can run across all accounts at once.
 
 **Explain this call** shows the finding from the recorded stages, even with Ask AVA off. The drawer labels model commentary separately and reports when a provider received call data before an interrupted answer.
+
+[Connect and verify an external read-only MCP client](mcp-client.md).
