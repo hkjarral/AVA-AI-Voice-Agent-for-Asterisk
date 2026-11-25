@@ -68,6 +68,7 @@ def emit(db, readings, *, now, policy):
         "UPDATE alerts SET state='resolved',resolution_reason='daily_information_expired' WHERE kind='daily_all_is_well' AND state!='resolved' AND first_seen<?",
         (day_start,),
     )
+    _line_verification(db, now, policy, zone)
     if (
         policy is None
         or not policy["enabled"].get("daily_all_is_well")
@@ -273,7 +274,10 @@ def _history(now, policy):
                 stage.status == "ok" and stage.at_ms is not None for stage in computed
             ):
                 return False
-            if any(stage.status == "failed" and stage.name != "transfer" for stage in computed):
+            if any(
+                stage.status == "failed" and stage.name != "transfer"
+                for stage in computed
+            ):
                 return False
         return True
     except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
@@ -508,12 +512,14 @@ async def collect(*, now, policy, pbx, targets, clock=None):
         return None
 
 
-def status(*, now=None):
+def status(*, now=None, db=None):
     """Read why a daily notice is withheld; a single healthy source is no all-clear."""
     import time, json, sqlite3
     from services import alerts, pbx_commands, pbx_registration_monitor
     from services.chat_report_events import _reader
     from services.chat_alert_sources import reference
+
+    from contextlib import nullcontext
 
     stamp = float(time.time() if now is None else now)
     unknown = {
@@ -528,7 +534,7 @@ def status(*, now=None):
             "message": "Daily checks are withheld while local phone-line checks are disabled. Enable them to verify the outgoing line.",
         }
     try:
-        with _reader(alerts._path()) as db:
+        with nullcontext(db) if db is not None else _reader(alerts._path()) as db:
             if db is None:
                 return unknown
             row = db.execute(
@@ -601,3 +607,151 @@ def status(*, now=None):
             }
     except (sqlite3.Error, OSError, ValueError, TypeError, AttributeError, KeyError):
         return unknown
+
+
+def _verification_event(db, *, now, key, state, main, subject):
+    from services import alerts, chat_alert_evaluator, chat_alert_facts
+
+    if (
+        db.execute("SELECT count(*) FROM chat_alert_transitions").fetchone()[0]
+        >= chat_alert_evaluator.MAX_TRANSITIONS
+    ):
+        return None
+    alerts._episode(db, "daily_all_is_well", subject, True, now)
+    row = db.execute(
+        "SELECT id FROM alerts WHERE kind='daily_all_is_well' AND subject=? AND state!='resolved'",
+        (subject,),
+    ).fetchone()
+    facts = chat_alert_facts.Verification(
+        kind="line_verification", state=state, main=main, key=key
+    )
+    db.execute(
+        "UPDATE alerts SET summary=?,detail=? WHERE id=?",
+        (
+            (
+                "Line not verified"
+                if state == "unverified"
+                else "Phone-line check passing"
+            ),
+            "Current outgoing registration checks only; incoming call service is not verified.",
+            row[0],
+        ),
+    )
+    db.execute(
+        "INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at,facts) VALUES(?,'notice',?,?)",
+        (row[0], now, facts.model_dump_json()),
+    )
+    return row[0]
+
+
+def _line_verification(db, now, policy, zone):
+    """Prospective exact-line verification; never manufacture an outage episode."""
+    import hashlib, json, sqlite3
+    from services import pbx_commands, pbx_registration_monitor as monitor
+
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS chat_daily_line_recovery(key TEXT PRIMARY KEY,targets TEXT NOT NULL,created REAL NOT NULL,good_since REAL,last_sample REAL,verified REAL)"
+    )
+    if policy is None:
+        return
+    enabled = bool(policy["enabled"].get("daily_all_is_well"))
+    sample = None
+    try:
+        row = db.execute("SELECT sample FROM registration_poll WHERE id=1").fetchone()
+        candidate = pbx_commands.RegistrationObservation.model_validate_json(row[0])
+        if (
+            policy.get("registration_reads")
+            and policy["enabled"].get("phone_line_down")
+            and candidate.coverage == "known"
+            and 0 <= now - candidate.observed_at <= monitor.MAX_AGE
+            and candidate.registrations
+        ):
+            sample = candidate
+    except (ValueError, TypeError, IndexError, sqlite3.Error):
+        pass
+    for row in db.execute(
+        "SELECT * FROM chat_daily_line_recovery WHERE verified IS NULL ORDER BY created LIMIT 500"
+    ).fetchall():
+        key, raw, created, good_since, last_sample, _ = row
+        targets = set(json.loads(raw))
+        current = (
+            {r.registration_id: r.status for r in sample.registrations}
+            if sample
+            else {}
+        )
+        if (
+            not sample
+            or sample.observed_at < created
+            or not targets
+            or any(current.get(t) != "registered" for t in targets)
+        ):
+            db.execute(
+                "UPDATE chat_daily_line_recovery SET good_since=NULL,last_sample=NULL WHERE key=?",
+                (key,),
+            )
+            continue
+        stamp = sample.observed_at
+        if last_sample is not None and stamp <= last_sample:
+            continue
+        if (
+            good_since is None
+            or last_sample is None
+            or stamp - last_sample > monitor.MAX_AGE
+        ):
+            good_since = stamp
+        db.execute(
+            "UPDATE chat_daily_line_recovery SET good_since=?,last_sample=? WHERE key=?",
+            (good_since, stamp, key),
+        )
+        if stamp - good_since >= policy["thresholds"]["recovery_hold"]:
+            db.execute(
+                "UPDATE chat_daily_line_recovery SET verified=? WHERE key=?", (now, key)
+            )
+            if enabled:
+                _verification_event(
+                    db,
+                    now=now,
+                    key=key,
+                    state="working",
+                    main=len(targets) == 1,
+                    subject="verification-working:" + key,
+                )
+    day = slot(now, policy.get("daily_time"), zone)
+    if (
+        not enabled
+        or day is None
+        or sample is None
+        or status(now=now, db=db).get("reason") != "line_not_seen_working"
+    ):
+        return
+    db.execute(
+        "CREATE TABLE IF NOT EXISTS chat_alert_daily_days(day TEXT PRIMARY KEY,alert_id TEXT UNIQUE,checked REAL NOT NULL)"
+    )
+    if db.execute("SELECT 1 FROM chat_alert_daily_days WHERE day=?", (day,)).fetchone():
+        return
+    if db.execute("SELECT count(*) FROM chat_alert_daily_days").fetchone()[0] >= 50000:
+        return
+    targets = sorted(r.registration_id for r in sample.registrations)
+    key = hashlib.sha256(json.dumps(targets).encode()).hexdigest()
+    if not db.execute(
+        "SELECT 1 FROM chat_daily_line_recovery WHERE key=?", (key,)
+    ).fetchone():
+        if (
+            db.execute("SELECT count(*) FROM chat_daily_line_recovery").fetchone()[0]
+            >= 500
+        ):
+            return
+        db.execute(
+            "INSERT INTO chat_daily_line_recovery(key,targets,created) VALUES(?,?,?)",
+            (key, json.dumps(targets), sample.observed_at),
+        )
+    alert = _verification_event(
+        db,
+        now=now,
+        key=key,
+        state="unverified",
+        main=len(targets) == 1,
+        subject="verification-unseen:" + day + ":" + key,
+    )
+    if alert:
+        db.execute("INSERT INTO chat_alert_daily_days VALUES(?,?,?)", (day, alert, now))

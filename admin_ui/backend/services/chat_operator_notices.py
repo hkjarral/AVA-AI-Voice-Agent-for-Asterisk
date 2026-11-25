@@ -111,7 +111,14 @@ def _anchor(row):
         not row
         or not isinstance(row["alert_id"], str)
         or re.fullmatch(r"[0-9a-f]{32}", row["alert_id"]) is None
-        or row["phase"] not in {"opened", "resolved"}
+        or (
+            row["phase"] not in {"opened", "resolved"}
+            and not (
+                row["phase"] == "notice"
+                and "kind" in row.keys()
+                and row["kind"] == "daily_all_is_well"
+            )
+        )
     ):
         return None
     return f"{row['alert_id']}:{row['phase']}" if row else None
@@ -222,7 +229,7 @@ def _scan(db, row, now, occurrence=None):
                 return None
             identity, high = _source(source)
             old = source.execute(
-                "SELECT alert_id,phase FROM chat_alert_transitions WHERE seq=?",
+                "SELECT t.alert_id,t.phase,a.kind FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id WHERE t.seq=?",
                 (state["seq"],),
             ).fetchone()
             low = source.execute(
@@ -250,7 +257,7 @@ def _scan(db, row, now, occurrence=None):
                         high,
                         _anchor(
                             source.execute(
-                                "SELECT alert_id,phase FROM chat_alert_transitions WHERE seq=?",
+                                "SELECT t.alert_id,t.phase,a.kind FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id WHERE t.seq=?",
                                 (high,),
                             ).fetchone()
                         ),
@@ -267,7 +274,7 @@ def _scan(db, row, now, occurrence=None):
                     (state["started"],),
                 ).fetchone()[0]
                 prior = source.execute(
-                    "SELECT alert_id,phase FROM chat_alert_transitions WHERE seq=?",
+                    "SELECT t.alert_id,t.phase,a.kind FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id WHERE t.seq=?",
                     (cursor,),
                 ).fetchone()
                 db.execute(
@@ -299,7 +306,7 @@ def _scan(db, row, now, occurrence=None):
                     f"""SELECT t.seq,t.alert_id,t.phase,t.at,a.kind,{facts_column} AS facts
                     FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id
                     WHERE {condition} AND a.kind=? AND t.at>=? AND t.at>=? AND t.at<=?
-                      AND (a.kind!='daily_all_is_well' OR t.phase='opened')
+                      AND (a.kind!='daily_all_is_well' OR t.phase IN ('opened','notice'))
                     ORDER BY t.seq LIMIT 1""",
                     (
                         occurrence if occurrence is not None else cursor,
@@ -311,6 +318,27 @@ def _scan(db, row, now, occurrence=None):
                 ).fetchone()
                 if not item or _anchor(item) is None:
                     return None
+                if item["phase"] == "notice":
+                    fact = chat_alert_facts.read(item["facts"], kind, "notice")
+                    if fact is None:
+                        return None
+                    retired = (
+                        fact["state"] == "unverified"
+                        and source.execute(
+                            "SELECT 1 FROM chat_daily_line_recovery WHERE key=? AND verified IS NOT NULL",
+                            (fact["key"],),
+                        ).fetchone()
+                    )
+                    if not retired:
+                        break
+                    if occurrence is not None:
+                        return None
+                    cursor = item["seq"]
+                    db.execute(
+                        "UPDATE chat_operator_notice_cursor SET seq=?,anchor=? WHERE link_id=? AND kind=?",
+                        (cursor, _anchor(item), row["link_id"], kind),
+                    )
+                    continue
                 if item["phase"] != "resolved" or suppressed.get(
                     item["seq"]
                 ) != _anchor(item):
@@ -504,8 +532,23 @@ def local_stamp(value):
 def text(spec, actor=None, *, db=None):
     proof = spec.get("notice") or {}
     label = LABELS.get(proof.get("alert_kind"))
-    if label is None or proof.get("phase") not in {"opened", "resolved"}:
+    if label is None or proof.get("phase") not in {"opened", "resolved", "notice"}:
         return None
+    if proof.get("phase") == "notice":
+        fact = chat_alert_facts.read(
+            json.dumps(proof.get("facts")), proof["alert_kind"], "notice"
+        )
+        if not fact:
+            return None
+        if fact["state"] == "working":
+            return f"The phone-line check is now passing. Recorded at {local_stamp(proof['at'])}. AVA has now observed the outgoing registration check working; incoming calls have not been tested."
+        line = "the main line" if fact["main"] else "the phone lines"
+        return (
+            f"Line not verified. Recorded at {local_stamp(proof['at'])}. AVA has not seen {line} working since it started. "
+            "This can mean the line is down, or that AVA cannot check it yet. To check: "
+            "1. Make a test call to your number. 2. If it fails, open AVA, Home, and look at Phone lines. "
+            "3. If AVA shows nothing there, run Connection Check."
+        )
     if (
         proof["alert_kind"] in {"unanswered_transfer", "callback_requested"}
         and proof["phase"] == "resolved"
@@ -593,17 +636,22 @@ def handle(actor, words):
         ):
             return "Linked administrator access is required for operator alerts."
         if command == "/alerts":
-            muted = {row[0] for row in db.execute(
-                "SELECT kind FROM chat_operator_notice_cursor WHERE link_id=? AND muted=1",
-                (actor.link_id,),
-            )}
+            muted = {
+                row[0]
+                for row in db.execute(
+                    "SELECT kind FROM chat_operator_notice_cursor WHERE link_id=? AND muted=1",
+                    (actor.link_id,),
+                )
+            }
             lines = ["Alert preferences for this direct chat"]
             for kind, label in LABELS.items():
                 state = "muted" if kind in muted else "on"
                 if not enabled(db, kind):
                     state = "disabled on this installation"
                 lines.append(f"{label} — {state}")
-            lines.append("Use /alerts mute or /alerts unmute followed by line, extension, agent, transfer, waiting, callback, activity, daily or all.")
+            lines.append(
+                "Use /alerts mute or /alerts unmute followed by line, extension, agent, transfer, waiting, callback, activity, daily or all."
+            )
             return "\n".join(lines)
         if (
             len(parts) != 3

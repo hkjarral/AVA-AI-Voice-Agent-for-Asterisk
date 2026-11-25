@@ -97,6 +97,10 @@ Both listings have no native total. AVA counts only successfully parsed displaye
 
 AVA avoids warning storms for registrations that were never observed working. A fresh, verified outgoing line that has not been seen working does not become an all-clear just because no outage alert opened. **AVA Bot → Alerts** shows that the main phone line has not been seen working since AVA started and that daily checks are withheld. With several lines, the status refers to one or more lines; it does not guess which is the main line. Check the line in Asterisk.
 
+Under the existing daily subscription, this verified startup condition also produces one neutral **Line not verified** notice at the selected local daily time. It gives three checks: make a test call to your number; if it fails, open **Home → Phone lines**; if AVA shows nothing there, run **Connection Check**. Unknown, stale, stopped or disabled line checks do not qualify. No startup time is printed without an established timestamp. Repeated polling and restarts do not repeat that day’s notice; nonexistent daylight-saving civil slots are skipped.
+
+Once those same lines have fresh, continuous passing observations for the configured recovery hold, AVA sends one ordinary phone-line check-passing notice. This proves the outgoing registration check only, not a prior outage or incoming call service. Daily all-clear eligibility resumes only when every other applicable check also passes. Global or recipient daily opt-out still applies, and an obsolete neutral notice is not replayed after the line has been verified.
+
 After a working connection has been observed, later failed checks can qualify for the normal outage and recovery holds. Missing, stale, disabled or stopped line checks remain unknown. Neither this connection check nor a daily notice tests incoming calls or counts calls that never reached the phone system. Notices use the installation time zone. Held opening/recovery pairs are combined using their recorded observation times, rather than replaying an obsolete opening after recovery.
 
 ### Name an outgoing phone line in AVA

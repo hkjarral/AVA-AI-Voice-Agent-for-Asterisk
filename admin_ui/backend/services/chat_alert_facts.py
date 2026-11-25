@@ -42,10 +42,18 @@ class Volume(rules.Strict):
     days: Annotated[int, Field(strict=True, ge=3, le=30)]
 
 
+class Verification(rules.Strict):
+    kind: Literal["line_verification"]
+    state: Literal["unverified", "working"]
+    main: bool
+    key: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
+
+
 Facts = TypeAdapter(
-    Annotated[Wait | Line | Repeat | Volume, Field(discriminator="kind")]
+    Annotated[Wait | Line | Repeat | Volume | Verification, Field(discriminator="kind")]
 )
 ALERT_TYPES = {
+    "line_verification": "daily_all_is_well",
     "wait": "caller_waiting",
     "line": "phone_line_down",
     "repeat": "unusual_activity",
@@ -119,6 +127,12 @@ def read(raw, alert_kind, phase):
         item = Facts.validate_json(raw)
     except ValidationError:
         return None
+    if item.kind == "line_verification":
+        return (
+            item.model_dump()
+            if alert_kind == "daily_all_is_well" and phase == "notice"
+            else None
+        )
     if ALERT_TYPES[item.kind] != alert_kind or phase not in {"opened", "resolved"}:
         return None
     if phase == "resolved" and item.kind not in {"volume", "line"}:
@@ -133,6 +147,8 @@ def describe(raw, alert_kind, phase):
         return ""
     facts = read(json.dumps(raw), alert_kind, phase)
     if not facts:
+        return ""
+    if facts["kind"] == "line_verification":
         return ""
     if facts["kind"] == "wait":
         duration = (
