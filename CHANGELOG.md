@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Slack reconnects and restarts can resume scheduled direct messages after verifying the configured workspace, bot user and app on the new connection. Incoming events still undergo their own authorization checks.
+
 - My Chat and the setup wizard close a linking code automatically when that exact attempt succeeds. Other links and concurrent attempts leave the displayed code available.
 
 - WhatsApp forwards ordinary numbers to Core and explains expired or invalid card choices. A new outbound message closes the earlier numbered selection in that conversation.

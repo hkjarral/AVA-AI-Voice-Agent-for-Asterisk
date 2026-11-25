@@ -63,7 +63,7 @@ Checked on November 24, 2026 against Slack's public app configuration guide and 
 25. In the Slack workspace, open the bot user's profile. Use **More → Copy member ID** and paste it into AVA's **Bot user ID**. Use the bot user's ID beginning with **U**. If your workspace hides that profile action, ask the app administrator for the `user_id` returned by Slack's **auth.test** for this bot installation.
 26. In AVA turn on **Enable Slack**.
 27. Select **Save Slack settings**.
-28. In the app's Slack **Messages** tab, send **hello**. AVA uses an incoming message to verify the workspace and app. Before linking, it replies that the chat has no access.
+28. In **AVA Bot → Channels**, check the Slack delivery status. With the optional direct-message scope, the panel says **Proactive Slack delivery is available**. AVA checks the workspace, bot user and app ID on each connection.
 29. In **My Chat**, choose **Slack** and select **Create linking code**.
 30. Send that code as a direct message to the same app. Look for **Your AVA account is linked.**
 31. Send **How many calls today?** in the same direct message. A reply with today's count confirms both directions work.
@@ -71,8 +71,8 @@ Checked on November 24, 2026 against Slack's public app configuration guide and 
 **If it doesn't work**
 
 - If Slack has no message box, check **App Home → Messages Tab** and its message permission.
-- If AVA keeps waiting for a connection, check **Workspace ID**, **App ID** and **Bot user ID** belong to the same installation, then send a fresh direct message.
-- If replies work but reports cannot start, add `im:write`, reinstall the app, update **Bot token** if it changed, and send a direct message again.
+- If AVA keeps waiting for a connection, check **Workspace ID**, **App ID** and **Bot user ID** belong to the same installation and both tokens belong to that app. Save corrected settings and check the connection again.
+- If replies work but reports cannot start, add `im:write`, reinstall the app and update **Bot token** if it changed. Check the connection again.
 
 [Slack Socket Mode](https://docs.slack.dev/apis/events-api/using-socket-mode/) · [App Home](https://docs.slack.dev/surfaces/app-home/) · [Workspace ID](https://slack.com/help/articles/221769328-Locate-your-Slack-URL-or-ID) · [Member IDs](https://slack.com/help/articles/360003827751-Create-a-link-to-a-members-profile) · [Slack installation identity](https://docs.slack.dev/reference/methods/auth.test/)
 

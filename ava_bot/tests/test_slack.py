@@ -115,13 +115,14 @@ class Transport:
 
 
 class Harness:
-    def __init__(self, **kwargs):
+    def __init__(self, *, on_verified=None, **kwargs):
         self.api = Transport(**kwargs)
         self.now = 2000
         self.retries = asyncio.Queue()
         self.events = []
         self.channel = SlackChannel(
             installation=INSTALL,
+            on_verified=on_verified,
             clients=lambda: (self.api, self.api),
             clock=lambda: self.now,
             sleep=lambda _: self.retries.get(),
@@ -207,7 +208,7 @@ async def test_acknowledges_and_discards_ineligible_envelopes(field, invalid):
 @pytest.mark.parametrize(
     "defect", ["team", "app", "bot", "mixed_pair", "no_authorizations", "enterprise"]
 )
-async def test_unbound_pair_cannot_read_or_send(defect):
+async def test_identity_mismatch_stops_connection_and_unauthorized_events_never_dispatch(defect):
     h = Harness(scopes=SCOPES + ",im:write")
     if defect in {"team", "app"}:
         setattr(h.api, defect, "T00000009" if defect == "team" else "A00000009")
@@ -224,7 +225,12 @@ async def test_unbound_pair_cannot_read_or_send(defect):
             raw["payload"]["authorizations"][0]["is_enterprise_install"] = True
         h.api.frames.put_nowait(raw)
         await until(lambda: h.api.acks or h.channel.health().state == "reconnecting")
-        assert not h.events and not h.channel.capabilities.proactive
+        assert not h.events and not h.api.writes and not h.api.opened
+        if defect not in {"team", "app", "bot"}:
+            # These frames fail their own authorization. No business event reaches Core.
+            assert h.api.acks and h.channel.health().state == "ready"
+            return
+        assert not h.channel.capabilities.proactive
         with pytest.raises((ValueError, ConnectionError)):
             await h.channel.send_text("D00000001", "private")
         with pytest.raises((ValueError, ConnectionError)):
@@ -262,8 +268,33 @@ async def test_thread_scope_and_optional_proactive_delivery():
             await h.stop()
 
 
-async def test_failed_ack_and_reconnect_require_fresh_binding_before_output():
-    h = Harness()
+async def test_start_and_reconnect_bind_before_receiving_any_customer_message():
+    from unittest.mock import AsyncMock
+    verified = AsyncMock()
+    h = Harness(scopes=SCOPES + ",im:write", on_verified=verified)
+    await h.start()
+    try:
+        for attempt in (1, 2):
+            await until(lambda: h.api.hello_consumed == attempt)
+            assert h.channel.health().state == "ready"
+            assert h.channel.capabilities.proactive
+            assert h.api.auth_calls == verified.await_count == attempt
+            verified.assert_awaited_with(INSTALL, True)
+            assert await h.channel.open_direct("U00000001") == "D00000001"
+            assert not h.events and not h.api.acks
+            h.api.frames.put_nowait({"type": "disconnect"})
+            await until(lambda: h.channel.health().state == "reconnecting")
+            assert not h.channel.capabilities.proactive
+            with pytest.raises(ConnectionError):
+                await h.channel.open_direct("U00000001")
+            if attempt == 1:
+                h.retries.put_nowait(None)
+    finally:
+        await h.stop()
+
+
+async def test_reconnect_after_failed_ack_rechecks_identity_and_capability():
+    h = Harness(scopes=SCOPES + ",im:write")
     await h.start()
     try:
         h.api.reject_ack = True
@@ -271,16 +302,29 @@ async def test_failed_ack_and_reconnect_require_fresh_binding_before_output():
         await until(lambda: h.channel.health().state == "reconnecting")
         assert h.events == [] and h.api.acks == []
         h.api.reject_ack = False
+        h.api.scopes = SCOPES
         h.retries.put_nowait(None)
         await until(lambda: h.api.hello_consumed == 2)
-        await h.bind()
-        h.api.frames.put_nowait(ConnectionError())
-        await until(lambda: h.api.closed)
-        with pytest.raises(ConnectionError):
-            await h.channel.send_text(ROOM, "private")
+        assert h.channel.health().state == "ready"
+        assert not h.channel.capabilities.proactive
+        with pytest.raises(ValueError):
+            await h.channel.open_direct("U00000001")
     finally:
         await h.stop()
-    assert h.api.closed
+
+
+async def test_core_registration_failure_never_admits_native_output():
+    from unittest.mock import AsyncMock
+    h = Harness(scopes=SCOPES + ",im:write", on_verified=AsyncMock(side_effect=ValueError("refused")))
+    await h.start()
+    try:
+        await until(lambda: h.channel.health().state == "reconnecting")
+        assert not h.channel.capabilities.proactive
+        with pytest.raises(ConnectionError):
+            await h.channel.send_text(ROOM, "fixture")
+        assert h.api.writes == []
+    finally:
+        await h.stop()
 
 
 async def test_bounded_controls_keep_native_room_sender_thread_and_exact_card_then_expire():

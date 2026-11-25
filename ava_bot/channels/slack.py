@@ -100,6 +100,12 @@ class SlackPeer:
                 or hello["connection_info"].get("app_id") != self.install.app_id
             ):
                 raise ConnectionError("slack_identity_mismatch")
+            # Both authenticated transports must identify the configured installation on
+            # every connection. Core registers it before proactive sends are admitted.
+            if self.on_verified is not None:
+                await self.on_verified(self.install, self.proactive)
+            self.bound = True
+            self.capabilities(self.proactive)
 
     async def close(self):
         self.bound = False
@@ -268,15 +274,6 @@ class SlackPeer:
 
             async def acknowledge():
                 await socket.ack(key)
-                if (
-                    socket is self.socket
-                    and isinstance(event, Message)
-                    and max(self.activation, self.clock() - 86400) <= occurred <= self.clock() + 60
-                ):
-                    if not self.bound and self.on_verified is not None:
-                        await self.on_verified(self.install, self.proactive)
-                    self.bound = True
-                    self.capabilities(self.proactive)
 
             return EventDelivery(event_id, occurred, False, event, acknowledge)
 
