@@ -73,3 +73,19 @@ The configuration export requires the current administrator's password. Select *
 Importing a ZIP with `operator/accounts.json` requires the current administrator’s password again. When confirmed, it replaces the named accounts and scoped tokens along with the selected configuration files. Named users must sign in again. Previously revoked local tokens stay revoked when the same credential appears in the snapshot. Tokens whose named creator is missing from the restored accounts are retained as revoked. The backend issues a fresh assistant credential in its private directory during restore. Chat pairing uses the separate bot trust volume. The host-managed recovery login remains available.
 
 Configuration-only exports and backups from older releases leave operator access in place. An interrupted import is resolved through the grouped import recovery in Change History. Restoring a scoped token hash allows its existing holder to use the token if its scopes, expiry and revocation permit it. The archive cannot display or reissue its original bearer string.
+
+## Operator chat memory
+
+A stopped backup of the private Admin volume includes conversation turns, saved notes and their account, link and audience bindings in `accounts.db`. Stop Admin before taking the volume snapshot. Preserve the directory with its owner and mode 0700 and the database with mode 0600. Keep the snapshot on the operator’s trusted storage. Restore the stopped volume with its companion configuration and trust volumes to the same installation. Check SQLite integrity before starting Admin. Expired conversations are discarded on first access or by the hourly sweep. Saved notes survive until the person deletes them, unlinks a chat or deletes their account.
+
+The configuration ZIP and support bundles exclude conversation text, saved notes, channel identities and links. Restoring a credential-inclusive configuration ZIP replaces named accounts, which clears their existing links and memory. A full-volume snapshot also restores whatever notes, links and grants existed at capture time. Reconcile deletions and access changes before reconnecting messaging channels.
+
+The business profile lives in site YAML under `operator_assistant.business_profile`. The configuration backup and restore include it. Change History records edits and supports undo. Keep the site YAML across code rollback. Older assistants ignore the optional field.
+
+| Upgrade or recovery path | What to verify |
+| --- | --- |
+| Upgrade a pre-memory Admin volume | Existing accounts and chat links still resolve. The additive migration starts conversation memory and notes empty. |
+| Restart with the same private volume | A linked direct chat retains up to ten recent exchanges and its saved notes. A conversation that was idle for 24 hours returns empty. |
+| Roll back application code | Keep the volume. A pre-memory release ignores the new tables. Its account access edits and removal of links still invalidate memory through SQLite triggers. On a 7.x recovery-only install the private chat state stays offline. |
+| Return to the current release | Reapply the same volume. Verify the current account and linked channel before checking recent context and listing notes. |
+| Disaster recovery | Verify the stopped-volume backup, restore the whole installation privately, review historical grants and deletions, and check both a scoped conversation and an explicitly saved note. |

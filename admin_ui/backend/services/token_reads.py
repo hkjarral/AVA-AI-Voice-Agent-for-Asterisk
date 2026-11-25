@@ -40,7 +40,11 @@ def _prune_expired():
     if not account_db_path().is_file():
         return
     with closing(_connect()) as db, db:
-        if db.execute("PRAGMA user_version").fetchone()[0] >= 9:
+        version = db.execute("PRAGMA user_version").fetchone()[0]
+        if version >= 34:
+            from services import chat_memory
+            chat_memory.sweep(db, chat_memory._now())
+        if version >= 9:
             db.execute("DELETE FROM token_read_outcomes WHERE ts<?", (int(_clock()) - RETENTION,))
 
 

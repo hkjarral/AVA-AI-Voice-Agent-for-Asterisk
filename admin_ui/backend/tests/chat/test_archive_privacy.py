@@ -91,6 +91,16 @@ def private_chat(site):
         issued = chat_links.issue(site.account.id, channel)["code"]
         assert chat_links.redeem(channel, peer, issued, **install)
         values.extend((peer, install["installation_binding"], issued))
+    from services import chat_authority, chat_memory
+    person = chat_authority.resolve("telegram", "711223341", **source())
+    room = "711223341"
+    epoch = chat_memory.snapshot(person, room).epoch
+    chat_question = "Synthetic chat memory archive privacy question"
+    chat_answer = "Synthetic chat memory archive privacy answer"
+    saved_note = "Synthetic explicitly saved private memory archive note"
+    assert chat_memory.append(person, room, epoch, chat_question, chat_answer)
+    assert chat_memory.save_note(person, "remember " + saved_note, saved_note)
+    values.extend((chat_question, chat_answer, saved_note))
     values.append(chat_links.issue(site.account.id, "slack")["code"])
     links = chat_links.list_links(site.account.id)
     assert len(links) == 3

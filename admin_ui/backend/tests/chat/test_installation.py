@@ -107,8 +107,9 @@ def test_v16_state_requires_fresh_linking_but_preserves_accounts_and_trial(accou
     first = bot_control.public()["first_connected_at"]
     # Recreate the previous schema and its populated, unbound grants.
     with store.transaction() as db:
-        # This v26 trigger depends on a column which v16 did not yet have.
-        db.execute("DROP TRIGGER chat_review_relink")
+        # These later triggers depend on installation bindings that v16 did not have.
+        for trigger in ("chat_review_relink", "chat_memory_group_remove", "chat_memory_group_change"):
+            db.execute(f"DROP TRIGGER {trigger}")
         db.execute("DROP VIEW active_chat_installations")
         db.execute("DROP TABLE chat_installations")
         for table in ("chat_link_codes", "chat_links", "chat_groups", "bot_exchange_receipts"):

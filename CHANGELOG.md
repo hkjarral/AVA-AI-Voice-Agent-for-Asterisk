@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Core keeps up to ten recent operator chat exchanges and private, explicitly saved notes. Idle conversations expire after 24 hours. Access changes discard affected history, and unlinking or deleting the account removes personal notes. The private Admin volume backup includes this state.
+
 - AI call summaries keep a caller’s report of an earlier home internet outage and omit statements that someone rang off, ended the call or hung up on someone.
 
 - AI call summaries describe the caller’s request and the agent’s response. The display filter removes claims about disconnection or transfer, including English and Spanish hangup wording, and instructions addressed to the reader.
