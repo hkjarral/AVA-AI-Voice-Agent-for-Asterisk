@@ -1571,6 +1571,35 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
             leases.close()
 
 
+def check_restored(install, backup, runtime=None):
+    """Compare the stopped-copy inventory with the currently restored 7.x install."""
+    install, backup = _absolute(install), _absolute(backup)
+    manifest = _verify(backup)
+    _validate(install, backup, manifest)
+    expected = common.operator_summary(
+        backup / "install", manifest["installation"]["source_sha"], manifest["services"],
+        common.check_sqlite(backup / "install"),
+    )
+    if "operator_summary_sha256" in manifest and common.read_json(backup / "operator-summary.json") != expected:
+        raise Refused("The saved operator summary does not match the verified backup.")
+    runtime = runtime or Runtime(manifest)
+    runtime.assert_platform()
+    current = runtime.snapshot(install, manifest)
+    actual = common.operator_summary(
+        install, common.git_identity(install)["sha"], current["services"],
+        common.live_counts(install, expected["database_counts"]),
+    )
+    mismatches = [key for key in expected if expected[key] != actual[key]]
+    for service in manifest["services"]:
+        name = service["image_name"]
+        if (service["running"] and not name.startswith("sha256:") and "@sha256:" not in name
+                and current["tags"].get(name) != service["image_id"]):
+            mismatches.append("saved image tag for " + service["name"])
+    if mismatches:
+        raise Refused("Restored check differs: " + ", ".join(mismatches) + ". Keep calls paused.")
+    return {"matches": True, "verified": actual}
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--install", required=True)
@@ -1578,6 +1607,8 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true")
     modes.add_argument("--apply", action="store_true")
+    modes.add_argument("--check-restored", action="store_true",
+                       help="Compare live source, service images and record counts with the backup.")
     args = parser.parse_args(argv)
 
     def confirm(phrase):
@@ -1590,6 +1621,9 @@ def main(argv=None):
 
     previous_term = signal.signal(signal.SIGTERM, _interrupt) if args.apply else None
     try:
+        if args.check_restored:
+            print(json.dumps(check_restored(args.install, args.backup), indent=2))
+            return 0
         report = restore(args.install, args.backup, apply=args.apply, confirm=confirm)
         print(json.dumps(report, indent=2))
         print(report["host_restart_warning"], file=sys.stderr)
@@ -1597,6 +1631,7 @@ def main(argv=None):
         return 0
     except (
         Refused,
+        common.Refused,
         OSError,
         ValueError,
         InterruptedRestore,
@@ -1605,7 +1640,7 @@ def main(argv=None):
         print(
             (
                 str(error)
-                if isinstance(error, Refused)
+                if isinstance(error, (Refused, common.Refused))
                 else "Recovery refused: local paths or backup could not be verified."
             ),
             file=sys.stderr,

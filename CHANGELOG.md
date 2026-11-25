@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The 7.x backup saves a private summary of source, running image IDs, agent and call counts, and login count. After restore, operators can compare that summary with the running installation in one command.
+
 - Operators can preview and run a versioned backup before upgrading from 7.x. Recovery restores saved source, configuration, databases and Docker images, and rebinds the saved image tags so a later service recreation uses the restored version.
 
 - My Chat now explains how an eligible linked operator chooses personal completed-call messages in their direct chat, with clear next steps for missing access or an unready link and a check in Call History. Administrator monitoring remains separate.

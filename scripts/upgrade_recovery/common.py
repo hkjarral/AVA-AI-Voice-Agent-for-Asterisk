@@ -260,6 +260,48 @@ def check_sqlite(root):
     return checked
 
 
+def operator_summary(root, source_commit, services, databases):
+    """Show counts only. The 7.x login directory contains password hashes."""
+    login = Path(root) / "config" / "users.json"
+    if login.resolve() != login:
+        raise Refused("The login directory is linked. Its count cannot be verified.")
+    login_count = None
+    if login.exists():
+        users = read_json(login)
+        if not isinstance(users, dict):
+            raise Refused("The 7.x login directory could not be counted.")
+        login_count = len(users)
+    return {
+        "source_commit": source_commit,
+        "running_service_images": {s["name"]: s["image_id"] for s in services if s["running"]},
+        "database_counts": {db["path"]: db["counts"] for db in databases if db.get("counts")},
+        "legacy_login_count": login_count,
+    }
+
+
+def live_counts(root, recorded):
+    """Count the same application tables in each saved store, using its current WAL."""
+    result = []
+    for relative, expected in recorded.items():
+        path = root / relative
+        if not inside(path, root) or path.resolve() != path or not path.is_file():
+            raise Refused("A recorded database is missing or linked.")
+        if any(Path(str(path) + suffix).is_symlink() for suffix in ("-wal", "-shm", "-journal")):
+            raise Refused("A database sidecar is linked.")
+        counts = {}
+        try:
+            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+                db.execute("PRAGMA query_only=ON")
+                for table in expected:
+                    if table not in ("agents", "call_records"):
+                        raise Refused("Unexpected database table in the recovery summary.")
+                    counts[table] = db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+        except sqlite3.Error as exc:
+            raise Refused("A recorded database could not be counted.") from exc
+        result.append({"path": relative, "counts": counts})
+    return result
+
+
 def _read_manifest(backup):
     backup = Path(backup)
     if (
@@ -425,6 +467,11 @@ def verify_snapshot(backup):
     value = read_manifest(backup)
     if digest(backup / "inventory.json") != value.get("inventory_sha256"):
         raise Refused("Recovery file inventory changed.")
+    if "operator_summary_sha256" in value:
+        summary_file = backup / "operator-summary.json"
+        read_json(summary_file)
+        if digest(summary_file) != value["operator_summary_sha256"]:
+            raise Refused("The saved operator summary changed.")
     inventory = read_json(backup / "inventory.json")
     if (
         not isinstance(inventory, dict)

@@ -1228,3 +1228,59 @@ def test_ordinary_backup_does_not_search_historical_restore_records(
     )
     plan = NativeFixture(install).observe(install)
     assert not plan.get("preserved_stopped")
+
+
+def test_operator_summary_and_independent_restored_check(tmp_path):
+    from scripts.upgrade_recovery import restore
+
+    install = installation(tmp_path)
+    (install / "config").mkdir()
+    login = install / "config/users.json"
+    login.write_text(json.dumps({"invented-user": {"hashed_password": "invented-secret"}}))
+    db_path = install / "data/history.db"
+    with sqlite3.connect(db_path) as db:
+        db.execute("CREATE TABLE call_records (id TEXT)")
+        db.execute("INSERT INTO call_records VALUES ('private-call-identifier')")
+        db.execute("CREATE TABLE agents (id TEXT)")
+    runtime = Runtime(install)
+    target = tmp_path / "backup"
+    replies = iter(["CALLS BLOCKED AND FINISHED", str(install)])
+    manifest = backup.run(str(install), str(target), apply=True, runtime=runtime,
+                          prompt=lambda _: next(replies), interactive=True)
+    summary_file = target / "operator-summary.json"
+    summary = json.loads(summary_file.read_bytes())
+    assert manifest["operator_summary_sha256"] == common.digest(summary_file)
+    assert summary["legacy_login_count"] == 1
+    assert summary["database_counts"] == {"data/history.db": {"agents": 0, "call_records": 1}}
+    assert summary["source_commit"] == manifest["installation"]["source_sha"]
+    assert summary["running_service_images"] == {"admin_ui": runtime.image, "ai_engine": runtime.image}
+    assert all(value not in summary_file.read_text() for value in
+               ["invented-user", "invented-secret", "private-call-identifier"])
+
+    class Reader:
+        def assert_platform(self): pass
+        def snapshot(self, path, saved):
+            assert path == install
+            return {"services": saved["services"], "tags": {
+                s["image_name"]: s["image_id"] for s in saved["services"]}}
+    reader = Reader()
+    assert restore.check_restored(install, target, reader)["matches"] is True
+    class WrongImage(Reader):
+        def snapshot(self, path, saved):
+            result = super().snapshot(path, saved)
+            result["tags"]["synthetic-ai_engine:latest"] = "sha256:" + "0" * 64
+            return result
+    with pytest.raises(restore.Refused, match="image tag"):
+        restore.check_restored(install, target, WrongImage())
+    prior = login.read_text()
+    login.write_text("{}")
+    with pytest.raises(restore.Refused, match="login"):
+        restore.check_restored(install, target, reader)
+    login.write_text(prior)
+    with sqlite3.connect(db_path) as db:
+        db.execute("INSERT INTO call_records VALUES ('later')")
+    with pytest.raises(restore.Refused, match="database"):
+        restore.check_restored(install, target, reader)
+    summary_file.write_text("{}")
+    with pytest.raises((restore.Refused, common.Refused)):
+        restore.check_restored(install, target, reader)

@@ -1086,8 +1086,13 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
             common.write_json(
                 target / "inventory.json", {"schema_version": 1, "entries": before}
             )
+            summary_file = target / "operator-summary.json"
+            common.write_json(summary_file, common.operator_summary(
+                target / "install", plan["installation"]["source_sha"], plan["services"], sqlite
+            ))
             result = dict(
                 plan,
+                operator_summary_sha256=common.digest(summary_file),
                 complete=True,
                 created_at=datetime.now(timezone.utc).isoformat(),
                 sqlite=sqlite,
@@ -1144,6 +1149,9 @@ def main(argv=None):
                         database["path"], table, count
                     )
                 )
+        summary_file = Path(args.backup) / "operator-summary.json"
+        print("Operator summary (counts and image IDs): " + str(summary_file))
+        print(json.dumps(common.read_json(summary_file), indent=2, sort_keys=True))
         print(
             "Recovery copy verified. The exact prior services were resumed. Keep calls blocked until normal readiness is checked. Private backup: "
             + args.backup
