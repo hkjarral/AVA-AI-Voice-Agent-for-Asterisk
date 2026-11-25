@@ -173,7 +173,7 @@ export function NoteEditor({
                 label="Markdown"
                 hint={
                     d.raw
-                        ? 'This note uses custom or malformed front matter. Edit its metadata directly in the Markdown.'
+                        ? 'AVA could not fill in the note details automatically. Edit the lines between the dashes at the top of the note, then save.'
                         : undefined
                 }
             >
@@ -187,7 +187,7 @@ export function NoteEditor({
             {conflict && (
                 <div role="alert" className="space-y-2 rounded-lg border border-warning p-3">
                     <h3>Changed on disk</h3>
-                    <p>Your draft is in the editor. Current disk version:</p>
+                    <p>Your draft is still in the editor. Compare it with the saved version below before choosing which changes to keep.</p>
                     <pre className="whitespace-pre-wrap break-words">
                         {conflict.current_text ?? 'This note was deleted.'}
                     </pre>
@@ -330,7 +330,7 @@ export function NoteEditor({
                                             await confirm({
                                                 title: 'Acknowledge this recovered copy?',
                                                 description:
-                                                    'Remove the inspected copy from recovery. The current note stays in place.',
+                                                    'Choose Acknowledge to remove this backup copy after saving anything you need from it. Your current note stays in place.',
                                                 confirmText: 'Acknowledge',
                                             })
                                         ) {

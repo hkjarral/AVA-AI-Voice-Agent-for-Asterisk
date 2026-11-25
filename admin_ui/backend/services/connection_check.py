@@ -360,7 +360,7 @@ async def report() -> Report:
                              "warn" if missing else "unknown",
                              (f"Knowledge is inactive for {missing} active {agent_label} without a local prompt."
                               if missing else "The dashboard client tool cannot be verified from AVA."),
-                             "Set a local prompt and declare the search_knowledge client tool with a question parameter in ElevenLabs.",
+                             "Open the Agent in AVA and follow its ElevenLabs Knowledge instructions to set a local prompt, add the search tool in ElevenLabs and test a question.",
                              "Agent settings"))
     return Report(checks=checks, ports=ports)
 

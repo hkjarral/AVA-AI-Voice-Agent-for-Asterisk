@@ -71,6 +71,7 @@ describe('Knowledge workspace', () => {
         fireEvent.change(await screen.findByLabelText('Markdown'), { target: { value: 'My unsaved edit' } });
         fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
         expect(await screen.findByText('Outside edit')).toBeTruthy();
+        expect(screen.getByText(/compare it with the saved version below/i)).toBeTruthy();
         expect(screen.getByLabelText('Markdown')).toHaveProperty('value', 'My unsaved edit');
     });
     it('allows viewer inspection and posts only the selected scope', async () => {
@@ -201,12 +202,12 @@ it('shows the current mounted note count and uses only the confirmed adoption pr
     });
     vi.mocked(axios.post).mockResolvedValue({ data: { revision: 11, external_revisions: null } });
     mount();
-    expect(await screen.findByText(/mounted folder contains 2 notes/)).toBeTruthy();
+    expect(await screen.findByText(/different folder with 2 notes/)).toBeTruthy();
     fireEvent.click(screen.getByRole('button', { name: 'Use this folder as the knowledge vault' }));
     await waitFor(() =>
         expect(axios.post).toHaveBeenCalledWith('/api/knowledge/vault-adoption', { proof: 'bound-proof' })
     );
-    expect(await screen.findByText(/reconciliation is pending/, {selector:'p[role="status"]'})).toBeTruthy();
+    expect(await screen.findByText(/notes are still being prepared for search/, {selector:'p[role="status"]'})).toBeTruthy();
 });
 
 it('shows refusal and discards only the pending upload', async () => {

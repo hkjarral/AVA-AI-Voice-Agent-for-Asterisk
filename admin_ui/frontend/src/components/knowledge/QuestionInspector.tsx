@@ -107,7 +107,7 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
                 <div role="status">
                     <strong>Knowledge is not active for this Agent.</strong>
                     <p>{({
-                        hosted_prompt_required: 'Set a local prompt on the Agent and declare the search_knowledge client tool in the ElevenLabs dashboard.',
+                        hosted_prompt_required: 'Open the Agent in AVA and follow the ElevenLabs Knowledge setup steps to add a local prompt and connect the search tool.',
                         no_folders: 'Assign at least one knowledge folder to the Agent.',
                         missing_folders: 'The assigned folders are unavailable. Review the Agent’s Knowledge settings.',
                         invalid_grant: 'Review the folder configuration in the Agent’s Knowledge settings.',

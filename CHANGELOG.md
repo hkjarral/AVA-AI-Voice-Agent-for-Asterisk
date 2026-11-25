@@ -7,80 +7,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- The Knowledge page shows the measured retrieval rate beside the question tester and explains how to check questions it misses.
-
-- Knowledge ships enabled. A new Agent can use it once you select its Knowledge folders. In a test using OpenAI `gpt-6-luna`, Knowledge found the expected passage for 87 of 99 answerable questions (88%, below the 90% target). The Agent stated an unsupported fact on 0 of 23 unanswerable questions. Everyday caller wording accounted for many misses. Add that wording to a note’s aliases and use **Test a question** to check the result. Google was attempted. The two newest Flash models tried did not answer, and the third reached the test key’s rate limit. The project has a release measurement for OpenAI only. Other supported providers remain available.
-
-- Hosted ElevenLabs Agents show the dashboard steps for declaring the Knowledge client tool, enabling a local prompt and checking the assigned passages.
-
-- Google Knowledge evaluation receipts preserve recognized quota limits and retry delays on rate-limited responses, without recording raw provider messages or project identifiers.
-
-- Knowledge now guides operators through document review, local source checks and private backup adoption, with matching instructions in Help.
-
-- Google typed Agent tests preserve the link between each tool result and its own model turn when the conversation needs more than one lookup.
-
-- A connection failure or expired first-question deadline stops an unavailable Google evaluation before another question is sent.
-
-- The Knowledge evaluation now retries a temporary Google startup outage before recording a model as unavailable.
-
-- The offline Knowledge evaluation harness records incomplete turns, retries temporary provider errors within each question’s limits and reports when there is insufficient evidence for a release measurement.
-
-- Knowledge search recognizes spoken English quantities, inflections, compounds and optional note aliases. It weights terms by rarity within the Agent’s assigned folders and guides a caller-facing Agent to try different wording after a miss.
-
-- The Knowledge evaluation matches the expected note and its final section heading when a recorded passage includes the full heading trail.
-
-- Add an offline-tested Knowledge release evaluation harness with two native model transports, private per-turn receipts, explicit human grading and concurrent retrieval timing. Isolated Knowledge tools use the same data root for folder grants, precedence and search.
-
-- The backend contributor guide now gives the exact switches for comparing fast search and inspector passage selection.
-
-- The knowledge editor now discards reads if a restore or adoption replaces the vault generation during the request.
-
-- Ask AVA can search accepted Knowledge notes across all folders using the operator’s configuration-read permission and return passages with their sources.
-
-- Document Knowledge authoring, conversion limits, source precedence and backup recovery, plus the tested interface and registration steps for search backends.
-
-- Explain the local prompt and dashboard client tool required for hosted ElevenLabs Knowledge in the Agent editor and provider guide. The editor asks before replacing unsupported saved Knowledge settings.
-
-- The knowledge inspector now respects the same folder grants and hosted prompt requirement as live calls. Connection Check identifies active ElevenLabs Agents missing a local prompt.
-
-- Let in-call agents search their assigned Knowledge folders. Search results include quoted passages and sources. Calls keep their existing persona and receive guidance for answering when a source is missing or conflicts.
-
-- Backup export shows knowledge file count and uncompressed size before download. Operators can omit an oversized vault. Configuration import preserves installed notes and links to offline recovery steps.
-
-- Add a Knowledge workspace for note editing, document review and scoped question testing. Agent editors can select the folders available during calls.
-
-- Keep document previews private until accepted, preserve source originals, expire abandoned drafts, and make repeated acceptance safe after a crash or later note deletion.
-
-- Confidential configuration backups include accepted knowledge notes and folder order. Support packages omit knowledge files, retrieval payloads and knowledge request paths.
-
-- Add permission-checked knowledge browsing, conflict-aware note editing, recovered-copy inspection, explicit vault adoption after restore, and a read-only question inspector.
-
-- Administrators can review the note count and explicitly adopt a restored knowledge vault. Change History records their approval before AVA rebuilds the index.
-
-- Preview knowledge uploads in an isolated, resource-limited Admin worker with page and row attribution, saved spreadsheet values, and clear refusals for unreadable formats.
-
-- Knowledge startup and writes verify the vault identity and filesystem capabilities. A missing or replaced vault preserves the index and history. Conflicting external edits have reviewable recovery copies, and periodic hashing detects changes with unchanged timestamps.
-
-- Knowledge search keeps the confidence threshold for answering, then includes relevant companion passages and explicitly linked notes from authorized folders.
-
-- A stalled or failed knowledge directory check now reports unavailable without blocking call startup or accumulating health-check workers.
-
-- Knowledge lookups can now select the same five sources without materializing all candidate passages. The search inspector still exposes the full ranking.
-
-- Admin and engine now report mismatched knowledge directories, and the scanner waits for a writable shared mount before creating its fixed folders.
-
-- The knowledge scanner groups outside edits, reconciles on startup, and repairs an index after interrupted updates.
-
-- Knowledge edits record hash-only revisions, preserve prior versions, and refuse to overwrite a note changed outside the editor.
-
-- Knowledge search now filters low-confidence passages and retains source sections for answers.
-
-- Knowledge indexes can rebuild or replace individual notes while readers continue using a complete generation.
-
-- Knowledge folders and Markdown notes now have a bounded reader that preserves front matter, identifies malformed metadata and refuses hidden or linked paths.
-
-- Knowledge notes split by heading and paragraph. Individual table rows retain their column labels, including prices, sizes and empty cells.
-
 - Connection checks can report a recently observed managed dialplan block for the same Asterisk target without launching a helper on dashboard refresh. Other workers and stale observations remain unknown.
 
 - The Admin write audit now checks the exact descriptor-relative operations used by the PBX helper and rejects callers outside its managed-target operation.
@@ -409,6 +335,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- AVA warns when Admin and the engine see different Knowledge folders. An unavailable index leaves calls running. A changed, deleted or restored note is checked again before editing; conflicting saves preserve a recoverable copy.
+- Knowledge explains how to compare a draft with the latest saved note and how to check that a restored folder is searchable. Google typed Agent tests preserve the association between each tool result and its model turn.
+
 - Update regression checks for independent call-record persistence and the asynchronous release of the active-pipeline delete control.
 
 - Administrators can accept the current files after a failed backup restore. Change History preserves the failed import and records recovery outcomes. Once missing history is reconciled, the warning clears and a permanent gap entry records the interval. Base-file formatting changes no longer create an empty revision.
@@ -458,6 +387,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
 
 ### Added
+
+- Give an Agent Knowledge folders containing business hours, prices and policies. The Knowledge page supports Markdown notes, document previews, question testing and source inspection. Imported documents enter search only after acceptance. Table rows keep their column labels. Folders, source labels and effective dates help resolve conflicting sources.
+- Ask AVA can search accepted notes under the operator’s current permissions. Hosted ElevenLabs Agents have setup steps for the local prompt and hosted client tool. The Knowledge authoring guide covers supported files, folder grants and how to add a search backend.
+- Confidential backups can include accepted notes and folder order. Operators can review the vault size, restore a backup and confirm which folder agents should search. Support bundles omit knowledge files and passages.
 
 - Add a bounded, read-only call assistant with evidence links, a tool trace and a deterministic explanation when a model is unavailable.
 
@@ -541,6 +474,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   explicit tool restrictions, and all 54 Kokoro voice/language choices.
 
 ### Changed
+
+- Knowledge ships enabled. A new Agent can use it once you select its Knowledge folders. In a test using OpenAI `gpt-6-luna`, Knowledge found the expected passage for 87 of 99 answerable questions (88%, below the 90% target). The Agent stated an unsupported fact on 0 of 23 unanswerable questions. Everyday caller wording accounted for many misses. Add that wording to a note’s aliases and use **Test a question** to check the result. Google was attempted. The two newest Flash models tried did not answer, and the third reached the test key’s rate limit. The project has a release measurement for OpenAI only. Other supported providers remain available.
+- Knowledge matches common spoken quantities, word forms and note aliases. The inspector shows why a passage was selected, including references from other permitted notes.
 
 - Show the origin of a stored tool URL and provide a Replace control for supplying a new complete destination. Agent and setup forms identify where to store credentials.
 

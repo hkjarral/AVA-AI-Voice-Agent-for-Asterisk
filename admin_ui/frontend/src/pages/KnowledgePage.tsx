@@ -119,8 +119,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                 <section className="space-y-2 rounded-xl border border-warning p-4">
                     <h2 className="font-semibold">Review replacement vault</h2>
                     <p>
-                        The mounted folder contains {candidate.note_count} notes. Adopting it replaces the
-                        searchable collection with the notes in this folder.
+                        AVA found a different folder with {candidate.note_count} notes. Review its contents before choosing whether agents should search this folder.
                     </p>
                     <Button
                         disabled={!!busy}
@@ -130,9 +129,9 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                     await confirm({
                                         title: 'Use this folder as the knowledge vault?',
                                         description:
-                                            'Adopt the current folder with ' +
+                                            'Use the current folder with ' +
                                             candidate.note_count +
-                                            ' notes and rebuild the search index.',
+                                            ' notes for all future Knowledge searches? Review this folder before continuing.',
                                         confirmText: 'Adopt folder',
                                     })
                                 ) {
@@ -141,8 +140,8 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
                                     });
                                     setNotice(
                                         data.external_revisions == null
-                                            ? 'Folder adopted. Index reconciliation is pending.'
-                                            : 'Folder adopted and indexed.'
+                                            ? 'AVA is using this folder. Its notes are still being prepared for search. Try Test a question in a moment, or choose Rebuild index if notes stay missing.'
+                                            : 'This folder is ready. Use Test a question to check a note.'
                                     );
                                 }
                             })
