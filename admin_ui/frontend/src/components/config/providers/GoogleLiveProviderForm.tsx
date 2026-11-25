@@ -1,4 +1,5 @@
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
+import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import { providerVoices } from '../../../config/providerCatalog';
 import ConnectionRecoveryFields from './ConnectionRecoveryFields';
@@ -324,6 +325,7 @@ const GoogleLiveProviderForm: React.FC<GoogleLiveProviderFormProps> = ({ config,
                     {config.use_vertex_ai && (
                         <div className="space-y-4 p-3 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-900/10">
                             {/* Service Account JSON Upload */}
+                            <ProviderCredentialGuide field="GOOGLE_APPLICATION_CREDENTIALS"/>
                             <div className="space-y-3">
                                 <div className="flex items-center justify-between">
                                     <div className="flex items-center gap-1.5">

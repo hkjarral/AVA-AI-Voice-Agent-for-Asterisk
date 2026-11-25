@@ -8,7 +8,7 @@ import { toast } from 'sonner';
 import { useAsyncScope } from '../hooks/useAsyncScope';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
 import HelpTooltip from '../components/ui/HelpTooltip';
-import { SecretInput } from '../components/ui/SecretInput';
+import { ProviderSecretInput } from '../components/config/providers/ProviderCredentialGuide';
 import { hasEnvValue, isSecretMarker, type EnvValue } from '../utils/envValue';
 import SetupHandoff from '../components/SetupHandoff';
 import { readWizardDraft, saveWizardDraft, clearWizardDraft } from '../utils/wizardDraft';
@@ -1225,7 +1225,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="openai_key" label="OpenAI API Key"
                                             value={config.openai_key ?? ''}
                                             onChange={value => setConfig({ ...config, openai_key: value })}
@@ -1396,7 +1396,7 @@ const Wizard = () => {
                                                         linkText="Kroko docs"
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kroko_api_key" label="Kroko API Key"
                                                     value={config.kroko_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kroko_api_key: value })}
@@ -1648,7 +1648,7 @@ const Wizard = () => {
                                                         }
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kokoro_api_key" label="Kokoro API Key"
                                                     value={config.kokoro_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kokoro_api_key: value })}
@@ -1797,7 +1797,7 @@ const Wizard = () => {
                                             />
                                         </div>
                                         <div className="flex space-x-2">
-                                            <SecretInput
+                                            <ProviderSecretInput
                                                 hideLabel name={config.hybrid_llm_provider === 'groq' ? 'groq_key' : 'openai_key'} label={config.hybrid_llm_provider === 'groq' ? 'Groq API Key' : 'OpenAI API Key'}
                                                 value={(config.hybrid_llm_provider === 'groq' ? config.groq_key : config.openai_key) ?? ''}
                                                 onChange={value => setConfig({ ...config, [config.hybrid_llm_provider === 'groq' ? 'groq_key' : 'openai_key']: value })}
@@ -1844,7 +1844,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="deepgram_key" label="Deepgram API Key"
                                             value={config.deepgram_key ?? ''}
                                             onChange={value => setConfig({ ...config, deepgram_key: value })}
@@ -1887,7 +1887,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="google_key" label="Google API Key"
                                             value={config.google_key ?? ''}
                                             onChange={value => setConfig({ ...config, google_key: value })}
@@ -1973,7 +1973,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="elevenlabs_key" label="ElevenLabs API Key"
                                             value={config.elevenlabs_key ?? ''}
                                             onChange={value => setConfig({ ...config, elevenlabs_key: value })}
@@ -2029,7 +2029,7 @@ const Wizard = () => {
                                         />
                                     </div>
                                     <div className="flex space-x-2">
-                                        <SecretInput
+                                        <ProviderSecretInput
                                             hideLabel name="xai_key" label="xAI API Key"
                                             value={config.xai_key ?? ''}
                                             onChange={value => setConfig({ ...config, xai_key: value })}
@@ -2311,7 +2311,7 @@ const Wizard = () => {
                                                         }
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kroko_api_key" label="Kroko API Key"
                                                     value={config.kroko_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kroko_api_key: value })}
@@ -2505,7 +2505,7 @@ const Wizard = () => {
                                                         }
                                                     />
                                                 </div>
-                                                <SecretInput
+                                                <ProviderSecretInput
                                                     hideLabel name="kokoro_api_key" label="Kokoro API Key"
                                                     value={config.kokoro_api_key ?? ''}
                                                     onChange={value => setConfig({ ...config, kokoro_api_key: value })}
@@ -2908,7 +2908,7 @@ const Wizard = () => {
                                     }
                                 />
                             </div>
-                            <SecretInput
+                            <ProviderSecretInput
                                 hideLabel name="asterisk_password" label="ARI Password"
                                 value={config.asterisk_password ?? ''}
                                 onChange={value => setConfig({ ...config, asterisk_password: value })}

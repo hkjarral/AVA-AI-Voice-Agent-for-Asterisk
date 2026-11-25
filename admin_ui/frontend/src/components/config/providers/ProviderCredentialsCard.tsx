@@ -1,5 +1,6 @@
 import { Field, TextInput } from '@/components/ui';
 import React, { useEffect, useState, useCallback, useRef } from 'react';
+import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { Upload, Trash2, CheckCircle, Loader2, KeyRound, ExternalLink } from 'lucide-react';
@@ -417,7 +418,9 @@ const UploadField: React.FC<UploadFieldProps> = ({
     </div>
 );
 
-export default ProviderCredentialsCard;
+export default function ProviderCredentialSettings({procedure, ...props}: ProviderCredentialsCardProps & {procedure?:string}) {
+    return <><ProviderCredentialsCard {...props}/><ProviderCredentialGuide field={props.envVarFallback} procedure={procedure}/></>;
+}
 
 /**
  * Helper for provider forms: forward a credential patch to the parent's

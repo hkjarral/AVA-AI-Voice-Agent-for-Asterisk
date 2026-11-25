@@ -93,3 +93,5 @@ The business profile lives in site YAML under `operator_assistant.business_profi
 | Roll back application code | Keep the volume. A pre-memory release ignores the new tables. Its account access edits and removal of links still invalidate memory through SQLite triggers. On a 7.x recovery-only install the private chat state stays offline. |
 | Return to the current release | Reapply the same volume. Verify the current account and linked channel before checking recent context and listing notes. |
 | Disaster recovery | Verify the stopped-volume backup, restore the whole installation privately, review historical grants and deletions, and check both a scoped conversation and an explicitly saved note. |
+
+[Back up or restore AVA configuration from Raw YAML](configuration-backup.md).

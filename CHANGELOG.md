@@ -124,6 +124,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Show route-dependent agent text before adoption, keep inherited legacy settings editable where used, and put provider keys, ARI access and agent inactivity settings at their editing locations.
 - Expose agent text usage to administrators, retain hidden YAML values on structured saves, and apply first-install wizard text to starter agents.
 - Track greeting and prompt ownership independently, preserve per-route inheritance where migration would change a call, and report shadowed settings.
+- The A2A and MCP client settings include remote-service setup and discovery guidance, with a read-only first test and service-specific recovery steps.
+
+- The calendar tool editors now guide Google Calendar sharing, Microsoft Entra device sign-in and Calendly token setup through a read-only access check and an optional test booking.
+
+- Pushover and both email tools include setup steps for recipient keys, SMTP relays and Resend sender domains. Each guide explains how to verify delivery with a designated recipient. Existing mail configurations now display their environment selector or the engine’s Resend default.
+
+- Modular speech and local server fields now show service-specific credential instructions, including CAMB AI, Google Cloud Text-to-Speech and the shared Local AI Server token.
+
+- Modular provider settings explain how to obtain credentials for DeepSeek, Telnyx, MiniMax, Google Cloud speech and operator-managed inference endpoints. Setup follows the configured endpoint even when an instance is renamed.
+
+- Vertex AI, Azure Speech, Fish Audio, Kroko Cloud and remote Kokoro now have credential and region or endpoint setup instructions at their operator controls.
+
+- Setup and credential forms include the provider console steps, protected storage choices and access checks for OpenAI, Groq, Deepgram, Google Gemini, ElevenLabs and xAI.
+
+- Raw YAML now includes a numbered configuration backup and restore guide with offline archive review, account recovery and post-import checks.
+
 - Home offers recovery controls after a ten-second health timeout, retries on demand and shows a visible keyboard focus outline on Live System Topology.
 - Ask AVA opens from the header and preserves questions entered through search. Viewer Home and topology tests cover the exact read-only requests.
 - Changing the incoming-call pipeline stages the selection until Save Changes and checks for an intervening edit before writing.

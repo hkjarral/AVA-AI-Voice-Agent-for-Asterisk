@@ -27,6 +27,9 @@ describe('Fresh setup journey', () => {
         fireEvent.click(screen.getByText('Next'));
         fireEvent.click(screen.getByText('Next'));
         await screen.findByText('Set');
+        const keyGuide=screen.getByText('Set up OpenAI credentials',{selector:'summary'}).closest('details')!;
+        expect(keyGuide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(5);
+        expect(keyGuide.textContent).toContain('Create new secret key');
         fireEvent.click(screen.getByText('Next'));
         await screen.findByLabelText('Deployment topology');
         fireEvent.click(screen.getByRole('button', { name: 'Test Connection' }));

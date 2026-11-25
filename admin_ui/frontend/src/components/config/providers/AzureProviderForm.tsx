@@ -1,3 +1,4 @@
+import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextInput, Toggle } from '@/components/ui';
 import React from 'react';
 import { ExternalLink, Info } from 'lucide-react';
@@ -45,6 +46,7 @@ const AzureProviderForm: React.FC<AzureProviderFormProps> = ({ config, onChange 
         <div className="space-y-6">
 
             {/* Info Banner */}
+            <ProviderCredentialGuide field="AZURE_SPEECH_KEY"/>
             <div className="bg-blue-50/50 dark:bg-blue-900/10 p-4 rounded-md border border-blue-100 dark:border-blue-900/20">
                 <div className="flex items-start gap-3">
                     <Info className="w-5 h-5 text-blue-600 dark:text-blue-400 mt-0.5 flex-shrink-0" />

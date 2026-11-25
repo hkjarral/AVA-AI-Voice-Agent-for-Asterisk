@@ -1,4 +1,5 @@
 import React from 'react';
+import { endpointCredentialProcedure, ProviderCredentialGuide } from './ProviderCredentialGuide';
 import ProviderCatalogNotice from './ProviderCatalogNotice';
 import { googleLLMManagesTemperature } from '../../../utils/googleLLMModels';
 import { FormInput, FormLabel, FormSelect } from '../../ui/FormComponents';
@@ -11,6 +12,24 @@ interface ModularSubtypeFormProps {
   subtype: ProviderSubtype;
   config: Record<string, any>;
   onChange: (key: string, value: any, related?: Record<string, any>) => void;
+}
+
+function inlineCredentialGuide(subtype: ProviderSubtype, field: SubtypeField, config: ModularSubtypeFormProps['config']) {
+  if (field.key === 'auth_token' && subtype.id === 'local')
+    return <ProviderCredentialGuide field="LOCAL_WS_AUTH_TOKEN"/>;
+  if (field.key !== 'api_key') return null;
+  if (subtype.id === 'google')
+    return <ProviderCredentialGuide procedure="Google Cloud Text-to-Speech"/>;
+  if (subtype.id === 'openai') {
+    const endpoints = subtype.fields.filter(item => ['stt_base_url', 'tts_base_url', 'tts_realtime_base_url'].includes(item.key));
+    const usesCustomEndpoint = endpoints.some(item => {
+      const legacy = item.key === 'tts_realtime_base_url' ? undefined : config.base_url;
+      return endpointCredentialProcedure(config[item.key] || legacy || item.default) !== 'OpenAI';
+    });
+    return <ProviderCredentialGuide procedure={usesCustomEndpoint ? 'your inference endpoint' : 'OpenAI'}/>;
+  }
+  const variable = field.placeholder?.match(/^\$\{([A-Z][A-Z0-9_]*)\}$/)?.[1];
+  return <ProviderCredentialGuide field={variable}/>;
 }
 
 const StringListInput = ({ field, value, onCommit }: {
@@ -163,6 +182,7 @@ const ModularSubtypeForm: React.FC<ModularSubtypeFormProps> = ({ subtype, config
           placeholder={field.placeholder || ''}
           tooltip={tooltip}
         />
+        {field.type === 'password' && inlineCredentialGuide(subtype, field, config)}
       </div>
     );
   };

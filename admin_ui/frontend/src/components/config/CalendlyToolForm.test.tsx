@@ -34,6 +34,10 @@ describe('Calendly guided setup', () => {
     it('presents Calendly as optional beside self-hosted MCP booking', async () => {
         mock(false);
         render(<CalendlyToolForm config={{}} onChange={vi.fn()} onSave={vi.fn()} />);
+        const guide=screen.getByText('Connect Calendly',{selector:'summary'}).closest('details');
+        expect(guide?.querySelectorAll('ol > li')).toHaveLength(7);
+        expect(guide?.textContent).toContain('scheduled_events:write');
+        expect(guide?.textContent).toContain('real appointment');
         await screen.findByText('Not connected');
         expect(screen.getByText(/optional adapter/i)).toBeInTheDocument();
         expect(screen.getByText(/Streamable HTTP MCP support/i)).toBeInTheDocument();

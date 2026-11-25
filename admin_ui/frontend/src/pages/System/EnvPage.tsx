@@ -14,7 +14,7 @@ import { ConfigCard } from '../../components/ui/ConfigCard';
 import { TextArea } from '../../components/ui/TextArea';
 import { Toggle } from '../../components/ui/Toggle';
 import { FormInput, FormLabel, FormSelect, FormSwitch } from '../../components/ui/FormComponents';
-import { SecretInput } from '../../components/ui/SecretInput';
+import { ProviderCredentialGuide, ProviderSecretInput } from '../../components/config/providers/ProviderCredentialGuide';
 import { envString, envStrings, hasEnvValue, isSecretMarker, type EnvValue } from '../../utils/envValue';
 import { Link } from 'react-router-dom';
 import {
@@ -630,7 +630,7 @@ const EnvironmentEditor = () => {
     const renderSecretInput = (label: string, name: string, placeholder?: string, tooltip?: string) => Object.prototype.hasOwnProperty.call(providerFields,name) ? (
         <Link className="text-primary underline" to="/providers">{label} — Managed on Providers</Link>
     ) : (
-        <SecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
+        <ProviderSecretInput key={name} name={name} label={label} tooltip={tooltip} placeholder={placeholder}
             value={secretChanges[name] ?? { set: hasEnvValue(savedEnv[name]) }}
             onChange={value => {
                 if (!operation.current) form.setValue(previous => ({...previous, secrets:{...previous.secrets,[name]:value}}));
@@ -947,7 +947,9 @@ const EnvironmentEditor = () => {
 
 
                         {Object.entries(providerFields).map(([key,label])=><div key={key}><Link className="text-primary underline" to="/providers">{label} — Managed on Providers</Link>
-                            <p className="text-sm">{hasEnvValue(savedEnv[key]) ? 'Set' : 'Not set'}</p></div>)}
+                            <p className="text-sm">{hasEnvValue(savedEnv[key]) ? 'Set' : 'Not set'}</p>
+                            <ProviderCredentialGuide field={key}/>
+                        </div>)}
                         <FormInput
                             label="ElevenLabs Agent ID"
                             value={env['ELEVENLABS_AGENT_ID'] || ''}

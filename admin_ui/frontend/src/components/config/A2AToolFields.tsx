@@ -1,3 +1,4 @@
+import { ExternalToolSetupGuide } from './ExternalToolSetupGuide';
 import { TextArea } from '@/components/ui';
 import { ToolURLInput, type ToolURL } from './ToolURLInput';
 import { FormInput, FormLabel, FormSelect } from '../ui/FormComponents';
@@ -24,6 +25,7 @@ export function A2AToolFields({ value, onChange, token, onTokenChange }: {
 }) {
     const authentication = value.bearer_token_file ? 'token' : value.bearer_token_env ? 'environment' : value.a2a_auth || 'none';
     return <div className="space-y-4">
+        <ExternalToolSetupGuide title="Connect a remote A2A agent"/>
         <p className="text-sm text-muted-foreground">Configure this remote agent here, then grant access under Agents → Tools → In-call. AVA discovers its Agent Card when a call invokes this tool.</p>
         <ToolURLInput label="Agent endpoint" tooltip="Base URL of an A2A 1.0 service with a public Agent Card and a JSON-RPC endpoint on the same origin." value={value.agent_url} placeholder="https://agents.example.com" onChange={agent_url => onChange({ ...value, agent_url })} />
         <div className="space-y-2">

@@ -1,5 +1,7 @@
 # Google Calendar tool
 
+For the portal setup and the matching AVA controls, see [Connect Google Calendar](tool-integration-setup.md#connect-google-calendar).
+
 The **google_calendar** tool lets the AI voice agent interact with Google Calendar: list events, get a single event, create events, delete events, and find free appointment slots (with duration and slot alignment).
 
 ## Prerequisites / Setup
@@ -30,7 +32,7 @@ The **google_calendar** tool lets the AI voice agent interact with Google Calend
 5. Enter the service account email (found in the JSON key file as `client_email`, looks like `name@project.iam.gserviceaccount.com`).
 6. Set the permission to **Make changes to events** (so the agent can create bookings).
 7. Click **Send**.
-8. Copy the **Calendar ID** from the **Integrate calendar** section (looks like `abc123@group.calendar.google.com`, or use `primary` for the main calendar).
+8. Copy the **Calendar ID** from the **Integrate calendar** section (looks like `abc123@group.calendar.google.com`, or use the actual calendar email address for the main calendar).
 
 ### 4. Set Environment Variables
 

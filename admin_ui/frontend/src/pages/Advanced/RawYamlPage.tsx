@@ -1,5 +1,7 @@
 import React, { useState, useRef } from 'react';
 import { YamlEditor } from '../../components/ui/YamlEditor';
+import ReactMarkdown from 'react-markdown';
+import backupGuide from '../../content/configuration-backup.md?raw';
 import axios from 'axios';
 import { toast } from 'sonner';
 import { useConfirmDialog } from '../../hooks/useConfirmDialog';
@@ -198,6 +200,12 @@ const RawYamlPage = () => {
                     <SaveBar dirty={form.dirty} disabled={!draft || !canSubmit(draft)} saving={saving} error={form.error}
                         lastResult={form.lastResult} onSave={()=>{void form.save();}} onReset={form.reset}/>
                 </div>}/>
+            <details className="shrink-0 text-sm">
+                <summary className="cursor-pointer font-medium">Back up or restore configuration</summary>
+                <div className="mt-3 max-h-72 space-y-3 overflow-auto [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                    <ReactMarkdown>{backupGuide}</ReactMarkdown>
+                </div>
+            </details>
             <Modal isOpen={!!pendingImport} onClose={closeImport} title="Restore operator accounts" size="sm" busy={saving}>
                 <form className="space-y-3" onSubmit={event=>{event.preventDefault();if (pendingImport && importPassword && !saving) void restoreArchive(pendingImport,importPassword);}}>
                     <label className="block text-sm font-medium">Current password

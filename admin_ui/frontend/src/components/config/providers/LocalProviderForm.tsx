@@ -1,4 +1,5 @@
 import { InheritedField } from '@/components/config/SetPerAgentNotice';
+import { ProviderCredentialGuide } from './ProviderCredentialGuide';
 import { Field, Select, TextArea, TextInput, Toggle } from '@/components/ui';
 import React, { useState, useEffect, useCallback } from 'react';
 import axios from 'axios';
@@ -965,6 +966,7 @@ const LocalProviderForm: React.FC<LocalProviderFormProps> = ({ config, onChange 
                                                 onChange={(e) => handleChange('kroko_url', e.target.value)}
                                             />
                                         </Field>
+                                        <ProviderCredentialGuide field="KROKO_API_KEY"/>
                                         <Field
                                             label="Kroko API Key"
                                             help={

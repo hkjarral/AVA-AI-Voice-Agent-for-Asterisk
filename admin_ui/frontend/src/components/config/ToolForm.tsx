@@ -1,4 +1,5 @@
 import { Field, Select, TextArea, TextInput } from '@/components/ui';
+import { EmailProviderSettings, ExternalToolSetupGuide } from './ExternalToolSetupGuide';
 import { ToolSection } from './toolSections';
 import TransferHandoffFields from './TransferHandoffFields';
 import EndpointDiscoveryModal from './EndpointDiscoveryModal';
@@ -2849,17 +2850,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                     />
                     {config.send_email_summary?.enabled !== false && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <FormSelect
-                                label="Email Provider"
-                                options={[
-                                    { value: 'auto', label: 'Auto (SMTP → Resend)' },
-                                    { value: 'smtp', label: 'SMTP (local mail server)' },
-                                    { value: 'resend', label: 'Resend (API)' },
-                                ]}
-                                value={config.send_email_summary?.provider || 'auto'}
-                                onChange={(e) => updateNestedConfig('send_email_summary', 'provider', e.target.value)}
-                                tooltip="Auto uses SMTP if SMTP_HOST is configured; otherwise uses Resend if RESEND_API_KEY is set."
-                            />
+                            <EmailProviderSettings provider={config.send_email_summary?.provider} showGuide={section === undefined || section === 'send_email_summary'}
+                                onChange={next => updateNestedConfig('send_email_summary', 'provider', next)}/>
                             <FormInput
                                 label="From Email"
                                 value={config.send_email_summary?.from_email || ''}
@@ -3085,17 +3077,8 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                     />
                     {config.request_transcript?.enabled !== false && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 grid grid-cols-1 md:grid-cols-2 gap-4">
-                            <FormSelect
-                                label="Email Provider"
-                                options={[
-                                    { value: 'auto', label: 'Auto (SMTP → Resend)' },
-                                    { value: 'smtp', label: 'SMTP (local mail server)' },
-                                    { value: 'resend', label: 'Resend (API)' },
-                                ]}
-                                value={config.request_transcript?.provider || 'auto'}
-                                onChange={(e) => updateNestedConfig('request_transcript', 'provider', e.target.value)}
-                                tooltip="Auto uses SMTP if SMTP_HOST is configured; otherwise uses Resend if RESEND_API_KEY is set."
-                            />
+                            <EmailProviderSettings provider={config.request_transcript?.provider} showGuide={section === undefined || section === 'request_transcript'}
+                                onChange={next => updateNestedConfig('request_transcript', 'provider', next)}/>
                             <FormInput
                                 label="From Email"
                                 value={config.request_transcript?.from_email || ''}
@@ -3325,6 +3308,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                         onChange={(e) => updateNestedConfig('google_calendar', 'enabled', e.target.checked)}
                         className="mb-0 border-0 p-0 bg-transparent"
                     />
+                    {(section === undefined || section === 'google_calendar') && <ExternalToolSetupGuide title="Connect Google Calendar"/>}
                     {config.google_calendar?.enabled && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 space-y-4">
                             {/* Tool-level defaults applied to get_free_slots when the LLM doesn't override per-call.
@@ -3862,6 +3846,7 @@ const ToolForm = ({ config, contexts, hangupUsage, onChange, onContextsChange, o
                         onChange={(e) => updateNestedConfig('microsoft_calendar', 'enabled', e.target.checked)}
                         className="mb-0 border-0 p-0 bg-transparent"
                     />
+                    {(section === undefined || section === 'microsoft_calendar') && <ExternalToolSetupGuide title="Connect Microsoft Calendar"/>}
                     {config.microsoft_calendar?.enabled && (
                         <div className="mt-4 pl-4 border-l-2 border-border ml-2 space-y-4">
                             <div>

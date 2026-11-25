@@ -57,3 +57,11 @@ it('asks for account restore reauthentication only after a protected ZIP challen
     await vi.waitFor(()=>expect(screen.queryByRole('dialog',{name:'Restore operator accounts'})).toBeNull());
     expect((post.mock.calls[post.mock.calls.length - 1][1] as FormData).get('password')).toBe('correct-fixture');
 });
+
+it('puts the backup and restore procedure next to the archive controls', async()=>{
+    render(<RawYamlPage/>);
+    const guide=screen.getByText('Back up or restore configuration',{selector:'summary'}).closest('details')!;
+    expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(7);
+    for(const term of ['Download backup','offline','Restore accounts','Change History','host recovery login'])
+        expect(guide.textContent).toContain(term);
+});
