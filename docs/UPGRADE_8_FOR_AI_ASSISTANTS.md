@@ -5,8 +5,8 @@ Read [the operator upgrade guide](UPGRADE_8.md) and applicable repository instru
 ## Establish the facts and recovery point
 
 1. Identify the exact installation path, current source SHA/branch, installed `agent` version/help, Compose project/files, Docker context/daemon, actual service image IDs and topology. Inspect dirty, untracked and ignored custom files, local commits, environment/YAML overlays and configured database paths without exposing secrets. A checkout SHA is not a running-image identity.
-2. Use v7.7.5 as the starting release for the 8.0 leg. Older installations first use their historical supported route to v7.7.5. Do not invent an unpublished 8.0 tag or describe historical tools as having current guards. Detached HEAD, diverged forks, no Git history and unsupported storage/layouts need a reviewed manual migration, not a force option.
-3. Before either leg, arrange paused inbound routing and wait for current calls to finish. Follow [Make and test a recovery copy](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading): the versioned `ava-upgrade-backup.sh --install ABS --backup ABS --dry-run` checks the proposed installation and private recovery location; reviewed `--apply` requires interactive confirmation and stops writers before copying source, edits, configuration, SQLite stores, extra Compose files, private Admin state and images. Do not describe this procedure as an online backup or copy only SQLite main files while writers can still use journal files. The script generates recovery metadata; never hand-build it. The updater's smaller backup does not cover every custom file, volume or relocated store.
+2. Use v7.7.5 as the starting release for the 8.0 update. Older installations first use their historical supported route to v7.7.5. Do not invent an unpublished 8.0 tag or describe historical tools as having current guards. Detached HEAD, diverged forks, no Git history and unsupported storage/layouts need a reviewed manual migration, not a force option.
+3. Before either version update, arrange paused inbound routing and wait for current calls to finish. Follow [Make and test a recovery copy](MIGRATION.md#make-and-test-a-recovery-copy-before-upgrading): the versioned `ava-upgrade-backup.sh --install ABS --backup ABS --dry-run` checks the proposed installation and private recovery location; reviewed `--apply` must be handed to the operator in their own terminal, inside tmux or screen. The operator, not the assistant, types `CALLS BLOCKED AND FINISHED` and the exact installation path. It stops services that write data before copying source, edits, configuration, SQLite stores, extra Compose files, private Admin state and images. Do not describe this procedure as an online backup or copy only SQLite main files while services can still write journal files. The script generates recovery metadata; never hand-build it. The updater's smaller backup does not cover every custom file, volume or relocated store. Save `$BACKUP/operator-summary.json`, then require the restore script's `--dry-run` to pass on that copy while still on 7.7.5. Use the operator guide's `TOOLS`, `INSTALL` and `BACKUP` variables, original local Docker daemon and root/rootless shell. A package upgrade requires a fresh backup afterwards; do not assume its Docker daemon ID survived.
 
 ## Read the plan exactly
 
@@ -42,20 +42,108 @@ The v7.7.5 and 8.0 CLI plan uses these keys (Web adds its own evidence; do not a
 | `dirty`, `local_changes`, `would_stash`, `would_overwrite`, `would_abort` | Explain exactly what happens to local edits. Choose retain or abort unless overwrite loss was explicitly authorized and separately backed up. |
 | `no_stash`, `stash_untracked` | Confirm whether automatic saving of edits is disabled and whether untracked files are included. Neither setting includes ignored files. Do not change either without reviewing the independent inventory. |
 | `local_file_count`, `local_files`, `local_files_truncated` | Account for displaced edits. A truncated list is not a full inventory. |
-| `rebuild_mode`, `compose_changed`, `services_rebuild`, `services_restart`, `skipped_services` | Review only selected components, including optional Local AI. A rebuild list does not prove runtime readiness. |
+| `rebuild_mode`, `compose_changed`, `services_rebuild`, `services_restart`, `skipped_services` | Review only selected components, including optional Local AI. A rebuild list does not prove call readiness. |
 | `changed_file_count`, `changed_files`, `changed_files_truncated`, `warnings` | Explain changes and outstanding limits; missing optional keys do not prove absence of risk. |
 
-Do not invent `active_calls` in the CLI plan struct. Call-idle authority belongs to the normal runtime guards; a Web plan may separately report call evidence. Unknown/unreachable call state is not zero. Do not parse prose as a replacement for absent machine-readable authority.
+Do not invent `active_calls` in the CLI plan struct. Call-idle authority belongs to the normal running-service checks; a Web plan may separately report call evidence. Unknown/unreachable call state is not zero. Do not parse prose as a replacement for absent machine-readable authority.
 
-Two local commits do not become uncommitted edits merely because an assistant created them. If the release also has new commits absent locally, `relation: diverged` means the fast-forward-only updater refuses; `--local-changes=retain` cannot merge that history. Use the [read-only custom-installation review](UPGRADE_8.md#route-3-review-a-customized-installation) and obtain a reviewed port. For an edited `docker-compose.yml` or engine Dockerfile, move a supported deployment change into a reviewed extra Compose file, or stop and [get upgrade help](../README.md#community-and-support). Never force the release over those changes. When explicit `-f` options are used, include `docker-compose.override.yml` explicitly if that installation needs it.
+Two local commits do not become uncommitted edits because an assistant created them. `relation: diverged` means the fast-forward-only updater cannot combine that history. Follow the complete sequence below instead of forcing the source. A **port** here means adapting a local code change to the new release, not a network port. A custom repository, or fork, may need a different base; stop for the operator if the limited sequence below does not fit.
+
+## Finish a diverged installation
+
+This is a maintenance procedure for local commits based on **v7.7.5**, not permission to overwrite arbitrary code. Keep calls paused and require the full backup and restore dry run first. Keep the original branch, commits, patches and exact stash IDs until final verification. Use the existing private `$upgrade_record` directory from the inventory above, moved to durable storage; set `upgrade_record` to that new absolute directory before using the commands below. A Dockerfile change needs explicit review of the new dependencies and build path: it cannot be transferred into a Compose override as a text edit. Stop and ask the operator for an approved adaptation, or an override `build:` section selecting the reviewed Dockerfile/context; do not silently build an older Dockerfile with 8.0 source.
+
+1. **Export committed changes without changing source.** Confirm the real upstream and fetched published tags. Run the following from `$INSTALL`. The ancestor check must succeed; the merge check must print nothing. A different base or merge commits requires a reviewed plan instead of this patch sequence.
+
+   ```bash
+   cd "$INSTALL" &&
+   git rev-parse HEAD > "$upgrade_record/original-head.txt" &&
+   git symbolic-ref --short HEAD > "$upgrade_record/original-branch.txt" &&
+   git merge-base --is-ancestor v7.7.5 HEAD &&
+   git rev-list --merges v7.7.5..HEAD &&
+   git format-patch --binary --full-index --output-directory "$upgrade_record/local-commits" v7.7.5..HEAD
+   ```
+
+   Inspect the exported patch names and compare them with the local-commit inventory. Patches can contain credentials; never print them into chat. Stop and ask the operator to approve the exact adaptation and temporary switch before the next modifying action.
+
+2. **Preserve tracked uncommitted edits separately, then start a new branch at v7.7.5.** If tracked staged/unstaged edits exist, use the two stash commands below and record that exact ID. If none exist, skip both commands; do not record an unrelated old stash. The full backup, not this tracked-only stash, preserves untracked and ignored files.
+
+   ```bash
+   git stash save "ava-before-8 tracked edits" &&
+   git rev-parse refs/stash > "$upgrade_record/tracked-stash-id.txt"
+   ```
+
+   Create a new branch; this keeps the original branch and its local commits intact and avoids the old tag updater's detached-HEAD refusal:
+
+   ```bash
+   git checkout -b "upgrade-v775-$(date -u +%Y%m%dT%H%M%SZ)" v7.7.5
+   ```
+
+   If you created the tracked-edit stash, reapply **that exact stash**, retaining the stash record:
+
+   ```bash
+   git stash apply "$(cat "$upgrade_record/tracked-stash-id.txt")"
+   ```
+
+   Stop on any conflict or unexpected untracked-file collision. Do not force checkout, drop a stash or run a partially merged installation. Review the resulting dirty files; committed custom changes are now held as exported patches, while only the pre-existing uncommitted edits are available for the normal updater's retain policy.
+
+3. **Run the normal retain update, before reapplying committed patches.** Set `RELEASE` to the exact published tag already verified. The operator reviews and authorizes the update separately. On this temporary branch select the tag, not the old divergent branch:
+
+   ```bash
+   RELEASE=v8.0.0
+   agent update --plan --plan-json --ref "$RELEASE" --local-changes=retain --include-ui=true
+   ```
+
+   Confirm engine and Admin rebuild selection, Docker 23+, capacity, zero calls and original Compose settings. The operator then runs:
+
+   ```bash
+   agent update --ref "$RELEASE" --local-changes=retain --include-ui=true
+   ```
+
+   Follow that job to completion. Inspect the actual source, images and saved edits. If retain reported a conflict or left changes only in a stash, stop; do not silently continue with custom behavior missing.
+
+4. **Adapt the exported commits one at a time.** `git am` needs a clean tracked working tree. If retained uncommitted edits are present, temporarily stash them again and record the new exact ID:
+
+   ```bash
+   git stash save "ava-after-8 retained tracked edits" &&
+   git rev-parse refs/stash > "$upgrade_record/retained-stash-id.txt"
+   ```
+
+   Review each numbered exported patch against 8.0, then run `git am` on **one actual reviewed filename at a time**. For example, replace the filename below with the first file actually exported; do not run it unchanged:
+
+   ```bash
+   git am "$upgrade_record/local-commits/0001-reviewed-change.patch"
+   ```
+
+   Stop immediately on conflict or failed tests and hand the exact files and decision back to the operator. Do not continue to later patches or resolve conflict markers by guessing. After all approved patches pass their tests, reapply the exact retained-edit stash if you created one:
+
+   ```bash
+   git stash apply "$(cat "$upgrade_record/retained-stash-id.txt")"
+   ```
+
+   Again stop on conflict. Keep both stash records. A successful patch application is not proof that the custom behavior or dependencies work.
+
+5. **Rebuild the adapted source and finish verification.** Review the normal update plan again with all installed/selected images rebuilt, accounting for Local AI capacity when selected:
+
+   ```bash
+   agent update --plan --plan-json --ref "$RELEASE" --local-changes=retain --include-ui=true --rebuild=all
+   ```
+
+   It should report the adapted local branch ahead of the release, not diverged; the normal updater keeps those local commits. Confirm the full original Compose files, selected services and reviewed Dockerfile/build settings. Only after the operator approves that plan:
+
+   ```bash
+   agent update --ref "$RELEASE" --local-changes=retain --include-ui=true --rebuild=all
+   ```
+
+   Verify the actual custom source commit, rebuilt image IDs, original Agent/History/login settings and intended custom behavior. Use the operator's quiet test window, require two-way audio and its new **Call History** record, then report what remains paused. A refusal, missing rebuild, failed test or unknown image is a stop-and-ask point, not permission to use `--skip-check` or a base-file Compose command.
 
 ## Apply only the reviewed route
 
-1. Show the operator target SHA/tag, affected services, local-edit policy, maintenance impact, backup location and recovery limits. The normal Web confirmation or explicitly authorized CLI apply follows the preview. Refresh if state changes. Do not handcraft internal retry bindings or approval tokens.
+1. Show the operator target SHA/tag, affected services, local-edit policy, maintenance impact, backup location and recovery limits. The normal Web confirmation or explicitly authorized CLI apply follows the preview. For both recovery scripts, hand `--apply` to the operator in their own terminal: the assistant must not type the call-drain or restore phrase on their behalf. Refresh if state changes. Do not handcraft internal retry bindings or approval tokens.
 2. Preserve source edits before overwrite. Retain reapplies only clean changes; on conflict keep the saved stash intact and report exact paths. Do not leave a partial merge running, force checkout/reset, delete colliding files or blindly pop a stash. Never hand-edit migration markers, Agents rows or generated/migrated files to make an upgrade pass; use supported editors and migrations.
-3. For the initial v7.7.5 → 8.0 leg, [upgrade Docker to 23 or later first](UPGRADE_8.md#if-docker-is-older-than-23) and verify the server version. The current Web guard does not exist in every historical 7.x updater. Do not assume the 7.7.5 CLI’s default self-update supplies it. `agent update-preflight` is an 8.0 capability: check its help before invoking it, using only the selected component set. [Capacity and rootless writer checks](UPDATER_PREFLIGHT.md)
-4. Keep admission drained through build and replacement. Do not use `--rebuild none`, `--skip-check`, active-call overrides, ad hoc source-only mounts or a direct Compose command to evade a refusal. A legitimate custom/manual route requires its own reviewed backup, capacity and runtime checks.
-5. If an HTTP response is lost, inspect the original durable job before any retry. A job started on 7.7.5 has neither **Retry the build** nor **Review a normal update**. Once it has stopped, fix the reported resource/build failure and begin a fresh normal update for the same reviewed target, or use the verified restore script when runtime is uncertain. Do not use its first 7.x-job Rollback button. Only the offered **Retry the build** resumes a positively verified unchanged failed-build binding. Changed/unhealthy/unknown runtime needs investigation and a fresh normal review. Never delete pending journals, remove locks, alter saved hashes, cancel live runners or prune running/recovery images.
+3. For the initial v7.7.5 → 8.0 update, [upgrade Docker to 23 or later first](UPGRADE_8.md#if-docker-is-older-than-23) and verify the server version. The current Web guard does not exist in every historical 7.x updater. Do not assume the 7.7.5 CLI’s default self-update supplies it. `agent update-preflight` is an 8.0 capability: check its help before invoking it, using only the selected component set. [Capacity and rootless writer checks](UPDATER_PREFLIGHT.md)
+4. Keep new calls paused and existing calls finished throughout the build and replacement. Do not use `--rebuild none`, `--skip-check`, active-call overrides, ad hoc source-only mounts or a direct Compose command to evade a refusal. A legitimate custom/manual route requires its own reviewed backup, capacity and running-service checks.
+5. If an HTTP response is lost, inspect the original durable job before any retry. A job started on 7.7.5 has neither **Retry the build** nor **Review a normal update**. Once it has stopped, fix the reported resource/build failure and begin a fresh normal update for the same reviewed target, or use the verified restore script when running services are uncertain. Do not use its first 7.x-job Rollback button. Only the offered **Retry the build** resumes a positively verified unchanged failed-build binding. Changed, unhealthy or unknown running services needs investigation and a fresh normal review. Never delete pending journals, remove locks, alter saved hashes, cancel live runners or prune running/recovery images.
 
 ## Verify and recover honestly
 
@@ -65,11 +153,11 @@ Follow [verified restore procedure](MIGRATION.md#rollback-after-an-upgrade-or-re
 
 A rollback rebuild is not proof of exact former image digest or database restoration. Preserve post-upgrade business records and obtain a deliberate data-restore decision before rewinding them. Configuration ZIP import is not a full-machine restore: installed Agents and Knowledge have specific preservation/adoption behavior. [Agent migration](MIGRATION.md#agent-greeting-and-prompt), [Knowledge restoration](knowledge-restore.md), [integration backups](INTEGRATION_BACKUPS.md).
 
-Report the evidence and remaining limits separately. Source tests and one synthetic rehearsal do not qualify every topology. Never claim a successful call from health alone, a historical updater guarded, or the release published without verifying those facts. Do not expose private receipts in public documentation or make third-party/provider requests merely to complete an upgrade checklist.
+Report the evidence and remaining limits separately. Source tests and one synthetic rehearsal do not qualify every topology. Never claim a successful call from service health alone, a historical updater guarded, or the release published without verifying those facts. Do not expose private receipts in public documentation or make third-party/provider requests merely to complete an upgrade checklist.
 
 ## Stop and hand back
 
-Stop before the next modifying action if any command fails, any preflight refuses, any conflict appears, any unexpected file or local commit is found, or the actual source, Docker server, runtime or backup cannot be established. A file the operator did not mention needs a keep/overwrite decision; do not infer consent from a general request to upgrade. Obtain explicit consent for each proposed overwrite after showing what would be lost and where its verified private backup is held. Keep private contents out of that summary. If a job already exists, report and follow that job rather than starting another.
+Stop before the next modifying action if any command fails, any preflight refuses, any conflict appears, any unexpected file or local commit is found, or the actual source, Docker server, running services or backup cannot be established. A file the operator did not mention needs a keep/overwrite decision; do not infer consent from a general request to upgrade. Obtain explicit consent for each proposed overwrite after showing what would be lost and where its verified private backup is held. Keep private contents out of that summary. If a job already exists, report and follow that job rather than starting another.
 
 Never delete `data/`, run `docker compose down -v` or `docker system prune`, use `--rebuild none` or `--skip-check` to proceed, force-reset the checkout, or edit FreePBX-managed files or anything under `/etc/asterisk` as part of this upgrade. Do not remove locks, journals, recovery images or saved edits to make a refusal disappear. Ask the operator to resolve the cause through the documented route. If that needs assistance, [get upgrade help](../README.md#community-and-support).
 
@@ -77,5 +165,7 @@ Hand back a short report with:
 
 1. Installation path, source and running-image identities, intended target, and whether work stopped, completed or remains uncertain.
 2. Local changes and commits found; what was kept and where it runs; what was overwritten only with consent; unresolved files and decisions.
-3. Private recovery snapshot and diff-record locations, verification results, and exact saved stash reference if one exists. Do not print their contents or assume a stash exists.
+3. Private recovery snapshot, tools folder (`TOOLS`) and diff-record locations, `operator-summary.json` and `--check-restored` results, and exact saved stash reference if one exists. Do not print their contents or assume a stash exists.
 4. The durable job ID/status, checks actually run and their results, remaining readiness limits, and the next action requiring the operator. Health alone does not prove a successful call.
+
+The hand-back must include the **printed host command** and whether **calls are still paused**. After a 7.7.5 restore, logins created only on 8.0 stop working. The historical Admin can drop a custom override during recovery from failed engine readiness; until back on 8.0 use the full generated host command, including any restored-volume override, rather than that Admin restart. Follow [the restore comparison](MIGRATION.md#rollback-after-an-upgrade-or-re-upgrade) using `bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --check-restored`; do not claim source/image/count or account equivalence from a successful HTTP response alone.

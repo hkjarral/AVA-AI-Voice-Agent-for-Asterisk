@@ -14,10 +14,14 @@ if [[ -L "${BASH_SOURCE[0]}" ]]; then
 fi
 set -euo pipefail
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "${BASH_SOURCE[0]:?}")" && pwd -P)
-for required in restore.py common.py images.py volumes.py; do
-    if [[ ! -f "${SCRIPT_DIR:?}/upgrade_recovery/${required:?}" ]]; then
+if [[ -L "${SCRIPT_DIR:?}/upgrade_recovery" ]]; then
+    printf '%s\n' 'Recovery refused: the recovery module directory must not be a symbolic link.' >&2
+    exit 2
+fi
+for required in backup.py restore.py common.py images.py volumes.py; do
+    if [[ ! -f "${SCRIPT_DIR:?}/upgrade_recovery/${required:?}" || -L "${SCRIPT_DIR:?}/upgrade_recovery/${required:?}" ]]; then
         printf '%s\n' 'Recovery refused: extract the complete verified recovery-tool bundle.' >&2
         exit 2
     fi
 done
-exec env PYTHONDONTWRITEBYTECODE=1 python3 -B "${SCRIPT_DIR:?}/upgrade_recovery/restore.py" "$@"
+exec python3 -E -s -B "${SCRIPT_DIR:?}/upgrade_recovery/restore.py" "$@"

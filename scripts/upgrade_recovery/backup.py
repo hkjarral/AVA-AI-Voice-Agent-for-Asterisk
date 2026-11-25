@@ -67,7 +67,7 @@ class Runtime:
     def local_daemon(self):
         if not sys.platform.startswith("linux"):
             raise common.Refused(
-                "This tool supports a normal Linux Docker host; use your server administrator for another layout."
+                "Run this tool on the Linux Docker host. For another layout, see Community and support in README.md."
             )
         host = os.environ.get("DOCKER_HOST")
         if host and os.environ.get("DOCKER_CONTEXT"):
@@ -206,6 +206,11 @@ class Runtime:
             ) != project or not _NAME.fullmatch(name or ""):
                 raise common.Refused(
                     "Container/project ownership does not match this installation."
+                )
+            selected_env = labels.get("com.docker.compose.project.environment_file")
+            if selected_env and selected_env != str(install / ".env"):
+                raise common.Refused(
+                    "A custom Compose environment file needs a separately verified persistent restart mapping before backup."
                 )
             working = labels.get("com.docker.compose.project.working_dir")
             if not working or Path(working).resolve() != install:
@@ -358,7 +363,7 @@ class Runtime:
                 "The installed Admin image is required for the recovery metadata."
             )
         plan = {
-            "schema_version": 1,
+            "schema_version": 2,
             "installation": {
                 "path": str(install),
                 "source_sha": identity["sha"],
@@ -379,6 +384,25 @@ class Runtime:
             "image_archive": "images.tar",
             "inventory": "inventory.json",
         }
+        if os.environ.get("COMPOSE_ENV_FILES"):
+            raise common.Refused(
+                "A custom Compose environment-file selector needs a separately verified restart plan."
+            )
+        references = common.model_image_references(config, project)
+        saved = {row["name"]: row for row in services}
+        plan["compose_images"] = [
+            {
+                "service": name,
+                "image_name": reference,
+                "image_id": (
+                    saved[name]["image_id"]
+                    if name in saved
+                    else common.inspect_local_image(host, reference)
+                ),
+            }
+            for name, reference in sorted(references.items())
+        ]
+        common.compose_image_targets(plan)
         plan["startup_order"] = common.startup_order(
             plan["services"], plan["prior_running"]
         )
@@ -406,19 +430,28 @@ class Runtime:
             for e in entries
         ):
             raise common.Refused(
-                "This operator cannot preserve all recorded owners/groups. Use an administrator-reviewed privilege method, then plan again."
+                "This operator cannot preserve all recorded owners/groups. On standard system Docker, open a root shell with sudo -i and preview again. For rootless Docker, keep the same daemon and follow Community and support in README.md."
             )
         image_rows = self.docker_json(
-            "image", "inspect", *sorted({row["image_id"] for row in services})
+            "image",
+            "inspect",
+            *sorted(
+                {row["image_id"] for row in services}
+                | set(common.compose_image_targets(plan).values())
+            ),
         )
         if not isinstance(image_rows, list) or {
             row.get("Id") for row in image_rows
-        } != {row["image_id"] for row in services}:
+        } != (
+            {row["image_id"] for row in services}
+            | set(common.compose_image_targets(plan).values())
+        ):
             raise common.Refused(
                 "The exact original image set is unavailable locally; no pull is permitted."
             )
+        plan["source_bytes"] = sum(entry.get("size", 0) for entry in entries)
         plan["required_bytes"] = (
-            2 * sum(e.get("size", 0) for e in entries)
+            2 * plan["source_bytes"]
             + sum(row.get("Size", 0) for row in image_rows)
             + 3 * sum(volume_sizes.values())
             + 256 * 1024 * 1024
@@ -560,6 +593,42 @@ class Runtime:
             volumes.save(self, plan, target)
             self.verify_stopped(plan)
 
+    def validate_saved_source(self, plan, target):
+        """Check captured files against the image evidence before certification."""
+        source = target / "install"
+        args = [
+            "compose",
+            "--project-directory",
+            str(source),
+            "-p",
+            plan["installation"]["project"],
+        ]
+        for name in plan["installation"]["compose_files"]:
+            args += ["-f", str(source / name)]
+        if (source / ".env").exists():
+            args += ["--env-file", str(source / ".env")]
+        model = self.docker_json(*(args + ["config", "--format", "json"]))
+        expected = common.model_image_references(model, plan["installation"]["project"])
+        recorded = {row["service"]: row["image_name"] for row in plan["compose_images"]}
+        normalize = lambda rows: {
+            name: common.image_reference_key(ref) for name, ref in rows.items()
+        }
+        if normalize(expected) != normalize(recorded):
+            raise common.Refused(
+                "The captured source changed its Compose image references; no complete backup was certified. Plan again with stable files."
+            )
+        for row in plan["compose_images"]:
+            if (
+                row["image_id"] is None
+                and common.inspect_local_image(
+                    plan["installation"]["docker_host"], row["image_name"]
+                )
+                is not None
+            ):
+                raise common.Refused(
+                    "An optional image appeared while copying; no complete backup was certified. Plan again with stable image names."
+                )
+
     def save_images(self, plan, target):
         self.verify_stopped(plan)
         # Docker itself writes the archive; no shell redirect or image pull is used.
@@ -568,7 +637,10 @@ class Runtime:
             "save",
             "--output",
             str(target),
-            *sorted({row["image_id"] for row in plan["services"]}),
+            *sorted(
+                {row["image_id"] for row in plan["services"]}
+                | set(common.compose_image_targets(plan).values())
+            ),
             timeout=1800,
         )
         if not target.is_file() or target.stat().st_size == 0:
@@ -610,7 +682,7 @@ class Runtime:
             raise common.Refused(
                 "Some original services did not resume: "
                 + ", ".join(failed)
-                + ". Keep calls blocked and ask your server administrator."
+                + ". Keep calls blocked and follow Community and support in README.md."
             )
 
     def verify_resumed(self, plan):
@@ -621,7 +693,7 @@ class Runtime:
             for row in rows
         ):
             raise common.Refused(
-                "The exact original running/stopped service set was not restored. Keep calls blocked and ask your server administrator."
+                "The exact original running/stopped service set was not restored. Keep calls blocked and follow Community and support in README.md."
             )
 
 
@@ -731,7 +803,7 @@ def preserved_stopped(
     """Read only bounded private success records; never scan old databases or copies."""
     if len(orphan_rows) > 32:
         raise common.Refused(
-            "Too many unconfigured preserved services; ask your server administrator to review their recovery records."
+            "Too many unconfigured preserved services; follow Community and support in README.md to review the private records."
         )
     wanted = {}
     for row, recorded_files in orphan_rows:
@@ -751,7 +823,7 @@ def preserved_stopped(
     directories = list(install.parent.glob(".ava-restore-*"))
     if len(directories) > 64:
         raise common.Refused(
-            "Preserved-service recovery records need a bounded administrator review."
+            "Too many saved service records to verify. Follow Community and support in README.md."
         )
     owners = {0, os.geteuid(), install.stat().st_uid}
     for directory in sorted(directories):
@@ -848,7 +920,7 @@ def preserved_stopped(
             continue
     if any(not item["restore_proofs"] for item in wanted.values()):
         raise common.Refused(
-            "An unconfigured stopped service has no verified successful restore record. Keep it and its data; ask your server administrator to review the private recovery record."
+            "An unconfigured stopped service has no verified successful restore record. Keep it and its data; follow Community and support in README.md and keep the recovery record private."
         )
     # Only inspect separate volume metadata once the exact historical binding matched.
     for row, recorded_files in orphan_rows:
@@ -999,6 +1071,12 @@ def preview(plan, target):
         "prior_running": plan["prior_running"],
         "startup_order": plan.get("startup_order", []),
         "named_volumes": len(plan["volumes"]),
+        "configured_image_references": plan.get("compose_images", []),
+        "image_recovery_limit": (
+            "An image recorded as absent must still be absent at restore. AVA never deletes or substitutes a newer optional image automatically."
+            if any(row["image_id"] is None for row in plan.get("compose_images", []))
+            else None
+        ),
         "preserved_stopped_services": [
             {
                 "name": row["name"],
@@ -1008,6 +1086,8 @@ def preview(plan, target):
             }
             for row in plan.get("preserved_stopped", [])
         ],
+        "source_bytes": plan.get("source_bytes"),
+        "verification_timing": "While AVA is stopped, each source and copied file is byte-hashed once; unchanged files reuse fd-bound metadata proofs. A fresh independent full-copy verification runs after services resume. Large models, image archives and volumes can take several minutes; total downtime depends on their size and storage speed.",
         "required_bytes": plan.get("required_bytes", 0),
         "available_bytes": shutil.disk_usage(str(target.parent)).free,
         "backup": str(target),
@@ -1015,10 +1095,57 @@ def preview(plan, target):
     }
 
 
+def _service_witness(plan):
+    return {
+        "source": plan["installation"]["source_sha"],
+        "daemon": plan["installation"]["daemon_id"],
+        "services": {
+            s["name"]: [s["container_id"], s["image_id"], s["running"]]
+            for s in plan["services"]
+        },
+    }
+
+
+def _check_interrupted_backup(install, plan):
+    path = common.recovery_lock_path(install)
+    try:
+        fd = os.open(str(path), os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return
+    except OSError as error:
+        raise common.Refused(
+            "The previous backup service record cannot be verified."
+        ) from error
+    with os.fdopen(fd, "rb") as marker:
+        info = os.fstat(fd)
+        if (
+            not stat.S_ISREG(info.st_mode)
+            or info.st_nlink != 1
+            or info.st_uid != install.stat().st_uid
+            or stat.S_IMODE(info.st_mode) != 0o600
+        ):
+            raise common.Refused("The previous backup service record is not private.")
+        raw = marker.read(1024 * 1024 + 1)
+        if len(raw) > 1024 * 1024:
+            raise common.Refused("The previous backup service record is too large.")
+    if not raw:
+        return
+    try:
+        matches = json.loads(raw) == _service_witness(plan)
+    except (ValueError, UnicodeError):
+        matches = False
+    if not matches:
+        raise common.Refused(
+            "An interrupted backup has a different original service set. Keep calls paused. Contact AVA support with the private backup path before taking another copy."
+        )
+
+
 def run(install, backup, apply=False, runtime=None, prompt=input, interactive=None):
     install, target = common.checked_paths(install, backup)
     runtime = runtime or Runtime()
     plan = runtime.observe(install)
+    _check_interrupted_backup(install, plan)
+    common.validate_restore_contract(install, target, plan)
     if not apply:
         return preview(plan, target)
     print(json.dumps(preview(plan, target), indent=2, sort_keys=True))
@@ -1038,12 +1165,12 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
             "Call routing/drain was not confirmed; nothing was stopped."
         )
     if prompt(
-        "This stops AVA briefly and copies private data. Confirm the exact installation path: "
+        "This stops AVA while copying and verifying private data and saved images. Large models can take several minutes. Confirm the exact installation path: "
     ) != str(install):
         raise common.Refused(
             "Installation confirmation did not match; nothing was stopped."
         )
-    with common.recovery_lock(install), common.updater_locks(install):
+    with common.recovery_lock(install) as lock_fd, common.updater_locks(install):
         common.check_no_active_updates(install)
         # Observe again after consent and locks: daemon/source/containers must match the reviewed plan.
         refreshed = runtime.observe(install)
@@ -1054,12 +1181,15 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
             "volumes",
             "helper_image_id",
             "preserved_stopped",
+            "compose_images",
         )
         if any(refreshed.get(key) != plan.get(key) for key in identity_keys):
             raise common.Refused(
                 "Installation changed after review. Plan again before stopping anything."
             )
         plan = refreshed
+        _check_interrupted_backup(install, plan)
+        common.validate_restore_contract(install, target, plan)
         required = plan.get("required_bytes", 0)
         if shutil.disk_usage(str(target.parent)).free < required:
             raise common.Refused(
@@ -1069,37 +1199,58 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
         target.mkdir(mode=0o700)
         stopped = False
         try:
+            # The private lock survives abrupt process death. A fresh backup
+            # must never certify the partially stopped set as the original one.
+            with os.fdopen(os.dup(lock_fd), "wb") as marker:
+                marker.seek(0)
+                marker.truncate()
+                marker.write(
+                    json.dumps(_service_witness(plan), sort_keys=True).encode()
+                )
+                marker.flush()
+                os.fsync(marker.fileno())
+                common.sync_directory(install.parent)
             stopped = True  # Even a partially failed stop must attempt exact service resumption.
-            runtime.stop(plan)
+            with common.deferred_interrupts():
+                runtime.stop(plan)
             runtime.verify_stopped(plan)
-            before = common.tree_inventory(install)
-            runtime.copy_install(install, target / "install")
-            common.verify_tree(install, before)
-            common.verify_tree(target / "install", before)
-            sqlite = common.check_sqlite(target / "install")
-            common.verify_tree(target / "install", before)
-            runtime.save_volumes(plan, target)
-            runtime.save_images(plan, target / "images.tar")
-            image_proof = common.verify_image_archive(target / "images.tar", plan)
-            runtime.verify_stopped(plan)
-            common.verify_tree(install, before)
-            common.write_json(
-                target / "inventory.json", {"schema_version": 1, "entries": before}
-            )
-            summary_file = target / "operator-summary.json"
-            common.write_json(summary_file, common.operator_summary(
-                target / "install", plan["installation"]["source_sha"], plan["services"], sqlite
-            ))
-            result = dict(
-                plan,
-                operator_summary_sha256=common.digest(summary_file),
-                complete=True,
-                created_at=datetime.now(timezone.utc).isoformat(),
-                sqlite=sqlite,
-                image_proof=image_proof,
-                inventory_sha256=common.digest(target / "inventory.json"),
-                image_archive_sha256=common.digest(target / "images.tar"),
-            )
+            with common.inventory_hash_cache():
+                before = common.tree_inventory(install)
+                runtime.copy_install(install, target / "install")
+                common.verify_tree(install, before)
+                common.verify_tree(target / "install", before)
+                sqlite = common.check_sqlite(target / "install")
+                common.verify_tree(target / "install", before)
+                runtime.save_volumes(plan, target)
+                runtime.save_images(plan, target / "images.tar")
+                image_proof = common.verify_image_archive(target / "images.tar", plan)
+                runtime.verify_stopped(plan)
+                if "compose_images" in plan:
+                    runtime.validate_saved_source(plan, target)
+                common.verify_tree(install, before)
+                common.write_json(
+                    target / "inventory.json", {"schema_version": 1, "entries": before}
+                )
+                summary_file = target / "operator-summary.json"
+                common.write_json(
+                    summary_file,
+                    common.operator_summary(
+                        target / "install",
+                        plan["installation"]["source_sha"],
+                        plan["services"],
+                        sqlite,
+                    ),
+                )
+                result = dict(
+                    plan,
+                    operator_summary_sha256=common.digest(summary_file),
+                    complete=True,
+                    created_at=datetime.now(timezone.utc).isoformat(),
+                    sqlite=sqlite,
+                    image_proof=image_proof,
+                    inventory_sha256=common.digest(target / "inventory.json"),
+                    image_archive_sha256=common.digest(target / "images.tar"),
+                )
         except BaseException as exc:
             if isinstance(exc, common.Refused):
                 failure = exc
@@ -1111,14 +1262,19 @@ def run(install, backup, apply=False, runtime=None, prompt=input, interactive=No
         finally:
             if stopped:
                 try:
-                    runtime.resume(plan)
-                    runtime.verify_resumed(plan)
+                    with common.handling_interrupts(common.finish_cleanup):
+                        runtime.resume(plan)
+                        runtime.verify_resumed(plan)
+                        os.ftruncate(lock_fd, 0)
+                        os.fsync(lock_fd)
                 except BaseException as exc:
                     raise common.Refused(
-                        "AVA could not resume its exact prior services. Keep calls blocked, retain the copy and ask your server administrator. No upgrade is authorized."
+                        "AVA could not resume its exact prior services. Keep calls blocked, retain the copy and follow Community and support in README.md. No upgrade is authorized."
                     ) from exc
+        common.validate_restore_contract(install, target, result, check_archive=True)
         common.write_json(target / "recovery.json", result)
-        common.verify_snapshot(target)
+        with common.inventory_hash_cache(enabled=False):
+            common.verify_snapshot(target)
         return result
 
 
@@ -1137,7 +1293,21 @@ def main(argv=None):
     )
     args = parser.parse_args(argv)
     try:
-        result = run(args.install, args.backup, apply=args.apply)
+        if args.apply:
+            print(
+                "Use tmux or screen on the Docker host so a disconnected terminal can be reattached.",
+                file=sys.stderr,
+            )
+
+            def interrupted(signum, frame):
+                raise common.Refused(
+                    "Backup interrupted. Check the original services before retrying in a new folder."
+                )
+
+            with common.handling_interrupts(interrupted):
+                result = run(args.install, args.backup, apply=True)
+        else:
+            result = run(args.install, args.backup, apply=False)
     except (common.Refused, OSError, ValueError) as exc:
         print("Stop: " + str(exc), file=sys.stderr)
         return 2

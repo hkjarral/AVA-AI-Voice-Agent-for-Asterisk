@@ -62,6 +62,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The 7.x upgrade guide explains how to find the installation, choose backup storage, confirm restoration and carry local commits forward. It includes the exact terminal prompts and the next step after common refusals.
+
 - The recovery tool prints the host command for recreating the restored engine, including the saved Compose project, ordered files and environment file. Older installations with custom networking can use it until they return to 8.0.
 
 - Upgrade instructions distinguish failures on the first v7.7.5 update from later 8.0 jobs and show how to preserve local edits, reroute incoming calls and verify recovery.
@@ -147,6 +149,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 
 ### Fixed
+
+- The 7.x recovery tools now check whether a backup can actually restore the installation before certifying it. They track interrupted restores, protect the original services during a terminal disconnect, and report where to find the recovery record if a step fails.
 
 - Admin, setup and model changes preserve the running installation’s Compose files and environment. If a replacement fails readiness, the UI reports whether the previous image came back and shows the matching host command. PBX setup can put the prior environment back after the engine stops when it can verify the original installation.
 

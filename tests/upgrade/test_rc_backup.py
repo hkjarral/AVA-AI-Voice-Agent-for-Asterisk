@@ -1236,40 +1236,69 @@ def test_operator_summary_and_independent_restored_check(tmp_path):
     install = installation(tmp_path)
     (install / "config").mkdir()
     login = install / "config/users.json"
-    login.write_text(json.dumps({"invented-user": {"hashed_password": "invented-secret"}}))
+    login.write_text(
+        json.dumps({"invented-user": {"hashed_password": "invented-secret"}})
+    )
     db_path = install / "data/history.db"
     with sqlite3.connect(db_path) as db:
         db.execute("CREATE TABLE call_records (id TEXT)")
         db.execute("INSERT INTO call_records VALUES ('private-call-identifier')")
         db.execute("CREATE TABLE agents (id TEXT)")
+    retained = install / ".agent/update-backups/earlier/data"
+    retained.mkdir(parents=True)
+    with sqlite3.connect(retained / "history.db") as db:
+        db.execute("CREATE TABLE call_records (id TEXT)")
+        db.executemany(
+            "INSERT INTO call_records VALUES (?)", [("older",), ("retained",)]
+        )
     runtime = Runtime(install)
     target = tmp_path / "backup"
     replies = iter(["CALLS BLOCKED AND FINISHED", str(install)])
-    manifest = backup.run(str(install), str(target), apply=True, runtime=runtime,
-                          prompt=lambda _: next(replies), interactive=True)
+    manifest = backup.run(
+        str(install),
+        str(target),
+        apply=True,
+        runtime=runtime,
+        prompt=lambda _: next(replies),
+        interactive=True,
+    )
     summary_file = target / "operator-summary.json"
     summary = json.loads(summary_file.read_bytes())
     assert manifest["operator_summary_sha256"] == common.digest(summary_file)
     assert summary["legacy_login_count"] == 1
-    assert summary["database_counts"] == {"data/history.db": {"agents": 0, "call_records": 1}}
+    assert summary["database_counts"] == {
+        "data/history.db": {"agents": 0, "call_records": 1}
+    }
     assert summary["source_commit"] == manifest["installation"]["source_sha"]
-    assert summary["running_service_images"] == {"admin_ui": runtime.image, "ai_engine": runtime.image}
-    assert all(value not in summary_file.read_text() for value in
-               ["invented-user", "invented-secret", "private-call-identifier"])
+    assert summary["running_service_images"] == {
+        "admin_ui": runtime.image,
+        "ai_engine": runtime.image,
+    }
+    assert all(
+        value not in summary_file.read_text()
+        for value in ["invented-user", "invented-secret", "private-call-identifier"]
+    )
 
     class Reader:
-        def assert_platform(self): pass
+        def assert_platform(self):
+            pass
+
         def snapshot(self, path, saved):
             assert path == install
-            return {"services": saved["services"], "tags": {
-                s["image_name"]: s["image_id"] for s in saved["services"]}}
+            return {
+                "services": saved["services"],
+                "tags": {s["image_name"]: s["image_id"] for s in saved["services"]},
+            }
+
     reader = Reader()
     assert restore.check_restored(install, target, reader)["matches"] is True
+
     class WrongImage(Reader):
         def snapshot(self, path, saved):
             result = super().snapshot(path, saved)
             result["tags"]["synthetic-ai_engine:latest"] = "sha256:" + "0" * 64
             return result
+
     with pytest.raises(restore.Refused, match="image tag"):
         restore.check_restored(install, target, WrongImage())
     prior = login.read_text()
@@ -1284,3 +1313,67 @@ def test_operator_summary_and_independent_restored_check(tmp_path):
     summary_file.write_text("{}")
     with pytest.raises((restore.Refused, common.Refused)):
         restore.check_restored(install, target, reader)
+
+
+@pytest.mark.parametrize("signal_name", ["SIGHUP", "SIGTERM", "SIGINT"])
+def test_signal_during_stopped_backup_resumes_original_services(tmp_path, signal_name):
+    script = """
+import os, runpy, signal, sys
+from pathlib import Path
+ns = runpy.run_path(sys.argv[1])
+backup = ns['backup']
+root = ns['installation'](Path(sys.argv[2]))
+runtime = ns['Runtime'](root)
+stop = runtime.stop
+def interrupted(plan):
+    stop(plan)
+    os.kill(os.getpid(), getattr(signal, sys.argv[3]))
+runtime.stop = interrupted
+resume = runtime.resume
+def protected_resume(plan):
+    os.kill(os.getpid(), signal.SIGHUP)
+    resume(plan)
+runtime.resume = protected_resume
+original = backup.run
+def inject(install, out, apply):
+    prompts = iter(['CALLS BLOCKED AND FINISHED', str(root)])
+    return original(install,out,apply,runtime,lambda _:next(prompts),True)
+backup.run = inject
+assert backup.main(['--install',str(root),'--backup',str(root.parent/'copy'),'--apply']) == 2
+assert runtime.running == {'admin_ui','ai_engine'} and 'verify_resumed' in runtime.calls
+assert not (root.parent/'copy/recovery.json').exists()
+"""
+    result = subprocess.run(
+        [os.sys.executable, "-B", "-c", script, __file__, str(tmp_path), signal_name],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+    )
+    assert result.returncode == 0, result.stderr.decode()
+
+
+def test_killed_backup_cannot_certify_partially_stopped_original_set(tmp_path):
+    install = installation(tmp_path)
+    target = tmp_path / "first"
+    script = """
+import os, runpy, sys
+from pathlib import Path
+ns = runpy.run_path(sys.argv[1])
+root, target = Path(sys.argv[2]), Path(sys.argv[3])
+runtime = ns["Runtime"](root)
+runtime.stop = lambda _: os._exit(75)
+prompts = iter(["CALLS BLOCKED AND FINISHED", str(root)])
+ns["backup"].run(root, target, True, runtime, lambda _: next(prompts), True)
+"""
+    killed = subprocess.run(
+        [os.sys.executable, "-B", "-c", script, __file__, str(install), str(target)],
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+    )
+    assert killed.returncode == 75, killed.stderr.decode()
+    runtime = Runtime(install)
+    runtime.running = {"admin_ui"}
+    with pytest.raises(common.Refused, match="interrupted backup"):
+        backup.run(install, tmp_path / "new", runtime=runtime)
+    assert runtime.calls == [] and not (tmp_path / "new").exists()
+    runtime.running = {"admin_ui", "ai_engine"}
+    assert backup.run(install, tmp_path / "new", runtime=runtime)["dry_run"]

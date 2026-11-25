@@ -147,9 +147,17 @@ class FakeRuntime:
 
     def render_backup(self, *args):
         return {
-            "services": {"ai_engine": {"image": "fixture/engine:latest"}},
+            "services": {
+                row["name"]: {"image": row["image_name"]}
+                for row in self.manifest["services"]
+            },
             "volumes": {},
         }
+
+    def verify_interrupted_host(self, original, state):
+        assert (
+            original.is_dir() and state["installation"] == self.manifest["installation"]
+        )
 
     def assert_platform(self):
         pass
@@ -324,9 +332,10 @@ def test_shared_named_volume_persists_in_auto_override_and_leaves_original_untou
     runtime.render_backup = lambda *args: {
         "services": {
             "ai_engine": {
+                "image": "fixture/engine:latest",
                 "volumes": [
                     {"type": "volume", "source": "private_state", "target": "/state"}
-                ]
+                ],
             }
         },
         "volumes": {"private_state": {"name": "fixture_original_private"}},
@@ -909,7 +918,7 @@ def test_complete_bundle_launcher_works_from_another_directory_without_target_wr
     (bundle / "upgrade_recovery").mkdir(parents=True)
     script = MODULE.parents[1] / "ava-restore-7x.sh"
     shutil.copy2(script, bundle / script.name)
-    for name in ["restore.py", "common.py", "images.py", "volumes.py"]:
+    for name in ["backup.py", "restore.py", "common.py", "images.py", "volumes.py"]:
         shutil.copy2(MODULE.parent / name, bundle / "upgrade_recovery" / name)
     elsewhere = tmp_path / "elsewhere"
     elsewhere.mkdir()
@@ -931,7 +940,8 @@ def test_complete_bundle_launcher_works_from_another_directory_without_target_wr
     assert not list(bundle.rglob("__pycache__"))
 
 
-def test_real_sigterm_after_stop_runs_main_handler_and_recovers_candidate(tmp_path):
+@pytest.mark.parametrize("interrupt_name", ["SIGTERM", "SIGHUP", "SIGINT"])
+def test_real_signal_after_stop_recovers_candidate(tmp_path, interrupt_name):
     import subprocess
 
     code = r"""
@@ -946,8 +956,13 @@ def interrupt(state):
     stop(state)
     if not sent[0]:
         sent[0]=True
-        os.kill(os.getpid(),signal.SIGTERM)
+        os.kill(os.getpid(),getattr(signal,sys.argv[3]))
 runtime.stop=interrupt
+original_start=runtime.start
+def interrupt_backout(state, services):
+    os.kill(os.getpid(),signal.SIGHUP)
+    return original_start(state, services)
+runtime.start=interrupt_backout
 real_restore=module.restore
 def injected(install,backup,**kwargs):
     return real_restore(install,backup,apply=True,runtime=runtime,verifier=lambda _:case[2],confirm=lambda _:True)
@@ -966,6 +981,7 @@ print('SIGTERM_BACKOUT_VERIFIED')
             code,
             str(Path(__file__).resolve()),
             str(tmp_path),
+            interrupt_name,
         ],
         cwd=MODULE.parents[2],
         env=env,
@@ -978,8 +994,11 @@ print('SIGTERM_BACKOUT_VERIFIED')
 
 
 @pytest.mark.parametrize("custom", [False, True])
-def test_restore_prints_exact_host_engine_command_and_old_admin_warning(case, custom, monkeypatch, capsys):
+def test_restore_prints_exact_host_engine_command_and_old_admin_warning(
+    case, custom, monkeypatch, capsys
+):
     import shlex
+
     module = load()
     install, backup, manifest = case[:3]
     if custom:
@@ -988,23 +1007,161 @@ def test_restore_prints_exact_host_engine_command_and_old_admin_warning(case, cu
         install.rename(renamed)
         case = (renamed, *case[1:])
         install = renamed
-        manifest['installation']['path'] = str(install)
-        (install / 'docker-compose.override.yml').write_text('services: {}\n')
-        manifest['installation']['compose_files'] = ['docker-compose.yml', 'docker-compose.override.yml']
+        manifest["installation"]["path"] = str(install)
+        (install / "docker-compose.override.yml").write_text("services: {}\n")
+        manifest["installation"]["compose_files"] = [
+            "docker-compose.yml",
+            "docker-compose.override.yml",
+        ]
     else:
-        manifest['installation']['compose_files'] = [str(install / 'docker-compose.yml')]
+        manifest["installation"]["compose_files"] = [
+            str(install / "docker-compose.yml")
+        ]
     runtime = FakeRuntime(module, case)
     real_restore = module.restore
-    monkeypatch.setattr(module, 'restore', lambda i,b,**kw: real_restore(i,b,runtime=runtime,verifier=lambda _:manifest))
-    assert module.main(['--install',str(install),'--backup',str(backup)]) == 0
+    monkeypatch.setattr(
+        module,
+        "restore",
+        lambda i, b, **kw: real_restore(
+            i, b, runtime=runtime, verifier=lambda _: manifest
+        ),
+    )
+    assert module.main(["--install", str(install), "--backup", str(backup)]) == 0
     output = capsys.readouterr()
     report = json.loads(output.out)
-    command = report['host_engine_recreate_command']
+    command = report["host_engine_recreate_command"]
     args = shlex.split(command)
-    docker = args.index('docker')
-    assert args[docker:] == ['docker','--host',manifest['installation']['docker_host'],'compose','--project-directory',str(install),'--env-file',str(install / '.env'),'-p',manifest['installation']['project'],*[part for file in manifest['installation']['compose_files'] for part in ['-f',str(install / file)]],'up','-d','--no-deps','--no-build','--pull','never','--force-recreate','ai_engine']
-    assert args[:docker] == ['env',*[part for key in ['COMPOSE_FILE','COMPOSE_PROJECT_NAME','COMPOSE_PROFILES','COMPOSE_PATH_SEPARATOR','DOCKER_CONTEXT','DOCKER_HOST','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','DOCKER_API_VERSION'] for part in ['-u',key]]]
+    docker = args.index("docker")
+    assert args[docker:] == [
+        "docker",
+        "--host",
+        manifest["installation"]["docker_host"],
+        "compose",
+        "--project-directory",
+        str(install),
+        "--env-file",
+        str(install / ".env"),
+        "-p",
+        manifest["installation"]["project"],
+        *[
+            part
+            for file in manifest["installation"]["compose_files"]
+            for part in ["-f", str(install / file)]
+        ],
+        "up",
+        "-d",
+        "--no-deps",
+        "--no-build",
+        "--pull",
+        "never",
+        "--force-recreate",
+        "ai_engine",
+    ]
+    assert args[:docker] == [
+        "env",
+        *[
+            part
+            for key in [
+                "COMPOSE_FILE",
+                "COMPOSE_PROJECT_NAME",
+                "COMPOSE_PROFILES",
+                "COMPOSE_PATH_SEPARATOR",
+                "DOCKER_CONTEXT",
+                "DOCKER_HOST",
+                "DOCKER_TLS_VERIFY",
+                "DOCKER_CERT_PATH",
+                "DOCKER_API_VERSION",
+            ]
+            for part in ["-u", key]
+        ],
+    ]
     assert command in output.err
-    assert '7.7.5' in output.err and 'not ready' in output.err
-    assert 'override' in output.err and 'host' in output.err and '8.0' in output.err
-    assert runtime.events == ['preflight']
+    assert "7.7.5" in output.err and "not ready" in output.err
+    assert "override" in output.err and "host" in output.err and "8.0" in output.err
+    assert runtime.events == ["preflight"]
+
+
+def test_rename_interrupt_after_original_is_moved_recovers_it(case, monkeypatch):
+    module = load()
+    runtime = FakeRuntime(module, case)
+    rename = os.rename
+
+    def drop_after_rename(source, dest):
+        rename(source, dest)
+        if Path(source) == case[0] and Path(dest).name == "post-upgrade":
+            raise module.InterruptedRestore("Session disconnected.")
+
+    monkeypatch.setattr(os, "rename", drop_after_rename)
+    with pytest.raises(module.RestoreFailed) as caught:
+        run(module, case, runtime, apply=True, confirm=lambda _: True)
+    assert caught.value.recovered
+    assert "Session disconnected" in str(caught.value)
+    assert caught.value.directory in str(caught.value)
+    assert (case[0] / ".env").read_text() == "SYNTHETIC_NEWER=1\n"
+    assert (
+        json.loads((Path(caught.value.directory) / "transaction.json").read_text())[
+            "phase"
+        ]
+        == "backed_out"
+    )
+
+
+def test_next_restore_detects_and_recovers_a_crash_between_renames(case):
+    # Kill a child in the actual rename window. The control process keeps no Python
+    # exception or in-memory 'swapped' flag from the abandoned transaction.
+    module = load()
+    import subprocess
+
+    script = """
+import json, os, runpy, sys
+from pathlib import Path
+ns = runpy.run_path(sys.argv[1])
+module = ns["load"]()
+install, backup, manifest, old, new = json.loads(sys.argv[2])
+case = (Path(install), Path(backup), manifest, old, new)
+rename = os.rename
+def power_cut(source, dest):
+    rename(source, dest)
+    if Path(source) == case[0] and Path(dest).name == "post-upgrade":
+        os._exit(73)
+os.rename = power_cut
+ns["run"](module, case, ns["FakeRuntime"](module, case), apply=True, confirm=lambda _: True)
+"""
+    killed = subprocess.run(
+        [
+            os.sys.executable,
+            "-B",
+            "-c",
+            script,
+            __file__,
+            json.dumps(case, default=str),
+        ],
+        cwd=MODULE.parents[2],
+        capture_output=True,
+    )
+    assert killed.returncode == 73, killed.stderr.decode()
+    assert not case[0].exists()
+    runtime = FakeRuntime(module, case)
+    runtime.running = []
+    report = run(module, case, runtime)
+    assert report["state"] == "interrupted_restore" and not report["writes_performed"]
+    assert not case[0].exists()
+    case[0].mkdir()
+    (case[0] / "operator-file").write_text("unrelated replacement")
+    with pytest.raises(module.Refused, match="identity"):
+        run(module, case, runtime, apply=True, confirm=lambda _: True)
+    assert sorted(path.name for path in case[0].iterdir()) == ["operator-file"]
+    assert not runtime.events
+    case[0].rename(case[0].parent / "unrelated-checkout")
+    assert (
+        run(
+            module,
+            case,
+            runtime,
+            apply=True,
+            confirm=lambda phrase: phrase.startswith("BACK OUT "),
+        )["state"]
+        == "backed_out"
+    )
+    assert runtime.running == ["ai_engine"] and runtime.image == case[4]
+    assert (case[0] / ".env").read_text() == "SYNTHETIC_NEWER=1\n"

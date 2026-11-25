@@ -177,92 +177,168 @@ Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedur
 
 ### Make and test a recovery copy before upgrading
 
-Do this **while you are still on v7.7.5**, before starting the first update. The backup and restore commands run on the Linux server that hosts Docker. They use Bash, Python 3 and the Docker Compose plugin. Allow at least 10–30 minutes plus time to copy large recordings or images. The copy holds your calls, accounts, keys, settings, Git history and local changes. Keep it private on storage outside the AVA installation.
+Do this **while you are still on v7.7.5**, before the first 8.0 update. Use the Linux server that hosts this installation's Docker service, in the [root or rootless shell and persistent terminal described in the operator guide](UPGRADE_8.md#before-you-start). These tools require Bash, Python 3, Docker Compose v2 and access to the original local Docker daemon. A **named volume** is storage Docker manages outside the installation directory; the tool reports any such storage. A standard v7.7.5 install has no named volumes. External databases, PBX settings and storage the tool cannot map need a separate recovery plan.
 
-1. **Get the tools for the release you intend to install.** In a terminal on the server, open your current AVA installation. Run `git config --get remote.origin.url` and confirm that it is the project or the reviewed mirror you use for releases. Find the exact published 8.0 tag and its source commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The example below uses `v8.0.0`. Use the published tag in all three commands. Until it is published, keep your installation on v7.7.5.
+Allow about 10–30 minutes for a small backup, longer for large recordings, models or images. Services stop during the coherent copy and verification; large model directories increase that pause. The backup includes calls, accounts, keys, settings, Git history and local files. Keep it private, outside the installation. Do not delete images or source copies to make room.
+
+1. **Find the installation and obtain the published tools.** Use the engine's Compose working-directory label as shown in [Before you start](UPGRADE_8.md#before-you-start). In this example, replace `/absolute/path/to/AVA` with that confirmed path. Run each block only after the preceding block succeeds.
 
    ```bash
-   git fetch origin tag v8.0.0
+   INSTALL='/absolute/path/to/AVA'
+   cd "$INSTALL" &&
+   git config --get remote.origin.url
+   ```
+
+   Confirm that the URL is the project or reviewed release mirror; do not share a URL containing a credential. Find the exact published 8.0 tag and commit on the [release page](https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/releases). The following example uses `v8.0.0`; replace it throughout if the published tag differs. Until it is published, stay on v7.7.5.
+
+   ```bash
+   git fetch origin tag v8.0.0 &&
    git rev-parse --verify 'refs/tags/v8.0.0^{commit}'
    ```
 
-   The second command prints a commit. Check it against the release you selected before continuing. These commands leave the running installation on its current version. Extract the two programs and their support files from that same tag into a new private tools directory. Run this as the account that will operate the tools. If it fails, the final line giving the tools directory will not appear.
+   Keep the extracted tools with the backup. New recovery copies use format 2, which records optional service images even when a service has never started. Use this version of the tools to restore them. For an older format 1 copy, the tool checks that every image named by its saved configuration was recorded. If it cannot prove that, keep the copy and contact support before changing the installation.
+
+   Compare the printed commit with that release. These commands do not switch the installed source. Extract the complete tool bundle into its own private directory, outside both the installation and backup:
 
    ```bash
-   tools=$(mktemp -d /var/tmp/ava-recovery-tools.XXXXXXXX) && git archive --output="${tools:?}/tools.tar" refs/tags/v8.0.0 scripts/ava-upgrade-backup.sh scripts/ava-restore-7x.sh scripts/upgrade_recovery && tar -xf "${tools:?}/tools.tar" -C "${tools:?}" && printf 'Recovery tools: %s\n' "$tools"
+   umask 077
+   TOOLS=$(mktemp -d /var/tmp/ava-recovery-tools.XXXXXXXX) && git archive --output="${TOOLS:?}/tools.tar" refs/tags/v8.0.0 scripts/ava-upgrade-backup.sh scripts/ava-restore-7x.sh scripts/upgrade_recovery && tar -xf "${TOOLS:?}/tools.tar" -C "${TOOLS:?}" && printf 'Recovery tools: %s\n' "$TOOLS"
    ```
 
-   Write down that directory. Keep it outside the installation so the tools remain available if the installation has to be put back. For the following examples, replace the entire tools path, the AVA path and the backup path with your own **absolute paths**. Choose a new backup directory on a private disk. Keep it and the tools outside each other and outside AVA. Run the tools as the account that manages this installation. It must be able to read and preserve ownership of the files being backed up. If your installation uses root for that work, run the commands in its root shell. For a user-owned Docker service, keep its existing local socket and check that the preview identifies the expected installation.
+   Save `TOOLS`, `INSTALL` and the checked release commit privately. `/var/tmp` can be cleaned by the server, commonly after about 30 days; do not rely on it as permanent storage. If the tools disappear, repeat this extraction from the **same verified tag** into a new directory, then set `TOOLS` to that directory. Do not substitute programs from the failed installed checkout.
 
-2. **Preview the backup.** The default is a preview. It checks which installation, running services, images and storage the tool can save. A standard v7.7.5 install uses the project name `asterisk-ai-voice-agent` and has an empty named-volume list because its data is stored in the installation directory. Custom installations can differ.
+2. **Choose a new backup path and check space.** The parent directory must exist; the final backup directory must not exist. This example uses a private parent on the server's main disk. Replace it with the actual recovery disk's existing mount path when using a separate disk. Do not create the final `$BACKUP` directory yourself.
 
    ```bash
-   /absolute/path/to/recovery-tools/scripts/ava-upgrade-backup.sh --install /absolute/path/to/AVA --backup /absolute/path/on/recovery-disk/ava-before-8 --dry-run
+   mkdir -p -m 700 /var/backups/ava &&
+   BACKUP="/var/backups/ava/before-8-$(date -u +%Y%m%dT%H%M%SZ)" &&
+   df -h "$INSTALL" /var/backups/ava &&
+   bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
    ```
 
-   Check the source directory, commit, destination and service list. If the tool reports an unsupported layout, missing disk space or incomplete storage coverage, resolve that specific issue before proceeding. A separately hosted database, externally stored recordings and PBX configuration need their own recovery copies. The program handles the storage it reports. It cannot capture changes at an external service. [Get upgrade help](../README.md#community-and-support).
+   Check the reported path, project, ordered Compose files, source, running services, images and storage. `required_bytes` is the tool's estimated temporary free-space need; `available_bytes` is free space on the backup parent's filesystem. Available must cover required. Budget roughly **twice the installation size plus the saved images**, with extra space for named-volume capture and verification (the tool includes three times their measured contents plus a margin). On a one-disk server, backup storage and the later build consume the **same free space**: after making the copy, repeat `df` and still leave the [update allowance](UPGRADE_8.md#capacity-numbers-to-check). The first job started by 7.7.5 may not reject a low-disk build; your own check is required.
 
-3. **Route new calls elsewhere.** For a FreePBX inbound route, open **Connectivity → Inbound Routes**, edit the route that sends calls to AVA and record its current destination. Under **Set Destination**, select a working ring group or voicemail destination, then **Submit → Apply Config**. For another PBX, use its equivalent routing controls. Check that the alternate destination works. Wait until current calls finish, stop external writers and wait for any previous update to finish. Keep the routing change in place until the installation passes its checks.
+   A refused layout is not a usable recovery point. Keep the running installation unchanged and [get upgrade help](../README.md#community-and-support) if the tool cannot map its actual files, project or storage. Do not bypass a refusal or hand-edit its metadata.
 
-4. **Make the copy.** Run the same command with `--apply`. Read its summary and confirm at the terminal. The backup temporarily stops AVA's writers, saves the whole installation including hidden files, inventories running services and their exact images, and checks the saved copy. Previously running services should be running again when the backup finishes. If a stopped service cannot restart, leave new calls routed elsewhere and follow the reported recovery instructions.
+3. **Pause new calls and finish current calls.** Follow [Pause new calls](UPGRADE_8.md#pause-new-calls), including any IVR or Misc Destination that reaches AVA. Confirm current calls have ended, stop other services writing to the same data, and wait for any updater to finish. Leave routing paused throughout the remaining checks.
+
+4. **Make the copy from the persistent terminal.** The operator must run this in their own terminal and type both confirmations themselves. Do not pipe confirmation or use an assistant's noninteractive execution channel.
 
    ```bash
-   /absolute/path/to/recovery-tools/scripts/ava-upgrade-backup.sh --install /absolute/path/to/AVA --backup /absolute/path/on/recovery-disk/ava-before-8 --apply
+   bash "$TOOLS/scripts/ava-upgrade-backup.sh" --install "$INSTALL" --backup "$BACKUP" --apply
    ```
 
-5. **Check what you can recover.** Require a successful backup result. Keep its directory and recorded commit privately. Verify the agent and call counts match what you expect for this installation. Zero is correct only if that store was empty before the backup. To read the recorded counts again, run the command below with your backup path. It reads only the inventory. It prints a database path and counts for the agent and call tables that exist in that copy. For an unexpected zero or a missing database you normally use, keep the old installation running and check the storage location.
+   You will see a plan, then `Type CALLS BLOCKED AND FINISHED:`. Type **`CALLS BLOCKED AND FINISHED`** only after routing is paused and current calls have finished. The second prompt asks for the **exact installation path**, equal to `$INSTALL` with **no trailing slash**. The tool temporarily stops the selected services, captures and verifies the copy, and resumes the services that were running before the backup. Do not restart additional services yourself.
+
+   Require the line **`Recovery copy verified. The exact prior services were resumed.`**; the rest of that line gives the private backup path and keeps calls blocked pending readiness checks. If the command fails, keep the failed copy and its messages. Confirm the original services resumed before any retry. Choose a **new** `$BACKUP` path for a later backup attempt; never erase the failed directory to reuse its name.
+
+5. **Save the summary and prove that restore accepts this copy before upgrading.** The tool prints a short JSON summary and saves the same record as `$BACKUP/operator-summary.json`. It contains `source_commit`, `running_service_images`, `database_counts` keyed by relative database path, and `legacy_login_count`. Review the Agent and Call History table counts and saved login count. A zero is correct only when that store was empty beforehand; unexpected missing stores or zeros must be resolved before upgrading. A `null` login count means no legacy users file was observed, not a verified zero or a successful login.
 
    ```bash
-   python3 -c 'import json,sys; rows=json.load(open(sys.argv[1]))["sqlite"]; print("\n".join(str(r["path"])+" "+str(r["counts"]) for r in rows if r.get("counts")))' /absolute/path/on/recovery-disk/ava-before-8/recovery.json
+   python3 -E -s -c 'import json,sys; print(json.dumps(json.load(open(sys.argv[1])),indent=2,sort_keys=True))' "$BACKUP/operator-summary.json"
+   bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
    ```
 
-   Keep a separate copy of the recovery files and protect them as you would a password. A new call or settings change after this point belongs to the newer installation.
+   Require the restore dry run to succeed **while still on 7.7.5** and while calls remain paused. A successful backup alone is not enough. Save that output with the summary; do not upgrade if restore refuses the saved files, profiles, image names or storage. The dry run does not restore or restart anything. Check normal service readiness after the backup and repeat free-space checks before starting the update. Keep a second private copy on independent storage if available. Any calls or edits after this recovery point belong to the newer installation.
 
 ### Rollback after an upgrade or re-upgrade
 
-**For the first update started by v7.7.5, use the saved copy.** Its old updater can offer a Rollback button that follows a moving branch. Record the installed version and commit before upgrading and save the **Job** ID when it starts. Use **When** and **Branch** in **Recent Runs** to identify that job. The target version alone cannot tell you which updater started it. If its origin is uncertain, use the verified-copy procedure.
+**For the first update started by v7.7.5, use the saved copy, not its Rollback button.** Its old updater can follow a moving branch. Record the installed commit and job ID before updating; the destination version alone does not identify the updater that started a job. For a later job started by 8.0 itself, use Rollback only when offered for that newest eligible failed, cancelled or validation-failed job and its verified recovery point. A successful job has no Rollback button.
 
-For a later job started by 8.0 itself, **Rollback** is available on the newest eligible failed, cancelled or validation-failed job. A successful job has no rollback button. After another upgrade, the updater can refuse an older job whose saved source has changed. Keep its data and use the verified copy for a full return to 7.7.5.
+Allow about 10–30 minutes for a small restore, longer for image loading and large data/model directories. The tool needs free space **beside the installation** for a staged installation copy, plus image-loading space and at least 2 GiB of margin. When the installation and Docker use one filesystem, their needs add together. Follow the measured refusal rather than assuming this estimate fits. It preserves newer data in a private hidden `.ava-restore-*/post-upgrade` directory beside the install; retain that directory and the old backup. The tool does not merge newer records into the old databases.
 
-1. **Choose the recovery point.** Restoring the old copy returns the active agents, accounts, settings and history to that point. Newer calls and edits remain in the separate post-upgrade copy. If you need those records in the restored application, arrange a compatible recovery before proceeding. Do not copy newer database tables into an older installation. [Get upgrade help](../README.md#community-and-support).
+1. **Pause incoming calls before the preview.** Follow [Pause new calls](UPGRADE_8.md#pause-new-calls), confirm current calls ended and the previous updater has finished. A restore dry run refuses active or unknown call state. Choose the recovery point deliberately: old agents, accounts and history become active again; logins created only in 8.0 will no longer work. Use an account that existed in the saved 7.7.5 copy. If newer records must remain active, stop and [get upgrade help](../README.md#community-and-support) before restoring.
 
-2. **Preview the restore.** Use the same tools directory and recovery directory as for the backup. Check that the recorded commit, installation path, images and services are the ones you intend to restore. Keep the tools and old backup intact throughout recovery.
+2. **Preview from outside the installation, inside tmux or screen.** Set `TOOLS`, `INSTALL` and `BACKUP` to the exact saved absolute paths if this is a new shell. Keep the complete tools bundle and old backup intact. Check that the saved source, image IDs, project, full Compose file list and service set match the recovery point.
 
    ```bash
-   /absolute/path/to/recovery-tools/scripts/ava-restore-7x.sh --install /absolute/path/to/AVA --backup /absolute/path/on/recovery-disk/ava-before-8 --dry-run
+   cd / &&
+   bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
    ```
 
-3. **Pause incoming calls and wait for zero active calls and a finished updater**, as in the backup instructions. Run the restore from outside the AVA directory. The tool preserves the post-upgrade installation, restores the old files, loads the saved images and associates their original names with their saved image IDs. This last step keeps the correct image in place when the restored Admin UI recreates a service.
+   If a job still appears running, do not remove its locks or edit its JSON. Follow [the stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused). Use only a guarded recovery option actually offered by this tool; otherwise preserve the refusal and [get upgrade help](../README.md#community-and-support). An older backup with incomplete image evidence or an image name that was absent before but now exists can be refused safely; do not delete or retag that image to bypass the check.
+
+3. **Apply the reviewed restore.** The operator runs this in their own terminal and confirms the recovery point. You will see `Type RESTORE <12-char> to confirm:`; type `RESTORE ` followed by the **printed first 12 characters of the saved source commit**, not the newer source commit.
 
    ```bash
-   /absolute/path/to/recovery-tools/scripts/ava-restore-7x.sh --install /absolute/path/to/AVA --backup /absolute/path/on/recovery-disk/ava-before-8 --apply
+   bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --apply
    ```
 
-   Confirm the recovery point at the terminal. If restoring fails after stopping services, the tool attempts to return the installation and running services to their pre-restore state. Read its verification result. If that recovery also fails, keep calls routed elsewhere, preserve both directories and the reported paths, and [get upgrade help](../README.md#community-and-support).
+   You will also see **`Private recovery record:`** followed by an absolute path. Copy and save that path and the **printed host command** privately. The tool restores the source and saved image names, creates new restored named volumes when needed, and starts and verifies the previously running services. Do not manually start everything or substitute a base-file Compose command.
 
-4. **Verify the restored installation and a normal restart.** From the original installation folder run the following commands. Compare the printed commit and every service's image ID with the saved inventory. Only the previously running services should be running. In **System → Updates**, check the installed version. In the Admin UI, open the original agent, Call History and accounts and compare them with the recovery point.
+   If the terminal says **“AVA put the pre-attempt installation back”**, AVA recovered the installation that was running when this restore started. That can still be the failed **8.0** installation. Keep calls paused, save the cause and recovery-record path, inspect the reported services, correct the specific refusal and run a new dry run before considering another apply. If recovery is incomplete, the terminal disconnects, or you cannot establish which source/services are active, preserve both directories and [get upgrade help](../README.md#community-and-support); do not blindly repeat apply or delete the recovery record.
+
+4. **Check the restored copy against the saved summary.** The tool's read-only comparison prints normal JSON containing `source_commit`, `running_service_images`, `database_counts` keyed by relative file and `legacy_login_count`. Require `"matches": true`; the four compared fields appear inside `verified`. This compares with `$BACKUP/operator-summary.json` before a new call or settings change can alter those counts.
 
    ```bash
-   git rev-parse HEAD
-   docker compose ps
-   docker compose ps -q | xargs -r docker inspect --format '{{.Name}} {{.Image}}'
+   cd "$INSTALL" &&
+   bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --check-restored &&
+   python3 -E -s -c 'import json,sys; m=json.load(open(sys.argv[1])); print("\n".join(s["name"]+" "+s["image_id"] for s in m["services"]))' "$BACKUP/recovery.json" &&
    docker inspect --format '{{.Id}} {{.Image}}' ai_engine
    ```
 
-   Keep calls routed elsewhere while you verify that a replacement engine selects the saved image. After a successful restore, the tool prints the host command for this installation. It includes the saved project and each Compose file in its original order. Run that command on the Docker server. For example, a standard installation that uses the usual override file would run the following from its restored directory.
+   The one-liner prints the saved service image IDs. Sign in using an original account and check the installed version, original Agent and Call History. Account counts do not prove a successful login, and container health does not prove a phone call.
+
+5. **Test saved-image selection with the exact generated host command.** Copy and save the printed host command from the successful restore; run **that exact command** on the Docker host, then inspect the engine again:
 
    ```bash
-   docker compose -p asterisk-ai-voice-agent -f docker-compose.yml -f docker-compose.override.yml up -d --no-deps --no-build --pull never --force-recreate ai_engine
    docker inspect --format '{{.Id}} {{.Image}}' ai_engine
    ```
 
-   The first value (container ID) must change. The second (image ID) must still match the saved engine image. If your installation uses a custom file list, use the same files in their recorded order. Keep calls paused if the engine cannot reach the PBX or provider. On v7.7.5, the Dashboard’s **Restart AI Engine to reconnect ARI** can omit a custom Compose file during automatic recovery after a failed readiness check. Until you are back on 8.0, restart services from the Docker host using the full file list printed by the restore tool. The ordinary restart icon on **Docker Containers** restarts the current container and does not test image selection.
+   The container ID must change; its image ID must still match the saved engine image. Use the generated command, including its full ordered `-f` list, `--env-file`, project and any generated recovery override for restored named volumes. Do not copy a generic example, omit a generated file or replace it with `docker compose up`.
 
-5. **Return calls to AVA.** Once the PBX and provider checks are green, restore the recorded PBX destination, make an approved test call, and check the agent answers, audio works both ways and the call appears in History. If the test fails, return incoming traffic to the alternate destination. Keep both recovery copies until you accept the result. Take a fresh verified backup before upgrading again. The backup preview can list a newer service, such as the chat bot, that the previous restore left stopped. Confirm that it is listed separately and is still stopped. If the preview cannot match it to the saved recovery record, keep the installation running and [get upgrade help](../README.md#community-and-support).
+   The restored **7.7.5 Admin can drop an override during automatic recovery after a failed readiness check**. Until back on 8.0, restart services from the Docker host using the full printed command. If the engine is running but not ready, keep calls paused and investigate its PBX/provider connection; do not use the historical Admin restart to retry it. A normal container restart icon does not test saved-image selection.
+
+6. **Return calls only after checks pass.** Restore the recorded PBX destination for a quiet test window, place the agreed test call, verify the intended Agent and two-way audio, and confirm the call appears in **Call History**. If it fails, restore the temporary destination. Keep both recovery copies until you accept the result. Before upgrading again, make a fresh verified backup and run its restore dry run on 7.7.5. A stopped newer service such as the bot must remain stopped; if the preview cannot account for it, keep the installation running and [get upgrade help](../README.md#community-and-support).
+
+### If a recovery command was interrupted
+
+Keep calls blocked and reconnect to the existing tmux/screen session first. Do not start a second updater or remove transaction files. If the restore process has actually ended, rerun the **identical restore paths** with `--dry-run`:
+
+```bash
+cd / &&
+bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run
+```
+
+If it reports `state: interrupted_restore`, preserve the printed private `transaction.json` path. In tmux/screen, run the same `--apply` command. It separately asks for **`BACK OUT <transaction suffix>`**; type exactly the phrase it prints. This action first puts back the version that was running **before the interrupted restore**, then returns `backed_out` and exits. It does not continue into a fresh restore. Verify that prior version's source, service images and access before reviewing another restore dry run. Calls remain blocked until readiness is established.
+
+If the transaction is older, incomplete or cannot be verified, stop and [get upgrade help](../README.md#community-and-support) with the printed private record path and the safe cause text. Do not post private record contents or credentials, hand-edit the journal, move the directories back yourself, or keep repeating apply. After an interrupted backup, confirm original services resumed before choosing a new backup path; an existing partial folder is not a verified copy.
+
+### If an old job blocks restore
+
+An old 7.x crash can leave one job recorded as `starting` or `running` after its process has ended. A status label alone is not proof it is safe to restore. First follow [the stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused) on the original Docker server: wait **10 quiet minutes** with no changes to that exact job/log, require no updater or rollback container for this installation (even a **stopped** container can restart), and require the update/control **locks** to be free. If any identity, lock, container or timestamp cannot be verified, stop and [get upgrade help](../README.md#community-and-support).
+
+If the tool identifies that exact stale legacy record, copy its complete **32-character lowercase hexadecimal job ID**, not a 12-character container prefix. Replace the `JOB` value below with that ID. Review the same restore with the explicit exception:
+
+```bash
+JOB=replace-with-the-exact-32-character-job-id
+bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --dry-run --accept-stale-job "$JOB"
+```
+
+This flag **does not cancel**, delete or rewrite the journal. It permits only the named inactive legacy record for the verified installation and local Docker daemon; another active job, recent change, held lock, unavailable Docker or restartable helper still refuses. Apply repeats the checks under its locks and still requires the operator's normal interactive restore confirmation:
+
+```bash
+bash "$TOOLS/scripts/ava-restore-7x.sh" --install "$INSTALL" --backup "$BACKUP" --apply --accept-stale-job "$JOB"
+```
+
+If this restore was interrupted, repeat the same explicit job ID on the back-out command. AVA verifies it again and asks separately for confirmation. Follow the separately printed back-out instructions when `interrupted_restore` is reported.
+
+### Common recovery refusals
+
+| What you see | What to do |
+| --- | --- |
+| Backup folder already exists | Preserve it. Set `BACKUP` to a new path and repeat the dry run. |
+| Parent folder missing | Create the intended private parent, check its actual disk/mount, then retry. Do not create the final backup folder. |
+| Symlinked or overlapping path | Use the real absolute installation/tools/backup paths, outside one another; do not bypass the check. |
+| Not an interactive terminal | Hand `--apply` to the operator in their own tmux/screen terminal. Do not pipe the phrases. |
+| Calls active or state unknown | Keep new routing paused; finish current calls or restore the connection that measures them, then retry the dry run. |
+| File owners cannot be preserved | On a standard root-managed install use its root shell. Keep a rootless service's original owner/socket; otherwise [get upgrade help](../README.md#community-and-support). Do not recursively chown the installation. |
+| Unsupported Compose/storage or incomplete older backup evidence | Keep services unchanged and obtain a compatible recovery plan. A newer backup is useful only after the intended old installation is actually running. |
+| Low disk space | Expand the correct filesystem or use a separate backup disk. Keep original images, old backup and post-upgrade copy. |
 
 ### Update resource and job-directory preflight
 
-The **8.0** Web updater and its rollback require **Docker 23 or later**. The v7.7.5 updater has no such check. Before the first 7.7.5-to-8.0 job, confirm the Docker server version and follow the [operator upgrade instructions](UPGRADE_8.md#before-you-start). If Docker is older or its version cannot be verified, AVA refuses before starting helper or update work. [Upgrade Docker](https://docs.docker.com/engine/install/) and try again from Updates, or use the guarded host CLI: from the installation directory run `agent update --plan`, then `agent update-preflight --services ai_engine,admin_ui` with the selected components. Continue with the normal `agent update` only if its checks pass. The older-Docker host path was verified on native rootless Docker 20.10.24; it does not bypass resource, identity or active-call checks.
+The **8.0** Web updater and its rollback require **Docker 23 or later**. The v7.7.5 updater has no such check. Before the first 7.7.5-to-8.0 job, confirm the Docker server version and follow the [operator upgrade instructions](UPGRADE_8.md#before-you-start). If Docker is older or its version cannot be verified, do not start either the browser or host CLI 7.7.5-to-8.0 update. Follow [Upgrade Docker first](UPGRADE_8.md#if-docker-is-older-than-23), take a fresh verified backup afterwards, and repeat its restore dry run. A historical CLI self-update is not a substitute for checking the Docker server version.
 
 The disk figures below are conservative planning allowances, not measured build minima. Read-only native image-set sizes and the limits of the available build trace are recorded in [Understanding the update capacity check](UPDATER_PREFLIGHT.md). Web preview measurements may be reused for less than 60 seconds; actual writes always run fresh checks.
 
@@ -270,7 +346,7 @@ The disk figures below are conservative planning allowances, not measured build 
 1. Review the selected rebuild services. Before preparing an updater image, AVA checks a 2 GiB Docker-host planning allowance; before reserving a Web job or changing the checkout, it checks the planned rebuild set. Add 6 GiB for the engine, 4 GiB for Admin, and 16 GiB for Local AI. For example, engine plus Admin needs 12 GiB; all three need 28 GiB. Keep at least 2 GiB free on the checkout filesystem for snapshots, or twice the measured private snapshot inputs if larger. These allowances are added together when checkout and Docker storage share a filesystem. These are conservative planning allowances, not universal image-build minima. Large private databases and concurrent builds need additional room. Unselected Local AI images do not add a memory requirement.
 2. If you rebuild Local AI, look for **8 GiB available for the build** on the Docker host. AVA adds the RAM available right now to free swap and checks the total for you. If the check stops the update, add memory or swap and review the plan again. A host with less than 3.5 GiB of installed RAM also needs more physical memory. In our 4 GiB test guest the build ran out of memory without swap and completed with 6 GiB of swap.
 3. Run `agent update-preflight --services ai_engine,admin_ui` on the installation host to check that example set without updating source or images. The CLI embeds the policy; Python 3 is required. The matching checkout script, `python3 cli/internal/updatepreflight/probe.py --project "$PWD" --services ai_engine,admin_ui`, is also suitable before manual recovery. The normal Web error displays measured available and required capacity. The filesystem measurement covers the DockerRootDir backing filesystem; separately mounted cache/blob stores require their own host-side capacity verification. Unsupported storage drivers and external containerd stores are refused. Remote daemons and external build workers are not measured using the Admin container's root filesystem: when their storage cannot be verified, run the check directly on the Docker host or select the ordinary default builder.
-4. Both the normal Admin writer and checkout-owner runner must be able to create, atomically rename and delete a temporary job file in `.agent/updates/jobs`. On rootless Docker these may be different mapped users. If the check refuses, have the installation administrator prepare that exact directory with shared group access and inherited group write for those two participants, then repeat the check. Do not recursively change the checkout owner, make the directory world-writable, or run the updater as root merely to bypass the refusal. A missing rootless spool with different writer identities requires this preparation before a Web update.
+4. Both the normal Admin writer and checkout-owner runner must be able to create, atomically rename and delete a temporary job file in `.agent/updates/jobs`. On rootless Docker these may be different mapped users. If the check refuses, [get upgrade help](../README.md#community-and-support) to prepare that exact directory with shared group access and inherited group write for those two participants, then repeat the check. Do not recursively change the checkout owner, make the directory world-writable, or run the updater as root merely to bypass the refusal. A missing rootless spool with different writer identities requires this preparation before a Web update.
 
 If disk space is short, expand the filesystem or move unrelated files to another disk. Keep running images, rollback images and backups. AVA leaves them and their permissions in place. Build requirements can vary with the compiler, model and platform.
 

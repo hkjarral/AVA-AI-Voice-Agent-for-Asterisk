@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
+import threading
 import sqlite3
 import stat
 import subprocess
@@ -18,16 +20,115 @@ class Refused(Exception):
     """A recovery prerequisite could not be established; no bypass is offered."""
 
 
+RECOVERY_SIGNALS = (signal.SIGHUP, signal.SIGTERM, signal.SIGINT)
+
+
+@contextlib.contextmanager
+def handling_interrupts(handler):
+    # Executable entry points run on the main thread. Library callers may not.
+    if threading.current_thread() != threading.main_thread():
+        yield
+        return
+    previous = {}
+    try:
+        for sig in RECOVERY_SIGNALS:
+            previous[sig] = signal.signal(sig, handler)
+        yield
+    finally:
+        for sig, old in previous.items():
+            signal.signal(sig, old)
+
+
+@contextlib.contextmanager
+def deferred_interrupts():
+    old = signal.pthread_sigmask(signal.SIG_BLOCK, RECOVERY_SIGNALS)
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, old)
+
+
+def finish_cleanup(signum, frame):
+    # Another terminal interrupt must not abandon a partially completed back-out.
+    pass
+
+
 def inside(path, root):
     return path == root or root in path.parents
 
 
+_HASH_SCOPE = threading.local()
+
+
+@contextlib.contextmanager
+def inventory_hash_cache(enabled=True):
+    """Reuse only this stopped operation's unchanged, fd-bound file hashes."""
+    previous = getattr(_HASH_SCOPE, "state", None)
+    metrics = {"hash_reads": 0, "cache_hits": 0, "bytes_hashed": 0}
+    _HASH_SCOPE.state = (
+        {"pid": os.getpid(), "digests": {}, "metrics": metrics} if enabled else None
+    )
+    try:
+        yield metrics
+    finally:
+        _HASH_SCOPE.state = previous
+
+
+def _file_hash_identity(info):
+    return (
+        info.st_dev,
+        info.st_ino,
+        info.st_size,
+        info.st_mtime_ns,
+        info.st_ctime_ns,
+        info.st_mode,
+        info.st_uid,
+        info.st_gid,
+        info.st_nlink,
+    )
+
+
 def digest(path):
-    result = hashlib.sha256()
-    with Path(path).open("rb") as stream:
-        for block in iter(lambda: stream.read(1024 * 1024), b""):
-            result.update(block)
-    return result.hexdigest()
+    state = getattr(_HASH_SCOPE, "state", None)
+    if state is not None and state["pid"] != os.getpid():
+        state = None
+    try:
+        fd = os.open(
+            str(path), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK
+        )
+        with os.fdopen(fd, "rb") as stream:
+            before = os.fstat(stream.fileno())
+            if not stat.S_ISREG(before.st_mode):
+                raise Refused("A recovery hash source is not a regular file.")
+            identity = _file_hash_identity(before)
+            if _file_hash_identity(os.lstat(str(path))) != identity:
+                raise Refused("A recovery hash path changed while being opened.")
+            cached = state["digests"].get(identity) if state is not None else None
+            if cached is None:
+                result = hashlib.sha256()
+                total = 0
+                for block in iter(lambda: stream.read(1024 * 1024), b""):
+                    result.update(block)
+                    total += len(block)
+                value = result.hexdigest()
+            else:
+                value = cached
+            if identity != _file_hash_identity(
+                os.fstat(stream.fileno())
+            ) or identity != _file_hash_identity(os.lstat(str(path))):
+                raise Refused(
+                    "A recovery file changed during hashing; no cached integrity proof is accepted."
+                )
+            if state is not None:
+                if cached is None:
+                    state["digests"][identity] = value
+                    state["metrics"]["hash_reads"] += 1
+                    state["metrics"]["bytes_hashed"] += total
+                else:
+                    state["metrics"]["cache_hits"] += 1
+            return value
+    except OSError as error:
+        raise Refused("A regular recovery file could not be hashed safely.") from error
 
 
 def read_json(path, limit=64 * 1024 * 1024):
@@ -43,8 +144,12 @@ def read_json(path, limit=64 * 1024 * 1024):
 
 def write_json(path, value):
     # Every destination is new. Never overwrite another recovery copy or receipt.
-    with Path(path).open("x", encoding="utf-8") as stream:
-        os.chmod(str(path), 0o600)
+    fd = os.open(
+        str(path),
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+        0o600,
+    )
+    with os.fdopen(fd, "w", encoding="utf-8") as stream:
         json.dump(value, stream, ensure_ascii=True, sort_keys=True, indent=2)
         stream.write("\n")
         stream.flush()
@@ -87,7 +192,7 @@ def run(argv, cwd=None, input_bytes=None, timeout=120):
     ):
         if env.get(name):
             raise Refused(
-                "Custom Git environment needs an administrator-reviewed recovery procedure."
+                "Custom Git settings need a recovery plan. See Community and support in README.md."
             )
     process = subprocess.Popen(
         list(argv),
@@ -110,7 +215,7 @@ def run(argv, cwd=None, input_bytes=None, timeout=120):
     if process.returncode:
         # Command output may contain tokens/private configuration. Never echo it.
         raise Refused(
-            "A required {} command failed; stop and ask your server administrator.".format(
+            "A required {} command failed; stop and follow Community and support in README.md.".format(
                 argv[0]
             )
         )
@@ -273,8 +378,14 @@ def operator_summary(root, source_commit, services, databases):
         login_count = len(users)
     return {
         "source_commit": source_commit,
-        "running_service_images": {s["name"]: s["image_id"] for s in services if s["running"]},
-        "database_counts": {db["path"]: db["counts"] for db in databases if db.get("counts")},
+        "running_service_images": {
+            s["name"]: s["image_id"] for s in services if s["running"]
+        },
+        "database_counts": {
+            db["path"]: db["counts"]
+            for db in databases
+            if db.get("counts") and Path(db["path"]).parts[0] not in {".git", ".agent"}
+        },
         "legacy_login_count": login_count,
     }
 
@@ -286,16 +397,25 @@ def live_counts(root, recorded):
         path = root / relative
         if not inside(path, root) or path.resolve() != path or not path.is_file():
             raise Refused("A recorded database is missing or linked.")
-        if any(Path(str(path) + suffix).is_symlink() for suffix in ("-wal", "-shm", "-journal")):
+        if any(
+            Path(str(path) + suffix).is_symlink()
+            for suffix in ("-wal", "-shm", "-journal")
+        ):
             raise Refused("A database sidecar is linked.")
         counts = {}
         try:
-            with contextlib.closing(sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)) as db:
+            with contextlib.closing(
+                sqlite3.connect(path.as_uri() + "?mode=ro", uri=True)
+            ) as db:
                 db.execute("PRAGMA query_only=ON")
                 for table in expected:
                     if table not in ("agents", "call_records"):
-                        raise Refused("Unexpected database table in the recovery summary.")
-                    counts[table] = db.execute("SELECT count(*) FROM " + table).fetchone()[0]
+                        raise Refused(
+                            "Unexpected database table in the recovery summary."
+                        )
+                    counts[table] = db.execute(
+                        "SELECT count(*) FROM " + table
+                    ).fetchone()[0]
         except sqlite3.Error as exc:
             raise Refused("A recorded database could not be counted.") from exc
         result.append({"path": relative, "counts": counts})
@@ -313,7 +433,8 @@ def _read_manifest(backup):
     value = read_json(backup / "recovery.json")
     if (
         not isinstance(value, dict)
-        or value.get("schema_version") != 1
+        or type(value.get("schema_version")) is not int
+        or value.get("schema_version") not in (1, 2)
         or value.get("complete") is not True
     ):
         raise Refused("Recovery copy is incomplete or uses an unsupported format.")
@@ -506,16 +627,24 @@ def verify_snapshot(backup):
     return value
 
 
+def sync_directory(path):
+    fd = os.open(str(path), os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def recovery_lock_path(install):
+    suffix = hashlib.sha256(str(install).encode()).hexdigest()[:12]
+    return install.parent / (".ava-upgrade-recovery-" + suffix + ".lock")
+
+
 @contextlib.contextmanager
-def recovery_lock(install):
+def recovery_lock(install, owner_path=None):
     install = Path(install)
-    name = (
-        ".ava-upgrade-recovery-"
-        + hashlib.sha256(str(install).encode()).hexdigest()[:12]
-        + ".lock"
-    )
-    path = install.parent / name
-    owner = install.stat()
+    path = recovery_lock_path(install)
+    owner = (owner_path or install).stat()
     try:
         fd = os.open(
             str(path),
@@ -544,7 +673,7 @@ def recovery_lock(install):
             raise Refused(
                 "Another recovery operation is using this installation."
             ) from exc
-        yield
+        yield fd
     finally:
         os.close(fd)
 
@@ -553,7 +682,9 @@ def check_no_active_updates(install):
     jobs = Path(install) / ".agent/updates/jobs"
     if jobs.exists():
         if jobs.is_symlink() or not jobs.is_dir():
-            raise Refused("Update journal layout needs administrator review.")
+            raise Refused(
+                "The update record layout needs review. See Community and support in README.md."
+            )
         paths = list(jobs.glob("*.json"))
         if len(paths) > 1000:
             raise Refused("Update journal inventory exceeds the recovery safety limit.")
@@ -569,7 +700,7 @@ def check_no_active_updates(install):
 
 
 @contextlib.contextmanager
-def updater_locks(install):
+def updater_locks(install, verify_active_jobs=None):
     """Hold original updater leases without following any .agent/updates component."""
     held = []
     directories = []
@@ -627,8 +758,26 @@ def updater_locks(install):
                 raise Refused(
                     "An updater is using this installation; wait for its normal completion."
                 ) from exc
-        check_no_active_updates(install)
-        yield
+        root_info = os.fstat(root)
+        identity = (root_info.st_dev, root_info.st_ino)
+
+        def same_directory():
+            observed = os.lstat(str(install))
+            if (
+                not stat.S_ISDIR(observed.st_mode)
+                or (observed.st_dev, observed.st_ino) != identity
+            ):
+                raise Refused(
+                    "The updater lease directory changed while locks were acquired."
+                )
+
+        same_directory()
+        if verify_active_jobs is None:
+            check_no_active_updates(install)
+        else:
+            verify_active_jobs()
+        same_directory()
+        yield identity
     except OSError as exc:
         raise Refused(
             "Recovery could not acquire the original updater locks without following links."
@@ -724,9 +873,219 @@ def verify_image_archive(path, manifest):
         return validate_image_archive(
             path,
             {row["image_id"] for row in manifest["services"]}
-            | {manifest["helper_image_id"]},
+            | {manifest["helper_image_id"]}
+            | set(compose_image_targets(manifest).values()),
         )
     except ImageArchiveError as exc:
         raise Refused(
             "The saved image archive is not the exact content-only recovery set."
         ) from exc
+
+
+def validate_restore_contract(install, backup, manifest, check_archive=False):
+    """Apply the actual restore static rules before any backup stop/success."""
+    if __package__:
+        from . import restore
+    else:
+        import restore
+    try:
+        value = dict(manifest, complete=True)
+        if not value.get("prior_running") or set(value["prior_running"]) != {
+            row["name"] for row in value["services"] if row.get("running") is True
+        }:
+            raise Refused(
+                "A nonempty exact prior running service set is required; start and verify the intended AVA services before a new backup."
+            )
+        validate_restore_environment(Path(install), value)
+        return restore._validate(
+            Path(install), Path(backup), value, check_archive=check_archive
+        )
+    except restore.Refused as error:
+        raise Refused(
+            "This installation's restart layout is not supported by this restore tool: "
+            + str(error)
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise Refused(
+            "The installation restart mapping is incomplete or malformed."
+        ) from error
+
+
+def model_image_references(model, project):
+    services = model.get("services") if isinstance(model, dict) else None
+    if not isinstance(services, dict) or not services or len(services) > 1000:
+        raise Refused("The saved Compose service/image model cannot be verified.")
+    result = {}
+    for name, service in services.items():
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,100}", name)
+            or not isinstance(service, dict)
+        ):
+            raise Refused("A configured service/image identity is ambiguous.")
+        reference = service.get("image")
+        if not reference and service.get("build"):
+            reference = project + "-" + name
+        if not isinstance(reference, str) or not re.fullmatch(
+            r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,300}", reference
+        ):
+            raise Refused("A configured service has no verified normal image name.")
+        result[name] = reference
+    return result
+
+
+def compose_image_targets(manifest):
+    """Present IDs to archive/retag. None is explicit prior absence, never pull."""
+    bindings = manifest.get("compose_images")
+    if bindings is None:
+        if manifest.get("schema_version") == 2:
+            raise Refused(
+                "This backup format requires complete Compose image-reference evidence."
+            )
+        return {}
+    if not isinstance(bindings, list) or not 1 <= len(bindings) <= 1000:
+        raise Refused("Complete Compose image-reference evidence is malformed.")
+    services, names, result = {}, set(), {}
+    for row in bindings:
+        if not isinstance(row, dict) or set(row) != {
+            "service",
+            "image_name",
+            "image_id",
+        }:
+            raise Refused("Complete Compose image-reference evidence is malformed.")
+        name, reference, image = row["service"], row["image_name"], row["image_id"]
+        if (
+            not isinstance(name, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,100}", name)
+            or name in names
+            or not isinstance(reference, str)
+            or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,300}", reference)
+            or image is not None
+            and (
+                not isinstance(image, str)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+            )
+        ):
+            raise Refused("Complete Compose image-reference evidence is malformed.")
+        if (
+            image_reference_key(reference) in services
+            and services[image_reference_key(reference)] != image
+        ):
+            raise Refused("Configured services disagree about one image name.")
+        if reference.startswith("sha256:") and image is not None and reference != image:
+            raise Refused("Immutable image content does not match its reference.")
+        services[image_reference_key(reference)] = image
+        names.add(name)
+        if image is not None:
+            result[reference] = image
+    by_service = {row["service"]: row for row in bindings}
+    for service in manifest.get("services", []):
+        row = by_service.get(service["name"])
+        if row is None or (image_reference_key(row["image_name"]), row["image_id"]) != (
+            image_reference_key(service["image_name"]),
+            service["image_id"],
+        ):
+            raise Refused(
+                "A saved container disagrees with the complete Compose image-reference evidence."
+            )
+    return result
+
+
+def inspect_local_image(host, reference):
+    """Fixed read-only local Docker endpoint, known absence only on HTTP 404."""
+    import http.client
+    import socket
+    from urllib.parse import quote
+
+    if (
+        not isinstance(host, str)
+        or not host.startswith("unix:///")
+        or any(c in host for c in "\x00\r\n?#")
+        or not isinstance(reference, str)
+        or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/@-]{0,300}", reference)
+    ):
+        raise Refused("The local image-reference query is not safely bound.")
+
+    class LocalConnection(http.client.HTTPConnection):
+        def connect(self):
+            self.sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            self.sock.settimeout(3)
+            self.sock.connect(host[len("unix://") :])
+
+    connection = LocalConnection("localhost", timeout=3)
+    try:
+        connection.request(
+            "GET",
+            "/images/" + quote(reference, safe="") + "/json",
+            headers={"Connection": "close"},
+        )
+        response = connection.getresponse()
+        body = response.read(1024 * 1024 + 1)
+        if len(body) > 1024 * 1024:
+            raise Refused("Local image metadata exceeds the safe bound.")
+        if response.status == 404:
+            return None
+        if response.status != 200:
+            raise Refused(
+                "Local image presence is unavailable; absence cannot be assumed."
+            )
+        value = json.loads(body.decode("utf-8"))
+        image = value.get("Id") if isinstance(value, dict) else None
+        if not isinstance(image, str) or not re.fullmatch(
+            r"sha256:[0-9a-f]{64}", image
+        ):
+            raise Refused("Local image content identity cannot be verified.")
+        return image
+    except (OSError, ValueError, http.client.HTTPException) as error:
+        raise Refused(
+            "Local image presence could not be checked; no absence was assumed."
+        ) from error
+    finally:
+        connection.close()
+
+
+def image_reference_key(reference):
+    if (
+        reference.startswith("sha256:")
+        or "@" in reference
+        or ":" in reference.rsplit("/", 1)[-1]
+    ):
+        return reference
+    return reference + ":latest"
+
+
+def validate_restore_environment(source, manifest):
+    """The normal 7.x restart mapping cannot preserve custom selector files."""
+    path = Path(source) / ".env"
+    if not path.exists() and not path.is_symlink():
+        return
+    info = path.lstat()
+    if not stat.S_ISREG(info.st_mode) or info.st_size > 2 * 1024 * 1024:
+        raise Refused(
+            "A linked or unsupported project environment needs a separate restart plan."
+        )
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeError) as error:
+        raise Refused(
+            "The saved project environment cannot be checked for restart selectors."
+        ) from error
+    for line in lines:
+        match = re.match(
+            r"^\s*(?:export\s+)?(COMPOSE_FILE|COMPOSE_PROFILES|COMPOSE_ENV_FILES|COMPOSE_PROJECT_NAME)\s*=\s*(.*)$",
+            line,
+        )
+        if not match:
+            continue
+        key, value = match.groups()
+        value = value.strip()
+        if value in ("", '""', "''"):
+            continue
+        if (
+            key == "COMPOSE_PROJECT_NAME"
+            and value.strip("\"'") == manifest["installation"]["project"]
+        ):
+            continue
+        raise Refused(
+            "The project environment selects custom Compose files, profiles or project identity; this installation needs a separately verified persistent restart plan."
+        )

@@ -4,6 +4,10 @@ from __future__ import print_function
 import argparse
 from contextlib import contextmanager, ExitStack
 import hashlib
+import fcntl
+import threading
+import time
+from datetime import datetime
 import json
 import os
 from pathlib import Path
@@ -31,15 +35,28 @@ class Refused(Exception):
 
 
 class RestoreFailed(Refused):
-    def __init__(self, recovered, directory):
+    def __init__(self, recovered, directory, cause=None):
         self.recovered = recovered
         self.directory = str(directory)
-        message = (
-            "Restore failed; the post-upgrade source, stable image names and previous running services were recovered."
+        state = (
+            "AVA put the pre-attempt installation back. Check its services before reopening calls."
             if recovered
-            else "Restore failed and automatic back-out could not be verified. Keep calls paused; use the preserved recovery record with your server administrator."
+            else "AVA could not verify the back-out. Keep calls paused and contact AVA support."
         )
-        super(RestoreFailed, self).__init__(message)
+        # Only our operator-safe reasons belong here. Child commands can include credentials.
+        reason = (
+            str(cause)
+            if isinstance(cause, (Refused, InterruptedRestore, common.Refused))
+            else "A recovery step was interrupted or failed."
+        )
+        super().__init__(
+            "Restore failed. "
+            + reason
+            + " "
+            + state
+            + " Private recovery record: "
+            + str(directory / "transaction.json")
+        )
 
 
 def _verify(backup):
@@ -73,6 +90,20 @@ def _state_binding(state):
     }
 
 
+def _configuration_fingerprint(install):
+    fingerprint = hashlib.sha256()
+    for path in [
+        install / ".env",
+        install / "docker-compose.yml",
+        install / "docker-compose.override.yml",
+    ]:
+        if path.exists():
+            if path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
+                raise Refused("Configuration path needs review.")
+            fingerprint.update(path.name.encode() + b"\0" + path.read_bytes())
+    return fingerprint.hexdigest()
+
+
 def _copy_signature(root):
     # The shared inventory includes ACL/xattr hashes as well as hidden files,
     # owners, modes and bounded internal links; do not weaken it for staging.
@@ -83,10 +114,35 @@ def _copy_signature(root):
 
 
 @contextmanager
-def _updater_lock(install):
+def _updater_lock(install, runtime=None, authoritative_install=None):
+    accepted = getattr(runtime, "accept_stale_job", None)
+    authority = (
+        Path(authoritative_install) if authoritative_install is not None else install
+    )
+    proof = (
+        (
+            lambda: runtime._check_update_journal(
+                install, locks_held=True, authoritative_install=authority
+            )
+        )
+        if accepted
+        else None
+    )
+    previous = getattr(runtime, "_stale_lease_owner", None)
     try:
-        with common.updater_locks(install):
-            yield
+        with common.updater_locks(install, verify_active_jobs=proof) as directory_id:
+            if accepted:
+                runtime._stale_lease_owner = (
+                    os.getpid(),
+                    threading.get_ident(),
+                    tuple(directory_id),
+                    str(authority),
+                )
+            try:
+                yield
+            finally:
+                if accepted:
+                    runtime._stale_lease_owner = previous
     except common.Refused as error:
         raise Refused(str(error))
 
@@ -132,10 +188,14 @@ def _archive_tags(path, allowed):
         raise Refused("The saved image archive cannot be verified.")
 
 
-def _validate(install, backup, m):
+def _validate(install, backup, m, check_archive=True):
     if install == backup or install in backup.parents or backup in install.parents:
         raise Refused("Installation and backup paths overlap.")
-    if m.get("schema_version") != 1 or m.get("complete") is not True:
+    if (
+        type(m.get("schema_version")) is not int
+        or m.get("schema_version") not in (1, 2)
+        or m.get("complete") is not True
+    ):
         raise Refused("A complete supported backup is required.")
     binding = m.get("installation", {})
     if binding.get("path") != str(install):
@@ -234,7 +294,14 @@ def _validate(install, backup, m):
         raise Refused(
             "The saved running services have an unverified startup dependency."
         )
-    _archive_tags(backup / "images.tar", set(image_names))
+    try:
+        if (backup / "install").is_dir():
+            common.validate_restore_environment(backup / "install", m)
+        image_names.update(common.compose_image_targets(m))
+    except common.Refused as error:
+        raise Refused(str(error))
+    if check_archive:
+        _archive_tags(backup / "images.tar", set(image_names))
     return image_names
 
 
@@ -346,13 +413,15 @@ def persistent_override(text, spans, mapping):
         )
         return text + section
     if not volume.get("mapping"):
-        raise Refused("Existing volume declaration needs administrator review.")
+        raise Refused(
+            "The existing volume declaration needs review. See Community and support in README.md."
+        )
     missing = {
         key: value for key, value in mapping.items() if key not in volume["children"]
     }
     if missing and volume.get("flow"):
         raise Refused(
-            "A flow-style volume list needs administrator-reviewed persistent merging."
+            "This volume list needs a reviewed merge. See Community and support in README.md."
         )
     for key, name in mapping.items():
         if key not in volume["children"]:
@@ -578,7 +647,15 @@ def _prepare_volumes(stage, plan, runtime, m, attempt):
 class Runtime:
     """Native reads/writes; tests replace this gateway, never contact Docker."""
 
-    def __init__(self, manifest):
+    def __init__(self, manifest, accept_stale_job=None):
+        if accept_stale_job is not None and not re.fullmatch(
+            r"[0-9a-f]{32}", accept_stale_job
+        ):
+            raise Refused(
+                "--accept-stale-job requires the exact 32-character lowercase job ID from Recent Runs."
+            )
+        self.accept_stale_job = accept_stale_job
+        self._stale_lease_owner = None
         self.manifest = manifest
         binding = manifest["installation"]
         self.host = binding["docker_host"]
@@ -683,6 +760,277 @@ class Runtime:
             cwd=binding["path"],
         )
 
+    def verify_interrupted_host(self, original, state):
+        info = _json(self.docker("info", "--format", "{{json .}}"))
+        if (
+            info.get("ID") != self.manifest["installation"]["daemon_id"]
+            or info.get("OSType") != "linux"
+        ):
+            raise Refused("The interrupted restore belongs to another Docker daemon.")
+        sha = (
+            self.run(
+                ["git", "-c", "safe.directory=" + str(original), "rev-parse", "HEAD"],
+                cwd=original,
+            )
+            .decode()
+            .strip()
+        )
+        if (
+            sha != state["source_sha"]
+            or _configuration_fingerprint(original) != state["config_fingerprint"]
+        ):
+            raise Refused(
+                "The preserved checkout no longer matches the interrupted restore."
+            )
+        if self.docker("ps", "-q", "--filter", "name=aava-update-").strip():
+            raise Refused("An updater is still running. Keep calls paused.")
+
+    @contextmanager
+    def _readonly_update_leases(self, install):
+        held = []
+        try:
+            for relative in (".agent", ".agent/updates", ".agent/updates/jobs"):
+                path = install / relative
+                if path.is_symlink() or not path.is_dir():
+                    raise Refused(
+                        "The update journal directories are not verified; no stale job was accepted."
+                    )
+            for name in ("control.lock", "update.lock"):
+                path = install / ".agent/updates" / name
+                try:
+                    fd = os.open(
+                        str(path),
+                        os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | os.O_NONBLOCK,
+                    )
+                except FileNotFoundError:
+                    continue
+                held.append(fd)
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    raise Refused(
+                        "An updater lock is linked or unverified; no stale job was accepted."
+                    )
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except OSError:
+                    raise Refused(
+                        "An updater still holds a lock. Wait for normal completion; no stale job was accepted."
+                    )
+            yield
+        finally:
+            for fd in reversed(held):
+                os.close(fd)
+
+    def _prove_no_updaters(self, install, job_id, authoritative_install=None):
+        expected = self.manifest["installation"]["daemon_id"]
+        roots = {str(install), str(authoritative_install or install)}
+        if _json(self.docker("info", "--format", "{{json .}}")).get("ID") != expected:
+            raise Refused("The Docker daemon changed; no stale job was accepted.")
+        ids = self.docker("ps", "-aq", "--no-trunc").decode().split()
+        if len(ids) > 1000 or any(
+            not re.fullmatch(r"[0-9a-f]{12,64}", cid) for cid in ids
+        ):
+            raise Refused("The complete updater-container observation is unverified.")
+        rows = _json(self.docker("inspect", *ids)) if ids else []
+        if not isinstance(rows, list) or len(rows) != len(ids):
+            raise Refused(
+                "Docker did not return every container; no stale job was accepted."
+            )
+        for row in rows:
+            if (
+                not isinstance(row, dict)
+                or not isinstance(row.get("Id"), str)
+                or not any(row["Id"].startswith(cid) for cid in ids)
+            ):
+                raise Refused(
+                    "Container identity is incomplete; no stale job was accepted."
+                )
+            name = row.get("Name")
+            if not isinstance(name, str) or not name:
+                raise Refused(
+                    "Container names are unverified; no stale job was accepted."
+                )
+            values = {}
+            for value in (row.get("Config") or {}).get("Env") or []:
+                if not isinstance(value, str) or "=" not in value:
+                    raise Refused("Container runner metadata is unverified.")
+                key, content = value.split("=", 1)
+                if key in values:
+                    raise Refused("Container runner metadata is ambiguous.")
+                values[key] = content
+            exact = values.get("AAVA_UPDATE_JOB_ID") == job_id or name.lstrip("/") in {
+                "aava-update-" + job_id[:12],
+                "aava-rollback-" + job_id[:12],
+            }
+            runner = name.lstrip("/").startswith(
+                ("aava-update-", "aava-rollback-")
+            ) or values.get("AAVA_UPDATE_MODE") in {"run", "rollback"}
+            shared_mount = any(
+                mount.get("Type") == "bind"
+                and mount.get("RW") is not False
+                and isinstance(mount.get("Source"), str)
+                and os.path.isabs(mount["Source"])
+                and any(
+                    os.path.commonpath([mount["Source"], root]) == mount["Source"]
+                    for root in roots
+                )
+                for mount in row.get("Mounts") or []
+            )
+            if (
+                exact
+                or runner
+                and (
+                    values.get("PROJECT_ROOT") is None
+                    or values.get("PROJECT_ROOT") in roots
+                    or shared_mount
+                )
+            ):
+                raise Refused(
+                    "Docker still has a matching or potentially live updater, including a stopped container that could restart. No stale job was accepted. Inspect that exact job in Recent Runs."
+                )
+        if _json(self.docker("info", "--format", "{{json .}}")).get("ID") != expected:
+            raise Refused("The Docker daemon changed during the check.")
+
+    def _check_update_journal(
+        self, install, locks_held=False, authoritative_install=None
+    ):
+        authority = (
+            Path(authoritative_install)
+            if authoritative_install is not None
+            else install
+        )
+        if str(authority) != self.manifest["installation"]["path"]:
+            raise Refused(
+                "The stale-job check does not match the authoritative installation path."
+            )
+        if install.is_symlink() or not install.is_dir():
+            raise Refused("The installation path is not a verified directory.")
+        for relative in (".agent", ".agent/updates", ".agent/updates/jobs"):
+            directory = install / relative
+            if not os.path.lexists(str(directory)):
+                return
+            if directory.is_symlink() or not directory.is_dir():
+                raise Refused(
+                    "The update journal has a linked or unverified parent directory."
+                )
+        jobs = install / ".agent/updates/jobs"
+        if not jobs.exists():
+            return
+        if jobs.is_symlink() or not jobs.is_dir():
+            raise Refused("The update journal is not a verified directory.")
+        paths = list(jobs.glob("*.json"))
+        if len(paths) > 2000:
+            raise Refused(
+                "The update record needs review. See Community and support in README.md."
+            )
+        active = []
+        for path in paths:
+            info = path.lstat()
+            if (
+                not stat.S_ISREG(info.st_mode)
+                or info.st_nlink != 1
+                or info.st_size > 2 * 1024 * 1024
+            ):
+                raise Refused("Update journal is linked or unverified.")
+            value = _json(path.read_bytes())
+            if not isinstance(value, dict):
+                raise Refused("Update journal is malformed.")
+            if value.get("status") in {"starting", "running"}:
+                active.append((path, value))
+        if not active:
+            return
+        if len(active) != 1 or active[0][1].get("job_id") != self.accept_stale_job:
+            raise Refused(
+                "An update is still recorded as active. Follow its exact job in Recent Runs. If it has stopped, use --accept-stale-job with that exact ID after reading the guarded recovery requirements; no journal was changed."
+            )
+        path, job = active[0]
+        if (
+            path.stem != self.accept_stale_job
+            or job.get("repo_root") != str(authority)
+            or job.get("type", "update" if job["status"] == "starting" else None)
+            not in {"update", "rollback"}
+            or job.get("runner_daemon_id", self.manifest["installation"]["daemon_id"])
+            != self.manifest["installation"]["daemon_id"]
+            or job["status"] == "running"
+            and not (job.get("pre_update_branch") and job.get("backup_dir_rel"))
+        ):
+            raise Refused(
+                "The requested job's installation, daemon or interrupted-update provenance is unverified."
+            )
+        cutoff = time.time() - 600
+        for key in ("started_at", "heartbeat_at"):
+            raw = job.get(key)
+            if raw is None and key == "heartbeat_at":
+                continue
+            try:
+                if not isinstance(raw, str):
+                    raise ValueError
+                raw = (
+                    raw[:-1] + "+0000"
+                    if raw.endswith("Z")
+                    else re.sub(r"([+-][0-9]{2}):([0-9]{2})$", r"\1\2", raw)
+                )
+                parsed = None
+                for form in ("%Y-%m-%dT%H:%M:%S.%f%z", "%Y-%m-%dT%H:%M:%S%z"):
+                    try:
+                        parsed = datetime.strptime(raw, form)
+                        break
+                    except ValueError:
+                        pass
+                if parsed is None or parsed.timestamp() > cutoff:
+                    raise ValueError
+            except (ValueError, OverflowError, OSError):
+                raise Refused(
+                    "This job is recent or its activity time is unverified. Wait for 10 quiet minutes and inspect Recent Runs before retrying."
+                )
+
+        def activity():
+            observed = {}
+            for index, item in enumerate(jobs.iterdir()):
+                if index >= 10000:
+                    raise Refused("Job activity exceeds the guarded observation limit.")
+                if not item.name.startswith(
+                    (
+                        self.accept_stale_job + ".",
+                        ".preflight-" + self.accept_stale_job + ".",
+                    )
+                ):
+                    continue
+                info = item.lstat()
+                if (
+                    not stat.S_ISREG(info.st_mode)
+                    or info.st_nlink != 1
+                    or info.st_mtime > cutoff
+                ):
+                    raise Refused(
+                        "This job or its logs changed recently. Wait for 10 quiet minutes; no stale job was accepted."
+                    )
+                observed[item.name] = (
+                    info.st_dev,
+                    info.st_ino,
+                    info.st_size,
+                    info.st_mtime_ns,
+                    info.st_ctime_ns,
+                )
+            return observed
+
+        owner = (
+            os.getpid(),
+            threading.get_ident(),
+            tuple(_directory_identity(install)),
+            str(authority),
+        )
+        own_leases = locks_held or self._stale_lease_owner == owner
+        with _no_input() if own_leases else self._readonly_update_leases(install):
+            before = activity()
+            self._prove_no_updaters(
+                install, self.accept_stale_job, authoritative_install=authority
+            )
+            if activity() != before:
+                raise Refused(
+                    "This job changed during the check; no stale job was accepted."
+                )
+
     def snapshot(self, install, manifest):
         info = _json(self.docker("info", "--format", "{{json .}}"))
         if (
@@ -764,7 +1112,11 @@ class Runtime:
                     except ValueError:
                         raise Refused("Engine health port is unverified.")
             services.append(service)
-        for service in manifest["services"] + services:
+        optional = [
+            dict(image_name=name, image_id=image)
+            for name, image in common.compose_image_targets(manifest).items()
+        ]
+        for service in manifest["services"] + services + optional:
             name = service["image_name"]
             if name.startswith("sha256:") or "@sha256:" in name:
                 if service in services:
@@ -776,18 +1128,7 @@ class Runtime:
                 continue
             inspected = _json(self.docker("image", "inspect", name))[0]
             tags[name] = inspected["Id"]
-        jobs = install / ".agent/updates/jobs"
-        if jobs.exists():
-            paths = list(jobs.glob("*.json"))
-            if len(paths) > 2000:
-                raise Refused("Update journal requires administrator review.")
-            for path in paths:
-                if path.stat().st_size > 2 * 1024 * 1024:
-                    raise Refused("Update journal is unverified.")
-                if _json(path.read_bytes()).get("status") in ("starting", "running"):
-                    raise Refused(
-                        "An update is still recorded as active. Resolve that exact job first."
-                    )
+        self._check_update_journal(install)
         if self.docker("ps", "-q", "--filter", "name=aava-update-").strip():
             raise Refused("An updater container is running.")
         source_sha = (
@@ -798,16 +1139,7 @@ class Runtime:
             .decode()
             .strip()
         )
-        fingerprint = hashlib.sha256()
-        for path in [
-            install / ".env",
-            install / "docker-compose.yml",
-            install / "docker-compose.override.yml",
-        ]:
-            if path.exists():
-                if path.is_symlink() or path.stat().st_size > 16 * 1024 * 1024:
-                    raise Refused("Configuration path needs review.")
-                fingerprint.update(path.name.encode() + b"\0" + path.read_bytes())
+        fingerprint = _configuration_fingerprint(install)
         model = _json(
             self.compose(
                 {"installation": manifest["installation"]},
@@ -863,7 +1195,7 @@ class Runtime:
         )
         return {
             "source_sha": source_sha,
-            "config_fingerprint": fingerprint.hexdigest(),
+            "config_fingerprint": fingerprint,
             "installation": dict(manifest["installation"]),
             "services": sorted(services, key=lambda s: s["name"]),
             "prior_running": sorted(s["name"] for s in services if s["running"]),
@@ -873,26 +1205,18 @@ class Runtime:
         }
 
     def preflight(self, install, backup, manifest, current):
-        # Restore uses saved images, never builds. Budget image import plus source
-        # staging and safety headroom on BOTH actual local storage filesystems.
+        # Preserve each allocation's existing reserve, but sum them when source
+        # staging and Docker storage consume the same actual filesystem.
         size = sum(
-            p.stat().st_size
-            for p in (backup / "install").rglob("*")
-            if p.is_file() and not p.is_symlink()
+            path.stat().st_size
+            for path in (backup / "install").rglob("*")
+            if path.is_file() and not path.is_symlink()
         )
         image_size = (backup / "images.tar").stat().st_size
         root = current["info"].get("DockerRootDir")
         if not root or not Path(root).is_absolute():
             raise Refused("Docker storage is unverified.")
-        for path, need in [
-            (install.parent, size + 2 * 1024**3),
-            (Path(root), image_size + 2 * 1024**3),
-        ]:
-            v = os.statvfs(str(path))
-            if v.f_bavail * v.f_frsize < need:
-                raise Refused(
-                    "Insufficient free space for a reversible restore. Expand storage; keep images and backups."
-                )
+        volume_bytes = 0
         if manifest.get("volumes"):
             helper = _json(
                 self.docker("image", "inspect", manifest["helper_image_id"])
@@ -900,14 +1224,28 @@ class Runtime:
             if helper["Id"] != manifest["helper_image_id"]:
                 raise Refused("Exact local volume helper image is unavailable.")
             volume_bytes = sum(
-                _volume_inventory(backup / v["archive"])["bytes"]
-                for v in manifest["volumes"]
+                _volume_inventory(backup / volume["archive"])["bytes"]
+                for volume in manifest["volumes"]
             )
-            v = os.statvfs(str(root))
-            if v.f_bavail * v.f_frsize < image_size + volume_bytes + 2 * 1024**3:
-                raise Refused(
-                    "Insufficient storage for new, separately restored volumes."
-                )
+        devices = {}
+        for path, required in (
+            (install.parent, size + 2 * 1024**3),
+            (Path(root), image_size + volume_bytes + 2 * 1024**3),
+        ):
+            info = os.stat(str(path))
+            if not stat.S_ISDIR(info.st_mode):
+                raise Refused("A recovery storage path is not a verified directory.")
+            space = os.statvfs(str(path))
+            free = space.f_bavail * space.f_frsize
+            previous = devices.get(info.st_dev, {"required": 0, "free": free})
+            devices[info.st_dev] = {
+                "required": previous["required"] + required,
+                "free": min(previous["free"], free),
+            }
+        if any(device["free"] < device["required"] for device in devices.values()):
+            raise Refused(
+                "Insufficient free space for combined recovery storage on one filesystem. Expand storage; keep images, original volumes and backups."
+            )
         for service in manifest["services"]:
             if (
                 service["image_name"].startswith("sha256:")
@@ -1350,38 +1688,303 @@ class Runtime:
                 raise Refused("Restored volume bytes and ownership were not confirmed.")
 
 
-def _host_engine_recreate_command(binding):
+def _host_engine_recreate_command(binding, generated_override=False):
     """Use only the already verified saved host binding, never Admin defaults."""
     install = Path(binding["path"])
     selectors = [
-        "COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_PROFILES",
-        "COMPOSE_PATH_SEPARATOR", "DOCKER_CONTEXT", "DOCKER_HOST",
-        "DOCKER_TLS_VERIFY", "DOCKER_CERT_PATH", "DOCKER_API_VERSION",
+        "COMPOSE_FILE",
+        "COMPOSE_PROJECT_NAME",
+        "COMPOSE_PROFILES",
+        "COMPOSE_PATH_SEPARATOR",
+        "DOCKER_CONTEXT",
+        "DOCKER_HOST",
+        "DOCKER_TLS_VERIFY",
+        "DOCKER_CERT_PATH",
+        "DOCKER_API_VERSION",
     ]
     command = ["env"]
     for key in selectors:
         command.extend(["-u", key])
-    command.extend([
-        "docker", "--host", binding["docker_host"], "compose",
-        "--project-directory", str(install), "--env-file", str(install / ".env"),
-        "-p", binding["project"],
-    ])
-    for filename in binding["compose_files"]:
+    command.extend(
+        [
+            "docker",
+            "--host",
+            binding["docker_host"],
+            "compose",
+            "--project-directory",
+            str(install),
+            "--env-file",
+            str(install / ".env"),
+            "-p",
+            binding["project"],
+        ]
+    )
+    files = list(binding["compose_files"])
+    override = install / "docker-compose.override.yml"
+    if generated_override and not any(install / name == override for name in files):
+        files.append("docker-compose.override.yml")
+    for filename in files:
         command.extend(["-f", str(install / filename)])
-    command.extend([
-        "up", "-d", "--no-deps", "--no-build", "--pull", "never",
-        "--force-recreate", "ai_engine",
-    ])
+    command.extend(
+        [
+            "up",
+            "-d",
+            "--no-deps",
+            "--no-build",
+            "--pull",
+            "never",
+            "--force-recreate",
+            "ai_engine",
+        ]
+    )
     return " ".join(shlex.quote(value) for value in command)
 
 
-def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=None):
+def _directory_identity(path):
+    if path.is_symlink():
+        raise Refused("A recovery directory changed into a link.")
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    if not stat.S_ISDIR(info.st_mode):
+        raise Refused("A recovery directory was replaced.")
+    return [info.st_dev, info.st_ino]
+
+
+def _save_record(path, value):
+    # Keep the last complete record readable across termination or loss of power.
+    with tempfile.NamedTemporaryFile(
+        dir=str(path.parent), prefix=".record-", delete=False
+    ) as temp:
+        temp.write((json.dumps(value, sort_keys=True) + "\n").encode("utf-8"))
+        temp.flush()
+        os.fsync(temp.fileno())
+    os.replace(temp.name, str(path))
+    common.sync_directory(path.parent)
+
+
+def _checkpoint(work, transaction, phase):
+    transaction["phase"] = phase
+    _save_record(work / "transaction.json", transaction)
+
+
+def _manifest_identity(manifest):
+    return hashlib.sha256(
+        json.dumps(manifest, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def _pending_restore(install):
+    records = []
+    candidates = sorted(install.parent.glob(".ava-restore-*"))
+    if len(candidates) > 64:
+        raise Refused(
+            "Too many retained recovery folders. Ask AVA support to review them."
+        )
+    for work in candidates:
+        if work.is_symlink() or not work.is_dir():
+            continue
+        journal = work / "transaction.json"
+        if not journal.exists():
+            continue
+        data = common.read_json(journal, 8 * 1024 * 1024)
+        if not isinstance(data, dict) or data.get("installation") != str(install):
+            continue
+        # Old completed copies are retained as evidence; the tool must never
+        # reinterpret an old incomplete copy as a new post-upgrade installation.
+        if "original_directory_id" not in data:
+            result = work / "result.json"
+            if result.exists():
+                old = common.read_json(result)
+                if isinstance(old, dict) and (
+                    old.get("state") == "restored"
+                    or old.get("post_upgrade_recovered") is True
+                ):
+                    continue
+            raise Refused(
+                "An older incomplete restore needs review. Keep calls paused. Private record: "
+                + str(journal)
+            )
+        if (
+            work.stat().st_uid != os.geteuid()
+            or work.stat().st_mode & 0o077
+            or journal.stat().st_uid != os.geteuid()
+            or journal.stat().st_mode & 0o077
+        ):
+            raise Refused(
+                "Restore records for this installation must be private and owned by the account running recovery."
+            )
+        if data.get("phase") == "restored":
+            result = common.read_json(work / "result.json")
+            if not isinstance(result, dict) or result.get("state") != "restored":
+                raise Refused(
+                    "A completed restore is missing its verified result. Keep calls paused."
+                )
+        if data.get("phase") not in {"restored", "backed_out"}:
+            records.append((work, data))
+    if len(records) > 1:
+        raise Refused("Multiple interrupted restores need review. Keep calls paused.")
+    return records[0] if records else None
+
+
+def _backout_directories(install, work, transaction):
+    original = transaction["original_directory_id"]
+    post = work / "post-upgrade"
+    actual = _directory_identity(install)
+    preserved = _directory_identity(post)
+    if preserved is None:
+        if actual != original:
+            raise Refused("The original checkout identity cannot be verified.")
+    elif preserved != original or (
+        actual is not None and actual != transaction.get("staged_directory_id")
+    ):
+        raise Refused("A checkout at the recovery path has an unverified identity.")
+    return actual, preserved
+
+
+def _back_out(runtime, manifest, install, work, transaction, resume=False):
+    current = dict(transaction["post_upgrade_binding"])
+    post, failed = work / "post-upgrade", work / "failed-restored"
+    actual, preserved = _backout_directories(install, work, transaction)
+    if transaction["phase"] in {"prepared", "staged"}:
+        if preserved is not None:
+            raise Refused("Original installation identity changed before service stop.")
+        _checkpoint(work, transaction, "backed_out")
+        return
+    _checkpoint(work, transaction, "backing_out")
+    if preserved is not None or resume:
+        services = {s["name"]: s for s in current["services"] + manifest["services"]}
+        runtime.stop_partial(
+            {
+                "installation": manifest["installation"],
+                "services": list(services.values()),
+            }
+        )
+    if preserved is not None:
+        with common.deferred_interrupts():
+            if actual is not None:
+                if failed.exists() or failed.is_symlink():
+                    raise Refused("The preserved failed installation already exists.")
+                os.rename(str(install), str(failed))
+            os.rename(str(post), str(install))
+            common.sync_directory(install.parent)
+            common.sync_directory(work)
+    # The running image and its former local :latest tag can legitimately differ.
+    for service in current["services"]:
+        name = service["image_name"]
+        if (
+            service["running"]
+            and not name.startswith("sha256:")
+            and "@sha256:" not in name
+        ):
+            runtime.tag(service["image_id"], name)
+    current["backout"] = True
+    if current["prior_running"]:
+        runtime.start(current, current["prior_running"])
+    runtime.verify(current, current["prior_running"])
+    for name, image in current["tags"].items():
+        runtime.tag(image, name)
+    current["expected_tags"] = dict(current["tags"])
+    runtime.verify(current, current["prior_running"])
+    _checkpoint(work, transaction, "backed_out")
+
+
+def _recover_pending(install, backup, manifest, pending, runtime, apply, confirm):
+    work, journal = pending
+    recorded_job = journal.get("accepted_stale_job")
+    supplied_job = getattr(runtime, "accept_stale_job", None)
+    if recorded_job is not None and (
+        not isinstance(recorded_job, str)
+        or not re.fullmatch(r"[0-9a-f]{32}", recorded_job)
+    ):
+        raise Refused(
+            "The interrupted restore's recorded stale-job choice is malformed. Keep calls paused and retain the private record."
+        )
+    if supplied_job != recorded_job:
+        requirement = (
+            " --accept-stale-job " + recorded_job
+            if recorded_job
+            else " without a new stale-job override"
+        )
+        raise Refused(
+            "This interrupted restore requires the same explicit stale-job choice as the original attempt. Preview and apply again"
+            + requirement
+            + "; no recovery command was dispatched."
+        )
+    if (
+        journal.get("backup") != str(backup)
+        or journal.get("manifest_sha256") != _manifest_identity(manifest)
+        or journal["post_upgrade_binding"].get("installation")
+        != manifest["installation"]
+    ):
+        raise Refused(
+            "An interrupted restore belongs to another backup. Keep calls paused. Private record: "
+            + str(work)
+        )
+    report = {
+        "state": "interrupted_restore",
+        "phase": journal["phase"],
+        "recovery_directory": str(work),
+        "writes_performed": False,
+        "next_step": "Keep calls paused. Use the same restore command with --apply"
+        + (" --accept-stale-job " + recorded_job if recorded_job else "")
+        + " to put the pre-attempt installation back.",
+    }
+    if not apply:
+        return report
+    if not confirm or not confirm("BACK OUT " + work.name[len(".ava-restore-") :]):
+        raise Refused("Back-out was not confirmed.")
+    _, preserved = _backout_directories(install, work, journal)
+    original = work / "post-upgrade" if preserved is not None else install
+    with common.recovery_lock(install, owner_path=original), ExitStack() as locks:
+        if _pending_restore(install) != pending:
+            raise Refused("The interrupted restore record changed. Preview again.")
+        _backout_directories(install, work, journal)
+        paths = [original]
+        if install != original and install.exists():
+            paths.append(install)
+        for path in paths:
+            locks.enter_context(
+                _updater_lock(
+                    path,
+                    runtime=runtime if path == original and recorded_job else None,
+                    authoritative_install=install if path == original else None,
+                )
+            )
+        runtime.verify_interrupted_host(original, journal["post_upgrade_binding"])
+        with common.handling_interrupts(common.finish_cleanup):
+            try:
+                _back_out(runtime, manifest, install, work, journal, resume=True)
+            except Exception as exc:
+                raise RestoreFailed(False, work, exc) from exc
+    return {
+        "state": "backed_out",
+        "writes_performed": True,
+        "recovery_directory": str(work),
+        "next_step": "Verify the installation that was running before this attempt. Keep calls paused until checked.",
+    }
+
+
+def restore(
+    install,
+    backup,
+    apply=False,
+    runtime=None,
+    confirm=None,
+    verifier=None,
+    accept_stale_job=None,
+):
     install, backup = _absolute(install), _absolute(backup)
     verifier = verifier or _verify
     m = verifier(backup)
     targets = _validate(install, backup, m)
-    runtime = runtime or Runtime(m)
+    runtime = runtime or Runtime(m, accept_stale_job=accept_stale_job)
     runtime.assert_platform()
+    pending = _pending_restore(install)
+    if pending:
+        return _recover_pending(install, backup, m, pending, runtime, apply, confirm)
+    _check_image_provenance(backup, m, runtime)
     current = runtime.snapshot(install, m)
     running_tags = {}
     for service in current["services"]:
@@ -1410,7 +2013,9 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
         "image_ids": [s["image_id"] for s in m["services"]],
         "volume_count": len(m.get("volumes") or []),
         "writes_performed": False,
-        "host_engine_recreate_command": _host_engine_recreate_command(m["installation"]),
+        "host_engine_recreate_command": _host_engine_recreate_command(
+            m["installation"], generated_override=bool(volume_plan["volumes"])
+        ),
         "host_restart_warning": (
             "The restored 7.7.5 Admin can drop an override file when an engine "
             "replacement starts but is not ready, then recreate it with different settings. "
@@ -1426,8 +2031,11 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
     phrase = "RESTORE " + m["installation"]["source_sha"][:12]
     if confirm is None or not confirm(phrase):
         raise Refused("Recovery was not confirmed; no change was made.")
-    with _operation_lock(install), _updater_lock(install):
+    with _operation_lock(install), _updater_lock(install, runtime=runtime):
+        if _pending_restore(install):
+            raise Refused("Another restore was interrupted. Run a new preview.")
         verifier(backup)
+        _check_image_provenance(backup, m, runtime)
         fresh = runtime.snapshot(install, m)
         if (
             _state_binding(fresh) != _state_binding(current)
@@ -1439,9 +2047,6 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
         work.chmod(0o700)
         stage = work / "restored"
         post = work / "post-upgrade"
-        failed = work / "failed-restored"
-        stopped = False
-        swapped = False
         transaction = {
             "source_sha": m["installation"]["source_sha"],
             "installation": str(install),
@@ -1449,17 +2054,19 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
             "post_upgrade_binding": _state_binding(current),
             "phase": "prepared",
             "new_volumes": [],
+            "original_directory_id": _directory_identity(install),
+            "backup": str(backup),
+            "manifest_sha256": _manifest_identity(m),
+            "accepted_stale_job": getattr(runtime, "accept_stale_job", None),
         }
-        with (work / "transaction.json").open("x") as record:
-            os.chmod(str(work / "transaction.json"), 0o600)
-            json.dump(transaction, record, sort_keys=True)
-            record.flush()
-            os.fsync(record.fileno())
+        _checkpoint(work, transaction, "prepared")
+        common.sync_directory(install.parent)
         print(
             "Private recovery record: " + str(work / "transaction.json"),
             file=sys.stderr,
         )
         leases = ExitStack()
+        committed = False
         try:
             # cp-a preserves numeric owners and modes, including hidden state.
             subprocess.run(
@@ -1482,15 +2089,26 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
                 raise Refused(
                     "Calls appeared during staging; no services were stopped."
                 )
-            stopped = True
-            runtime.stop(current)
-            os.rename(str(install), str(post))
-            swapped = True
-            os.rename(str(stage), str(install))
-            runtime.load_images(backup / "images.tar")
+            _check_image_provenance(backup, m, runtime)
+            transaction["staged_directory_id"] = _directory_identity(stage)
+            _checkpoint(work, transaction, "staged")
+            _checkpoint(work, transaction, "stopping")
+            with common.deferred_interrupts():
+                runtime.stop(current)
+            _checkpoint(work, transaction, "swapping")
+            with common.deferred_interrupts():
+                os.rename(str(install), str(post))
+                os.rename(str(stage), str(install))
+                common.sync_directory(work)
+                common.sync_directory(install.parent)
+            _checkpoint(work, transaction, "loading_images")
+            with common.deferred_interrupts():
+                runtime.load_images(backup / "images.tar")
+            _checkpoint(work, transaction, "binding_image_names")
             for name, image in targets.items():
                 if not name.startswith("sha256:") and "@sha256:" not in name:
-                    runtime.tag(image, name)
+                    with common.deferred_interrupts():
+                        runtime.tag(image, name)
             state = {
                 "installation": m["installation"],
                 "services": m["services"],
@@ -1512,7 +2130,10 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
                 for name, image in targets.items()
                 if not name.startswith("sha256:") and "@sha256:" not in name
             }
-            runtime.start(state, m["prior_running"])
+            _checkpoint(work, transaction, "starting_services")
+            with common.deferred_interrupts():
+                runtime.start(state, m["prior_running"])
+            _checkpoint(work, transaction, "verifying_services")
             runtime.verify(state, m["prior_running"])
             result = dict(
                 plan,
@@ -1522,51 +2143,27 @@ def restore(install, backup, apply=False, runtime=None, confirm=None, verifier=N
                 recovery_directory=str(work),
                 volume_mapping=volume_mapping,
             )
-            (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-            (work / "result.json").chmod(0o600)
+            with common.deferred_interrupts():
+                _save_record(work / "result.json", result)
+                _checkpoint(work, transaction, "restored")
+                committed = True
             return result
-        except BaseException:
-            recovered = not stopped
-            if stopped:
+        except BaseException as cause:
+            if committed:
+                return result
+            with common.handling_interrupts(common.finish_cleanup):
                 try:
-                    if swapped:
-                        runtime.stop_partial(
-                            {
-                                "installation": m["installation"],
-                                "services": list(
-                                    {
-                                        row["name"]: row
-                                        for row in current["services"] + m["services"]
-                                    }.values()
-                                ),
-                            }
-                        )
-                        if install.exists():
-                            os.rename(str(install), str(failed))
-                        os.rename(str(post), str(install))
-                    # Recreate the previously RUNNING IDs first. A pre-existing
-                    # :latest may already name a different, unstarted build.
-                    for name, image in running_tags.items():
-                        runtime.tag(image, name)
-                    current["backout"] = True
-                    if current["prior_running"]:
-                        runtime.start(current, current["prior_running"])
-                    runtime.verify(current, current["prior_running"])
-                    for name, image in current["tags"].items():
-                        runtime.tag(image, name)
-                    current["expected_tags"] = dict(current["tags"])
-                    runtime.verify(current, current["prior_running"])
+                    _back_out(runtime, m, install, work, transaction)
                     recovered = True
                 except Exception:
                     recovered = False
-            result = {
-                "state": "failed",
-                "post_upgrade_recovered": recovered,
-                "recovery_directory": str(work),
-            }
-            (work / "result.json").write_text(json.dumps(result, indent=2) + "\n")
-            (work / "result.json").chmod(0o600)
-            raise RestoreFailed(recovered, work)
+                result = {
+                    "state": "failed",
+                    "post_upgrade_recovered": recovered,
+                    "recovery_directory": str(work),
+                }
+                _save_record(work / "result.json", result)
+                raise RestoreFailed(recovered, work, cause) from cause
         finally:
             leases.close()
 
@@ -1577,26 +2174,39 @@ def check_restored(install, backup, runtime=None):
     manifest = _verify(backup)
     _validate(install, backup, manifest)
     expected = common.operator_summary(
-        backup / "install", manifest["installation"]["source_sha"], manifest["services"],
+        backup / "install",
+        manifest["installation"]["source_sha"],
+        manifest["services"],
         common.check_sqlite(backup / "install"),
     )
-    if "operator_summary_sha256" in manifest and common.read_json(backup / "operator-summary.json") != expected:
+    if (
+        "operator_summary_sha256" in manifest
+        and common.read_json(backup / "operator-summary.json") != expected
+    ):
         raise Refused("The saved operator summary does not match the verified backup.")
     runtime = runtime or Runtime(manifest)
     runtime.assert_platform()
     current = runtime.snapshot(install, manifest)
     actual = common.operator_summary(
-        install, common.git_identity(install)["sha"], current["services"],
+        install,
+        common.git_identity(install)["sha"],
+        current["services"],
         common.live_counts(install, expected["database_counts"]),
     )
     mismatches = [key for key in expected if expected[key] != actual[key]]
     for service in manifest["services"]:
         name = service["image_name"]
-        if (service["running"] and not name.startswith("sha256:") and "@sha256:" not in name
-                and current["tags"].get(name) != service["image_id"]):
+        if (
+            service["running"]
+            and not name.startswith("sha256:")
+            and "@sha256:" not in name
+            and current["tags"].get(name) != service["image_id"]
+        ):
             mismatches.append("saved image tag for " + service["name"])
     if mismatches:
-        raise Refused("Restored check differs: " + ", ".join(mismatches) + ". Keep calls paused.")
+        raise Refused(
+            "Restored check differs: " + ", ".join(mismatches) + ". Keep calls paused."
+        )
     return {"matches": True, "verified": actual}
 
 
@@ -1607,9 +2217,22 @@ def main(argv=None):
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument("--dry-run", action="store_true")
     modes.add_argument("--apply", action="store_true")
-    modes.add_argument("--check-restored", action="store_true",
-                       help="Compare live source, service images and record counts with the backup.")
+    modes.add_argument(
+        "--check-restored",
+        action="store_true",
+        help="Compare live source, service images and record counts with the backup.",
+    )
+    parser.add_argument(
+        "--accept-stale-job",
+        metavar="JOB_ID",
+        help="Accept only this exact 32-hex interrupted job after 10 quiet minutes, no updater containers and verified exclusive updater locks. Does not cancel or modify the job.",
+    )
     args = parser.parse_args(argv)
+    if args.check_restored and args.accept_stale_job:
+        parser.error("--accept-stale-job applies only to restore --dry-run or --apply")
+    guarded_options = (
+        {"accept_stale_job": args.accept_stale_job} if args.accept_stale_job else {}
+    )
 
     def confirm(phrase):
         if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -1619,15 +2242,29 @@ def main(argv=None):
         )
         return input("Type " + phrase + " to confirm: ").strip() == phrase
 
-    previous_term = signal.signal(signal.SIGTERM, _interrupt) if args.apply else None
     try:
         if args.check_restored:
             print(json.dumps(check_restored(args.install, args.backup), indent=2))
             return 0
-        report = restore(args.install, args.backup, apply=args.apply, confirm=confirm)
+        if args.apply:
+            print(
+                "Use tmux or screen on the Docker host so a disconnected terminal can be reattached.",
+                file=sys.stderr,
+            )
+            with common.handling_interrupts(_interrupt):
+                report = restore(
+                    args.install,
+                    args.backup,
+                    apply=True,
+                    confirm=confirm,
+                    **guarded_options
+                )
+        else:
+            report = restore(args.install, args.backup, **guarded_options)
         print(json.dumps(report, indent=2))
-        print(report["host_restart_warning"], file=sys.stderr)
-        print(report["host_engine_recreate_command"], file=sys.stderr)
+        if "host_restart_warning" in report:
+            print(report["host_restart_warning"], file=sys.stderr)
+            print(report["host_engine_recreate_command"], file=sys.stderr)
         return 0
     except (
         Refused,
@@ -1646,9 +2283,55 @@ def main(argv=None):
             file=sys.stderr,
         )
         return 2
-    finally:
-        if previous_term is not None:
-            signal.signal(signal.SIGTERM, previous_term)
+
+
+def _check_image_provenance(backup, manifest, runtime):
+    """No write, deletion or tag inference for optional services."""
+    bindings = manifest.get("compose_images")
+    try:
+        common.compose_image_targets(manifest)
+        if bindings is None:
+            # Older copies remain readable, but their saved source must prove
+            # every restart image was captured. Never infer absence after 8.0.
+            model = runtime.render_backup(backup, manifest)
+            expected = common.model_image_references(
+                model, manifest["installation"]["project"]
+            )
+            saved = {s["name"]: s["image_name"] for s in manifest["services"]}
+            if set(saved) != set(expected) or any(
+                name not in saved
+                or common.image_reference_key(saved[name])
+                != common.image_reference_key(ref)
+                for name, ref in expected.items()
+            ):
+                raise Refused(
+                    "This older backup has incomplete image evidence for an optional service. No change was made. Keep the backup and newer installation; obtain a separately verified image recovery plan."
+                )
+            return
+        model = runtime.render_backup(backup, manifest)
+        expected = common.model_image_references(
+            model, manifest["installation"]["project"]
+        )
+        recorded = {s["service"]: s["image_name"] for s in bindings}
+        if {
+            name: common.image_reference_key(ref) for name, ref in expected.items()
+        } != {name: common.image_reference_key(ref) for name, ref in recorded.items()}:
+            raise Refused(
+                "The saved Compose model does not match its complete image-reference evidence. No change was made."
+            )
+        for row in bindings:
+            if (
+                row["image_id"] is None
+                and common.inspect_local_image(
+                    manifest["installation"]["docker_host"], row["image_name"]
+                )
+                is not None
+            ):
+                raise Refused(
+                    "An optional image name that was absent at backup now exists. AVA will not reuse or delete the newer image automatically. No change was made; obtain a separately verified image recovery plan."
+                )
+    except common.Refused as error:
+        raise Refused(str(error))
 
 
 if __name__ == "__main__":
