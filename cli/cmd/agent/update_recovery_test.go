@@ -22,6 +22,9 @@ func recoveryContext(root, base, target string) *updateContext {
 // run/plan entry points, rather than calling the planner in isolation.
 func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	t.Helper()
+	oldPreflight := checkUpdateResources
+	checkUpdateResources = func(string, []string) error { return nil }
+	t.Cleanup(func() { checkUpdateResources = oldPreflight })
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX Docker CLI shim")
 	}

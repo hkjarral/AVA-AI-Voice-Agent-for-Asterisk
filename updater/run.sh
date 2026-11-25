@@ -804,6 +804,9 @@ run_rollback() {
       compose_changed: (.plan.compose_changed // false)
     }' "${src_state}" 2>/dev/null || jq -cn --argjson fallback_rebuild "${rollback_default_rebuild_json}" '{services_rebuild:$fallback_rebuild,services_restart:[],changed_file_count:null,compose_changed:false}')"
 
+  # Exact rollback set, before source/config restoration or job-state changes.
+  "${BUILTIN_AGENT}" update-preflight --services "$(jq -r '.services_rebuild | join(",")' <<<"${plan_patch}")"
+
   meta_patch="$(jq -n \
     --arg type "rollback" \
     --arg from_job_id "${ROLLBACK_FROM_JOB}" \
@@ -1083,8 +1086,38 @@ run_rollback() {
 }
 
 main() {
-  ensure_dirs
   cd "${PROJECT_ROOT}"
+  if [ "${MODE}" != "plan" ]; then
+    local preflight_output preflight_code preflight_state preflight_tmp
+    if preflight_output="$("${BUILTIN_AGENT}" update-preflight 2>&1)"; then
+      :
+    else
+      preflight_code=$?
+      printf '%s\n' "${preflight_output}" >&2
+      # Capacity can change after Web admission. Keep an already reserved job
+      # terminal without creating a job, checkout, build, or spool directory.
+      if [[ "${JOB_ID}" =~ ^[0-9a-f]{32}$ ]]; then
+        preflight_state="${JOBS_DIR}/${JOB_ID}.json"
+        if [ -f "${preflight_state}" ] && [ ! -L "${preflight_state}" ]; then
+          preflight_tmp="$(mktemp "${JOBS_DIR}/.preflight-${JOB_ID}.XXXXXX")" || preflight_tmp=""
+          if [ -n "${preflight_tmp}" ]; then
+            if jq --arg reason "${preflight_output:0:4000}" --arg ended "$(now_iso)" \
+              '. + {status:"failed",exit_code:2,failed_stage:"resource_preflight",failure_reason:$reason,finished_at:$ended}' \
+              "${preflight_state}" > "${preflight_tmp}"; then
+              # Match normal runner marker readability across the two writers;
+              # only this newly created temporary file changes mode.
+              chmod 0644 "${preflight_tmp}"
+              mv "${preflight_tmp}" "${preflight_state}"
+            else
+              rm -f -- "${preflight_tmp}"
+            fi
+          fi
+        fi
+      fi
+      exit "${preflight_code}"
+    fi
+  fi
+  ensure_dirs
 
   case "${MODE}" in
     plan) run_plan ;;

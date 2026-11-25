@@ -59,6 +59,8 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 # Package the shared build runner independently of the mounted/rollback source.
 COPY cli/internal/buildpolicy/compose-build.sh /usr/local/bin/aava-compose-build
+# Keep resource preflight available after source checkout/rollback, stdlib only.
+COPY cli/internal/updatepreflight/probe.py /usr/local/lib/aava-update-preflight.py
 
 # Copy backend code
 COPY admin_ui/backend/ .

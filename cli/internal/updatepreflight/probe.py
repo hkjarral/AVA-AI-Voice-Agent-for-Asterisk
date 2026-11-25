@@ -1,0 +1,509 @@
+"""Bounded update planning checks. Stdlib only; also embedded in the CLI.
+
+Budgets are conservative planning allowances, not universal build minima. No
+image, builder cache, stopped container, or recovery image is removed here.
+"""
+
+import argparse
+import json
+import os
+import stat
+import socket
+import struct
+import subprocess
+import sys
+import uuid
+
+G = 1024**3
+
+
+class Refusal(Exception):
+    pass
+
+
+def requirements(services):
+    costs = {"ai_engine": 6, "admin_ui": 4, "local_ai_server": 16}
+    if set(services) - costs.keys():
+        raise ValueError("Unknown update image set")
+    return {
+        "disk": (2 + sum(costs[x] for x in set(services))) * G,
+        "local_ai": "local_ai_server" in services,
+    }
+
+
+def assess(required, measured):
+    for key, need in [
+        ("docker_free", required["disk"]),
+        ("project_free", measured.get("snapshot_required", 2 * G)),
+    ]:
+        available = measured[key]
+        if available < need:
+            raise Refusal(
+                f"Update preflight: {key} available {available/G:.2f} GiB; required {need/G:.2f} GiB planning allowance. Expand the filesystem or move unrelated files to another disk, then retry. Keep running and rollback images."
+            )
+    if required["local_ai"]:
+        available = measured["mem_available"] + measured["swap_free"]
+        if measured["mem_total"] < 3.5 * G or available < 8 * G:
+            raise Refusal(
+                f'Update preflight: Local AI build memory available {available/G:.2f} GiB RAM plus free swap; required 8.00 GiB combined and at least 3.50 GiB physical RAM (measured {measured["mem_total"]/G:.2f} GiB). Add swap or memory on the Docker host using its operating-system guidance, then retry. This is a planning threshold, not a universal minimum.'
+            )
+
+
+def check_spool(project):
+    """Probe with the caller's normal identity; never repair or follow links.
+
+    Missing directories are tested in a disposable sibling subtree. A Web caller
+    separately checks the expected runner identity and cold-directory ownership.
+    """
+    project = os.path.abspath(project)
+    root = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = root
+    try:
+        for part in (".agent", "updates", "jobs"):
+            try:
+                next_fd = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
+                )
+            except FileNotFoundError:
+                break
+            except OSError as e:
+                raise Refusal(
+                    "Update preflight: updater spool is a symlink, non-directory or inaccessible. On the installation host, inspect .agent/updates/jobs and give only the normal Admin writer and checkout-owner runner access; do not run the update as root to bypass this check."
+                ) from e
+            if fd != root:
+                os.close(fd)
+            fd = next_fd
+        name = ".preflight-" + uuid.uuid4().hex
+        target = name + "-renamed"
+        try:
+            handle = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=fd,
+            )
+            os.close(handle)
+            os.rename(name, target, src_dir_fd=fd, dst_dir_fd=fd)
+            os.unlink(target, dir_fd=fd)
+        except OSError as e:
+            for candidate in (name, target):
+                try:
+                    os.unlink(candidate, dir_fd=fd)
+                except OSError:
+                    pass
+            raise Refusal(
+                "Update preflight: the normal writer cannot create and atomically rename a job in .agent/updates/jobs (or its existing parent). On the installation host, give the normal Admin writer and checkout-owner runner shared directory access, then retry; no permission repair was performed."
+            ) from e
+    finally:
+        if fd != root:
+            os.close(fd)
+        os.close(root)
+
+
+def check_runner_spool(project):
+    owner = os.stat(project, follow_symlinks=False).st_uid
+    if owner == 0:
+        return  # Matches the normal root-owned-checkout runner path.
+    pending = [os.path.join(project, ".agent")]
+    count = 0
+    while pending:
+        path = pending.pop()
+        count += 1
+        if count > 10000:
+            raise Refusal(
+                "Updater state exceeds the bounded ownership check; inspect it on the installation host before updating."
+            )
+        try:
+            item = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(item.st_mode) or item.st_uid != owner:
+            raise Refusal(
+                "Update preflight: updater-state ownership does not match the checkout-owner runner. Inspect .agent on the installation host using the documented host-CLI recovery; no ownership repair was performed."
+            )
+        if stat.S_ISDIR(item.st_mode):
+            with os.scandir(path) as directory:
+                for entry in directory:
+                    pending.append(entry.path)
+                    if count + len(pending) > 10000:
+                        raise Refusal(
+                            "Updater state exceeds the bounded ownership check; inspect it on the installation host."
+                        )
+
+
+def command(args, timeout=12):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    if result.returncode:
+        raise Refusal(
+            "Update preflight could not verify Docker host resources. Run this update directly on the Docker host with Python 3 and access to its daemon; no build or update has started."
+        )
+    return result.stdout
+
+
+def snapshot_allowance(project):
+    total = 0
+    entries = 0
+    stack = [
+        os.path.join(project, x)
+        for x in (
+            ".env",
+            "config",
+            "data/operator",
+            "data/call_history.db",
+            "data/call_history.db-wal",
+            "secrets",
+        )
+    ]
+    while stack:
+        path = stack.pop()
+        entries += 1
+        if entries > 10000:
+            raise Refusal(
+                "Snapshot inventory exceeds 10000 entries; verify private backup space on the installation host before updating."
+            )
+        try:
+            item = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(item.st_mode):
+            raise Refusal(
+                "Snapshot input contains a symlink; verify the normal private backup paths before updating."
+            )
+        if stat.S_ISDIR(item.st_mode):
+            with os.scandir(path) as directory:
+                for entry in directory:
+                    stack.append(entry.path)
+                    if len(stack) + entries > 10000:
+                        raise Refusal(
+                            "Snapshot inventory exceeds 10000 entries; verify private backup space before updating."
+                        )
+        elif stat.S_ISREG(item.st_mode):
+            total += item.st_size
+        else:
+            raise Refusal(
+                "Snapshot input is not an ordinary file or directory; verify private backup paths before updating."
+            )
+    return max(2 * G, 2 * total)
+
+
+def memory(path):
+    with open(path, encoding="ascii") as stream:
+        rows = dict(line.split(":", 1) for line in stream if ":" in line)
+    return {
+        key: int(rows[key].split()[0]) * 1024
+        for key in ("MemTotal", "MemAvailable", "SwapFree")
+    }
+
+
+def free(path):
+    s = os.statvfs(path)
+    return s.f_bavail * s.f_frsize
+
+
+def measure_local(info, project):
+    sentinel = os.path.join(info["DockerRootDir"], "engine-id")
+    mem_path = "/proc/meminfo"
+    try:
+        with open(sentinel, encoding="ascii") as stream:
+            if stream.read(256).strip() != info["ID"]:
+                raise Refusal(
+                    "Docker host identity does not match the local filesystem; use direct Docker-host preflight."
+                )
+    except OSError:
+        # Legacy daemons have no engine-id. Only a native Linux dockerd peer,
+        # reached through the exact CLI endpoint, proves its mount namespace.
+        endpoint = (
+            os.environ.get("DOCKER_HOST")
+            if not os.environ.get("DOCKER_CONTEXT")
+            else None
+        )
+        endpoint = endpoint or json.loads(
+            command(
+                [
+                    "docker",
+                    "context",
+                    "inspect",
+                    "--format",
+                    "{{json .Endpoints.docker.Host}}",
+                ]
+            )
+        )
+        if not endpoint.startswith("unix://") or not hasattr(socket, "SO_PEERCRED"):
+            raise Refusal(
+                "Docker host filesystem is not locally verifiable. Run agent update directly on the Linux Docker host; TCP/forwarded sockets are not host disk evidence."
+            )
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(2)
+            peer.connect(endpoint[7:])
+            pid, _, _ = struct.unpack(
+                "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            )
+        if pid <= 1:
+            raise Refusal(
+                "Docker peer process is outside this namespace; use Docker-host CLI preflight."
+            )
+        with open("/proc/" + str(pid) + "/comm", encoding="ascii") as stream:
+            if stream.read(64).strip() != "dockerd":
+                raise Refusal(
+                    "Docker socket peer is not a directly verifiable dockerd; use Docker-host CLI preflight."
+                )
+        if not info["DockerRootDir"].startswith("/"):
+            raise Refusal("Docker storage path is unknown")
+        sentinel = "/proc/" + str(pid) + "/root" + info["DockerRootDir"]
+        mem_path = "/proc/" + str(pid) + "/root/proc/meminfo"
+        try:
+            os.stat(sentinel)
+        except PermissionError:
+            # Ordinary rootful Docker-group users may read mountinfo but not
+            # /proc/<root-pid>/root. Verify the daemon's storage device before
+            # measuring the same absolute path in this host namespace.
+            root = info["DockerRootDir"]
+            with open("/proc/" + str(pid) + "/mountinfo", encoding="utf-8") as stream:
+                mountinfo = stream.read(2 * 1024 * 1024 + 1)
+            if len(mountinfo) > 2 * 1024 * 1024:
+                raise Refusal(
+                    "Docker host mount inventory exceeds the verification bound"
+                )
+            matches = [
+                line.split()
+                for line in mountinfo.splitlines()
+                if len(line.split()) > 6
+                and (
+                    root == line.split()[4]
+                    or root.startswith(line.split()[4].rstrip("/") + "/")
+                )
+            ]
+            if not matches:
+                raise Refusal("Docker storage mount could not be verified")
+            mount = max(matches, key=lambda fields: len(fields[4]))
+            device = os.stat(root).st_dev
+            if mount[2] != str(os.major(device)) + ":" + str(os.minor(device)):
+                raise Refusal("Docker storage differs from this host filesystem")
+            sentinel = root
+            mem_path = "/proc/meminfo"
+    m = memory(mem_path)
+    return {
+        "docker_free": free(sentinel),
+        "project_free": free(project),
+        "snapshot_required": snapshot_allowance(project),
+        "same_filesystem": os.stat(sentinel).st_dev == os.stat(project).st_dev,
+        "mem_total": m["MemTotal"],
+        "mem_available": m["MemAvailable"],
+        "swap_free": m["SwapFree"],
+    }
+
+
+def check_builder():
+    builder = os.environ.get("BUILDX_BUILDER") or "default"
+    if builder != "default":
+        raise Refusal(
+            "Update preflight: an external/custom build worker is selected. Verify free disk and memory on that worker, or select the ordinary default Docker builder before retrying; daemon free space does not prove worker capacity."
+        )
+    driver = command(
+        ["docker", "buildx", "inspect", builder, "--format", "{{.Driver}}"]
+    ).strip()
+    if driver != "docker":
+        raise Refusal(
+            "Update preflight: build worker filesystem is unknown. Select the ordinary default Docker builder or verify resources on the actual worker; no build started."
+        )
+
+
+def helper(mode, expected_id):
+    if mode in {"spool", "spool-only"}:
+        if mode == "spool-only":
+            check_runner_spool("/project")
+        check_spool("/project")
+        return (
+            {"snapshot_required": snapshot_allowance("/project")}
+            if mode == "spool"
+            else {}
+        )
+    with open("/sentinel", encoding="ascii") as stream:
+        if stream.read(256).strip() != expected_id:
+            raise Refusal("Docker sentinel identity changed; retry preflight.")
+    m = memory("/meminfo")
+    st = os.stat("/project", follow_symlinks=False)
+    return {
+        "docker_free": free("/sentinel"),
+        "project_free": free("/project"),
+        "snapshot_required": 2 * G,
+        "same_filesystem": os.stat("/sentinel").st_dev == os.stat("/project").st_dev,
+        "mem_total": m["MemTotal"],
+        "mem_available": m["MemAvailable"],
+        "swap_free": m["SwapFree"],
+        "project_uid": st.st_uid,
+        "project_gid": st.st_gid,
+        "spool_exists": os.path.isdir("/project/.agent/updates/jobs"),
+    }
+
+
+def measure_web(info, project):
+    # Only reuse this running Admin image, by immutable digest. Never pull/build
+    # a helper to learn whether pulling/building is safe.
+    container = json.loads(
+        command(["docker", "inspect", "--type", "container", "admin_ui"])
+    )[0]
+    local_root = next(
+        (
+            x.split("=", 1)[1]
+            for x in container.get("Config", {}).get("Env", [])
+            if x.startswith("PROJECT_ROOT=")
+        ),
+        "/app/project",
+    )
+    if container.get("Config", {}).get("Labels", {}).get(
+        "com.docker.compose.service"
+    ) != "admin_ui" or not any(
+        x.get("Source") == project and x.get("Destination") == local_root
+        for x in container.get("Mounts", [])
+    ):
+        raise Refusal(
+            "Cannot bind preflight to the running Admin checkout. Use the normal host CLI update."
+        )
+    image = container["Image"]
+    if not image.startswith("sha256:") or len(image) != 71:
+        raise Refusal("Cannot verify the installed Admin image identity.")
+    for path in (project, info["DockerRootDir"]):
+        if not path.startswith("/") or "," in path or "\n" in path:
+            raise Refusal(
+                "Unsupported Docker mount path; use direct host CLI preflight."
+            )
+    # __file__ exists in both packaged Admin checkout and the embedded CLI path.
+    source = globals().get("EMBEDDED_SOURCE")
+    if source is None:
+        with open(__file__, encoding="utf-8") as stream:
+            source = stream.read()
+    base = [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=32",
+        "--memory=64m",
+        "--entrypoint=python3",
+    ]
+    mounts = [
+        "--mount",
+        "type=bind,src=" + project + ",dst=/project,readonly",
+        "--mount",
+        "type=bind,src=" + info["DockerRootDir"] + "/engine-id,dst=/sentinel,readonly",
+        "--mount",
+        "type=bind,src=/proc/meminfo,dst=/meminfo,readonly",
+    ]
+    measured = json.loads(
+        command(
+            base
+            + ["--user=0:0"]
+            + mounts
+            + [image, "-c", source, "--helper", "measure", "--expected-id", info["ID"]]
+        )
+    )
+    if measured["project_uid"] != 0 and os.getuid() != measured["project_uid"]:
+        raise Refusal(
+            "Update preflight: the normal Admin UID differs from the non-root checkout owner. The normal runner refuses mixed-owned updater state; use the documented installation-owner host CLI recovery instead of creating a Web job or changing ownership automatically."
+        )
+    if not measured["spool_exists"] and os.getuid() != measured["project_uid"]:
+        raise Refusal(
+            "Update preflight: job spool is not prepared for both writers. On the installation host, create .agent/updates/jobs with shared access for the normal Admin UID and checkout owner (including inherited group write), then retry. No ownership or permission repair was performed."
+        )
+    # No socket or host-wide mount is given to either writer probe.
+    for index, (uid, gid, groups) in enumerate(
+        [
+            (os.getuid(), os.getgid(), os.getgroups()),
+            (measured["project_uid"], measured["project_gid"], []),
+        ]
+    ):
+        group_args = [a for group in groups for a in ["--group-add", str(group)]]
+        writer = json.loads(
+            command(
+                base
+                + ["--user=" + str(uid) + ":" + str(gid)]
+                + group_args
+                + ["--mount", "type=bind,src=" + project + ",dst=/project"]
+                + [
+                    image,
+                    "-c",
+                    source,
+                    "--helper",
+                    "spool" if index == 0 else "spool-only",
+                ]
+            )
+        )
+        if index == 0:
+            measured["snapshot_required"] = writer.get("snapshot_required", 2 * G)
+    return measured
+
+
+def check_storage_shape(info):
+    if info.get("Driver") not in {"overlay2", "overlayfs", "fuse-overlayfs"}:
+        raise Refusal(
+            "Update preflight: this Docker storage driver is not covered by the planning allowance. Verify build and snapshot capacity on the actual storage backend before using the normal host recovery procedure."
+        )
+    address = (info.get("Containerd") or {}).get("Address")
+    if address and not address.endswith("/docker/containerd/containerd.sock"):
+        raise Refusal(
+            "Update preflight: external containerd storage is not verified by DockerRootDir. Check capacity on the external image store and use host-side recovery; no build started."
+        )
+
+
+def run(project, services):
+    check_builder()
+    info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
+    check_storage_shape(info)
+    try:
+        measured = (
+            measure_web(info, project)
+            if os.environ.get("AAVA_PREFLIGHT_WEB") == "1"
+            else measure_local(info, project)
+        )
+    except (OSError, KeyError, ValueError, Refusal) as e:
+        if os.path.exists("/.dockerenv"):
+            measured = measure_web(info, project)
+        else:
+            raise Refusal(
+                "Update preflight cannot verify this Docker host filesystem from the current process. Run agent update on the Docker host with Python 3 and access to DockerRootDir/engine-id; do not substitute the Admin container root filesystem."
+            ) from e
+    required = requirements(services)
+    if measured.get("same_filesystem"):
+        required["disk"] += measured.get("snapshot_required", 2 * G)
+    assess(required, measured)
+    if os.environ.get("AAVA_PREFLIGHT_WEB") != "1":
+        check_spool(project)
+    return measured
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--project")
+    parser.add_argument("--helper", choices=["measure", "spool", "spool-only"])
+    parser.add_argument("--expected-id", default="")
+    parser.add_argument("--services", default="")
+    args = parser.parse_args()
+    try:
+        if args.helper:
+            print(json.dumps(helper(args.helper, args.expected_id)))
+            return 0
+        if not args.project:
+            raise Refusal("Installation project path is required")
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "measured": run(
+                        args.project, [s for s in args.services.split(",") if s]
+                    ),
+                }
+            )
+        )
+    except (Refusal, OSError, ValueError, subprocess.TimeoutExpired) as e:
+        print(json.dumps({"ok": False, "detail": str(e)}))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

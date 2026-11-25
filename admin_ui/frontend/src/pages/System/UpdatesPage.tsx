@@ -357,6 +357,7 @@ const UpdatesPage = () => {
       `case "$EXPECTED_SHA" in ''|*[!0-9a-f]*) echo 'Missing or malformed rollback source; manual verification required.' >&2; exit 2;; esac`,
       `[ "${'$'}{#EXPECTED_SHA}" -eq 40 ] || { echo 'Missing or malformed rollback source; manual verification required.' >&2; exit 2; }`,
       `[ "$(git rev-parse --verify ${shQuote(`refs/heads/${preBranch}^{commit}`)})" = "$EXPECTED_SHA" ] || { echo 'Rollback source has moved or is unavailable; stop and manually verify the source/offline snapshot.' >&2; exit 2; }`,
+      `python3 cli/internal/updatepreflight/probe.py --project "$REPO" --services ${shQuote(composeTargets.split(' ').join(','))} || { echo 'Recovery stopped. Check the available disk and memory before retrying.' >&2; exit 2; }`,
       `git checkout --no-guess ${shQuote(preBranch)}`,
       `[ "$(git rev-parse --verify HEAD)" = "$EXPECTED_SHA" ] || { echo 'Rollback HEAD mismatch; config not restored.' >&2; exit 2; }`,
       '',

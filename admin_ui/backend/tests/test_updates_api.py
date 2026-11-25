@@ -108,6 +108,7 @@ def test_ephemeral_plan_keeps_success_json_clean_and_surfaces_failure_stderr(
 
 @pytest.mark.asyncio
 async def test_updates_plan_failure_returns_exact_error_and_cli_recovery(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("services.update_preflight.check", lambda *_args: {})
     monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(tmp_path))
     monkeypatch.setattr(
         system,
@@ -614,6 +615,7 @@ def test_ensure_updater_image_for_ref_uses_cached_local_tag(monkeypatch, tmp_pat
 
 
 def test_updater_build_embeds_source_version_in_cli(monkeypatch, tmp_path) -> None:
+    monkeypatch.setattr("services.update_preflight.check", lambda *_args: {})
     captured: dict[str, object] = {}
 
     class MissingImages:

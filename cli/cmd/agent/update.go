@@ -182,16 +182,21 @@ type updatePlanReport struct {
 
 func runUpdate() (retErr error) {
 	printUpdateStep("Preparing update")
-	if updateSelfUpdate {
-		maybeSelfUpdateAndReexec()
-	}
-
 	repoRoot, err := gitShowTopLevel()
 	if err != nil {
 		return err
 	}
 	if err := os.Chdir(repoRoot); err != nil {
 		return fmt.Errorf("failed to chdir to repo root: %w", err)
+	}
+
+	if !updatePlan {
+		if err := checkUpdateResources(repoRoot, nil); err != nil {
+			return err
+		}
+		if updateSelfUpdate {
+			maybeSelfUpdateAndReexec()
+		}
 	}
 
 	ctx := &updateContext{
@@ -224,11 +229,6 @@ func runUpdate() (retErr error) {
 	// Read the baseline under the same lock as the pending action journal.
 	ctx.oldSHA, err = gitRevParse("HEAD")
 	if err != nil {
-		return err
-	}
-
-	printUpdateStep("Creating backups")
-	if err := createUpdateBackups(ctx); err != nil {
 		return err
 	}
 
@@ -323,6 +323,14 @@ func runUpdate() (retErr error) {
 	if err := planDockerActions(ctx); err != nil {
 		return err
 	}
+	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild)); err != nil {
+		return err
+	}
+	printUpdateStep("Creating backups")
+	if err := createUpdateBackups(ctx); err != nil {
+		return err
+	}
+
 	if ctx.pairingTransition {
 		printUpdateInfo("Engine signing requires a coordinated Admin and engine upgrade to attach their trust volume.")
 	}

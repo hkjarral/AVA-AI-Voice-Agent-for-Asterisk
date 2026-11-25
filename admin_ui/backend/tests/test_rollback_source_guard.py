@@ -25,7 +25,10 @@ def checkout(tmp_path, monkeypatch):
     git("commit", "-am", "after")
     after = git("rev-parse", "HEAD")
     monkeypatch.setenv("PROJECT_ROOT", str(tmp_path))
+    from services import update_preflight
+    monkeypatch.setattr(update_preflight, "check", lambda *args: None)
     job = {
+        "plan": {"services_rebuild": ["ai_engine"]},
         "job_id": uuid.uuid4().hex,
         "status": "failed",
         "pre_update_branch": "old-anchor",

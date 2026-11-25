@@ -692,3 +692,18 @@ describe('immutable rollback source', () => {
     expect(script).toContain('a'.repeat(40));
   });
 });
+
+describe('manual recovery capacity guard', () => {
+  it('wraps source restoration and rebuild in the shipped preflight success branch', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+    render(<UpdatesPage />);
+    await check();
+    fireEvent.click(await screen.findByRole('button', { name: 'Copy' }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const commands = writeText.mock.calls[0][0] as string;
+    expect(commands).toContain('python3 cli/internal/updatepreflight/probe.py');
+    expect(commands.indexOf('probe.py')).toBeLessThan(commands.indexOf('git checkout'));
+    expect(commands).toMatch(/probe\.py[^\n]+\|\| \{[^\n]+exit 2/);
+  });
+});

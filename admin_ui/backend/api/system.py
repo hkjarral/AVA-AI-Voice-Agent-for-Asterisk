@@ -4716,6 +4716,8 @@ def _ensure_updater_image_for_sha(
             except Exception:
                 pass
 
+            from services.update_preflight import check as check_update_preflight
+            check_update_preflight(host_project_root)
             build_root = os.getenv("PROJECT_ROOT", "/app/project")
             build_context = build_root
             cleanup_context: Optional[str] = None
@@ -4833,6 +4835,8 @@ def _ensure_updater_image_for_ref(
         except Exception:
             pass
 
+        from services.update_preflight import check as check_update_preflight
+        check_update_preflight(host_project_root)
         remote_repo = _updater_remote_image_repo()
         for t in _updater_pull_tags_for_ref(prefer_pull_ref):
             remote_ref = _validate_docker_image_ref(f"{remote_repo}:{t}")
@@ -5682,6 +5686,8 @@ async def updates_plan(
 
     ref = _validate_git_ref(ref)
     local_changes = _validate_update_local_changes(local_changes)
+    from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, host_root)
     env = {
         "PROJECT_ROOT": host_root,
         "BUILDX_BUILDER": os.environ.get("BUILDX_BUILDER") or "default",
@@ -5727,6 +5733,13 @@ async def updates_plan(
         plan["active_calls"] = None
         plan["active_calls_reachable"] = False
     return UpdatePlanResponse(plan=plan)
+
+
+async def _update_submission_preflight():
+    """Run before a submission-control lease needs to create its lock file."""
+    from services.update_preflight import check as check_update_preflight
+
+    await asyncio.to_thread(check_update_preflight, _project_host_root_from_admin_ui_container())
 
 
 class UpdateRunRequest(BaseModel):
@@ -5791,6 +5804,13 @@ async def updates_run(body: UpdateRunRequest):
     ref = _validate_git_ref(body.ref or "main")
     local_changes = _validate_update_local_changes(body.local_changes)
     cli_path = _validate_cli_install_path(body.cli_install_path)
+    with _update_job_lock():
+        active_job = _find_active_update_job()
+        if active_job:
+            raise HTTPException(409, f"Another update job is already running: {active_job.get('job_id') or 'unknown'}")
+    planned = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=body.checkout, local_changes=local_changes)
+    from services.update_preflight import check as check_update_preflight
+    await asyncio.to_thread(check_update_preflight, host_root, planned.plan.get('services_rebuild', []))
     job_id = uuid.uuid4().hex
 
     with _update_job_lock():
@@ -6001,6 +6021,22 @@ async def updates_rollback(body: UpdateRollbackRequest):
     cli_install_path = _validate_cli_install_path(src_job.get("cli_install_path"))
     force_active_calls = bool(body.force_active_calls)
 
+    source_status = await asyncio.to_thread(_rollback_source_status, src_job)
+    if not source_status["available"]:
+        raise HTTPException(status_code=409, detail=source_status["reason"])
+    from services.update_preflight import check as check_update_preflight
+    saved_plan = src_job.get("plan") or {}
+    rollback_images = [s for s in saved_plan.get("services_rebuild", ()) if include_ui or s != "admin_ui"]
+    restarts = [s for s in saved_plan.get("services_restart", ()) if include_ui or s != "admin_ui"]
+    if not rollback_images and not restarts:
+        rollback_images = ['ai_engine'] + (['admin_ui'] if include_ui else [])
+        try:
+            existing = docker.from_env().containers.list(all=True, filters={'label':'com.docker.compose.service=local_ai_server'})
+            if any(any(m.get('Source') == host_root for m in c.attrs.get('Mounts', [])) or c.attrs.get('Config', {}).get('Labels', {}).get('com.docker.compose.project.working_dir') == host_root for c in existing):
+                rollback_images.append('local_ai_server')
+        except Exception as e:
+            raise HTTPException(409, 'Cannot verify the rollback image set. Check the Docker connection on Home, then retry.') from e
+    await asyncio.to_thread(check_update_preflight, host_root, rollback_images)
     job_id = uuid.uuid4().hex
 
     with _update_job_lock():
