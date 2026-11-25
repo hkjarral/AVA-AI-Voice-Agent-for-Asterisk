@@ -3,10 +3,11 @@ import axios from 'axios';
 import { Button, Field, Select, TextInput, Toggle } from '../ui';
 import { AgentRouteTest } from './AgentRouteTest';
 import { ConnectionCheckList } from './ConnectionCheckList';
+import type { SocketDetection } from './ControlSocketAccess';
 
 type Step = { name: string; outcome: string; detail: string };
 type FileTarget = { target: string; path: string };
-type Detection = { mode: string; already_connected: boolean; guidance: string; missing: string[] };
+type Detection = SocketDetection & { mode: string; already_connected: boolean; guidance: string; missing: string[] };
 type Setup = {
     journal_damaged?: boolean;
     manual_recovery?: Recovery;
@@ -137,6 +138,7 @@ type WizardCallbacks = {
 function SetupTransaction({
     location,
     onRefresh,
+    onSocketCheck,
     onBusyChange,
     onOperation,
     targetAgent,
@@ -148,6 +150,7 @@ function SetupTransaction({
     onExtensionObserved?: (number: string | null) => void;
     location: 'wizard' | 'asterisk';
     onRefresh: () => void;
+    onSocketCheck?: (result?: SocketDetection) => void;
 } & WizardCallbacks) {
     const [extensionAction, setExtensionAction] = useState('keep');
     const [number, setNumber] = useState('');
@@ -176,6 +179,9 @@ function SetupTransaction({
     const [setup, setSetup] = useState<Setup | null>(null);
     const [error, setError] = useState('');
     const [detecting, setDetecting] = useState(true);
+    useEffect(() => {
+        onSocketCheck?.(detecting ? undefined : setup?.detection);
+    }, [detecting, setup, onSocketCheck]);
     const [preview, setPreview] = useState<Preview | null>(null);
     const [consent, setConsent] = useState(false),
         [replace, setReplace] = useState(false);
@@ -665,6 +671,7 @@ export default function SetupPanel({
     onOperation,
 }: { location: 'wizard' | 'asterisk'; canManage: boolean } & WizardCallbacks) {
     const [revision, setRevision] = useState(0);
+    const [socket, setSocket] = useState<SocketDetection>();
     return (
         <div className="min-w-0 space-y-4">
             {canManage && (
@@ -672,10 +679,11 @@ export default function SetupPanel({
                     location={location}
                     onBusyChange={onBusyChange}
                     onOperation={onOperation}
+                    onSocketCheck={setSocket}
                     onRefresh={() => setRevision(n => n + 1)}
                 />
             )}
-            <ConnectionCheckList refresh={revision} />
+            <ConnectionCheckList refresh={revision} socket={canManage ? socket : undefined} />
         </div>
     );
 }

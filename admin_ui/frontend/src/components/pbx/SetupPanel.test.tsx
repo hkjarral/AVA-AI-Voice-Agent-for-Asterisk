@@ -421,3 +421,13 @@ it('presents a copyable internal-only manual phone route on guided installations
     Reflect.deleteProperty(navigator, 'clipboard');
     expect(post).not.toHaveBeenCalled();
 });
+
+it('shows the verified socket owner and clears it after a new detection', async () => {
+    current = {...setup, detection: {...detection, version: '20.0.0', socket_uid: 991, socket_gid: 992, socket_mode: 0o660}};
+    render(<SetupPanel location="asterisk" canManage />);
+    expect(await screen.findByText(/user ID 991 and group ID 992/)).toHaveTextContent('0660');
+    current = {...setup, detection: {...detection, reason: 'helper_package_missing'}};
+    fireEvent.click(screen.getByRole('button', {name: /Run detection again/i}));
+    expect(await screen.findByText(/image includes the PBX helper/)).toBeVisible();
+    expect(screen.queryByText(/user ID 991/)).toBeNull();
+});

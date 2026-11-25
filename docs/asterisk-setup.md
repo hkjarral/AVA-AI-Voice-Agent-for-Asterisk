@@ -24,6 +24,12 @@ A matching setup can be applied again. If an operator has edited an AVA block, r
 
 The short-lived helper uses the running Admin image, a fixed set of operations and the unprivileged Asterisk control-socket owner and group. It mounts the detected configuration directory and control socket. The helper has no network, Linux capabilities or persistent container logs. Admin records the operation in its private state and sends masked evidence to Change History. A successful reload must be followed by Asterisk reporting the expected routes, ARI user or application for that step.
 
+## Verify local control access
+
+Run detection in **System → Asterisk**. When Asterisk answers, **Local Asterisk control access** shows the user ID, group ID and permissions of the socket used by the helper. If detection fails, follow the step for the reported condition. A missing helper image requires an Admin installation check. A separate PBX uses the remote ARI checks.
+
+On the PBX host, compare the control socket owner with the running Asterisk service account. If a restart recreates the socket with different permissions, review the host's managed Asterisk configuration. The `[files]` settings `astctlowner`, `astctlgroup` and `astctlpermissions` control how Asterisk creates its socket. Coordinate persistent changes with the PBX administrator. [Asterisk sample configuration](https://github.com/asterisk/asterisk/blob/20/configs/samples/asterisk.conf.sample)
+
 ## Verify audio
 
 **Route reached** records entry into the selected Agent’s context. **Test audio exchanged** requires the known signal to return on the selected media transport. **A person confirmed two-way audio** records an administrator’s observation after a real call. These checks cover the local path. An outside trunk needs its own end-to-end call.
