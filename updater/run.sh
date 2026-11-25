@@ -606,6 +606,26 @@ run_update() {
   fi
 
   acquire_job_control || exit 2
+  # Fence an explicitly approved failed-build retry before branches or job
+  # metadata are changed. The actual CLI repeats it under the runtime lock.
+  if [ -n "${AAVA_UPDATE_RETRY_BINDING:-}" ]; then
+    local retry_check_output
+    if retry_check_output="$("${BUILTIN_AGENT}" update-retry-check 2>&1)"; then
+      :
+    else
+      # The API already reserved this exact retry. A late refusal is terminal,
+      # not an abandoned starting job, and changes no branch/source/build.
+      JOB_STARTED_AT="$(jq -r '.started_at // empty' "${JOBS_DIR}/${JOB_ID}.json")"
+      JOB_FINISHED_AT="$(now_iso)"
+      JOB_LOG_PATH="${JOBS_DIR}/${JOB_ID}.log"
+      printf '%s\n' "${retry_check_output}" > "${JOB_LOG_PATH}"
+      write_job_state "failed" "2"
+      jq --arg reason "${retry_check_output:0:4000}" '. + {failed_stage:"retry_precheck",failure_reason:$reason}' \
+        "${JOBS_DIR}/${JOB_ID}.json" > "${JOBS_DIR}/${JOB_ID}.json.tmp" \
+        && mv "${JOBS_DIR}/${JOB_ID}.json.tmp" "${JOBS_DIR}/${JOB_ID}.json"
+      exit 2
+    fi
+  fi
 
   JOB_STARTED_AT="$(now_iso)"
   export JOB_STARTED_AT
@@ -621,7 +641,11 @@ run_update() {
   fi
 
   pre_update_branch="aava-pre-update-${JOB_ID}"
-  git -c safe.directory="${PROJECT_ROOT}" branch -f "${pre_update_branch}" HEAD >/dev/null 2>&1 || true
+  if [ -z "${AAVA_UPDATE_RETRY_BINDING:-}" ]; then
+    git -c safe.directory="${PROJECT_ROOT}" branch -f "${pre_update_branch}" HEAD >/dev/null 2>&1 || true
+  fi
+  # Retry's fresh recovery anchor is created by Go only after its exact
+  # expected-state checks and active-call gate hold under the runtime lock.
 
   # Capture desired runtime state before the update can stop or remove a
   # container. Rollback must not infer this state from a partially updated

@@ -181,6 +181,16 @@ type updatePlanReport struct {
 }
 
 func runUpdate() (retErr error) {
+	retry, err := retryBindingFromEnv()
+	if err != nil {
+		return err
+	}
+	if retry != nil && (updateCheckout || updateLocalChanges != "abort" || strings.EqualFold(os.Getenv("AAVA_UPDATE_FORCE_ACTIVE_CALLS"), "true")) {
+		return errors.New("retry requires checkout=false, local-changes=abort and the active-call guard")
+	}
+	if retry != nil && !updatePlan && os.Getenv("AAVA_UPDATE_JOB_ID") != "" && updateBackupID != os.Getenv("AAVA_UPDATE_JOB_ID") {
+		return errors.New("retry backup does not match its reserved job")
+	}
 	printUpdateStep("Preparing update")
 	repoRoot, err := gitShowTopLevel()
 	if err != nil {
@@ -194,8 +204,20 @@ func runUpdate() (retErr error) {
 		if err := checkUpdateResources(repoRoot, nil); err != nil {
 			return fmt.Errorf("Update resource check refused before checkout: %w", err)
 		}
-		if updateSelfUpdate {
+		if updateSelfUpdate && retry == nil {
 			maybeSelfUpdateAndReexec()
+		}
+	}
+	if retry != nil {
+		head, e := gitRevParse("HEAD")
+		if e != nil {
+			return e
+		}
+		if e := validateBuildRetry(repoRoot, retry, head, updateRef, os.Getenv("AAVA_UPDATE_JOB_ID")); e != nil {
+			return e
+		}
+		if e := checkBuildRetryRemote(retry, updateRemote, updateRef); e != nil {
+			return e
 		}
 	}
 
@@ -239,6 +261,12 @@ func runUpdate() (retErr error) {
 		return err
 	}
 
+	if err := validateBuildRetry(ctx.repoRoot, retry, ctx.oldSHA, updateRef, os.Getenv("AAVA_UPDATE_JOB_ID")); err != nil {
+		return err
+	}
+	if err := checkBuildRetryRemote(retry, updateRemote, updateRef); err != nil {
+		return err
+	}
 	tagRef, isTag := normalizeSemverTagRef(updateRef)
 	if isTag {
 		updateRef = tagRef
@@ -246,11 +274,14 @@ func runUpdate() (retErr error) {
 	} else {
 		printUpdateStep(fmt.Sprintf("Fetching %s/%s", updateRemote, updateRef))
 	}
-	if err := gitFetch(updateRemote, updateRef); err != nil {
-		return err
+	if retry == nil {
+		if err := gitFetch(updateRemote, updateRef); err != nil {
+			return err
+		}
+		_ = gitFetchTags(updateRemote)
 	}
-	// Keep tags current so "git describe --tags" reflects newly published versions.
-	_ = gitFetchTags(updateRemote)
+	// Retry rebuilds the already checked-out immutable commit. Its bounded
+	// remote check must match, but it never fetches or advances a mutable ref.
 	targetRemoteRef := fmt.Sprintf("%s/%s", updateRemote, updateRef)
 	targetRev := targetRemoteRef
 	if isTag {
@@ -260,9 +291,14 @@ func runUpdate() (retErr error) {
 	if isTag {
 		targetLabel = updateRef
 	}
-	targetSHA, err := gitRevParse(targetRev)
-	if err != nil {
-		return err
+	targetSHA := ""
+	if retry != nil {
+		targetSHA = retry.TargetSHA
+	} else {
+		targetSHA, err = gitRevParse(targetRev)
+		if err != nil {
+			return err
+		}
 	}
 	ctx.newSHA = targetSHA
 
@@ -330,12 +366,17 @@ func runUpdate() (retErr error) {
 	if err := planDockerActions(ctx); err != nil {
 		return err
 	}
+	if err := validateBuildRetryPlan(ctx, retry); err != nil {
+		return err
+	}
 	if err := checkUpdateResources(ctx.repoRoot, sortedKeys(ctx.servicesToRebuild)); err != nil {
 		return fmt.Errorf("Update resource check refused before checkout: %w", err)
 	}
-	printUpdateStep("Creating backups")
-	if err := createUpdateBackups(ctx); err != nil {
-		return err
+	if retry == nil {
+		printUpdateStep("Creating backups")
+		if err := createUpdateBackups(ctx); err != nil {
+			return err
+		}
 	}
 
 	if ctx.pairingTransition {
@@ -359,6 +400,17 @@ func runUpdate() (retErr error) {
 	localPolicy, err := resolveLocalChangesPolicy(dirty, localFiles)
 	if err != nil {
 		return err
+	}
+	if retry != nil {
+		if dirty {
+			return errors.New("retry refused: working tree changed; use the normal update preview")
+		}
+		if err := createBuildRetryAnchor(retry); err != nil {
+			return err
+		}
+		if err := createUpdateBackups(ctx); err != nil {
+			return err
+		}
 	}
 	if dirty {
 		switch localPolicy {
@@ -444,7 +496,7 @@ func runUpdate() (retErr error) {
 	}
 
 	// The optional image can be unavailable while every mandatory service is healthy.
-	if !strings.EqualFold(strings.TrimSpace(updateRebuild), string(rebuildNone)) {
+	if retry == nil && !strings.EqualFold(strings.TrimSpace(updateRebuild), string(rebuildNone)) {
 		helper := filepath.Join(ctx.repoRoot, "scripts", "optional-bot.sh")
 		if _, err := os.Stat(helper); err == nil {
 			if _, err := runCmd("bash", helper); err != nil {
@@ -555,6 +607,13 @@ func runUpdatePlan(ctx *updateContext) error {
 	}
 	if err := planDockerActions(ctx); err != nil {
 		return err
+	}
+	retry, retryErr := retryBindingFromEnv()
+	if retryErr != nil {
+		return retryErr
+	}
+	if retryErr := validateBuildRetryPlan(ctx, retry); retryErr != nil {
+		return retryErr
 	}
 
 	wouldStash := dirty && localPolicy == localChangesRetain

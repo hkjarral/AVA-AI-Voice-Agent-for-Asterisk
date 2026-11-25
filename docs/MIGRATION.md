@@ -181,6 +181,12 @@ records the later tag authorization and artifact verification.
 4. Both the normal Admin writer and checkout-owner runner must be able to create, atomically rename and delete a temporary job file in `.agent/updates/jobs`. On rootless Docker these may be different mapped users. If the check refuses, have the installation administrator prepare that exact directory with shared group access and inherited group write for those two participants, then repeat the check. Do not recursively change the checkout owner, make the directory world-writable, or run the updater as root merely to bypass the refusal. A missing rootless spool with different writer identities requires this preparation before a Web update.
 
 Resource checks cannot reserve capacity against unrelated activity. A later build failure can still leave the checkout at the target while older containers remain running; inspect the actual job and running versions before recovery.
+### Retrying a verified failed image build
+
+After fixing the reported build or capacity problem, use **Updates → Retry the build** when AVA offers it for the failed run. Review the exact target and service list, then confirm. Retry keeps the same checked-out commit and pending build, requires zero active calls, and stops on tracked local changes. It does not enable a call override or update the host CLI.
+
+AVA refuses Retry if the ref, checkout, pending journal or components changed, another update superseded the failure, or the runner cannot verify the binding. Use a new normal update preview or the documented host recovery instead. Keep the original failed run and its backup: a successful rebuild is followed by the normal service replacement and health checks, and does not itself prove telephone-call readiness.
+
 
 ### Agent greeting and prompt
 

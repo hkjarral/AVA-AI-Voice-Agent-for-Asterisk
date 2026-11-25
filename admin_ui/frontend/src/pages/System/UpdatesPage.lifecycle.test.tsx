@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosError, type AxiosRequestConfig } from 'axios';
@@ -783,4 +783,66 @@ it('can select an interrupted stale job from history after browser state was los
   await screen.findByRole('button', { name: 'Cancel this update and allow rollback' });
   expect(screen.getByRole('button', { name: 'Update running…' })).toBeDisabled();
   expect(axios.post).not.toHaveBeenCalled();
+});
+const retryBinding = { source_job_id: '1'.repeat(32), target_sha: 'b'.repeat(40), checkout_sha: 'b'.repeat(40), pending_sha256: 'd'.repeat(64), services_rebuild: ['ai_engine'], services_restart: [] };
+const retryJob = { ...failedJob, job_id: retryBinding.source_job_id, ref: 'main', include_ui: false, build_retry: { available: true, binding: retryBinding } };
+const retryPlan = () => ({ ...((plan('main').data as { plan: object }).plan), old_sha: retryBinding.checkout_sha, new_sha: retryBinding.target_sha, services_rebuild: ['ai_engine'], services_restart: [], retry_binding: retryBinding });
+
+describe('explicit failed build retry', () => {
+  const setupRetry = () => {
+    loadHistory = async () => ({ data: { jobs: [retryJob] } });
+    loadPlan = async config => config?.params.retry_job_id ? { data: { plan: retryPlan() } } : plan(config?.params.ref || 'v-fixture');
+  };
+  it('previews the exact failure and submits one guarded normal run after confirmation', async () => {
+    setupRetry();
+    vi.mocked(axios.post).mockResolvedValueOnce({ data: { job_id: 'retry-created' } });
+    render(<UpdatesPage />); await check();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry the build' }));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({ retry: retryBinding, checkout: false, local_changes: 'abort', force_active_calls: false, update_cli_host: false }));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({ confirmText: 'Retry the build' }));
+  });
+  it('offers one real retry in the followed job evidence panel without duplicating its history control', async () => {
+    setupRetry();
+    localStorage.setItem('aava_update_job_id', retryJob.job_id);
+    const source = {...retryJob, failed_stage: 'docker_failure', failure_reason: 'An image build failed.'};
+    loadJob = async () => ({data: {job: source, log_tail: 'synthetic'}});
+    vi.mocked(axios.post).mockResolvedValueOnce({data: {job_id: 'retry-created'}});
+    render(<UpdatesPage />); await check();
+    const panel = await screen.findByRole('region', {name: 'Update failure'});
+    expect(screen.getAllByRole('button', {name: 'Retry the build'})).toHaveLength(1);
+    fireEvent.click(within(panel).getByRole('button', {name: 'Retry the build'}));
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({retry: retryBinding})));
+  });
+  it('binds the clicked row rather than the first failed job', async () => {
+    setupRetry();
+    const secondBinding = {...retryBinding, source_job_id: '2'.repeat(32)};
+    const second = {...retryJob, job_id: secondBinding.source_job_id, build_retry: {available: true, binding: secondBinding}};
+    loadHistory = async () => ({data: {jobs: [retryJob, second]}});
+    loadPlan = async config => config?.params.retry_job_id ? {data: {plan: {...retryPlan(), retry_binding: secondBinding}}} : plan(config?.params.ref || 'v-fixture');
+    vi.mocked(axios.post).mockResolvedValueOnce({data: {job_id: 'retry-created'}});
+    render(<UpdatesPage />); await check();
+    const buttons = await screen.findAllByRole('button', {name: 'Retry the build'});
+    expect(buttons).toHaveLength(2);
+    fireEvent.click(buttons[1]);
+    await waitFor(() => expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(axios.post).toHaveBeenCalledWith('/api/system/updates/run', expect.objectContaining({retry: secondBinding}));
+  });
+  it.each(['target', 'busy'] as const)('refuses a %s mismatch before confirmation or POST', async issue => {
+    setupRetry();
+    loadPlan = async config => config?.params.retry_job_id ? { data: { plan: { ...retryPlan(), ...(issue === 'target' ? { new_sha: 'c'.repeat(40) } : { active_calls: 1 }) } } } : plan(config?.params.ref || 'v-fixture');
+    render(<UpdatesPage />); await check();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry the build' }));
+    await screen.findByText(/Retry refused/);
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(mocks.confirm).not.toHaveBeenCalled();
+  });
+  it('does not submit a pending confirmation after unmount', async () => {
+    setupRetry();const consent=deferred<boolean>();mocks.confirm.mockReturnValueOnce(consent.promise);
+    const view=render(<UpdatesPage />);await check();
+    fireEvent.click(await screen.findByRole('button', { name: 'Retry the build' }));
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    view.unmount();await flush(() => consent.resolve(true));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
 });

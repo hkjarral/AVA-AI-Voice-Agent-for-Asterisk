@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, expect, it, vi } from 'vitest';
 import FailedBuildEvidence from './FailedBuildEvidence';
 
 afterEach(cleanup);
@@ -26,4 +26,13 @@ it('shows unavailable evidence for older jobs and does not assert the running ve
     render(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." />);
     expect(screen.getByText(/could not verify/i)).toBeVisible();
     expect(screen.queryByText(/previous containers were still healthy/i)).toBeNull();
+});
+
+it('wires the offered evidence action and disables it during another mutation', () => {
+    const retry = vi.fn();
+    const { rerender } = render(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." evidence={proof} onRetry={retry} />);
+    fireEvent.click(screen.getByRole('button', {name: 'Retry the build'}));
+    expect(retry).toHaveBeenCalledTimes(1);
+    rerender(<FailedBuildEvidence stage="docker_failure" reason="An image build failed." evidence={proof} onRetry={retry} retryDisabled />);
+    expect(screen.getByRole('button', {name: 'Retry the build'})).toBeDisabled();
 });

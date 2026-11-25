@@ -22,6 +22,7 @@ import time
 import uuid
 import yaml
 from services.env_writes import upsert_env_vars
+from services.update_build_retry import RetryBinding
 
 logger = logging.getLogger(__name__)
 
@@ -4893,6 +4894,19 @@ def _ensure_updater_image_for_ref(
     return _ensure_updater_image_for_sha(host_project_root, local_tag)
 
 
+def _pin_retry_runner_image(tag: str) -> str:
+    client = docker.from_env(timeout=10)
+    try:
+        image_id = client.images.get(tag).id
+        if not isinstance(image_id, str) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
+            raise HTTPException(409, "The retry runner image identity cannot be verified.")
+        return image_id
+    finally:
+        close = getattr(client, "close", None)
+        if callable(close):
+            close()
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -4903,6 +4917,7 @@ def _run_updater_ephemeral(
     prefer_pull_ref: Optional[str] = None,
     allow_build: bool = True,
     prepared_image: Optional[str] = None,
+    require_local_image: bool = False,
 ) -> tuple[int, str]:
     """
     Run the updater image as a short-lived container and return (exit_code, stdout/stderr).
@@ -4911,6 +4926,8 @@ def _run_updater_ephemeral(
     """
     import uuid
 
+    if require_local_image and (not prepared_image or not re.fullmatch(r"sha256:[0-9a-f]{64}", prepared_image)):
+        raise HTTPException(409, "Retry requires its verified immutable local runner image.")
     if prepared_image:
         tag = _validate_docker_image_ref(prepared_image)
     else:
@@ -4945,11 +4962,12 @@ def _run_updater_ephemeral(
     # separate BuildKit daemon's registry/metadata resolution.
 
     try:
+        create = client.containers.create if require_local_image else client.containers.run
         if command:
             # NOTE: docker-py will split string commands (like a shell), which breaks `bash -lc "<cmd>"`
             # by making only the first token the `-c` argument (often `set`), and the remainder positional args.
             # Always pass the command as a single argv element so bash receives it as one string.
-            container = client.containers.run(
+            container = create(
                 tag,
                 command=[command],
                 entrypoint=["bash", "-lc"],
@@ -4959,13 +4977,18 @@ def _run_updater_ephemeral(
                 detach=True,
             )
         else:
-            container = client.containers.run(
+            container = create(
                 tag,
                 environment=env,
                 volumes=volumes,
                 name=name,
                 detach=True,
             )
+
+        if require_local_image:
+            if getattr(container, "attrs", {}).get("Image") != tag:
+                raise HTTPException(409, "The created retry runner does not match its verified image; it was not started.")
+            container.start()
 
         wait_error: Optional[Exception] = None
         status = 1
@@ -5682,6 +5705,7 @@ async def updates_plan(
     include_ui: bool = False,
     checkout: bool = True,
     local_changes: str = "ask",
+    retry_job_id: Optional[str] = None,
 ):
     """
     Return a pre-update plan from `agent update --plan --plan-json`.
@@ -5692,6 +5716,29 @@ async def updates_plan(
     local_changes = _validate_update_local_changes(local_changes)
     from services.update_preflight import check as check_update_preflight
     await asyncio.to_thread(check_update_preflight, host_root)
+    retry_binding = None
+    retry_image = None
+    if retry_job_id is not None:
+        from services import update_build_retry as build_retry
+        root = os.getenv("PROJECT_ROOT", "/app/project")
+        status = build_retry.availability(root, retry_job_id, _current_project_head_sha())
+        if not status["available"]:
+            raise HTTPException(409, status["reason"])
+        retry_binding = RetryBinding(**status["binding"])
+        try:
+            source = build_retry.validate(root, retry_binding, _current_project_head_sha())
+            if ref != source.get("ref") or include_ui != bool(source.get("include_ui")) or checkout or local_changes != "abort":
+                raise build_retry.Refusal("Retry uses the recorded ref and components with checkout disabled and local changes aborted.")
+            await asyncio.to_thread(build_retry.require_remote_target, root, ref, retry_binding.target_sha)
+        except build_retry.Refusal as e:
+            raise HTTPException(409, str(e)) from e
+        # Pin helper preparation to the failed commit; never build a newer ref
+        # merely to discover that this retry is stale.
+        retry_image = await asyncio.to_thread(_ensure_updater_image_for_sha, host_root,
+            _updater_image_tag_for_sha(retry_binding.target_sha), require_local_source=True,
+            source_ref=retry_binding.target_sha, source_sha=retry_binding.target_sha)
+        retry_image = await asyncio.to_thread(_pin_retry_runner_image, retry_image)
+
     env = {
         "PROJECT_ROOT": host_root,
         "BUILDX_BUILDER": os.environ.get("BUILDX_BUILDER") or "default",
@@ -5702,6 +5749,14 @@ async def updates_plan(
         "AAVA_UPDATE_CHECKOUT": "true" if checkout else "false",
         "AAVA_UPDATE_LOCAL_CHANGES": local_changes,
     }
+    if retry_binding is not None:
+        import json
+        env["AAVA_UPDATE_RETRY_BINDING"] = json.dumps(retry_binding.model_dump(), separators=(",", ":"))
+        check_code, _ = await asyncio.to_thread(_run_updater_ephemeral, host_root,
+            env=env, command='cd "$PROJECT_ROOT" && exec /usr/local/bin/agent update-retry-check', timeout_sec=30,
+            prepared_image=retry_image, require_local_image=True)
+        if check_code != 0:
+            raise HTTPException(409, "The prepared runner cannot verify this exact failed-build retry. Use host recovery or a new normal update preview.")
     # Capture stdout only so JSON output isn't polluted by installer/self-update hints on stderr.
     code, out = await asyncio.to_thread(
         _run_updater_ephemeral,
@@ -5711,7 +5766,11 @@ async def updates_plan(
         capture_stderr=False,
         prefer_pull_ref=_updater_prefer_pull_ref_for_update_target(ref),
         allow_build=True,
+        prepared_image=retry_image,
+        require_local_image=retry_binding is not None,
     )
+    if code != 0 and retry_binding is not None:
+        raise HTTPException(409, "Retry preview no longer matches the failed build. No checkout or application build was started; use a new normal update preview.")
     if code != 0:
         raise HTTPException(
             status_code=500,
@@ -5736,6 +5795,14 @@ async def updates_plan(
     except Exception:
         plan["active_calls"] = None
         plan["active_calls_reachable"] = False
+    if retry_binding is not None:
+        try:
+            build_retry.validate_plan(retry_binding, plan)
+            build_retry.validate(root, retry_binding, _current_project_head_sha())
+        except build_retry.Refusal as e:
+            raise HTTPException(409, str(e)) from e
+        plan["retry_binding"] = retry_binding.model_dump()
+        plan["retry_runner_image"] = retry_image
     return UpdatePlanResponse(plan=plan)
 
 
@@ -5754,6 +5821,7 @@ class UpdateRunRequest(BaseModel):
     update_cli_host: bool = True
     cli_install_path: Optional[str] = None
     force_active_calls: bool = False
+    retry: Optional[RetryBinding] = None
 
 
 class UpdateRunResponse(BaseModel):
@@ -5832,9 +5900,25 @@ async def updates_run(body: UpdateRunRequest):
         active_job = _find_active_update_job()
         if active_job:
             raise HTTPException(409, f"Another update job is already running: {active_job.get('job_id') or 'unknown'}")
-    planned = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=body.checkout, local_changes=local_changes)
+    retry_image = None
+    if body.retry is not None:
+        from services import update_build_retry as build_retry
+        try:
+            source = build_retry.validate(os.getenv("PROJECT_ROOT", "/app/project"), body.retry, sha)
+            if ref != source.get("ref") or body.include_ui != bool(source.get("include_ui")) or body.checkout or local_changes != "abort" or body.force_active_calls or body.update_cli_host or body.cli_install_path:
+                raise build_retry.Refusal("Retry must retain the recorded ref/components, stop on local changes, and keep checkout, host CLI changes and active-call override disabled.")
+            preview = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=False,
+                local_changes="abort", retry_job_id=body.retry.source_job_id)
+            build_retry.validate_plan(body.retry, preview.plan)
+            if preview.plan.get("retry_binding") != body.retry.model_dump():
+                raise build_retry.Refusal("The reviewed retry binding changed.")
+            retry_image = preview.plan["retry_runner_image"]
+        except build_retry.Refusal as e:
+            raise HTTPException(409, str(e)) from e
+    else:
+        preview = await updates_plan(ref=ref, include_ui=body.include_ui, checkout=body.checkout, local_changes=local_changes)
     from services.update_preflight import check as check_update_preflight
-    await asyncio.to_thread(check_update_preflight, host_root, planned.plan.get('services_rebuild', []))
+    await asyncio.to_thread(check_update_preflight, host_root, preview.plan.get("services_rebuild", []))
     job_id = uuid.uuid4().hex
 
     with _update_job_lock():
@@ -5844,6 +5928,11 @@ async def updates_run(body: UpdateRunRequest):
                 status_code=409,
                 detail=f"Update job {active_job.get('job_id') or 'unknown'} has no confirmed terminal result. Wait for preparation or its actual runner to finish. A saved running job whose runner is gone can use Cancel this update and allow rollback. Starting or incomplete records require verified host recovery if they cannot finish; age alone never releases them.",
             )
+        if body.retry is not None:
+            try:
+                build_retry.validate(os.getenv("PROJECT_ROOT", "/app/project"), body.retry, _current_project_head_sha())
+            except build_retry.Refusal as e:
+                raise HTTPException(409, str(e)) from e
         try:
             from datetime import datetime, timezone
 
@@ -5864,6 +5953,9 @@ async def updates_run(body: UpdateRunRequest):
                 "repo_root": host_root,
                 "force_active_calls": bool(body.force_active_calls),
             }
+            if body.retry is not None:
+                payload["retry"] = body.retry.model_dump()
+                payload["retry_from_job_id"] = body.retry.source_job_id
             _write_update_job_marker(job_id, payload)
         except Exception as e:
             logger.exception("Failed to reserve update job: %s", e)
@@ -5872,14 +5964,17 @@ async def updates_run(body: UpdateRunRequest):
     # the updater from local source so branch-specific updater changes are exercised.
     prefer_pull = _updater_prefer_pull_ref_for_update_target(ref)
     try:
-        tag = await asyncio.to_thread(
-            _ensure_updater_image_for_ref,
-            host_root,
-            tag,
-            prefer_pull_ref=prefer_pull,
-            allow_build=True,
-            source_ref=None if prefer_pull else ref,
-        )
+        if retry_image is not None:
+            tag = retry_image
+        else:
+            tag = await asyncio.to_thread(
+                _ensure_updater_image_for_ref,
+                host_root,
+                tag,
+                prefer_pull_ref=prefer_pull,
+                allow_build=True,
+                source_ref=None if prefer_pull else ref,
+            )
     except HTTPException as e:
         _mark_update_job_failed(job_id, str(e.detail))
         raise
@@ -5910,6 +6005,9 @@ async def updates_run(body: UpdateRunRequest):
         "AAVA_UPDATE_BUILD_CLI_FROM_SOURCE": "true",
         "AAVA_UPDATE_FORCE_ACTIVE_CALLS": "true" if body.force_active_calls else "false",
     }
+    if body.retry is not None:
+        import json
+        env["AAVA_UPDATE_RETRY_BINDING"] = json.dumps(body.retry.model_dump(), separators=(",", ":"))
     if cli_path:
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_path
 
@@ -5919,16 +6017,39 @@ async def updates_run(body: UpdateRunRequest):
         _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
         raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
 
+    known_not_started = False
     try:
-        client.containers.run(
-            tag,
-            environment=env,
-            volumes=volumes,
-            name=name,
-            detach=True,
-            auto_remove=True,
-        )
+        if body.retry is not None:
+            created = client.containers.create(
+                tag,
+                environment=env,
+                volumes=volumes,
+                name=name,
+                detach=True,
+                auto_remove=True,
+            )
+            if getattr(created, "attrs", {}).get("Image") != tag:
+                try:
+                    created.remove(force=False)
+                except Exception:
+                    # Retain the reservation if actual daemon state is uncertain.
+                    raise
+                known_not_started = True
+                raise HTTPException(409, "The created retry runner does not match its approved image; it was not started.")
+            created.start()
+        else:
+            client.containers.run(
+                tag,
+                environment=env,
+                volumes=volumes,
+                name=name,
+                detach=True,
+                auto_remove=True,
+            )
     except Exception:
+        if known_not_started:
+            _mark_update_job_failed(job_id, "Retry runner image mismatch; the unstarted container was removed")
+            raise HTTPException(409, "The created retry runner did not match its approved image. It was removed without starting; review this failed job before any new request.") from None
         # Docker may have created the runner before its reply was lost. Never
         # release the reservation or overwrite a result the runner already wrote.
         logger.warning("Update runner receipt is uncertain for job %s", job_id)
@@ -6330,6 +6451,9 @@ async def updates_history(limit: int = 10):
     selected = [j for _, j in items[:limit]]
     for job in selected:
         job["rollback_source"] = await asyncio.to_thread(_rollback_source_status, job)
+        if isinstance(job.get("build_failure"), dict):
+            from services.update_build_retry import availability
+            job["build_retry"] = await asyncio.to_thread(availability, project_root, job.get("job_id", ""), _current_project_head_sha())
     return UpdateHistoryResponse(jobs=selected)
 
 
@@ -6356,6 +6480,9 @@ async def updates_job(job_id: str):
         tail = _tail_text_file(log_path, max_lines=250)
 
     job["rollback_source"] = await asyncio.to_thread(_rollback_source_status, job)
+    if isinstance(job.get("build_failure"), dict):
+        from services.update_build_retry import availability
+        job["build_retry"] = await asyncio.to_thread(availability, os.getenv("PROJECT_ROOT", "/app/project"), job_id, _current_project_head_sha())
     return UpdateJobResponse(job=job, log_tail=tail)
 
 

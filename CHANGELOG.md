@@ -249,6 +249,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Update capacity checks recognize the default Docker builder using the driver header reported by Buildx.
 - Failed image builds report the observed checkout, operator configuration fingerprint, container image IDs and health before and after the failure. Older jobs show which checks are unavailable.
+- Updates offer an explicit Retry for a verified failed image build, bound to the same target, pending journal and service set, with fresh preview, capacity and active-call checks. Changed or superseded failures require a new review.
+
 - Rollback verifies the saved commit before restoring configuration or changing services. If its source branch moved, Recent Runs keeps the backup visible and explains how to verify an offline recovery.
 - Update status identifies an image build that failed after AVA recovered the operator configuration. When the build log reports a killed compiler, the status directs the operator to check memory and swap.
 

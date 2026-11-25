@@ -16,8 +16,8 @@ function serviceState(service?: Service | null) {
   return <>{fingerprint(service.image)} · {health}</>;
 }
 
-export default function FailedBuildEvidence({stage, reason, evidence}: {
-  stage?: string; reason: string; evidence?: Evidence;
+export default function FailedBuildEvidence({stage, reason, evidence, onRetry, retryDisabled}: {
+  stage?: string; reason: string; evidence?: Evidence; onRetry?: () => void; retryDisabled?: boolean;
 }) {
   const preflight = stage === 'resource_preflight';
   const build = Boolean(evidence) || (stage === 'docker_failure' && reason.startsWith('An image build failed'));
@@ -49,6 +49,8 @@ export default function FailedBuildEvidence({stage, reason, evidence}: {
         <li><strong>Roll back</strong> to restore the previous code and configuration. Open this job in Recent Runs to check whether its saved source is available.</li>
         <li><strong>Retry the build</strong> after freeing the required resources. A Local AI build requires 3.5 GiB of physical RAM and 8 GiB of available memory plus free swap. Allow 2 GiB of Docker storage plus 6 GiB for the engine, 4 GiB for Admin and 16 GiB for Local AI when selected. The preflight also checks space for a backup.</li>
       </ol>
+      {onRetry && <button type="button" onClick={onRetry} disabled={retryDisabled}
+        className="rounded-md border border-border px-3 py-2 hover:bg-accent disabled:opacity-50">Retry the build</button>}
     </>}
   </section>;
 }

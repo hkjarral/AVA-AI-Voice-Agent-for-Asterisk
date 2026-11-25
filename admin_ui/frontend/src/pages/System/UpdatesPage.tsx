@@ -17,7 +17,7 @@ interface PlanQuery {
   localChanges: string;
   checkVersion: number;
 }
-type ReadKey = 'status' | 'branches' | 'history' | 'image' | 'plan' | 'job' | 'log' | 'recovery';
+type ReadKey = 'status' | 'branches' | 'history' | 'image' | 'plan' | 'job' | 'log' | 'recovery' | 'retry';
 
 interface UpdatesStatus {
   local: { branch?: string; head_sha: string; describe: string; deployed_tag?: string | null };
@@ -109,6 +109,9 @@ const canRollbackJob = (job: any, st?: string) =>
   Boolean(job?.pre_update_branch) &&
   Boolean(job?.backup_dir_rel) && job?.rollback_source?.available === true;
 
+const canRetryBuild = (source: any) => source?.status === 'failed' && source?.build_retry?.available === true &&
+  source?.build_retry?.binding?.source_job_id === source?.job_id;
+
 const UpdatesPage = () => {
   const { confirm } = useConfirmDialog();
   const [copiedJobId, setCopiedJobId] = useState<string | null>(null);
@@ -136,6 +139,8 @@ const UpdatesPage = () => {
 
   const [jobId, setJobId] = useState<string | null>(() => localStorage.getItem('aava_update_job_id'));
   const [job, setJob] = useState<any>(null);
+  const jobDataRef = useRef<any>(null);
+  useLayoutEffect(() => { jobDataRef.current = job; }, [job]);
   const [logTail, setLogTail] = useState<string>('');
   const [fullLogLoading, setFullLogLoading] = useState(false);
   const [running, setRunning] = useState(Boolean(jobId));
@@ -546,6 +551,65 @@ const UpdatesPage = () => {
       if (request.isCurrent() && activePlanQuery.current === query) setPlanFailure({ query, message: apiErrorMessage(error, 'Failed to compute update plan') });
     } finally { request.finish(); }
   }, [planQuery, startRead]);
+
+  // Availability is backend-owned; this action performs the normal fresh preview
+  // and confirmation and never repeats an uncertain POST.
+  const retryBuild = async (sourceJob: any) => {
+    if (actionLock.current || running || !canRetryBuild(sourceJob)) return;
+    const request = startRead('retry');
+    if (!request) return;
+    actionLock.current = true;
+    setActionPending(true);
+    setRunError(null);
+    const binding = sourceJob.build_retry.binding;
+    const snapshot = JSON.stringify(binding);
+    const owner = actionView;
+    const ownerJob = jobView;
+    const stillOwned = () => {
+      const current = [jobDataRef.current, ...historyRef.current].find(item => item?.job_id === binding.source_job_id);
+      return request.isCurrent() && activeActionView.current === owner && activeJobView.current === ownerJob &&
+        canRetryBuild(current) && JSON.stringify(current.build_retry.binding) === snapshot;
+    };
+    let submitted = false;
+    try {
+      const response = await axios.get<{ plan: UpdatePlan & { retry_binding?: unknown } }>('/api/system/updates/plan', {
+        params: { ref: sourceJob.ref, include_ui: Boolean(sourceJob.include_ui), checkout: false, local_changes: 'abort', retry_job_id: binding.source_job_id },
+        signal: request.signal, timeout: 120000,
+      });
+      if (!stillOwned()) return;
+      const preview = response.data.plan;
+      if (preview.new_sha !== binding.target_sha || preview.old_sha !== binding.checkout_sha || preview.dirty ||
+          JSON.stringify(preview.services_rebuild) !== JSON.stringify(binding.services_rebuild) ||
+          JSON.stringify(preview.services_restart) !== JSON.stringify(binding.services_restart) ||
+          JSON.stringify(preview.retry_binding) !== snapshot || preview.active_calls_reachable !== true || preview.active_calls !== 0) {
+        throw new Error('Retry refused: target, pending build or call state changed. Use a fresh normal update preview.');
+      }
+      const accepted = await confirm({
+        title: 'Retry this failed build?', confirmText: 'Retry the build', variant: 'default',
+        description: `Failed job: ${binding.source_job_id}\nExact target: ${binding.target_sha}\nWill rebuild: ${binding.services_rebuild.join(', ')}\nWill restart: ${binding.services_restart.join(', ') || 'none'}\nCompose changes: ${preview.compose_changed ? 'yes' : 'no'}\nActive calls: 0\n\nRetry the same pending build with the current capacity check. Checkout switching, local changes, host CLI updates and active-call override remain disabled. Services may restart after the build.`,
+      });
+      if (!accepted || !stillOwned()) return;
+      submitted = true;
+      setSubmissionError(null);
+      setRecoveryNotice(null);
+      const result = await axios.post('/api/system/updates/run', {
+        ref: sourceJob.ref, include_ui: Boolean(sourceJob.include_ui), checkout: false,
+        local_changes: 'abort', update_cli_host: false, force_active_calls: false, retry: binding,
+      });
+      followJob(result.data.job_id);
+    } catch (error) {
+      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
+        const message = apiErrorMessage(error, 'Retry refused. Review the current build and connection before trying again.');
+        if (submitted) setSubmissionError(message);
+        else if (stillOwned()) setRunError(message);
+      }
+    } finally {
+      request.finish();
+      actionLock.current = false;
+      if (mounted.current) setActionPending(false);
+    }
+  };
 
   const fetchFullLog = async () => {
     const owner = jobView;
@@ -1153,7 +1217,8 @@ const UpdatesPage = () => {
           )}
 
           {job?.failure_reason && (
-            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure}/>
+            <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure}
+              onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
           )}
 
           <div className="border border-border rounded-lg bg-card/30 p-3">
@@ -1247,6 +1312,8 @@ const UpdatesPage = () => {
                       <td className="px-3 py-2 font-mono text-xs">{restart || '-'}</td>
                       <td className="px-3 py-2 font-mono text-xs">{files !== '' ? String(files) : '-'}</td>
                       <td className="px-3 py-2">
+                        {canRetryBuild(h) && h.job_id !== jobId && <button type="button" onClick={() => retryBuild(h)} disabled={actionPending || running}
+                          className="rounded-md border border-border px-2 py-1 text-xs hover:bg-accent disabled:opacity-50">Retry the build</button>}
                         {(activeJobId(h) || st === 'stale') && h.job_id !== jobId ? (
                           <button
                             onClick={() => {
