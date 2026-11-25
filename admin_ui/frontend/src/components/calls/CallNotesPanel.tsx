@@ -13,6 +13,8 @@ type Note = {
     callback_number?: string | null;
     due_at?: string | null;
     done: boolean;
+    done_by?: string | null;
+    done_at?: string | null;
     created_at: string;
     updated_at: string;
     can_edit: boolean;
@@ -154,6 +156,9 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
                         {noteKind(note) === 'call_back' && <span>{note.done ? 'Call-back complete' : 'Open call-back request'}</span>}
                         {noteKind(note) === 'follow_up' && <span>{note.done ? 'Follow-up complete' : 'Open follow-up'}</span>}
                     </div>
+                    {note.done && note.done_by && note.done_at && <p className="text-sm">
+                        Completed by {note.done_by} on <time dateTime={note.done_at}>{formatTime(note.done_at)}</time>
+                    </p>}
                     <p className="whitespace-pre-wrap break-words">{note.text}</p>
                     {noteKind(note) === 'call_back' && note.callback_number &&
                         <p className="text-sm">Callback number <span>{note.callback_number}</span></p>}

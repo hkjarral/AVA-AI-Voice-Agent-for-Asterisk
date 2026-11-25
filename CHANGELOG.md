@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call History records who completed a follow-up and when. Chat accepts extra spaces between note command words and preserves the text of the note.
+
 - Reusing a chat note form saves exactly once. A changed submission opens a recovery instruction, while an exact retry preserves any later edits made in Call History.
 
 - Recording links from chat now recheck access after audio preparation. A revoked link, expired ticket or removed call stops playback before any audio is sent.

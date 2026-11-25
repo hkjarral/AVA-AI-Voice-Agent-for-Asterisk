@@ -110,8 +110,8 @@ def test_signed_note_submission_uses_one_grant_and_never_logs_text(site, signed,
     monkeypatch.setattr(call_notes, "add_chat_note", save)
     prompt = stage(signed, "/call note " + ref).json()
     form = prompt["text"].split()[3]
-    private_text = "Synthetic private notes are not an instruction"
-    saved = stage(signed, f"call save {form} call-back {private_text}").json()
+    private_text = "Synthetic private notes  keep internal spacing\nand line breaks"
+    saved = stage(signed, f" call  save\t{form}   call-back\t{private_text} ").json()
     assert saved["text"].startswith("Saved in Call History.")
     assert save.call_args.args == (actor, "fixture-call", private_text)
     assert save.call_args.kwargs == {"kind": "call_back", "request_id": form}

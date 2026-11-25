@@ -18,7 +18,7 @@ describe('Call notes for a named operator', () => {
     it('adds a trimmed note and open follow-up, and marks it done or reopens it against the current version', async () => {
         vi.mocked(axios.get).mockResolvedValue({data:{notes:[]}});
         vi.mocked(axios.post).mockResolvedValue({data:{notes:[original]}});
-        vi.mocked(axios.patch).mockResolvedValueOnce({data:{notes:[{...original, done:true, version:2}]}})
+        vi.mocked(axios.patch).mockResolvedValueOnce({data:{notes:[{...original, done:true, done_by:"Morgan", done_at:"2026-11-25T03:00:00Z", version:2}]}})
             .mockResolvedValueOnce({data:{notes:[{...original, version:3}]}});
         render(<CallNotesPanel recordId="record-1"/>);
         await screen.findByText('No notes on this call yet.');
@@ -34,6 +34,8 @@ describe('Call notes for a named operator', () => {
         expect(input).toHaveValue('');
         fireEvent.click(screen.getByRole('button', {name:'Mark done'}));
         expect(await screen.findByText('Follow-up complete')).toBeVisible();
+        expect(screen.getByText(/Completed by Morgan/)).toBeVisible();
+        expect(screen.getByText(/Completed by Morgan/).querySelector('time')).toHaveAttribute('datetime', '2026-11-25T03:00:00Z');
         expect(axios.patch).toHaveBeenCalledWith(url+'/n1',{done:true, expected_version:1},expect.anything());
         fireEvent.click(screen.getByRole('button', {name:'Reopen'}));
         expect(await screen.findByText('Open follow-up')).toBeVisible();

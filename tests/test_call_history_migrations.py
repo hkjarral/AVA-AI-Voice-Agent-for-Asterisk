@@ -286,6 +286,7 @@ def test_v10_upgrades_preexisting_notes_and_accepts_legacy_writers(db_path, monk
         db.executemany(sql, [('old-note',0,0),('old-task',1,1)])
     assert history.CallHistoryStore(db_path)._initialized
     with closing(sqlite3.connect(db_path)) as db, db:
+        assert db.execute("SELECT done,done_by,done_by_id,done_at FROM call_notes WHERE id='old-task'").fetchone() == (1,None,None,None)
         db.execute(sql,('older-writer',1,0))
         assert db.execute("SELECT id,kind,done,origin,due_at,callback_number FROM call_notes ORDER BY id").fetchall()==[
             ('old-note','note',0,'operator',None,None),('old-task','follow_up',1,'operator',None,None),

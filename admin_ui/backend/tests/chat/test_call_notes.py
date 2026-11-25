@@ -76,7 +76,7 @@ def test_note_lifecycle_with_live_edit_permissions_and_versions(notes):
         "created_at",
         "updated_at",
         "can_edit",
-        "kind", "origin", "due_at", "callback_number",
+        "kind", "origin", "due_at", "callback_number", "done_at", "done_by",
         "version",
     }
     assert (
@@ -344,3 +344,36 @@ def test_invalid_or_forged_followup_metadata_is_not_echoed(notes, changes):
     result=client.post('/api/calls/one/notes',json={"text":"private-canary",**changes})
     assert result.status_code == 422 and "private-canary" not in result.text
     assert "x-private-number" not in result.text and "+12025550110" not in result.text
+
+def test_completion_records_the_actual_operator_and_survives_later_edits(notes):
+    from datetime import datetime
+
+    client, current, people, path, _ = notes
+    base = "/api/calls/one/notes"
+    item = client.post(base, json={"text": "Contact dispatch", "kind": "call_back"}).json()["notes"][0]
+    endpoint = f"{base}/{item['id']}"
+
+    def update(version, **changes):
+        response = client.patch(endpoint, json={"expected_version": version, **changes})
+        response.raise_for_status()
+        return response.json()["notes"][0]
+
+    assert item["done_at"] is None and item["done_by"] is None
+    current[0] = people["manager"]
+    completed = update(1, done=True)
+    stamp = completed["done_at"]
+    assert completed["done_by"] == "manager" and datetime.fromisoformat(stamp).utcoffset().total_seconds() == 0
+    current[0] = people["author"]
+    updated = update(2, text="Dispatch confirmed", done=True)
+    assert (updated["done_by"], updated["done_at"]) == ("manager", stamp)
+    reopened = update(3, done=False)
+    assert reopened["done_at"] is None and reopened["done_by"] is None
+    assert update(4, done=True)["done_by"] == "author"
+    # A supported older writer can reopen without knowing about completion metadata.
+    with sqlite3.connect(path) as db:
+        db.execute("UPDATE call_notes SET done=0 WHERE id=?", (item["id"],))
+        db.execute("UPDATE call_notes SET done=1 WHERE id=?", (item["id"],))
+    legacy = client.get(base).json()["notes"][0]
+    assert legacy["done"] and legacy["done_by"] is None and legacy["done_at"] is None
+    converted = update(5, kind="note")
+    assert not converted["done"] and converted["done_by"] is None and converted["done_at"] is None

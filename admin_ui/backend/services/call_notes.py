@@ -111,7 +111,7 @@ def _record(db, record_id):
 
 def _rows(db, actor, record_id):
     rows = db.execute(
-        """SELECT id,author_id,author_name,text,follow_up,done,created_at,updated_at,version,kind,origin,callback_number,due_at
+        """SELECT id,author_id,author_name,text,follow_up,done,created_at,updated_at,version,kind,origin,callback_number,due_at,done_by,done_at
                          FROM call_notes WHERE record_id=? ORDER BY created_at,id""",
         (record_id,),
     )
@@ -123,6 +123,8 @@ def _rows(db, actor, record_id):
                 "text": r["text"],
                 "follow_up": bool(r["follow_up"]),
                 "done": bool(r["done"]),
+                "done_by": r["done_by"],
+                "done_at": r["done_at"],
                 "kind": r["kind"],
                 "origin": r["origin"],
                 "callback_number": r["callback_number"],
@@ -292,14 +294,19 @@ def edit_note(principal, record_id, note_id, expected_version, changes):
         if changes.get("done") and not follow:
             raise Invalid
         done = follow and changes.get("done", bool(row["done"]))
+        updated = datetime.now(timezone.utc).isoformat()
+        completion = (None, None, None)
+        if done:
+            completion = ((row["done_by"], row["done_by_id"], row["done_at"]) if row["done"]
+                          else (display_id(actor.username, "Operator"), actor.id, updated))
         db.execute(
-            """UPDATE call_notes SET text=?,follow_up=?,done=?,kind=?,callback_number=?,due_at=?,updated_at=?,version=version+1 WHERE id=?""",
+            """UPDATE call_notes SET text=?,follow_up=?,done=?,kind=?,callback_number=?,due_at=?,
+                      done_by=?,done_by_id=?,done_at=?,updated_at=?,version=version+1 WHERE id=?""",
             (
                 changes.get("text", row["text"]),
                 follow,
                 done, kind, number, due,
-                datetime.now(timezone.utc).isoformat(),
-                note_id,
+                *completion, updated, note_id,
             ),
         )
         return _rows(db, actor, record_id)

@@ -195,11 +195,26 @@ def _migrate_v11(conn: sqlite3.Connection) -> None:
         conn.execute("ALTER TABLE call_notes ADD COLUMN request_fingerprint TEXT")
 
 
+def _migrate_v12(conn: sqlite3.Connection) -> None:
+    # Existing completed rows have no reliable author or completion time.
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(call_notes)")}
+    for column in ("done_by", "done_by_id", "done_at"):
+        if column not in columns:
+            conn.execute(f"ALTER TABLE call_notes ADD COLUMN {column} TEXT")
+    # Older clients can reopen an item during a rollback. Do not let the next
+    # completion inherit the previous operator and time.
+    conn.execute("""CREATE TRIGGER IF NOT EXISTS clear_reopened_note_completion
+        AFTER UPDATE OF done ON call_notes WHEN NEW.done=0 AND OLD.done=1
+        BEGIN
+          UPDATE call_notes SET done_by=NULL, done_by_id=NULL, done_at=NULL WHERE id=NEW.id;
+        END""")
+
+
 MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (1, _migrate_v1), (2, _migrate_v2), (3, _migrate_v3), (4, export_outbox.migrate_export),
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
     (7, _migrate_v7), (8, _migrate_v8),
-    (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11),
+    (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11), (12, _migrate_v12),
 ]
 
 

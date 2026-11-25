@@ -11,8 +11,8 @@ from services import call_cards, call_notes, chat_authority, chat_call_feed, cha
 
 
 _HANDLE = re.compile(r"[a-f0-9]{32}")
-_ACTION = re.compile(r"/?call ([a-z]+) ([a-f0-9]{32})(?: ([\s\S]+))?", re.IGNORECASE)
-_PLAIN_ACTION = re.compile(r"call (?:open|list|transcript|listen|note|share|save)(?:\s|$)", re.IGNORECASE)
+_ACTION = re.compile(r"/?call\s+([a-z]+)\s+([a-f0-9]{32})(?:\s+([\s\S]+))?", re.IGNORECASE)
+_PLAIN_ACTION = re.compile(r"call\s+(?:open|list|transcript|listen|note|share|save)(?:\s|$)", re.IGNORECASE)
 UNAVAILABLE = "This call or card is no longer available in this chat. Open AVA Call History to find the call."
 HELP = "Use the call card to open the transcript, listen, or add a note. Send /feed to manage this chat’s feed."
 CHANNEL = {"telegram": "Telegram", "slack": "Slack", "whatsapp": "WhatsApp"}
@@ -258,14 +258,14 @@ async def dispatch(actor, text):
     if not actor.has("calls.content"):
         return _text("Call details require call content access. Ask your AVA administrator to check your permissions.")
     if command == "save" and ref.purpose == "note" and args is not None:
-        kind, space, body = args.partition(" ")
-        kind = kind.casefold()
+        parts = args.split(maxsplit=1)
+        kind = parts[0].casefold()
         types = {"note": "note", "follow-up": "follow_up", "call-back": "call_back"}
-        if not space or kind not in types or not body.strip():
+        if len(parts) != 2 or kind not in types:
             return _text(f"Send {hint} save {token} note followed by your note, or choose follow-up or call-back.")
         try:
             await asyncio.to_thread(
-                call_notes.add_chat_note, actor, ref.record_id, body,
+                call_notes.add_chat_note, actor, ref.record_id, parts[1],
                 kind=types[kind], request_id=ref.token,
             )
         except call_notes.ReusedForm:
