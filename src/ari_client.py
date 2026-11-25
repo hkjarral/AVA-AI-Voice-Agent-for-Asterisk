@@ -738,6 +738,7 @@ class ARIClient:
         data: Optional[Dict[str, Any]] = None,
         params: Optional[Dict[str, Any]] = None,
         tolerate_statuses: Optional[List[int]] = None,
+        private: bool = False,
     ) -> Dict[str, Any]:
         """Send a command to the ARI HTTP endpoint.
 
@@ -750,6 +751,10 @@ class ARIClient:
             async with self.http_session.request(method, url, json=data, params=params) as response:
                 if response.status >= 400:
                     reason = await response.text()
+                    if private:
+                        # Asterisk may echo submitted call variables in errors.
+                        # Private one-shot payloads never enter logs or receipts.
+                        reason = "Private ARI operation failed"
                     # Common benign case: reading a missing channel variable.
                     # Asterisk returns 404 with: {"message":"Provided variable was not found"}
                     # This is expected when probing optional vars (e.g., AI_CONTEXT/AAVA_*). Treat as debug.
@@ -784,8 +789,8 @@ class ARIClient:
                     return {"status": response.status}
                 return await response.json()
         except aiohttp.ClientError as e:
-            logger.error("ARI HTTP request failed", exc_info=True)
-            return {"status": 500, "reason": str(e)}
+            logger.error("ARI HTTP request failed", exc_info=not private)
+            return {"status": 500, "reason": "Private ARI operation failed" if private else str(e)}
 
     async def originate_channel(
         self,

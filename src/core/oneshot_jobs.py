@@ -139,7 +139,7 @@ def create_draft(account_id, binding, agent_slug, content):
                 canonical(content.model_dump()),
                 now,
                 now + DRAFT_TTL,
-                int(content.prompt == agent["prompt"]),
+                int(content.prompt == agent.get("prompt")),
             ),
         )
         return _record(
@@ -527,10 +527,20 @@ def finish(attempt_id, outcome, channel_id=None):
 
 
 def reconcile():
-    if not _path().is_file():
+    if os.getenv("CALL_HISTORY_ENABLED", "true").lower() in {"0", "false", "no"} or not _path().is_file():
         return
     now = int(_clock())
     try:
+        # An idle chat installation must not take the call-history write lock on
+        # every engine poll. The updates below recheck the same predicates.
+        with _database() as reader:
+            due = reader.execute("""SELECT 1 FROM chat_oneshot_jobs WHERE
+                (state='draft' AND expires<=?) OR (state='dispatching' AND claimed IS NULL AND approved<=?)
+                OR (state='dispatching' AND claimed IS NOT NULL AND claimed+ring_timeout_seconds+10<=?)
+                OR (content IS NOT NULL AND created<=?) LIMIT 1""",
+                (now, now-CLAIM_TTL, now, now-PRIVATE_TTL)).fetchone()
+        if not due:
+            return
         with _database(write=True) as db:
             db.execute(
                 "UPDATE chat_oneshot_jobs SET state='expired' WHERE state='draft' AND expires<=?",

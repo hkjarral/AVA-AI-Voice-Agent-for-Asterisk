@@ -1236,6 +1236,8 @@ class Engine:
             self._ari_listener_task = asyncio.create_task(self.ari_client.start_listening())
             self._ari_listener_task.add_done_callback(self._on_ari_listener_task_done)
         # Outbound scheduler (runs even if no campaigns are active; lightweight idle)
+        from .core.oneshot_admission import run as run_oneshot_dispatch
+        self._oneshot_dispatch_task = asyncio.create_task(run_oneshot_dispatch(self), name="oneshot-dispatch")
         try:
             if not self._outbound_scheduler_task:
                 # Cleanup stale attempts/leads that can get stuck across restarts.
@@ -4354,6 +4356,12 @@ class Engine:
             self._call_export_task = None
 
         # Stop outbound scheduler early (it will see cancellation and exit).
+        oneshot_task = getattr(self, "_oneshot_dispatch_task", None)
+        if oneshot_task:
+            oneshot_task.cancel()
+            await asyncio.gather(oneshot_task, return_exceptions=True)
+        from .core.oneshot_admission import close as close_oneshots
+        await close_oneshots(self)
         try:
             task = getattr(self, "_outbound_scheduler_task", None)
             if task:
@@ -4971,14 +4979,16 @@ class Engine:
                 else:
                     await self.ari_client.hangup_channel(channel_id)
             return
-        logger.info("🎯 HYBRID ARI - StasisStart event received", event_data=event)
+        private_oneshot = bool(args and args[0] == "oneshot")
+        if not private_oneshot:
+            logger.info("🎯 HYBRID ARI - StasisStart event received", event_data=event)
 
         # Remove from pre-stasis tracking (channel is now in Stasis)
         self._pre_stasis_channels.discard(channel_id)
         
         logger.info("🎯 HYBRID ARI - Channel analysis", 
                    channel_id=channel_id,
-                   channel_name=channel_name,
+                   channel_name=None if private_oneshot else channel_name,
                    args=args,
                    is_caller=self._is_caller_channel(channel),
                    is_local=self._is_local_channel(channel))
@@ -5011,6 +5021,10 @@ class Engine:
         # Reserved Stasis args for internal control-plane flows.
         if args and len(args) > 0:
             action_type = str(args[0] or "").strip().lower()
+            if action_type == "oneshot":
+                from .core.oneshot_admission import start_oneshot
+                await start_oneshot(self, channel, args)
+                return
             if action_type in ("outbound", "outbound_amd"):
                 await self._handle_outbound_stasis(channel_id, channel, args)
                 return
@@ -6148,6 +6162,9 @@ class Engine:
     @staticmethod
     def _apply_vicidial_tool_policy(session: CallSession, names: List[str]) -> List[str]:
         """Return the safe tool surface for a VICIdial-owned call."""
+        if getattr(session, "oneshot_attempt_id", None):
+            from .core.oneshot_content import TOOLS
+            return [name for name in list(names or []) if name in TOOLS]
         if getattr(session, "external_platform", None) != "vicidial":
             return list(names or [])
         unsupported = {
@@ -6966,8 +6983,8 @@ class Engine:
         caller_info = channel.get('caller', {})
         logger.info("🎯 HYBRID ARI - Caller channel entered Stasis", 
                     channel_id=caller_channel_id,
-                    caller_name=caller_info.get('name'),
-                    caller_number=caller_info.get('number'))
+                    caller_name=None if caller_channel_id in getattr(self, "_oneshot_overrides", {}) else caller_info.get('name'),
+                    caller_number=None if caller_channel_id in getattr(self, "_oneshot_overrides", {}) else caller_info.get('number'))
 
         # Outbound calls are already answered (StasisStart arrives on answer); skip answer() to avoid noisy 409s.
         is_outbound = False
@@ -7060,8 +7077,15 @@ class Engine:
             if answered:
                 session.stage_events.mark("caller_answered", source="asterisk")
             session.tool_runtime_generation = getattr(self, "_tool_generation", None)
+            frozen_oneshot = getattr(self, "_oneshot_overrides", {}).get(caller_channel_id)
+            if frozen_oneshot:
+                session.oneshot_attempt_id = caller_channel_id
+                session.oneshot_tool_configs = frozen_oneshot["agent_tool_configs"]
+                session.oneshot_hangup_policy = frozen_oneshot["agent_hangup_policy"]
             self._resolve_session_tool_runtime(session)
             session.is_outbound = bool(is_outbound)
+            from .core.oneshot_admission import text_overrides as oneshot_text
+            session.provider_overrides.update(oneshot_text(self, caller_channel_id))
             # Per-provider VAD decision: local VAD active only when appropriate for this provider
             use_local = self._should_use_local_vad(session.provider_name)
             session.enhanced_vad_enabled = bool(self.vad_manager) and use_local
@@ -7312,8 +7336,8 @@ class Engine:
                 logger.info(
                     "RCA_CALL_START",
                     call_id=caller_channel_id,
-                    caller_number=getattr(session, "caller_number", None) or "unknown",
-                    called_number=getattr(session, "called_number", None) or "unknown",
+                    caller_number=None if getattr(session, "oneshot_attempt_id", None) else (getattr(session, "caller_number", None) or "unknown"),
+                    called_number=None if getattr(session, "oneshot_attempt_id", None) else (getattr(session, "called_number", None) or "unknown"),
                     caller_name=getattr(session, "caller_name", None) or "",
                     context_name=getattr(session, "context_name", None) or "",
                     provider_name=getattr(session, "provider_name", None) or "",
@@ -10507,6 +10531,9 @@ class Engine:
         try:
             channel = event.get("channel", {}) or {}
             channel_id = channel.get("id")
+            from .core.oneshot_admission import channel_destroyed as oneshot_destroyed
+            if channel_id:
+                await oneshot_destroyed(self, channel_id, event)
             phone_gate = getattr(self, "phone_gate", None)
             if channel_id and phone_gate is not None and await phone_gate.end(channel_id):
                 return
@@ -17559,6 +17586,11 @@ class Engine:
                 if origin in {"agent", "llm_defaults"} or owns_empty_text(context_config, "prompt"):
                     llm_options = {**llm_options, "system_prompt": prompt}
                     prompt_source = {"agent": "context_injection", "llm_defaults": "global_llm_config"}.get(origin, "builtin")
+                from .core.oneshot_admission import text_overrides as oneshot_text
+                frozen_text = oneshot_text(self, call_id)
+                if frozen_text:
+                    llm_options = {**llm_options, "system_prompt": frozen_text["prompt"]}
+                    prompt_source = "one_shot"
                 logger.info("Pipeline LLM prompt resolved", call_id=call_id, source=prompt_source,
                             context=context_name, prompt_length=len(prompt or ""))
             except Exception as exc:
@@ -17755,6 +17787,11 @@ class Engine:
                     lambda text: self._apply_prompt_template_substitution(text, session),
                 )
                 greeting_source = {"agent": "context_injection", "llm_defaults": "global_llm_config"}.get(origin, "none")
+                from .core.oneshot_admission import text_overrides as oneshot_text
+                frozen_text = oneshot_text(self, call_id)
+                if frozen_text:
+                    greeting = frozen_text["greeting"]
+                    greeting_source = "one_shot"
                 logger.info("Pipeline greeting resolved", call_id=call_id, source=greeting_source,
                             context=context_name, greeting_length=len(greeting or ""))
             except Exception as exc:
@@ -19946,8 +19983,10 @@ class Engine:
         return True
 
     def _agent_provider_text(self, context, session):
-        return prepare_agent_text(context, lambda text: self._apply_prompt_template_substitution(text, session),
-                                  session=session)
+        prepared = prepare_agent_text(context, lambda text: self._apply_prompt_template_substitution(text, session),
+                                      session=session)
+        from .core.oneshot_admission import text_overrides
+        return {**prepared, **text_overrides(self, session.call_id)}
 
     async def _resolve_audio_profile(self, session: CallSession, channel_id: str) -> None:
         """
@@ -20004,9 +20043,23 @@ class Engine:
         # AI_AGENT (new) takes precedence over the legacy AI_CONTEXT variable.
         # When neither is set, fall back to the agents.db default agent slug
         # (None when no agents.db — preserves the existing YAML/headless behavior).
+        frozen_oneshot = getattr(self, "_oneshot_overrides", {}).get(channel_id)
+        if frozen_oneshot:
+            # Admission already proved the exact approved agent. Later mutable
+            # channel variables cannot redirect this call to another persona.
+            channel_vars["AI_AGENT"] = frozen_oneshot["agent_slug"]
+            channel_vars.pop("AI_CONTEXT", None)
+            channel_vars.pop("AI_PROVIDER", None)
         resolved_context, session.routing_method = agent_selector(
             channel_vars, self.transport_orchestrator.agent_store
         )
+        if frozen_oneshot:
+            from .core.oneshot_content import agent_hash
+            from .core.oneshot_jobs import agent_row
+            if (resolved_context != frozen_oneshot["agent_slug"] or session.routing_method != "ai_agent"
+                    or self.transport_orchestrator.get_context_config(resolved_context, "ai_agent") is None
+                    or agent_hash(agent_row(resolved_context)) != frozen_oneshot["baseline"]):
+                raise ValueError("Approved outbound agent changed during startup")
         session.context_name = resolved_context
         if session.routing_method == "ai_context" and not getattr(self, "_legacy_context_warning_emitted", False):
             self._legacy_context_warning_emitted = True
@@ -20748,13 +20801,21 @@ class Engine:
             generation = getattr(self, "_tool_generation", None)
             session.tool_runtime_generation = generation
         if generation is None:
+            if getattr(session, "oneshot_attempt_id", None):
+                raise ValueError("Approved outbound tool runtime unavailable")
             return
 
         agent_policy = getattr(context_config, "tool_configs", None) if context_config else None
+        if getattr(session, "oneshot_attempt_id", None):
+            agent_policy = session.oneshot_tool_configs
+            if not isinstance(agent_policy, dict):
+                raise ValueError("Approved outbound tool scope unavailable")
         effective = generation.for_agent(agent_policy)
         agent_hangup_policy = (
             getattr(context_config, "hangup_policy", None) if context_config else None
         )
+        if getattr(session, "oneshot_attempt_id", None):
+            agent_hangup_policy = session.oneshot_hangup_policy
         resolved_hangup = resolve_effective_hangup_policy(
             (effective.config.get("tools") or {}),
             agent_hangup_policy,
@@ -20767,6 +20828,8 @@ class Engine:
         hangup_cfg["policy"] = resolved_hangup["policy"]
         registry = generation.registry
         inline_http = getattr(context_config, "in_call_http_tools", None) if context_config else None
+        if getattr(session, "oneshot_attempt_id", None):
+            inline_http = None
         if isinstance(inline_http, dict) and inline_http:
             registry = generation.registry.clone()
             from src.tools.http.template import TemplateError
@@ -21884,8 +21947,11 @@ class Engine:
                     cfg.update(prompt=prompt, instructions=prompt)
                 elif prompt:
                     # Some providers call this "prompt", others "instructions"
-                    cfg.setdefault("prompt", prompt)
-                    cfg.setdefault("instructions", prompt)
+                    if session.call_id in getattr(self, "_oneshot_overrides", {}):
+                        cfg.update(prompt=prompt, instructions=prompt)
+                    else:
+                        cfg.setdefault("prompt", prompt)
+                        cfg.setdefault("instructions", prompt)
                 if target_encoding:
                     cfg["target_encoding"] = target_encoding
                 if target_rate:
@@ -23122,6 +23188,8 @@ class Engine:
                 except Exception:
                     logger.debug("Failed resolving context tool allowlist", call_id=call_id, exc_info=True)
 
+            if getattr(session, "oneshot_attempt_id", None):
+                allowed_tools = self._apply_vicidial_tool_policy(session, allowed_tools)
             if not tool_registry.is_tool_allowed(function_name, allowed_tools):
                 result = {"status": "error", "message": f"Tool '{function_name}' not allowed for this call"}
             else:
@@ -24672,7 +24740,7 @@ class Engine:
         Returns:
             Dictionary of output_variable_name -> value (strings only)
         """
-        if getattr(session, "routing_method", None) == "system_phone":
+        if getattr(session, "routing_method", None) == "system_phone" or getattr(session, "oneshot_attempt_id", None):
             return {}
         from src.tools.base import ToolPhase
         from src.tools.context import PreCallContext
@@ -24934,7 +25002,7 @@ class Engine:
             call_duration_seconds: Pre-calculated call duration in seconds
             call_outcome: How the call ended (caller_hangup, agent_hangup, transferred)
         """
-        if getattr(session, "routing_method", None) == "system_phone":
+        if getattr(session, "routing_method", None) == "system_phone" or getattr(session, "oneshot_attempt_id", None):
             return
         from src.tools.base import ToolPhase
         from src.tools.context import PostCallContext
