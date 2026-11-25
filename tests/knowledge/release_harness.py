@@ -224,7 +224,8 @@ async def turn(question, tool, model):
                     raise
                 if len(errors) > 3:
                     raise
-                await _backoff(2 ** (len(errors)-1))
+                await _backoff(max(2 ** (len(errors)-1), detail.get("retry_info_seconds", 0),
+                                   detail.get("retry_after_seconds", 0)))
 
     try:
         async with asyncio.timeout(90):

@@ -440,3 +440,40 @@ async def test_startup_deadline_stops_google_before_question_two(tmp_path, monke
         await gate.record_run("google", "fixture", model, source, [question,question],
                               ["Desk"], [], tmp_path/"deadline.jsonl")
     assert waits == [True]
+
+
+@pytest.mark.asyncio
+async def test_google_rate_limit_receipt_only_keeps_quota_and_retry_fields(tmp_path, monkeypatch):
+    source, question = inputs(tmp_path)
+    violation = {"quotaMetric":"generativelanguage.googleapis.com/generate_content_free_tier_requests",
+                 "quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier",
+                 "quotaValue":"20", "quotaDimensions":{"model":"fixture", "project":"private-project"}}
+    body = {"error":{"status":"RESOURCE_EXHAUSTED", "message":"private provider detail",
+                     "details":[{"@type":"type.googleapis.com/google.rpc.QuotaFailure",
+                                 "violations":[violation,{"quotaMetric":"secret-metric","quotaId":"private-project"}]},
+                                {"@type":"type.googleapis.com/google.rpc.RetryInfo","retryDelay":"3.5s"}]}}
+    class Response:
+        status = 429
+        headers = {"Retry-After":"6","X-Debug":"private-header"}
+        async def __aenter__(self): return self
+        async def __aexit__(self,*args): pass
+        @property
+        def content(self): return self
+        async def iter_chunked(self,n): yield json.dumps(body).encode()
+    class Session:
+        closed = False
+        def post(self,*args,**kwargs): return Response()
+        async def close(self): self.closed=True
+    waits=[]
+    async def wait(seconds): waits.append(seconds)
+    monkeypatch.setattr(gate,"_backoff",wait)
+    model = gate.TypedProvider("google","fixture","invented-key",session_factory=Session)
+    path = tmp_path/"quota.jsonl"
+    with pytest.raises(gate.RunStopped):
+        await gate.record_run("google","fixture",model,source,[question],["Desk"],[],path)
+    receipt=path.read_text()
+    failure=json.loads(receipt.splitlines()[1])["turn"]["failure"]
+    assert failure["quota"] == [{"metric":violation["quotaMetric"], "limit_id":violation["quotaId"], "limit":20}]
+    assert failure["retry_info_seconds"] == 3.5 and failure["retry_after_seconds"] == 6
+    assert waits == [6,6,6]
+    assert all(word not in receipt for word in ("private-project","secret-metric","private provider detail","private-header"))

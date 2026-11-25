@@ -1,6 +1,9 @@
 """Harness-only HTTP diagnostics. Do not retain headers, keys, URLs or provider text."""
 from contextlib import asynccontextmanager
 import json
+import re
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from types import SimpleNamespace
 import aiohttp
 
@@ -63,6 +66,65 @@ def classify(data):
     return "candidate"
 
 
+_QUOTA_METRIC = re.compile(
+    r"generativelanguage[.]googleapis[.]com/generate_content_"
+    r"(?:(?:free|paid)_tier_)?(?:requests|(?:input_|output_|total_)?token(?:_count|s))"
+)
+_QUOTA_ID = re.compile(
+    r"Generate(?:Content)?(?:Requests|(?:Input|Output|Total)?Tokens)"
+    r"(?:Per(?:Minute|Day|Hour|Project|Model|User|Region)){1,7}(?:-(?:Free|Paid)Tier)?"
+)
+
+
+def quota_details(data, retry_after):
+    """Store only recognized quota identifiers, numeric limits and relative retry delays."""
+    fields = {}
+    if isinstance(retry_after, str) and len(retry_after) < 80:
+        if re.fullmatch(r"[0-9]{1,9}", retry_after):
+            fields["retry_after_seconds"] = int(retry_after)
+        else:
+            try:
+                date = parsedate_to_datetime(retry_after)
+                seconds = (date - datetime.now(timezone.utc)).total_seconds()
+                fields["retry_after_seconds"] = max(0, seconds)
+            except (ValueError, TypeError, OverflowError):
+                pass
+    try:
+        details = json.loads(data)["error"]["details"]
+    except (KeyError, TypeError, ValueError, RecursionError):
+        return fields
+    if not isinstance(details, list):
+        return fields
+    for detail in details:
+        if not isinstance(detail, dict):
+            continue
+        kind = detail.get("@type")
+        if kind == "type.googleapis.com/google.rpc.RetryInfo":
+            delay = detail.get("retryDelay")
+            if isinstance(delay, str) and re.fullmatch(r"[0-9]{1,9}(?:[.][0-9]{1,9})?s", delay):
+                fields["retry_info_seconds"] = float(delay[:-1])
+        if kind != "type.googleapis.com/google.rpc.QuotaFailure":
+            continue
+        violations = detail.get("violations")
+        if not isinstance(violations, list):
+            continue
+        for row in violations[:16]:
+            if not isinstance(row, dict):
+                continue
+            quota = {}
+            metric, limit_id = row.get("quotaMetric"), row.get("quotaId")
+            if isinstance(metric, str) and _QUOTA_METRIC.fullmatch(metric):
+                quota["metric"] = metric
+            if isinstance(limit_id, str) and _QUOTA_ID.fullmatch(limit_id):
+                quota["limit_id"] = limit_id
+            if quota:
+                limit = row.get("quotaValue")
+                if isinstance(limit, (int, str)) and re.fullmatch(r"[0-9]{1,14}", str(limit)):
+                    quota["limit"] = int(limit)
+                fields.setdefault("quota", []).append(quota)
+    return fields
+
+
 class ObservedSession:
     def __init__(self, model, factory):
         self.model = model
@@ -91,7 +153,11 @@ class ObservedSession:
             if status != 200:
                 stop = (self.model.provider == "google" and not self.model.received_success
                         and (status == 503 or (status == 404 and shape == "NOT_FOUND")))
-                raise ProviderFailure("http_error",status=status,body_class=shape,stop=stop)
+                failure = ProviderFailure("http_error", status=status, body_class=shape, stop=stop)
+                if self.model.provider == "google" and status == 429:
+                    retry_after = getattr(response, "headers", {}).get("Retry-After")
+                    failure.detail.update(quota_details(data, retry_after))
+                raise failure
             self.model.received_success = True
             class Stream:
                 async def iter_chunked(self, size):

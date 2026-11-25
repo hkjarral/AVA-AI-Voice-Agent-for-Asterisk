@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Google Knowledge evaluation receipts preserve recognized quota limits and retry delays on rate-limited responses, without recording raw provider messages or project identifiers.
+
 - Knowledge now guides operators through document review, local source checks and private backup adoption, with matching instructions in Help.
 
 - Google typed Agent tests preserve the link between each tool result and its own model turn when the conversation needs more than one lookup.
