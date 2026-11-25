@@ -166,6 +166,8 @@ records the later tag authorization and artifact verification.
 
 ## Upgrading from 7.x to 8.0
 
+Start with [Upgrade to AVA 8.0](UPGRADE_8.md) for the numbered operator procedure. The sections below retain version-specific migration and recovery details.
+
 ### If an older Web updater reports a stash conflict during an image build
 
 1. Open the failed job in **Updates** and read the end of its log. Older versions can report a stash conflict after they have already restored the operator configuration. If the log shows recovery succeeded and then a Docker build failed, preserve the stash and use the build error to guide recovery.

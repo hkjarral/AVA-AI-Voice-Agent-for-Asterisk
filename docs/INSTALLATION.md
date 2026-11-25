@@ -1,5 +1,7 @@
 # Asterisk AI Voice Agent - Installation and Upgrade Guide (v7.7)
 
+For an existing installation moving to 8.0, start with [Upgrade to AVA 8.0](UPGRADE_8.md).
+
 This guide covers fresh installations and the supported upgrade path to v7.7.5.
 Release-pinned commands require the v7.7.5 tag and artifacts to be published.
 Until then, stable operators should use the latest published release's guide.

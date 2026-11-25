@@ -1,5 +1,7 @@
 # Operator Migration: Contexts to Agents
 
+For an existing installation moving to 8.0, start with [Upgrade to AVA 8.0](UPGRADE_8.md).
+
 v7.4 removes Contexts from product navigation and runtime routing. Agents stored in
 `data/operator/agents.db` are the source of truth for call personas, providers,
 prompts, voices, and per-Agent tool access.

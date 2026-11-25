@@ -285,4 +285,6 @@ maintenance, and release infrastructure.
 
 ## Licensing
 
+Upgrading an existing installation? Start with [the 8.0 upgrade guide](docs/UPGRADE_8.md), including the v7.7.5 baseline and historical recovery limits.
+
 AVA Core and its telephony features use the [MIT License](LICENSE). AVA Bot is a separate, optional container under the [Elastic License 2.0](ava_bot/LICENSE). An installation with AVA Bot enabled by default runs this non-MIT component. Administrators can run Core independently of the bot.

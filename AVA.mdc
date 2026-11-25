@@ -21,6 +21,8 @@ through the relevant steps and explain unfamiliar terms.”
 
 ## Assistant: Establish Context First
 
+For an existing installation upgrade, read [the 8.0 assistant upgrade procedure](docs/UPGRADE_8_FOR_AI_ASSISTANTS.md) and its operator guide before applying changes.
+
 1. Read applicable instructions in the current project folder, including root and
    scoped `AGENTS.md` and any `CLAUDE.md` already present. Root `AGENTS.md` contains
    contributor/review rules; `docs/AGENTS.md` describes AVA runtime personas.

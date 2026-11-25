@@ -2,6 +2,9 @@
 
 ## User Documentation
 
+- **[Upgrade to 8.0](UPGRADE_8.md)** — Existing installations, local edits and recovery limits
+- **[8.0 upgrades with an AI assistant](UPGRADE_8_FOR_AI_ASSISTANTS.md)** — Plan JSON and safe operating procedure
+
 - **[v7.7.5 Migration](MIGRATION.md#v774-to-v775)** - Credential/API compatibility, Call History recovery, provider changes and inbound routing
 - **[First Successful Call](FIRST_CALL.md)** - Wizard, PBX routing and operator confirmation
 - **[A2A Agent Tool](A2A-Agent-Tool.md)** - Optional per-Agent delegation and credential handling
