@@ -98,9 +98,9 @@ docker compose -p asterisk-ai-voice-agent exec -T admin_ui \
   python -m export_agents_yaml > agents-recovered.yaml
 ```
 
-The output is a legacy-compatible `contexts:` block containing the recoverable Agent
-fields and may include stored credentials. Add `--redact` to omit fields classified
-as credential-bearing. Prompts, greetings and notes remain in the export unless
+The export writes a legacy-compatible `contexts:` block and redacts credential-bearing
+fields by default. Use `--include-secrets` only for a protected recovery copy that
+needs the original values. Prompts, greetings and notes remain in the export unless
 the URL-password scan flags the field. Review free-form text for credentials
 before sharing a diagnostic copy. Restoring `agents.db` is the preferred
 v7.4 recovery method.

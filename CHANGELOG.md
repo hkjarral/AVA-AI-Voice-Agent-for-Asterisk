@@ -164,13 +164,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Queue versioned call-history changes and deletions for opt-in database export, with resumable replay, gap reporting and re-export when privacy settings tighten.
 - Record bounded per-turn call timings and track revisions to call history as post-call results arrive.
 - Call history now records observed call stages, including validated caller audio, attributed output writes, tool results, PBX transfer acknowledgements, and hangup evidence when available.
-- Shared, sourced provider model/voice catalogs with generated Admin UI data,
-  lifecycle labels and a deterministic CI gate covering runtime defaults,
-  sample configuration, model/voice compatibility and catalog drift.
-- Opt-in OpenAI modular Realtime TTS, Deepgram Flux TTS and multilingual Flux
-  STT, model-aware Groq Arabic voices, Google Live Extended Thinking with
-  explicit tool restrictions, and all 54 Kokoro voice/language choices.
-
 ### Changed
 
 - Requesting a backup-engine switch in chat now checks the configured provider during card preparation. The card says which connection, model or account check passed, and an expired or failed check prevents the switch.
@@ -248,22 +241,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Recording API tests with Admin dependencies now keep legacy session state in their own temporary directory.
 - Call detail readers receive bounded excerpts with an advancing cursor for oversized turns and recorded millisecond offsets when available.
 - Admin tests isolate generated first-run passwords and local account state in a disposable directory.
-- Show the origin of a stored tool URL and provide a Replace control for supplying a new complete destination. Agent and setup forms identify where to store credentials.
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
-- Restored same-host proxy support for Admin UI HTTPS redirects and access logs. Login uses the socket peer unless the operator explicitly trusts its proxy chain.
-- Recover damaged local configuration overrides in the YAML editor. The editor validates replacement settings and backs up the original file, with revision checks for concurrent edits.
-- Begin loading the Providers page when its sidebar link receives pointer or keyboard focus.
-- Call history applies each schema migration transactionally, retries concurrent startup, and continues recording on compatible newer schemas.
-- The Admin UI shows whether a credential is stored and lets operators replace it without loading the old value into the browser.
-- `GET /api/config/env` returns `{"set": true}` for a stored credential and `{"set": false}` for an empty one. Omit untouched credentials on save. See the [Admin API migration notes](docs/MIGRATION.md#upcoming-admin-api-changes).
-- Refresh new-provider model defaults and remove retired suggestions while
-  preserving explicit operator pins. Synchronize provider forms and the
-  options API with the runtime catalog. See [provider migration and call
-  acceptance](docs/Provider-Catalog-Updates.md).
-- Explicit modular speech provider instances now own their settings and
-  credentials; disabled or invalid role blocks cannot inherit a shared
-  full-provider adapter. ElevenLabs output choices match implemented decoders.
-
 ### Fixed
 
 - Approving an outbound call wakes the engine as soon as the approval is saved. The regular poll still picks it up if the wake request cannot be delivered.
@@ -383,17 +361,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Preserve the operator identity when setup and repair jobs write configuration from worker threads. Configuration reads and writes no longer block the asynchronous Admin handlers on their journal lock.
 - Record reply playback across turns on continuous streams, preserve caller and PBX hangup evidence during teardown, and distinguish pending and skipped tool results from failures.
 - Call export quarantines individual invalid records, bounds database waits, and preserves call history during queue failures. MCP subprocesses inherit launch settings and explicitly configured variables. Masked reporting retains at most two digits of short telephone numbers.
-- Persist confirmed VICIdial terminal results before retrying a late Call History write. Clearing the log file path while file logging is enabled restores the standard path.
-- The setup wizard resolves environment references in the ARI port and preserves credential edits made while saving. SMTP verification accepts equivalent numeric ports.
-- Open call history off the async event loop. If an optional upgrade fails, continue recording in the existing schema while retaining required erasure protections.
-- The raw YAML editor reports the location of malformed configuration and reloads after on-disk repairs. A failed read cannot overwrite the file with a blank editor.
-- Check OpenAI Realtime TTS model access during pipeline readiness. Buffer
-  caller utterances for OpenAI REST transcription and clean up playback
-  when a pipeline greeting fails before or during audio.
-- Handle Deepgram Flux v2 final turn messages and reasoning-model Think
-  settings. Complete queued Google Extended Thinking audio at interaction
-  IDLE without ending an interaction on an intermediate utterance.
-
 ### Security
 
 - Setting changes show the operator’s quoted words on the review card. Operators can ask to clear an optional field before applying the change.
@@ -438,7 +405,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dedicated speech and engine endpoints refuse issued AVA credentials at principal resolution with HTTP 403 while continuing to accept their existing configured keys.
 - Enforce access policy on every Admin route, including service-only tools and administrator documentation. Viewer reads expose limited call and configuration metadata; per-call logs require content access.
 - Give the assistant and gateway separate, rotatable local credentials. Gateway tools recheck the delegated account; live status streams recheck session grants.
-- Mask numeric credential echoes in HTTP tool tests, short Bearer credentials in templates, and embedded credentials shared through YAML aliases. MCP password rotation can retain other credentials for the same command.
 - Assistant revision tools report when journal privacy upgrades are pending. Call comparisons remain available during upgrades and indicate when revision history could not be read.
 - Keep connection passwords, reporting database locations and opaque legacy Agent settings private in revision history and assistant reads. Agent edits use the same stored-value checks and journal transaction when retaining credential placeholders.
 - Complete the call-history schema read before competing startup migrations open their write transactions.
@@ -446,31 +412,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
 - Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
 - Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
-- Local AI connection checks report model readiness without returning the WebSocket URL or provider-supplied text.
-- Preserve stored Agent credentials when a malformed JSON edit contains an escaped placeholder. Keep existing call metadata names compatible, mask sensitive names on reads, and record the call even when an enrichment field is rejected.
-- Protect stored Agent credentials across reads, edits and support downloads. Editors retain unchanged values and preserve older opaque settings. The recovery YAML command now accepts `--redact` and warns before exporting credentials.
-- Mask connection passwords and provider query values, protect campaign media URLs, and mask secret fields in lead and call metadata on operator reads and exports. Calendar discovery errors expose diagnostic categories without echoing provider inputs.
-- Provider verification recognizes equivalent environment references and checks saved configuration before resolving a retained credential.
-- Retained provider and MCP credentials are bound to the saved endpoint or stdio command. Destination-change errors identify the credential fields to replace.
-- Treat stored webhook and tool URLs as complete credentials. Retained secrets require the same scheme, host and port. Templates and arguments use structural redaction while ordinary prose and public environment values remain visible.
-- Added structural redaction coverage for tool URLs, template assignments, command arguments and public editor values.
-- After 20 failed logins to an account within 15 minutes, restrict new attempts to recently authenticated client addresses for 15 minutes. Apply the signed-in session password budget to password changes and backup downloads.
-- When redirects are enabled for Admin UI HTTP tool tests, check the scheme, hostname and effective port of every hop before forwarding the request.
-- Check read responses and configuration previews for credential exposure, including managed tool details and support archives.
-- Mask embedded credentials in URLs, templates, headers, provider settings and tool previews. Signed placeholders preserve secrets when settings move to the same destination. Credential file paths stay editable, and deleting an environment credential requires JSON null.
-- Mask inline credentials in the YAML editor and structured configuration responses. Saving a placeholder preserves the stored value at its original location.
-- Environment, wizard and tool responses hide stored credentials, including webhook URLs and operator-named credential variables.
-- Protect login attempts by account and client address without locking a known operator out because of failures elsewhere. Backup password checks have a separate session budget. Configure trusted reverse proxies with `AAVA_TRUSTED_PROXIES`.
-- Configuration backups require the signed-in operator’s current password. Scripts must send a JSON password in a POST to `/api/config/export`. Successful exports log the actor.
-
-### Performance
-
-- Load Admin UI pages on demand, show navigation while checking setup, compress large responses, and cache fingerprinted build assets across visits.
-
-### Removed
-
-- Remove the unused external-media prototype, retired configuration components, HealthWidget and three superseded Local AI backend classes.
-
 ## [7.7.5] - 2026-11-25
 
 Prepared from verified main `408407d4`, covering nine merged PRs after v7.7.4:
