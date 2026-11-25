@@ -123,3 +123,36 @@ async def test_prepare_tool_never_registered_for_external_dispatch(site):
     assert "prepare_agent_text_update" not in REGISTRY
     with pytest.raises(ToolError, match="unknown_tool"):
         await call_tool(ADMIN, "prepare_agent_text_update", rewrite("Shorten the Desk greeting.")["arguments"])
+
+
+@pytest.mark.asyncio
+async def test_current_grant_checked_again_before_save(site, monkeypatch):
+    from assistant.tools import text_rewrite
+    from assistant.dispatcher import ToolError
+    instruction = "Shorten the Desk greeting."
+    script(monkeypatch, [[rewrite(instruction)], [rewrite(instruction)], "Hi."])
+    real_authorize = text_rewrite.authorize
+    checks = []
+    def revoked(principal):
+        checks.append(principal)
+        if len(checks) > 1:
+            raise ToolError("forbidden")
+        real_authorize(principal)
+    monkeypatch.setattr(text_rewrite, "authorize", revoked)
+    result = await runtime.ask(ADMIN, instruction)
+    assert len(checks) == 2 and not proposals.list() and result.text.endswith("?")
+
+
+@pytest.mark.asyncio
+async def test_rewrite_uses_same_model_binding(site, monkeypatch):
+    instruction = "Shorten the Desk greeting."
+    script(monkeypatch, [[rewrite(instruction)], [rewrite(instruction)], "Hi."])
+    complete = runtime._complete
+    async def changed_model(body):
+        response = await complete(body)
+        if not body["tools"]:
+            response["model_binding"] = "b" * 64
+        return response
+    monkeypatch.setattr(runtime, "_complete", changed_model)
+    result = await runtime.ask(ADMIN, instruction)
+    assert not proposals.list() and result.text.endswith("?")

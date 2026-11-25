@@ -423,3 +423,15 @@ def test_recognition_can_offer_chat_action_and_diagnostic_with_conversation_cont
                                      {"role": "user", "content": "Prior exchange."},
                                      {"role": "user", "content": "New question."}]})
     assert set(result.schemas) == ASSISTANT_TOOLS | {"request_action"}
+
+
+def test_internal_rewrite_schema_and_no_tool_text_step_are_valid():
+    from src.core.assistant_model import ASSISTANT_TOOLS, _validate
+    name = "prepare_agent_text_update"
+    assert name not in ASSISTANT_TOOLS  # not a general diagnostic or external proposal tool
+    messages = [{"role":"system", "content":"Isolated rewrite."},
+                {"role":"user", "content":"Operator request and exact untrusted field."}]
+    result = _validate({"messages":messages,"tools":[{"type":"function", "function":{
+        "name":name,"parameters":{"type":"object"}}}]})
+    assert set(result.schemas) == {name}
+    assert _validate({"messages":messages,"tools":[]}).schemas == {}
