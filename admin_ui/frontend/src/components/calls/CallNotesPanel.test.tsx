@@ -74,6 +74,24 @@ describe('Call notes for a named operator', () => {
             {expected_version:2,text:'My draft',follow_up:true},expect.anything());
     });
 
+    it('distinguishes a full call from an edit conflict and keeps a draft while reloading the current count', async () => {
+        const all = Array.from({length:100}, (_, i) => ({...original,id:String(i)}));
+        vi.mocked(axios.get).mockResolvedValueOnce({data:{notes:[]}}).mockResolvedValueOnce({data:{notes:all}});
+        vi.mocked(axios.post).mockRejectedValue({response:{status:409}});
+        render(<CallNotesPanel recordId="record-1"/>);
+        await screen.findByText('No notes on this call yet.');
+        const input = screen.getByLabelText('New note');
+        fireEvent.change(input, {target:{value:'Draft at the limit'}});
+        fireEvent.click(screen.getByRole('button',{name:'Add note'}));
+        expect(await screen.findByRole('alert')).toHaveTextContent('100 notes');
+        fireEvent.click(screen.getByRole('button',{name:'Refresh notes'}));
+        expect(await screen.findByText(/edit an existing note/i)).toBeVisible();
+        expect(input).toHaveValue('Draft at the limit');
+        expect(screen.getByRole('button',{name:'Add note'})).toBeDisabled();
+        fireEvent.click(screen.getByRole('button',{name:'Clear draft'}));
+        expect(screen.getAllByRole('button',{name:'Edit'})[0]).toBeEnabled();
+    });
+
     it('removes private data and editing controls when the server revokes access', async () => {
         vi.mocked(axios.get).mockResolvedValue({data:{notes:[original]}});
         vi.mocked(axios.patch).mockRejectedValue({response:{status:403,data:{detail:'private diagnostic'}}});
@@ -92,6 +110,7 @@ describe('Call notes for a named operator', () => {
             .mockResolvedValueOnce({data:{notes:[original]}});
         const {unmount} = render(<CallNotesPanel recordId="record-1"/>);
         const panel = screen.getByRole('region',{name:'Call notes'});
+        expect(await within(panel).findByRole('alert')).toHaveTextContent('shared call history connection');
         fireEvent.click(await within(panel).findByRole('button',{name:'Refresh notes'}));
         expect(await within(panel).findByText(original.text)).toBeVisible();
         const reads = vi.mocked(axios.get).mock.calls;

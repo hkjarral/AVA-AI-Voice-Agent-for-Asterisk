@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Call History now retains a durable feed reference for each new completed ordinary call. Calls ending in the same second remain individually available to the feed.
 
-- Call History shows operator notes on each call. Named accounts with call-content access can add notes, track open follow-ups and edit notes Core permits. Conflicting edits keep the local draft for comparison.
+- Call History shows operator notes on each call. Named accounts with call-content access can add notes, track open follow-ups and edit notes Core permits. Conflicting edits keep the local draft for comparison. Internal Call AVA records omit notes. Calls with 100 notes explain how to edit an existing note. Storage errors point to the shared call history connection in System.
 
 - The operator call feed stores a separate level, digest time and quiet-hours choice for each linked administrator. The /feed command explains and updates those choices.
 

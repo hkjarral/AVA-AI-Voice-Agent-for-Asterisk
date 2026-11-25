@@ -1175,7 +1175,7 @@ return (
                                 <CallStages callId={modalCall.call_id} />
                                 <CallComparison callId={modalCall.call_id} />
                             </div>
-                            {selectedCall && canContent && user && !user.is_recovery && (
+                            {selectedCall && selectedCall.routing_method !== 'system_phone' && canContent && user && !user.is_recovery && (
                                 <CallNotesPanel key={selectedCall.id} recordId={selectedCall.id} />
                             )}
                             {/* Overview */}

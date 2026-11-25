@@ -33,7 +33,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
     const request = useRef<AbortController | null>(null);
     const url = '/api/calls/' + encodeURIComponent(recordId) + '/notes';
 
-    function failure(cause: unknown, writing: boolean) {
+    function failure(cause: unknown, operation: 'load' | 'add' | 'edit') {
         // Only the status determines operator copy. Server errors can contain private call data.
         const status = (cause as {response?: {status?: number}} | null)?.response?.status;
         setNeedsRefresh(true);
@@ -44,9 +44,16 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
             else if (status === 403) setError('Your account does not have permission for this action. Refresh notes to check your current access.');
             else setError('This call or note is no longer available. Refresh notes or return to Call History.');
         } else if (status === 409) {
-            setError('This note changed. Select Refresh notes and compare the latest note with your draft before saving.');
+            setError(operation === 'add'
+                ? 'This call has 100 notes. Select Refresh notes to see which existing notes you can edit.'
+                : 'This note changed. Select Refresh notes and compare the latest note with your draft before saving.');
+        } else if (status === 503) {
+            setError('AVA could not access the notes. Ask an administrator to check the shared call history connection in System, then select Refresh notes.');
+        } else if (status === 422) {
+            setNeedsRefresh(false);
+            setError('Check the note text and use 1 to 2000 characters. Select Save changes or Add note to try again.');
         } else {
-            setError(writing
+            setError(operation !== 'load'
                 ? 'AVA could not confirm the change. Refresh notes to see what was saved before trying again.'
                 : 'AVA could not load call notes. Check your connection and select Refresh notes.');
         }
@@ -65,7 +72,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
             setNeedsRefresh(false);
             setError('');
         }).catch((cause: unknown) => {
-            if (!controller.signal.aborted) failure(cause, false);
+            if (!controller.signal.aborted) failure(cause, 'load');
         }).finally(() => {
             if (request.current === controller && !controller.signal.aborted) {
                 request.current = null;
@@ -95,7 +102,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
             if (body.text !== undefined) setDraft(emptyDraft);
             setError('');
         } catch (cause) {
-            if (!controller.signal.aborted) failure(cause, true);
+            if (!controller.signal.aborted) failure(cause, note ? 'edit' : 'add');
         } finally {
             if (request.current === controller && !controller.signal.aborted) {
                 request.current = null;
@@ -106,6 +113,7 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
 
     const editing = notes?.find(note => note.id === draft.id);
     const locked = busy || needsRefresh;
+    const atCapacity = !editing && notes !== null && notes.length >= 100;
     return <section aria-labelledby={title} className="space-y-3 rounded-lg border p-4">
         <h3 id={title} className="font-semibold">Call notes</h3>
         {error && <div className="space-y-2">
@@ -136,20 +144,21 @@ export function CallNotesPanel({recordId}: {recordId: string}) {
             <form className="space-y-2" onSubmit={event => {
                 event.preventDefault();
                 const text = draft.text.trim();
-                if (!text || text.length > 2000 || (draft.id && !editing)) return;
+                if (!text || text.length > 2000 || atCapacity || (draft.id && !editing)) return;
                 void save({text,follow_up:draft.follow_up},editing);
             }}>
+                {atCapacity && <p role="status">This call has 100 notes. Edit an existing note if you have permission.</p>}
                 <Field label={draft.id ? 'Edit note' : 'New note'}>
-                    <TextArea maxLength={2000} value={draft.text} disabled={busy}
+                    <TextArea maxLength={2000} value={draft.text} disabled={busy || atCapacity}
                         onChange={event => setDraft({...draft,text:event.target.value})}/>
                 </Field>
                 <label className="flex items-center gap-2 text-sm">
-                    <Toggle role="checkbox" checked={draft.follow_up} disabled={busy}
+                    <Toggle role="checkbox" checked={draft.follow_up} disabled={busy || atCapacity}
                         onChange={event => setDraft({...draft,follow_up:event.target.checked})}/>
                     Needs follow-up
                 </label>
                 <div className="flex gap-2">
-                    <Button size="sm" type="submit" disabled={locked || !draft.text.trim()}>
+                    <Button size="sm" type="submit" disabled={locked || atCapacity || !draft.text.trim()}>
                         {draft.id ? 'Save changes' : 'Add note'}
                     </Button>
                     {(draft.id || draft.text || draft.follow_up) && <Button size="sm" variant="secondary" disabled={busy}

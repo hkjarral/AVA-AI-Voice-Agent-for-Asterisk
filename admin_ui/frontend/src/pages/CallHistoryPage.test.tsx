@@ -173,6 +173,8 @@ describe('CallHistoryPage deep links', () => {
         render(<MemoryRouter initialEntries={['/history?id=record-1']}><CallHistoryPage /></MemoryRouter>);
         expect(await screen.findByRole('heading', {name: 'What happened'})).toBeVisible();
         expect(screen.getAllByText('Call AVA · System call')).toHaveLength(2);
+        expect(screen.queryByRole('heading', {name:'Call notes'})).toBeNull();
+        expect(vi.mocked(axios.get).mock.calls.some(([path]) => path.endsWith('/notes'))).toBe(false);
         expect(screen.queryByText('system_phone')).toBeNull();
     });
 
