@@ -306,7 +306,9 @@ async def test_destroyed_after_stasis_cleanup_updates_only_owner_row(tmp_path, m
     engine._handle_outbound_channel_destroyed = AsyncMock()
     history = CallHistoryStore(str(tmp_path / "history.db"))
     monkeypatch.setattr("src.core.call_history.get_call_history_store_async", AsyncMock(return_value=history))
-    async def cleanup(channel):
+    async def cleanup(channel, *, stasis_end_channel=None):
+        if stasis_end_channel is not None:
+            assert stasis_end_channel == {"id": "call"}
         if channel == "call" and await engine.session_store.get_by_call_id(channel):
             await engine._persist_call_history(session, channel)
             await engine.session_store.remove_call(channel)

@@ -84,6 +84,12 @@ def test_admin_writes_use_audited_boundaries():
 # An additional destination or helper call requires explicit review.
 _DESTINATIONS = {
     'services/alerts.py': {'_db': {'path'}},
+    # Persisted release cleanup progress and fixed locks; never config or credentials.
+    'services/docker_cleanup.py': {
+        '_write': {"str(root / 'latest.json')"},
+        '_lock': {"root / 'cleanup.lock'"},
+        '_submission_lock': {"root / 'submission.lock'"},
+    },
     'assistant/gate.py': {'record': {'path'}},
     'assistant/limits.py': {'acquire': {'self.path'}},
     'services/revision_privacy.py': {

@@ -143,6 +143,9 @@ async def exercise(root, report):
     assert any(rule == "credential(speech)" for _, _, rule in matrix)
     assert {path for _,path,rule in matrix if rule == "service(assistant)"} == {"/api/assistant/tools","/api/assistant/tools/{name}"}
     assert any(path == "/api/v1/calls/{id}" for _,path,_ in matrix)
+    # Both progress and destructive cleanup remain administrator-only.
+    cleanup_routes = {(m,p):r for m,p,r in matrix if p == "/api/system/docker/prune"}
+    assert cleanup_routes == {("GET", "/api/system/docker/prune"): "admin", ("POST", "/api/system/docker/prune"): "admin"}
     reviewed = reviewed_routes()
     report["errors"].extend(differences({(m, p): r for m, p, r in matrix}, reviewed))
     # Sign with a separate synthetic engine identity and exercise each mounted route.
