@@ -75,11 +75,10 @@ async def test_wrong_model_target_asks_which_agent_with_both_names(site,monkeypa
 
 @pytest.mark.parametrize("quotes",[
     {},{"section":"interruptions"},
-    {"section":"interruptions","changes.enabled":"ok do it"},
     {"section":"interruptions","changes.enabled":"Turn off interruptions"},
     {"section":"interruptions","changes.enabled":"no more interruptions please","extra":"please"},
 ])
-def test_missing_fabricated_acknowledgment_and_extra_quotes_fail(quotes):
+def test_missing_fabricated_and_extra_quotes_fail(quotes):
     words=("no more interruptions please","ok do it")
     args={"section":"barge_in","changes":{"enabled":False},"reason":words[0],"operator_quotes":quotes}
     assert not grounded("propose_setting_change",args,words,directory=[])
@@ -93,7 +92,7 @@ def test_case_whitespace_normalization_preserves_literal_boundaries():
 
 
 @pytest.mark.parametrize("fragment",["it","do","ok do it"])
-def test_acknowledgment_substrings_do_not_become_substantive_evidence(fragment):
+def test_exact_typed_spans_are_preserved_without_word_classification(fragment):
     args={"section":"barge_in","changes":{"enabled":False},"reason":"ok do it",
           "operator_quotes":{"section":fragment,"changes.enabled":fragment}}
-    assert not grounded("propose_setting_change",args,("ok do it",),directory=[])
+    assert verified_quotes("propose_setting_change",args,("ok do it",),directory=[]) == args["operator_quotes"]

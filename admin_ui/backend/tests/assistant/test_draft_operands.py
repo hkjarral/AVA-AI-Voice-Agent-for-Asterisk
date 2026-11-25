@@ -47,10 +47,10 @@ def test_boolean_intent_needs_no_prefix_or_fixed_label(words,value,key,section):
     assert grounded("propose_setting_change", setting(words,value,key,section), (words,))
 
 
-def test_boolean_evidence_must_itself_ground_the_operand():
+def test_boolean_sources_are_verified_without_classifying_their_words():
     words = ("Turn off barge-in", "ok do it")
     assert grounded("propose_setting_change", setting(words[0]), words)
-    assert not grounded("propose_setting_change", setting(words[1]), words)
+    assert grounded("propose_setting_change", setting(words[1]), words)
 
 
 @pytest.mark.parametrize("words", ["Remove the Desk greeting", "Please clear the Desk greeting",

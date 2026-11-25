@@ -10,7 +10,6 @@ from pydantic import ValidationError
 
 
 _NULLABLE_AGENT_FIELDS = {"display_name", "voice", "greeting", "prompt", "advanced.role_label", "advanced.audio_profile"}
-_ACK = re.compile(r"(?:yes|yeah|yep|ok|okay|sure|please|thanks|thank you|agreed|confirm|confirmed|approve|approved|apply|do it|go ahead|that one|this one|sí|si|oui|vale|no)(?:[ ,]+(?:yes|ok|okay|please|do it|go ahead|that one|this one|thanks|confirm|approve|apply))*[.!? ]*", re.I)
 
 
 def normalize(text):
@@ -18,7 +17,8 @@ def normalize(text):
 
 
 def substantive(quote):
-    return isinstance(quote,str) and bool(normalize(quote)) and not _ACK.fullmatch(normalize(quote))
+    """Nonempty source text; intent is interpreted by the isolated builder."""
+    return isinstance(quote,str) and bool(normalize(quote))
 
 
 def _leaves(value, path):
@@ -98,12 +98,16 @@ def verified_quotes(tool_name,arguments,operator_messages,*,directory=None):
             if not isinstance(quote,str):
                 return None
             sources=[message for message in words if normalize(quote) in normalize(message)]
-            literal_ack = isinstance(value,str) and path not in semantic and any(substantive(message) for message in sources)
-            if ((not substantive(quote) and not literal_ack) or not quote.strip() or len(quote)>4096 or not sources or not any(substantive(message) for message in sources)):
+            if not substantive(quote) or len(quote)>4096 or not sources:
                 return None
             # Fixed-schema enum meanings are interpreted by the isolated builder.
             # Live identities are verified separately, rather than as literals.
             if path in semantic or path == "slug" or path in {"inputs.slug","inputs.service"} or path.startswith("inputs.agents."):
+                continue
+            if tool_name == "request_action" and parsed[0].name == "call.place" and path == "inputs.number":
+                from services.chat_call_request import quoted_number
+                if not quoted_number(quote,value) or not any(quoted_number(message,value) for message in sources):
+                    return None
                 continue
             if not _literal(quote,value) or not any(_literal(message,value) for message in sources):
                 return None

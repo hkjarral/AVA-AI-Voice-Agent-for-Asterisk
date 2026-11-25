@@ -173,6 +173,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Chat reviews show the exact words cited for a proposed change. A model-prepared call can use a formatted phone number when its digits and leading plus match the operator’s message.
+
 - Calling and backup-engine settings now use the shared Admin form controls for consistent keyboard and accessibility behavior.
 - Chat action recovery uses sixteen fixed lock files on the validated private Admin volume.
 - Chat introductions list the operations available to the linked person. Business names display as plain text on native channels. Ordinary requests to draft a change work with a saved profile, and conversation lookups batch access checks.
