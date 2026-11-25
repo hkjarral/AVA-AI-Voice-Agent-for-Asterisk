@@ -45,3 +45,24 @@ def test_local_server_releases_only_bound_interface_class_and_port(monkeypatch):
     listener = NS(sockets=[Mock(getsockname=lambda: ("192.0.2.10", 8768)),
                            Mock(getsockname=lambda: ("::", 8768, 0, 0))])
     assert listener_observation(listener) == {"scope":"all", "port":8768}
+
+
+def test_connection_endpoint_observes_history_only_after_authorization(monkeypatch):
+    import asyncio
+    import json
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+    from src.core import call_history_mount
+    from src.engine import Engine
+
+    observe = Mock(return_value={"state": "missing"})
+    monkeypatch.setattr(call_history_mount, "observe", observe)
+    request = SimpleNamespace(query={"section": "connection"})
+    engine = SimpleNamespace(config=SimpleNamespace(), _is_request_authorized=lambda _: False)
+    denied = asyncio.run(Engine._health_handler(engine, request))
+    assert denied.status == 403
+    observe.assert_not_called()
+    engine._is_request_authorized = lambda _: True
+    allowed = asyncio.run(Engine._health_handler(engine, request))
+    assert json.loads(allowed.body)["call_history_store"] == {"state": "missing"}
+    observe.assert_called_once_with()

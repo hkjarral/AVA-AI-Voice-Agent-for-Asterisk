@@ -25380,7 +25380,10 @@ class Engine:
             if not self._is_request_authorized(request):
                 return web.json_response({"error": "forbidden"}, status=403)
             from src.core.connection_sockets import engine_evidence
-            return web.json_response(engine_evidence(self))
+            from src.core import call_history_mount
+            evidence = engine_evidence(self)
+            evidence["call_history_store"] = await asyncio.to_thread(call_history_mount.observe)
+            return web.json_response(evidence)
         try:
             await self._refresh_websocket_modules()
             # Gather pipeline details

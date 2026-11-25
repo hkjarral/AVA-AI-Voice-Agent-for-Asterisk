@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The System connection list checks whether Admin and the engine can read the same mounted call history database. It identifies missing or mismatched stores without creating files or reading call records.
+
 - Chat approvals invalidate stale review grants after account or link changes, recover interrupted decisions, and show the daily limit on the fifth successful approval in Home. The bot guide explains signing-key protection and daily slot exhaustion.
 
 - My Chat enables code creation after Core confirms the current channel can accept links. Both the wizard and account page recheck automatically and explain how to renew expired codes.

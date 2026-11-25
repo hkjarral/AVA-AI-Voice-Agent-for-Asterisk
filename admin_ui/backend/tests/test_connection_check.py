@@ -9,7 +9,7 @@ import pytest
 def probes(monkeypatch):
     from services import connection_check as svc
 
-    for name in ("host", "ports", "ari", "engine", "setup"):
+    for name in ("host", "ports", "ari", "engine", "setup", "call_history"):
         monkeypatch.setattr(svc, "_" + name, AsyncMock(return_value={}))
     return svc
 

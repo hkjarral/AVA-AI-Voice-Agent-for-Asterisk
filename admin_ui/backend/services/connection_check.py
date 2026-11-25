@@ -293,9 +293,15 @@ def _check(key, title, status, detail, fix, source):
     return Check(id=key, title=title, status=status, detail=detail, fix=fix, source=source)
 
 
+async def _call_history():
+    from src.core.call_history_mount import observe
+    return await asyncio.to_thread(observe)
+
+
 async def report() -> Report:
-    host, ari, engine, setup, port_values, local = await asyncio.gather(*(
-        _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener)
+    from src.core.call_history_mount import compare
+    host, ari, engine, setup, port_values, local, history = await asyncio.gather(*(
+        _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener, _call_history)
     ))
     facts = {**host, **ari, **(asdict(setup) if isinstance(setup, SetupFacts) else {})}
     # Only the running engine may report its transport, owned listeners and bound interfaces.
@@ -310,7 +316,8 @@ async def report() -> Report:
     def inactive(port_id):
         return transport in _TRANSPORT.values() and port_id in _TRANSPORT and _TRANSPORT[port_id] != transport
 
-    checks = []
+    status, detail, fix = compare(history, engine.get("call_history_store"))
+    checks = [_check("call_history_store", "Shared call history", status, detail, fix, "Admin and engine data mounts")]
     for key, (title, source, good, bad, fix) in _RULES.items():
         value = facts.get(key)
         status, detail = "unknown", _UNKNOWN
