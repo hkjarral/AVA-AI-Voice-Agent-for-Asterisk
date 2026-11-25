@@ -158,7 +158,11 @@ def resolve_request(text):
         )
         if match and valid_queue(match[1]):
             return "queue", match[1]
-    from .installed_displays import eligible
+    from .installed_displays import CURATED_ALIASES, eligible, private_form
+    if type(text) is str and len(text) <= 128 and private_form(text.lower()):
+        raise Refused("sensitive_output")
+    if type(text) is str and text in CURATED_ALIASES:
+        return CURATED_ALIASES[text], None
     if eligible(text):
         return "installed_display", text
     return resolve(text), None

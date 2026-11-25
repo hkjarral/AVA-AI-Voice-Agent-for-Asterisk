@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Enabled Asterisk displays now include installed channel, endpoint and dialplan checks. Call-sensitive reads recheck permissions, and the assistant receives bounded display text with private-looking values masked.
+
 - The phone-line directory now declares its administrator access requirement at the route entrance as well as checking the current named account.
 
 ### Fixed

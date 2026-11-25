@@ -271,12 +271,7 @@ async def _missing_display_target(arguments, question, conversation):
     if target is None:
         return False
     if key == "installed_display":
-        # Bind the exact technical command and disclosure to the current human request.
-        if arguments.get("raw") and (
-            not re.search(r"\b(raw|technical (?:text|output)|verbatim)\b", question, re.I)
-            or re.search(r"\b(no|without|skip|exclude|omit|avoid|never|not|don't)\b", question, re.I)
-        ):
-            return True
+        # Exact command provenance remains enforced; disclosure wording is the model's task.
         words = (question,)
     else:
         words = (question,) if conversation is None else await asyncio.to_thread(conversation.operator_messages, question)

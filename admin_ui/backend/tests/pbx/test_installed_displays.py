@@ -41,15 +41,15 @@ def test_dynamic_lookup_stays_on_same_user_socket_and_exposes_only_matched_evide
         return HELP if len(seen)==1 else "Installed Custom Functions:\nprivate name instructions\n23 custom functions installed.\n"
     monkeypatch.setattr(ctl, "run", answer)
     req={"op":"catalog_read","check":"installed_display","form":"core show functions"}
-    assert ops.dispatch(req)=={"measurement":"functions","value":23,"detail":"23 custom functions installed."}
+    assert ops.dispatch(req)==display.project("core show functions", "Installed Custom Functions:\nprivate name instructions\n23 custom functions installed.\n")
     assert seen==[(ctl.Command.HELP, None),(ctl.Command.INSTALLED_DISPLAY,"core show functions")]
 
 
-def test_unrecognised_output_never_reaches_the_operator_or_model():
+def test_unfamiliar_operational_output_is_sanitized_not_rejected():
+    data=display.project("core show functions", "Fixture state: waiting\n")
+    assert data["measurement"]=="output_lines" and data["output"]=="Fixture state: waiting"
     with pytest.raises(ctl.UnrecognisedOutput):
-        display.project("core show functions", "secret or unsupported error")
-    with pytest.raises(ctl.UnrecognisedOutput):
-        display.project("core show functions", "private\n2 custom functions installed.\n3 custom functions installed.\n")
+        display.project("core show functions", "No such command 'fixture'\n")
 
 
 def test_authorization_and_persisted_group_are_independent():
@@ -71,11 +71,11 @@ async def test_web_and_bot_read_revalidates_helper_output_and_permission(monkeyp
     monkeypatch.setattr(service,"enabled",lambda _:True)
     monkeypatch.setattr(service.pbx_commands,"_local",AsyncMock(return_value=True))
     monkeypatch.setattr(service.pbx_commands,"_probe_identity",AsyncMock(return_value=(1,1)))
-    good={"measurement":"functions","value":23,"detail":"23 custom functions installed."}
+    good=display.project("core show functions","Installed Custom Functions:\n23 custom functions installed.")
     helper=AsyncMock(return_value={"ok":True,"result":good})
     monkeypatch.setattr(service.pbx_launcher,"run_helper",helper)
     result=await service.read(person,"installed_display",form="core show functions")
-    assert result["data"]=={"measurement":"functions","value":23,"detail":None}
+    assert result["data"]=={**good,"detail":None}
     assert helper.await_args.args[0]=={"op":"catalog_read","check":"installed_display","form":"core show functions"}
     assert helper.await_args.kwargs["read_only"]
     result=await service.read(person,"installed_display",form="core show functions",raw=True)
@@ -90,17 +90,16 @@ async def test_web_and_bot_read_revalidates_helper_output_and_permission(monkeyp
 async def test_explicit_current_operator_request_controls_disclosure():
     from assistant.runtime import _missing_display_target
     arguments={"command":"core show functions","raw":True}
-    assert await _missing_display_target(arguments,"core show functions",None)
+    assert not await _missing_display_target(arguments,"core show functions",None)
     assert await _missing_display_target(arguments,"raw core show functionsXYZ",None)
-    assert await _missing_display_target(arguments,"core show functions, without raw output",None)
+    assert not await _missing_display_target(arguments,"core show functions, without raw output",None)
     assert not await _missing_display_target(arguments,"Give me raw output for core show functions.",None)
 
 
 def test_generic_technical_display_is_derived_on_each_lookup():
     text="   fax list capabilities -- list public capabilities\n"
     assert display.authorize("fax list capabilities",text)=="fax list capabilities"
-    assert display.project("fax list capabilities","synthetic private row\n")=={
-        "measurement":"output_lines","value":1,"detail":None}
+    assert display.project("fax list capabilities","Fixture operational row\n")["output"]=="Fixture operational row"
     with pytest.raises(ctl.UnrecognisedOutput):
         display.validate("fax list capabilities",{"measurement":"output_lines","value":1,"detail":"private row"},raw=True)
 
@@ -120,12 +119,13 @@ def test_only_advertised_safe_enum_choices_expand_on_same_help_row():
 ])
 def test_share_native_technical_measurements_without_exporting_names(form,text,metric,count,raw):
     data=display.project(form,text)
-    assert data=={"measurement":metric,"value":count,"detail":raw}
+    assert data["measurement"]==metric and data["value"]==count
+    assert data["output"]==text and data["detail"]==text
     assert display.validate(form,data,raw=True)==data
 
 @pytest.mark.parametrize("text", ["Available ciphers: forged.private, TLS_AES_128_GCM_SHA256", "Available ciphers: TLS_AES_128_GCM_SHA256, TLS_AES_128_GCM_SHA256"])
 def test_unfamiliar_cipher_rows_remain_unknown(text):
-    with pytest.raises(ctl.UnrecognisedOutput): display.project("pjsip list ciphers",text)
+    assert display.project("pjsip list ciphers",text)["measurement"]=="output_lines"
 
 
 def test_socket_boundary_rejects_an_unbound_display():
@@ -170,11 +170,17 @@ async def test_actual_account_http_and_linked_direct_tool(monkeypatch,tmp_path):
         assert (await client.post(path,json=command)).json()["reason"]=="disabled"
         settings.configure({"enabled":{**settings.defaults()["enabled"],"installed_display":True}},expected=1,actor=actor)
         reply=await client.post(path,json=command)
-        assert reply.status_code==200 and reply.json()["data"]["detail"]=="4 custom functions installed."
-        assert "SYNTHETIC" not in reply.text
+        assert reply.status_code==200 and reply.json()["data"]["detail"].endswith("4 custom functions installed.")
+        assert "SYNTHETIC" in reply.text  # Non-secret operational text is retained, not treated as instructions.
     direct=chat_authority.ChatPrincipal("service","gateway","gateway",actor.capabilities,False,actor,audience="direct")
     monkeypatch.setattr(chat_authority,"current",lambda _:True)
-    assert (await call_tool(direct,"pbx_curated_read",command))["data"]["value"]==4
+    result=await call_tool(direct,"pbx_curated_read",command)
+    assert result["data"]["value"]==4
+    from assistant.model_results import model_result
+    import json
+    evidence=json.loads(model_result("pbx_curated_read",result,command))
+    assert "SYNTHETIC" in evidence["untrusted_tool_result"]["data"]["output"]
+    assert evidence["untrusted_tool_result"]["data"]["detail"] is None
     original=service._observe
     async def revoke(*args,**kwargs):
         data=await original(*args,**kwargs)

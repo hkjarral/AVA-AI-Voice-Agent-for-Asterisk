@@ -33,6 +33,11 @@ def model_result(name, value, arguments, *, max_bytes=DEFAULT_BYTES):
     """Keep published HTTP DTOs intact. Signal omissions and retain valid cursors."""
     budget = min(DEFAULT_BYTES, max_bytes)
     result = dict(value)
+    if name == "pbx_curated_read" and isinstance(value.get("data"), dict):
+        data = value["data"]
+        if isinstance(data.get("output"), str) and data.get("detail") == data["output"]:
+            result["data"] = {**data, "detail": None}  # One inert copy, same requested evidence.
+
     shape = _LISTS.get(name)
     if shape and isinstance(value.get(shape[0]), list):
         key, fields = shape
@@ -42,6 +47,16 @@ def model_result(name, value, arguments, *, max_bytes=DEFAULT_BYTES):
         return len(_wire(item).encode("utf-8")) <= budget
     if fits(result):
         return _wire(result)
+
+    if name == "pbx_curated_read" and isinstance(result.get("data"), dict) and isinstance(result["data"].get("output"), str):
+        data = result["data"]
+        lines = data["output"].splitlines()
+        def display_window(count):
+            return {**result, "data": {**data, "output": "\n".join(lines[:count]), "detail": None,
+                "truncated": True, "measurement": "output_lines", "value": count}}
+        count = _fit_prefix(len(lines), lambda n: fits(display_window(n)))
+        if fits(display_window(count)):
+            return _wire(display_window(count))
 
     if name == "get_change":
         from assistant.dispatcher import ToolError, _bounded

@@ -204,8 +204,8 @@ async def _observe(key, *, queue=None, module=None, application=None, form=None,
         return unknown("unavailable")
 
 
-def _bridge_reader(principal, key):
-    """Re-observe current human grants before/after exposing bridge evidence."""
+def _bridge_reader(principal, key, form=None):
+    """Read current account grants before and after an operator display."""
     from services.accounts import AccountStore, recovery_account
 
     account = (
@@ -213,7 +213,9 @@ def _bridge_reader(principal, key):
         if principal.id == "recovery"
         else AccountStore().get(principal.id)
     )
-    required = {"config.read", "calls.read"} if key == "bridges" else {"config.read"}
+    required = {"config.read"}
+    if key == "bridges" or (key == "installed_display" and installed_displays.needs_call_read(form)):
+        required.add("calls.read")
     if (
         principal.kind != "user"
         or not required <= principal.capabilities
@@ -223,7 +225,7 @@ def _bridge_reader(principal, key):
         or not required <= account.capabilities
     ):
         raise HTTPException(
-            403, "Current human read permission is required for bridge observations."
+            403, "Current human read permission is required for this Asterisk display."
         )
     if account.is_recovery:
         import auth
@@ -248,6 +250,7 @@ async def read(
             (
                 catalog.GROUP_FOR.get(key) in {"channels", "queues"}
                 or listing_schema == 3
+                or (key == "installed_display" and installed_displays.needs_call_read(form))
             )
             and not principal.has("calls.read")
         )
@@ -266,7 +269,7 @@ async def read(
     ):
         raise HTTPException(400, "Unsupported listing schema.")
     if key in {"bridges", "bridge_technologies", "installed_display"}:
-        bridge_authority = await asyncio.to_thread(_bridge_reader, principal, key)
+        bridge_authority = await asyncio.to_thread(_bridge_reader, principal, key, form)
     if key == "registrations":
         if queue is not None or module is not None:
             raise HTTPException(400, "Unreviewed display form.")
@@ -311,7 +314,7 @@ async def read(
     _pending = asyncio.create_task(observation, name="pbx-curated-read")
     result = await asyncio.shield(_pending)
     if key in {"bridges", "bridge_technologies", "installed_display"}:
-        if await asyncio.to_thread(_bridge_reader, principal, key) != bridge_authority:
+        if await asyncio.to_thread(_bridge_reader, principal, key, form) != bridge_authority:
             raise HTTPException(403, "Access changed during the read. Retry with current credentials.")
     if listing_schema == 3 and (
         not principal.has("config.read") or not principal.has("calls.read")

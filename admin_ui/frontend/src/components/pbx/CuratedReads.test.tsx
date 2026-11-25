@@ -326,18 +326,30 @@ it('saves the independent default-off bridge choice without widening other group
     await waitFor(()=>expect(screen.getByRole('button',{name:'Read Bridge observations'})).toBeEnabled());
 });
 
-it('asks for an excerpt only when the person checks the technical output box', async () => {
+it('shows sanitized evidence once and requests raw detail only on opt in', async () => {
     vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,installed_display:true}}});
     vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,
-        data:{measurement:'functions',value:23,detail:'23 custom functions installed.'}}});
+        data:{measurement:'functions',value:23,detail:'23 custom functions installed.',output:'23 custom functions installed.',sanitized:true,truncated:false}}});
     render(<CuratedReads canManage />);
     const run = await screen.findByRole('button',{name:'Read Other Asterisk displays'});
     fireEvent.click(run);
     await screen.findByText('Asterisk reported 23 installed dialplan functions.');
     expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show functions'});
-    expect(screen.queryByText('23 custom functions installed.')).toBeNull();
-    fireEvent.click(screen.getByLabelText('Include a safe excerpt of the technical output'));
+    expect(screen.getAllByText('23 custom functions installed.')).toHaveLength(1);
+    fireEvent.click(screen.getByLabelText('Include the sanitized technical output'));
     fireEvent.click(run);
     await screen.findByText('23 custom functions installed.');
     expect(axios.post).toHaveBeenLastCalledWith('/api/pbx/catalog/read',{command:'core show functions',raw:true});
+});
+
+
+it('keeps unfamiliar sanitized operational rows visible and labels a partial listing', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,installed_display:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,
+        data:{measurement:'output_lines',value:2,detail:null,output:'Fixture state: waiting\n<script>fixture</script>',sanitized:true,truncated:true}}});
+    render(<CuratedReads canManage />);
+    fireEvent.click(await screen.findByRole('button',{name:'Read Other Asterisk displays'}));
+    await screen.findByText(/This is a partial listing/);
+    expect(screen.getByText(/Fixture state: waiting/).tagName).toBe('PRE');
+    expect(document.querySelector('script')).toBeNull();
 });
