@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- MCP clients connect at `/api/v1/mcp`. Users & Roles shows the full URL to copy. The existing `/mcp` settings page opens directly and survives a refresh with protocol access enabled or disabled.
+
 - Home call trends, latency by stack and the first-call checklist use customer calls when reporting activity or proving a provider route.
 
 - Call AVA distinguishes empty PIN entries from failed guesses, lets administrators clear an individual extension lock, and revokes a call-bound grant at hangup.

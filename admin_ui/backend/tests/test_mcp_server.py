@@ -49,14 +49,14 @@ def post(client, token, method, params=None, **kw):
     body = {"jsonrpc":"2.0", "id":1, "method":method}
     if params is not None:
         body["params"] = params
-    return client.post("/mcp", headers={**HEADERS,"Authorization":"Bearer "+token, **kw}, json=body)
+    return client.post("/api/v1/mcp", headers={**HEADERS,"Authorization":"Bearer "+token, **kw}, json=body)
 
 
 def test_disabled_is_empty_before_auth_and_cors_including_preflight(site, monkeypatch):
     client, _ = site
     monkeypatch.setattr(mcp_settings,"is_enabled",lambda:False)
     for method in ("get", "post", "options", "delete"):
-        for path in ("/mcp", "/mcp/"):
+        for path in ("/api/v1/mcp", "/api/v1/mcp/"):
             response = getattr(client,method)(path,headers={"Origin":"http://localhost:3003","Access-Control-Request-Method":"POST"})
             assert response.status_code == 404 and response.content == b""
             assert not any(k.startswith("access-control-") for k in response.headers)
@@ -64,7 +64,7 @@ def test_disabled_is_empty_before_auth_and_cors_including_preflight(site, monkey
 
 def test_auth_scope_creator_recheck_expiry_revocation_and_last_use(site,monkeypatch):
     client, issue = site
-    assert client.post("/mcp", json={}).status_code == 401
+    assert client.post("/api/v1/mcp", json={}).status_code == 401
     token = issue(["calls.read"])
     assert post(client,token["token"],"tools/list").status_code == 403
     assert post(client, auth.create_access_token({"sub":"admin"}), "tools/list").status_code == 403
@@ -89,7 +89,7 @@ def test_handshake_then_scoped_registry_list_call_denied_and_redaction(site, mon
     assert init.json()["result"]["protocolVersion"] == VERSION
     assert init.json()["result"]["capabilities"] == {"tools":{}}
     assert "mcp-session-id" not in init.headers
-    notify = client.post("/mcp",headers={**HEADERS,"Authorization":"Bearer "+token},
+    notify = client.post("/api/v1/mcp",headers={**HEADERS,"Authorization":"Bearer "+token},
                          json={"jsonrpc":"2.0","method":"notifications/initialized"})
     assert notify.status_code == 202 and not notify.content
     tools = post(client,token,"tools/list").json()["result"]["tools"]
@@ -114,16 +114,16 @@ def test_method_version_size_and_origin_boundaries(site):
     headers = {**HEADERS, "Authorization":"Bearer "+token}
     for origin in ("null","http://localhost:3003","https://example.invalid"):
         for method in ("post","options"):
-            reply = getattr(client,method)("/mcp",headers={**headers,"Origin":origin,"Access-Control-Request-Method":"POST"})
+            reply = getattr(client,method)("/api/v1/mcp",headers={**headers,"Origin":origin,"Access-Control-Request-Method":"POST"})
             assert reply.status_code == 403 and not any(k.startswith("access-control-") for k in reply.headers)
-    assert client.get("/mcp",headers=headers).status_code == 405
+    assert client.get("/api/v1/mcp",headers=headers).status_code == 405
     assert post(client,token,"resources/list").json()["error"]["code"] == -32601
     assert post(client,token,"initialize",{**INIT,"protocolVersion":"1900-01-01"}).json()["error"]
     assert post(client,token,"tools/list",**{"MCP-Protocol-Version":"1900-01-01"}).status_code==400
-    assert client.post("/mcp",headers=headers,json=[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]).json()["error"]["code"]==-32600
-    assert client.post("/mcp",headers={**headers,"Content-Type":"application/json"},content=b"{").json()["error"]["code"]==-32700
-    assert client.post("/mcp",headers={**headers,"Content-Type":"application/json"},content=(b" "*262145)).status_code==413
-    assert client.post("/mcp",headers={**headers,"Content-Type":"application/json"},content=iter([b" "*150000,b" "*150000])).status_code==413
+    assert client.post("/api/v1/mcp",headers=headers,json=[{"jsonrpc":"2.0","id":1,"method":"tools/list"}]).json()["error"]["code"]==-32600
+    assert client.post("/api/v1/mcp",headers={**headers,"Content-Type":"application/json"},content=b"{").json()["error"]["code"]==-32700
+    assert client.post("/api/v1/mcp",headers={**headers,"Content-Type":"application/json"},content=(b" "*262145)).status_code==413
+    assert client.post("/api/v1/mcp",headers={**headers,"Content-Type":"application/json"},content=iter([b" "*150000,b" "*150000])).status_code==413
 
 
 def test_admission_shared_with_v1_and_records_only_bounded_metadata(site,monkeypatch):
@@ -183,7 +183,7 @@ def test_official_streamable_http_client_over_loopback(site):
     with socket.socket() as listener:
         listener.bind(("127.0.0.1",0))
         listener.listen()
-        endpoint="http://127.0.0.1:"+str(listener.getsockname()[1])+"/mcp"
+        endpoint="http://127.0.0.1:"+str(listener.getsockname()[1])+"/api/v1/mcp"
         server=uvicorn.Server(uvicorn.Config(instrument,log_level="warning",lifespan="off",access_log=False))
         thread=threading.Thread(target=server.run,kwargs={"sockets":[listener]},daemon=True)
         thread.start()
@@ -352,7 +352,7 @@ def test_failed_credentials_have_bounded_anonymous_audit_and_leave_valid_token_u
     client, issue = site
     valid = issue(["mcp"])
     monkeypatch.setattr(token_reads, "PER_TOKEN", 2)
-    assert client.post("/mcp", json={}).status_code == 401
+    assert client.post("/api/v1/mcp", json={}).status_code == 401
     assert post(client,"ava_"+SECRET,"tools/list").status_code == 401
     assert post(client,"ava_"+SECRET,"tools/list").status_code == 429
     assert post(client, valid["token"],"tools/list").status_code == 200
@@ -369,6 +369,6 @@ def test_disabled_install_with_no_account_database_does_not_create_one_on_mcp_re
     client, _ = site
     path = account_db_path()
     path.rename(path.with_suffix(".fixture-backup"))
-    response = client.post("/mcp", headers={"Authorization":"Bearer ava_"+SECRET}, json={})
+    response = client.post("/api/v1/mcp", headers={"Authorization":"Bearer ava_"+SECRET}, json={})
     assert response.status_code == 404
     assert not path.exists()

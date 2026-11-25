@@ -133,7 +133,7 @@ async def test_every_non_versioned_route_rejects_a_real_api_bearer_before_handle
     token=admin.post("/api/users/tokens",json={"name":"Enumerate","scopes":["calls.read","calls.content","config.read"]}).json()["token"]
     checked=set()
     for resolved in iter_route_contexts(module.app.routes):
-        if resolved.path.startswith("/api/v1/"):
+        if resolved.path.startswith("/api/v1/") and resolved.path != "/api/v1/mcp":
             continue
         endpoint=getattr(resolved.route,"endpoint",getattr(resolved.route,"app",None))
         for method in (resolved.methods or {"MOUNT"}):
@@ -142,7 +142,7 @@ async def test_every_non_versioned_route_rejects_a_real_api_bearer_before_handle
                              "headers":[(b"authorization",("Bearer "+token).encode())]})
             with pytest.raises(HTTPException) as denied:
                 principal = await get_principal(request)
-                if resolved.path == "/mcp":
+                if resolved.path == "/api/v1/mcp":
                     from services.route_policy import enforce
                     await enforce(request, principal)
             assert denied.value.status_code==403

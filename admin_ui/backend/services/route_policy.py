@@ -17,6 +17,7 @@ PUBLIC = Policy("public")
 AUTHENTICATED = Policy("authenticated")
 ADMIN = Policy("admin")
 SESSION_APPROVAL = Policy("session", ("config.approve",))
+MCP_PATH = "/api/v1/mcp"
 MCP_TOKEN = Policy("token", ("mcp",))
 PUBLIC_PATHS = frozenset({"/api/auth/login", "/health", "/assets", "/{full_path:path}"})
 
@@ -64,7 +65,7 @@ def request_policy(request):
 
 def permits(rule, principal, path):
     if rule == MCP_TOKEN:
-        return path == "/mcp" and principal.kind == "token" and principal.has("mcp")
+        return path == MCP_PATH and principal.kind == "token" and principal.has("mcp")
     if principal.kind == "service":
         return rule.kind == "service" and principal.id in rule.names
     if principal.kind == "token" and not path.startswith("/api/v1/"):
