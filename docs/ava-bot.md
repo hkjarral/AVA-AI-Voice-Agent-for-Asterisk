@@ -380,3 +380,5 @@ With **Unusual activity** enabled, AVA can report repeated calls from one caller
 
 
 In a linked administrator’s direct chat, send `/alerts` to see the available alert types and their status. Use `/alerts mute line` or `/alerts unmute line` to change delivery of phone-line notices for that chat. Quiet hours normally defer delivery. Phone-line and call-failure notices can arrive during quiet hours unless you mute them. If WhatsApp needs a customer reply, AVA holds the details until it can deliver them in the permitted window.
+
+When calls are failing, a current direct-chat notice can offer **Review backup engine** for that Agent or **Review AI engine restart**. Each button prepares a separate confirmation card under your current permissions and Operations settings. A resolved incident or an expired notice asks you to check Home.

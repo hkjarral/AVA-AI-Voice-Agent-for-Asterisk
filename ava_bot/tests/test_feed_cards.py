@@ -26,6 +26,8 @@ def button(action, handle=HANDLE):
     ("call_listen", f"/call listen {HANDLE}"),
     ("call_note", f"/call note {HANDLE}"),
     ("feed_list", f"/call list {HANDLE}"),
+    ("alert_restart", f"/alertreview restart {HANDLE}"),
+    ("alert_switch", f"/alertreview switch {HANDLE}"),
     ("feed_digest", "/feed digest only"),
 ])
 def test_feed_button_builds_only_fixed_command(action, expected):
@@ -44,3 +46,10 @@ def test_card_accepts_only_action_variant_for_declared_kind():
         decode({**card, "buttons": [button("feed_list")]})
     with pytest.raises(ValueError):
         decode({**card, "buttons": [button("apply")]})
+
+def test_operator_alert_admits_review_buttons_only():
+    card = {"kind": "operator_alert", "fields": [["Calls failing", "Recorded"]], "buttons": [button("alert_switch")]}
+    assert decode(card).kind == "operator_alert"
+    for action in ("confirm", "apply", "call_listen"):
+        with pytest.raises(ValueError):
+            decode({**card, "buttons": [button(action)]})

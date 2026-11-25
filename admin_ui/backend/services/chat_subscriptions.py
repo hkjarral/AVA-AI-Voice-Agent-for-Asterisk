@@ -621,6 +621,10 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
             if kind == chat_operator_notices.KIND and mode['mode']=='text':
                 if not chat_operator_notices.authorize(db,store,row,actor,occurrence,now,_zone(),consume=True):
                     return _held(db,row,now,"operator_notice_changed")
+                from services import chat_notice_actions
+                card = chat_notice_actions.card(db, actor, spec["notice"], now, text)
+                if card is not None:
+                    text = None
             if feed:
                 individual = kind == chat_call_feed.EVENT_KIND and batch is None and mode["mode"] == "text"
                 if not chat_feed_pacing.reserve(db, row, now, individual=individual):

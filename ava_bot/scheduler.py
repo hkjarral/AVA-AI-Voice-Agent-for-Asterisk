@@ -163,7 +163,7 @@ class DeliveryScheduler:
                         card = decode_feed_card(body)
                 except ValueError:
                     raise DeliveryHeld() from None
-                if card.kind not in {"call_feed", "feed_overflow", "action_result"}:
+                if card.kind not in {"call_feed", "feed_overflow", "action_result", "operator_alert"}:
                     raise DeliveryHeld()
             elif not isinstance(text, str) or not 0 < len(text) <= 4096:
                 raise DeliveryHeld()

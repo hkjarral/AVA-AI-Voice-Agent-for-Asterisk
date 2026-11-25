@@ -308,6 +308,13 @@ async def handle_message(payload):
     try:
         from services import chat_call_flow
         from services import chat_call_pages
+        from services import chat_notice_actions
+        if chat_notice_actions.is_command(body.text):
+            private_call = True
+            if not body.want_receipt:
+                return await finish("withheld", chat_notice_actions.UNAVAILABLE)
+            card, decision = await asyncio.to_thread(chat_notice_actions.review, principal, body.delivery_room, body.text)
+            return await finish("completed", card.get("text", ""), card=card if card["kind"] == "card" else None)
         edited=await asyncio.to_thread(chat_call_pages.typed,principal,body.delivery_room,body.text) if body.want_receipt else None
         if not edited:
             edited=await asyncio.to_thread(chat_call_flow.accept_edit,principal,body.delivery_room,body.text,body.reply_to) if body.want_receipt else None

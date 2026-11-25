@@ -8,6 +8,8 @@ from .base import Button, Card
 
 
 _COMMANDS = {
+    "alert_switch": "/alertreview switch",
+    "alert_restart": "/alertreview restart",
     "call_transcript": "/call transcript",
     "call_listen": "/call listen",
     "call_note": "/call note",
@@ -21,6 +23,7 @@ _SETTINGS = {
     "feed_quiet": "/feed quiet hours",
 }
 _ACTIONS = {
+    "operator_alert": {"alert_switch", "alert_restart"},
     "call_feed": {"call_transcript", "call_listen", "call_note"},
     "feed_overflow": {"feed_list"},
     "feed_settings": set(_SETTINGS),
