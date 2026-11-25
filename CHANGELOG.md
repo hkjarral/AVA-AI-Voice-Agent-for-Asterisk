@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Call cards keep useful sentences about failed payments, missed deliveries and the advice given during a call. If AVA removes every sentence, the card explains what happened and links the operator to the transcript. Appointment times and titles such as “Dr. Smith” stay together.
+
 - If Asterisk greeting playback evidence cannot be read, the engine warns once per connection. Diagnostic logs identify the failing code without including call content.
 
 - Call cards summarize the redacted conversation with the configured assistant. Separate outcome and tool-warning lines keep a handled call out of the failed-call digest when an optional tool fails. Prices and times keep their original notation when links are removed. Missing call details include a next step.

@@ -65,6 +65,7 @@ class Guidance(StrEnum):
     FAILURE = "AVA recorded a call error without a failing step. Open Call History to see the call details."
     TRANSFER = "AVA requested a transfer but the phone system did not confirm the handoff. Open Call History for details."
     NO_MODEL = "Add an assistant model in AVA, Providers, to get a summary on each card."
+    FILTERED = "No summary text remained after AVA checked the wording. Tap Full summary and transcript."
     MODEL_ERROR = "Summary could not be written. Tap Full summary and transcript."
     SILENT = "No conversation took place."
     TRANSCRIPT = "AVA saved no transcript for this call. Open Call History to check the recording."
@@ -420,9 +421,8 @@ async def summarize_call(call, viewer):
         async with asyncio.timeout(6):
             response = runtime._Completion.model_validate(await runtime._complete(body))
         if response.provider == settings["provider"] and not response.message.tool_calls:
-            text = call_summary.display_summary(response.message.content, viewer)
-            if text:
-                return text
+            if response.message.content and response.message.content.strip():
+                return call_summary.display_summary(response.message.content, viewer) or Guidance.FILTERED
     except (
         OSError,
         sqlite3.Error,
