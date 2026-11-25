@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Add a separate default-off dialplan application registration check with bounded aggregate counts or exact operator-selected status, without sharing native help or claiming call readiness.
+
 - The exact `pjsip show registrations` request works through the normal protected display reader and Ask AVA, using the existing registration switch and budget while returning only aggregate counts.
 
 - The endpoint display keeps its call-read permission requirement visible on narrow screens and available to screen readers.

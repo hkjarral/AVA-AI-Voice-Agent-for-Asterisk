@@ -18,6 +18,7 @@ def test_default_off_and_strict():
             "media_inventory":False,
             "modules":False,
             "workload":False,
+            "applications":False,
         },
     }
     for bad in (
@@ -33,6 +34,7 @@ def test_default_off_and_strict():
             "media_inventory":False,
             "modules":False,
             "workload":False,
+            "applications":False,
         },
     ):
         with pytest.raises(ValueError):

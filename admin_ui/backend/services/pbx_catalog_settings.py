@@ -12,7 +12,8 @@ PREVIOUS_GROUPS = (*LEGACY_GROUPS, "queues", "endpoints", "contacts")
 VERSION_GROUPS = (*PREVIOUS_GROUPS, "version")
 MEDIA_GROUPS = (*VERSION_GROUPS, "media_inventory")
 MODULE_GROUPS = (*MEDIA_GROUPS, "modules")
-GROUPS = (*MODULE_GROUPS, "workload")
+WORKLOAD_GROUPS = (*MODULE_GROUPS, "workload")
+GROUPS = (*WORKLOAD_GROUPS, "applications")
 
 
 class Policy(BaseModel):
@@ -29,6 +30,7 @@ class Policy(BaseModel):
             "media_inventory",
             "modules",
             "workload",
+            "applications",
         ],
         StrictBool,
     ]
@@ -85,6 +87,7 @@ def read_in(db):
                 set(VERSION_GROUPS),
                 set(MEDIA_GROUPS),
                 set(MODULE_GROUPS),
+                set(WORKLOAD_GROUPS),
             )
         ):
             document = {"enabled": {**defaults()["enabled"], **document["enabled"]}}

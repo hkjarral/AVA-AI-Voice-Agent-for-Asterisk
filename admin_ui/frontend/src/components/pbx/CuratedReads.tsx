@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import axios from 'axios';
 import {useSettingsForm} from '../../hooks/useSettingsForm';
 import {Button, Toggle, TextInput, Select} from '../ui';
-type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload';
+type Key = 'uptime' | 'channels' | 'pjsip_module' | 'queues' | 'endpoints' | 'contacts' | 'version' | 'media_inventory' | 'modules' | 'workload' | 'applications';
 type Settings = { version: number; enabled: Record<Key, boolean> };
 type Observation = {
     coverage: 'known' | 'unknown';
@@ -11,6 +11,7 @@ type Observation = {
     data: Record<string, number | string | boolean> | null;
 };
 const groups: { key: Key; label: string; command: string }[] = [
+    { key: 'applications', label: 'Dialplan application registration', command: 'core show applications' },
     { key: 'workload', label: 'PBX workload', command: 'core show taskprocessors' },
     { key: 'media_inventory', label: 'Media inventory', command: 'core show codecs' },
     { key: 'version', label: 'Asterisk version', command: 'core show version' },
@@ -62,6 +63,7 @@ function detail(key: Key, value: Observation) {
         return `Asterisk displayed ${data.observed_codecs} codec rows (${data.audio_codecs} audio, ${data.video_codecs} video, ${data.image_codecs} image, ${data.text_codecs} text). The listing has no total; these counts do not verify configured codecs or call compatibility.`;
     }
     if (key === 'version' && 'pjproject_version' in data) return `PJPROJECT version ${data.pjproject_version}. This does not establish provider readiness.`;
+    if (key === 'applications') return 'state' in data ? `The exact requested dialplan application is ${data.state === 'registered' ? 'registered' : 'not registered'}. Registration does not establish working routing or calls.` : `Asterisk listed ${data.registered_applications} registered dialplan applications. This does not establish working routing or calls.`;
     if (key === 'queues')
         return `Asterisk listed ${data.observed_queues} queues with ${data.queued_callers} queued callers and ${data.observed_members} ${data.observed_members === 1 ? 'member' : 'members'}. These counts cover the displayed queues.`;
     if (key === 'endpoints' && data.schema_version === 3)
@@ -90,6 +92,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const [mediaForm, setMediaForm] = useState('core show codecs');
     const [versionForm, setVersionForm] = useState('core show version');
     const [module, setModule] = useState('');
+    const [application, setApplication] = useState('');
+    const applicationValid = application === '' || /^[A-Za-z][A-Za-z0-9_]{0,63}$/.test(application);
     const [endpointSchema, setEndpointSchema] = useState('2');
     const moduleValid = module === '' || /^[A-Za-z][A-Za-z0-9_-]{0,59}\.so$/.test(module);
     const [queue, setQueue] = useState('');
@@ -119,6 +123,8 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
     const busy = form.saving || reading;
     async function read(key: Key, command: string) {
         if (key === 'workload') command = workloadForm;
+        if (key === 'applications' && !applicationValid) return;
+        if (key === 'applications' && application) command = `core show application ${application}`;
         if (key === 'media_inventory') command = mediaForm;
         if (key === 'version') command = versionForm;
         if (key === 'modules' && !moduleValid) return;
@@ -184,7 +190,13 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                 Enable {group.label}
                             </label>
                         )}
-                        {group.key === 'modules' && <label className="w-full space-y-1">
+                        {group.key === 'applications' && <label className="w-full space-y-1">
+                            <span>One exact application name (optional)</span>
+                            <TextInput aria-label="One exact application name (optional)" value={application} maxLength={64} disabled={busy || !settings.enabled.applications}
+                                onChange={event => {setApplication(event.target.value);setResults(previous => ({...previous,applications:undefined}));}} />
+                            <span className="block text-sm">Leave blank for the registered count. Names are case-sensitive. Registration does not verify working routing or calls.</span>
+                        </label>}
+                        {group.key === 'modules'  && <label className="w-full space-y-1">
                             <span>One exact module file (optional)</span>
                             <TextInput aria-label="One exact module file (optional)" value={module} maxLength={63} disabled={busy || !settings.enabled.modules}
                                 onChange={event => {setModule(event.target.value);setResults(previous => ({...previous,modules:undefined}));}} />
@@ -231,7 +243,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                         </label>}
                         <Button variant="secondary"
                             type="button"
-                            disabled={busy || !settings.enabled[group.key] || (group.key === 'queues' && !queueValid) || (group.key === 'modules' && !moduleValid)}
+                            disabled={busy || !settings.enabled[group.key] || (group.key === 'queues' && !queueValid) || (group.key === 'modules' && !moduleValid) || (group.key === 'applications' && !applicationValid)}
                             onClick={() => read(group.key, group.command)}
                         >
                             Read {group.label}

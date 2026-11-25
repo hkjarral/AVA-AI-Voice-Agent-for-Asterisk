@@ -4,6 +4,8 @@ import re
 from . import ctl
 
 COMMANDS = {
+    "applications": ctl.Command.APPLICATIONS,
+    "application": ctl.Command.APPLICATIONS,
     "taskprocessors": ctl.Command.TASKPROCESSORS,
     "taskprocessor_alerts": ctl.Command.TASKPROCESSOR_ALERTS,
     "modules": ctl.Command.MODULES,
@@ -56,6 +58,7 @@ GROUP_FOR.update(
 GROUP_FOR["pjsip_version"] = "version"
 
 GROUP_FOR["module"] = "modules"
+GROUP_FOR["application"] = "applications"
 GROUP_FOR.update({"taskprocessors": "workload", "taskprocessor_alerts": "workload"})
 
 
@@ -125,6 +128,11 @@ def valid_queue(value):
 
 
 def resolve_request(text):
+    if type(text) is str:
+        from .catalog_applications import valid_application
+        match=re.fullmatch(r"core show application ([A-Za-z][A-Za-z0-9_]{0,63})",text)
+        if match and valid_application(match[1]):return "application",match[1]
+        if text.startswith("core show application") and text!="core show applications":raise Refused("unreviewed_form")
     # Alias only: service routes to the existing registration reader, not this helper catalog.
     if text == "pjsip show registrations":
         return "registrations", None
@@ -178,7 +186,12 @@ def _duration(text):
     return result
 
 
-def parse(key, text, *, queue=None, module=None, listing_schema=1):
+def parse(key, text, *, queue=None, module=None, application=None, listing_schema=1):
+    if key in {"applications","application"}:
+        from . import catalog_applications
+        if queue is not None or module is not None or listing_schema!=1 or (key=="application")!=(application is not None):raise ctl.UnrecognisedOutput()
+        return catalog_applications.parse(text,application)
+    if application is not None:raise ctl.UnrecognisedOutput()
     if module is not None and (key != "module" or listing_schema != 1):
         raise ctl.UnrecognisedOutput()
     if type(listing_schema) is not int or listing_schema not in {1, 2, 3}:

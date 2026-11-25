@@ -573,7 +573,7 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                         else:
                             if call.name == "pbx_curated_read" and await _missing_display_target(call.arguments, question, conversation):
                                 trace.append(ToolTrace(name=call.name, ok=False))
-                                return Answer(text="Please give the exact queue or module name you want to check.",
+                                return Answer(text="Please give the exact queue, module or application name you want to check.",
                                               model=model, tool_trace=trace, evidence=evidence)
                             value = await call_tool(principal, call.name, call.arguments)
                             if conversation:

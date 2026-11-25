@@ -104,7 +104,9 @@ async def read(
         {"listing_schema": body.listing_schema} if body.listing_schema in {2, 3} else {}
     )
     if queue is not None:
-        projection["module" if key == "module" else "queue"] = queue
+        projection[
+            {"module": "module", "application": "application"}.get(key, "queue")
+        ] = queue
     result = await catalog.read(principal, key, **projection)
     if body.listing_schema == 3:
         await _active_reader(request, principal)

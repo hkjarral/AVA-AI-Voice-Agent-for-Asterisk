@@ -28,6 +28,10 @@ def enabled(key):
 
 
 def validate(key, data, *, listing_schema=1):
+    if key in {"applications", "application"}:
+        from pbx_helper.catalog_applications import validate as validate_applications
+
+        return validate_applications(key, data)
     if type(listing_schema) is not int or listing_schema not in {1, 2, 3}:
         raise ValueError()
     if listing_schema in {2, 3}:
@@ -144,7 +148,7 @@ def validate(key, data, *, listing_schema=1):
     return data
 
 
-async def _observe(key, *, queue=None, module=None, listing_schema=1):
+async def _observe(key, *, queue=None, module=None, application=None, listing_schema=1):
     try:
         if not await pbx_commands._local():
             return unknown("remote_host")
@@ -153,6 +157,8 @@ async def _observe(key, *, queue=None, module=None, listing_schema=1):
         if ids is None:
             return unknown("socket_identity_unverified")
         request = {"op": "catalog_read", "check": key}
+        if key == "application":
+            request["application"] = application
         if key == "queue":
             request["queue"] = queue
         if key == "module":
@@ -187,7 +193,9 @@ async def _observe(key, *, queue=None, module=None, listing_schema=1):
         return unknown("unavailable")
 
 
-async def read(principal, key, *, queue=None, module=None, listing_schema=1):
+async def read(
+    principal, key, *, queue=None, module=None, application=None, listing_schema=1
+):
     global _pending
     if (
         principal.kind != "user"
@@ -229,6 +237,12 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
         key != "module" and module is not None
     ):
         raise HTTPException(400, "Unreviewed display form.")
+    from pbx_helper.catalog_applications import valid_application
+
+    if (key == "application" and not valid_application(application)) or (
+        key != "application" and application is not None
+    ):
+        raise HTTPException(400, "Unreviewed display form.")
     if not await asyncio.to_thread(enabled, key):
         return unknown("disabled")
     if _pending is not None and not _pending.done():
@@ -236,6 +250,8 @@ async def read(principal, key, *, queue=None, module=None, listing_schema=1):
     projection = {"listing_schema": listing_schema} if listing_schema in {2, 3} else {}
     if key == "queue":
         projection["queue"] = queue
+    if key == "application":
+        projection["application"] = application
     if key == "module":
         projection["module"] = module
     observation = _observe(key, **projection)

@@ -6,6 +6,7 @@ import axios from 'axios';
 import CuratedReads from './CuratedReads';
 vi.mock('axios');
 const enabled = {
+    applications: false,
     workload: false,
     modules:false,
     media_inventory: false,
@@ -282,4 +283,16 @@ it('active view falls back only on schema rejection, never on permission refusal
     fireEvent.click(screen.getByRole('button',{name:'Read Endpoint display counts'}));
     await screen.findByText(/could not read this measurement/);
     expect(axios.post).toHaveBeenCalledTimes(1);
+});
+
+it('uses only exact application registration through the separate group', async () => {
+    vi.mocked(axios.get).mockResolvedValue({data:{version:1,enabled:{...enabled,applications:true}}});
+    vi.mocked(axios.post).mockResolvedValue({data:{coverage:'known',observed_at:1,data:{state:'registered'},reason:null}});
+    render(<CuratedReads canManage />);
+    const input=await screen.findByLabelText('One exact application name (optional)');
+    const read=screen.getByRole('button',{name:'Read Dialplan application registration'});
+    fireEvent.change(input,{target:{value:'../Stasis'}});expect(read).toBeDisabled();
+    fireEvent.change(input,{target:{value:'Stasis'}});fireEvent.click(read);
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledWith('/api/pbx/catalog/read',{command:'core show application Stasis'}));
+    expect(await screen.findByText(/exact requested dialplan application is registered/)).toBeInTheDocument();
 });
