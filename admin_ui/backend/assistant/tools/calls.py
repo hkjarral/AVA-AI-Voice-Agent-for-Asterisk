@@ -292,7 +292,7 @@ async def list_calls(principal: Principal, args: ListCallsArgs):
                       for record in records]}
 
 
-def _contact_rows(name, limit):
+def _contact_rows(name, limit, include_leads):
     # Call history and the native lead store share this database. Read only the
     # four structured contact columns; never initialize the outbound service.
     path = Path(os.getenv("CALL_HISTORY_DB_PATH", "/app/data/call_history.db"))
@@ -312,7 +312,7 @@ def _contact_rows(name, limit):
                 "SELECT caller_name AS name, caller_number AS phone, start_time AS at, "
                 f"'call_history' AS src FROM call_records WHERE {ordinary_call_predicate(db)}"
             )
-        if "outbound_leads" in tables:
+        if include_leads and "outbound_leads" in tables:
             sources.append("SELECT name, phone_number AS phone, created_at_utc AS at, 'outbound_lead' AS src FROM outbound_leads")
         if not sources:
             return [], 0
@@ -336,7 +336,7 @@ def _contact_number(value):
     return ("+" if value.startswith("+") else "") + digits
 
 
-@tool("find_contact", capability="calls.read", args=ContactArgs, returns=ContactResult,
+@tool("find_contact", capability="calls.content", args=ContactArgs, returns=ContactResult,
       summary="Find a name supplied by the person in this message. Return opaque choices and source metadata. The person receives a separate contact card.")
 async def find_contact(principal: Principal, args: ContactArgs):
     name = args.name.strip()
@@ -345,7 +345,9 @@ async def find_contact(principal: Principal, args: ContactArgs):
     lookup = contact_candidates.for_principal(principal)
     if lookup is None or not lookup.accepts(name):
         raise ToolError("forbidden")
-    rows, count = await asyncio.to_thread(_contact_rows, name, args.limit)
+    # The outbound lead directory is an administrator-only UI route.
+    include_leads = principal.audience == "direct" and principal.on_behalf_of.is_admin
+    rows, count = await asyncio.to_thread(_contact_rows, name, args.limit, include_leads)
     return lookup.publish(rows, name, args.limit, count=count)
 
 

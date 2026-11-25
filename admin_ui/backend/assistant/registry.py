@@ -42,6 +42,8 @@ def permits_tool(principal, spec):
     if getattr(principal, "audience", None) == "counts":
         from services.chat_authority import COUNT_TOOLS
         return spec.name in COUNT_TOOLS and principal.has(spec.capability)
+    if getattr(principal, "audience", None) == "call_content" and spec.name == "get_call_logs":
+        return False
     if spec.name == "find_contact":
         from services.contact_candidates import for_principal
         return for_principal(principal) is not None and principal.has(spec.capability)

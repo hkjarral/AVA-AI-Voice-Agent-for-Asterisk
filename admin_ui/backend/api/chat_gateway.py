@@ -118,6 +118,9 @@ async def handle_message(payload):
     card = None
     try:
         question = " ".join(body.text.casefold().split()).rstrip("?.!")
+        if (question.startswith(("find contact ", "find a contact ", "look up contact ", "search contacts "))
+                and not principal.has("calls.content")):
+            return await finish("withheld", "Searching contacts by name requires the call content permission.")
         if question == "how many calls today":
             stats = await dispatcher.call_tool(principal, "call_stats", {"period": "today"})
             total = stats.get("total")

@@ -50,13 +50,6 @@ def _envelope(kind, fields, buttons=()):
     return {"kind": "card", "card": {"kind": kind, "fields": fields, "buttons": list(buttons)}}
 
 
-def _number(principal, candidate):
-    if principal.has("calls.content"):
-        return candidate.phone
-    digits = candidate.phone.lstrip("+")
-    return "••••" + (digits[-4:] if len(digits) > 4 else "")
-
-
 class Lookup:
     def __init__(self, principal, conversation_id, human_text):
         self.principal = principal
@@ -64,7 +57,8 @@ class Lookup:
         self._choices = None
         self._key = None
         if (isinstance(principal, ChatPrincipal) and principal.on_behalf_of
-                and principal.audience in {"direct", "call_content"} and principal.has("calls.read")
+                and principal.audience in {"direct", "call_content"}
+                and principal.has("calls.read") and principal.has("calls.content")
                 and (principal.group_id is None or principal.group_id == conversation_id)):
             self._key = (principal, conversation_id)
 
@@ -98,7 +92,7 @@ class Lookup:
     def _field(self, i, c):
         source = "Call history" if c.source == "call_history" else "Outbound lead"
         date = " · " + c.observed_on if c.observed_on else ""
-        return [str(i), f"{c.name} · {_number(self.principal, c)} · {source}{date}"]
+        return [str(i), f"{c.name} · {c.phone} · {source}{date}"]
 
     def card(self):
         with _lock:

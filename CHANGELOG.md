@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- Chat contact search requires call-content access. Only administrators in direct messages can search outbound leads. Call-content groups cannot use configuration or log tools.
+
+- Slack links follow the verified workspace and app. WhatsApp links follow the verified Evolution instance, mode and sending number. Administrators can retrieve a short-lived linked-device pairing image after acknowledging the pairing risk.
+
 - Chat adapters now serve up to four distinct senders concurrently, retain order per sender, and briefly suppress repeated direct requests from an unlinked sender.
 
 - The signed bot handshake returns the latest time Core has observed, including after a restart or a backward host-clock adjustment.

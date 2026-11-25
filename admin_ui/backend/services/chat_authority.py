@@ -55,6 +55,8 @@ def _resolve(db, store, channel, external_id, group_id, generation, installation
     caps = person.capabilities
     if audience == "counts":
         caps = caps & {"calls.read","config.read"}
+    elif audience == "call_content":
+        caps = caps & {"calls.read", "calls.content"}
     return ChatPrincipal("service", "gateway", "gateway", caps, False, person, channel, external_id,
                          group_id, audience, link["id"], account.token_version, generation, installation_binding)
 

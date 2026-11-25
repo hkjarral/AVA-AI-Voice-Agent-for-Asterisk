@@ -8,6 +8,7 @@ from services.principal import Principal
 from assistant.dispatcher import ToolError
 
 MASKED = Principal('user','fixture','fixture',frozenset({'calls.read'}),False)
+ADMIN = Principal('user','admin','admin',frozenset({'calls.read','calls.content'}),True)
 CONTENT = Principal('user','fixture','fixture',frozenset({'calls.read','calls.content'}),False)
 
 
@@ -34,12 +35,12 @@ def signed_peer(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('account', [CONTENT, MASKED])
-async def test_only_matching_human_sees_stored_names_and_numbers(contacts, account):
+@pytest.mark.parametrize(('account','count'), [(CONTENT,1), (ADMIN,2)])
+async def test_only_matching_human_sees_stored_names_and_numbers(contacts, account,count):
     principal = sender(account)
     with candidates.conversation(principal, 'roomA', 'Find Jean') as lookup:
         model = await call_tool(principal, 'find_contact', {'name':'Jean'})
-        assert model['count'] == 2 and not model['truncated']
+        assert model['count'] == count and not model['truncated']
         assert 'Jean' not in repr(model) and '0141' not in repr(model)
         assert all(set(m) == {'handle','source','observed_on','match'} for m in model['matches'])
         assert all(m['match'] == 'partial' for m in model['matches'])
@@ -75,7 +76,7 @@ async def test_lookup_requires_human_wording_and_only_structured_columns(contact
 
 @pytest.mark.asyncio
 async def test_expired_replaced_and_unselected_handles_never_resolve(contacts,monkeypatch):
-    principal = sender(CONTENT)
+    principal = sender(ADMIN)
     now = [candidates._now()]
     monkeypatch.setattr(candidates, '_now', lambda: now[0])
     with candidates.conversation(principal, 'expiry-room','Find Jean') as lookup:
@@ -94,8 +95,8 @@ async def test_expired_replaced_and_unselected_handles_never_resolve(contacts,mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("account", [CONTENT, MASKED])
-async def test_contact_candidates_exclude_internal_phone_history(contacts, account):
+@pytest.mark.parametrize(("account","count"), [(CONTENT,1), (ADMIN,2)])
+async def test_contact_candidates_exclude_internal_phone_history(contacts, account, count):
     with sqlite3.connect(contacts) as db:
         db.execute("ALTER TABLE call_records ADD COLUMN routing_method TEXT")
         db.execute(
@@ -105,8 +106,25 @@ async def test_contact_candidates_exclude_internal_phone_history(contacts, accou
     principal = sender(account)
     with candidates.conversation(principal, "contact-room", "Find Jean") as lookup:
         result = await call_tool(principal, "find_contact", {"name": "Jean"})
-        # The ordinary caller and the outbound lead remain eligible.
-        assert result["count"] == 2
+        assert result["count"] == count
         fields = lookup.card()["card"]["fields"]
-        assert len(fields) == 2
+        assert len(fields) == count
         assert not any("Operator" in value or "7001" in value for _, value in fields)
+
+@pytest.mark.asyncio
+async def test_read_only_viewer_cannot_search_or_infer_known_caller_or_lead(contacts):
+    principal = sender(MASKED)
+    with candidates.conversation(principal, 'private', 'Find Jean and East') as lookup:
+        for name in ('Jean', 'East'):
+            with pytest.raises(ToolError, match='forbidden'):
+                await call_tool(principal, 'find_contact', {'name': name})
+        assert lookup.card() is None
+
+
+@pytest.mark.asyncio
+async def test_content_group_cannot_search_the_admin_only_lead_directory(contacts):
+    principal = sender(ADMIN, group='group')
+    with candidates.conversation(principal, 'group', 'Find East') as lookup:
+        result = await call_tool(principal, 'find_contact', {'name': 'East'})
+        assert result['count'] == 0
+        assert 'Jean East' not in repr(lookup.card())

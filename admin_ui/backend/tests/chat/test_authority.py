@@ -92,7 +92,9 @@ async def test_grants_are_intersected_for_call_content_and_identity_is_never_a_d
     chat_links.allow_group("telegram","team",owner=admin.id,audience="call_content")
     admin_group = authority.resolve("telegram","desk","team", **source())
     viewer_group = authority.resolve("telegram","observer","team", **source())
+    assert admin_group.capabilities == {"calls.read", "calls.content"}
     assert admin_group.has("calls.content") and not viewer_group.has("calls.content")
+    assert "get_call_logs" not in {s["function"]["name"] for s in registry.tool_schemas(admin_group)}
     assert not registry.direct_admin(admin_group) and not registry.direct_admin(viewer_group)
     assert "get_call_logs" not in {s["function"]["name"] for s in registry.tool_schemas(viewer_group)}
 
@@ -258,3 +260,15 @@ async def test_group_count_reply_does_not_complete_private_setup_exchange(site, 
         stats = bot_control.public(owner.id)
         assert stats['my_test_exchange_count'] == (0 if group else 1)
         assert stats['my_exchange_count'] == (1 if group else 2)
+
+
+@pytest.mark.asyncio
+async def test_viewer_gets_the_missing_permission_on_an_explicit_contact_lookup(site, monkeypatch):
+    from api import chat_gateway as gateway
+
+    viewer = site[0].create("lookup-viewer", "fixture-password", "viewer", ())
+    assert chat_links.redeem("telegram","viewer",chat_links.issue(viewer.id,"telegram")["code"], **source())
+    monkeypatch.setattr(gateway, "ask", AsyncMock(side_effect=AssertionError("unexpected model call")))
+    data = {**source(), "channel":"telegram", "external_id":"viewer", "conversation_id":"viewer",
+            "is_group":False, "text":"Find contact Example"}
+    assert "call content permission" in (await gateway.handle_message(data))["text"]
