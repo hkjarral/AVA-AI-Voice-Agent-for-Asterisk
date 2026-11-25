@@ -105,6 +105,12 @@ def grounded(tool_name, arguments, operator_messages, *, review=None) -> bool:
     models = {"propose_agent_create": CreateArgs, "propose_agent_update": UpdateArgs,
               "propose_setting_change": SettingArgs}
     try:
+        if tool_name == "prepare_agent_text_update":
+            from assistant.tools.text_rewrite import RewriteArgs
+            parsed = RewriteArgs.model_validate(arguments)
+            return (_agent_target(words, parsed.slug) and _label(words, parsed.field)
+                    and parsed.instruction in words
+                    and _normal(parsed.instruction).strip(" .!?") not in _ACKNOWLEDGMENTS)
         if tool_name == "request_action":
             from assistant.tools.actions import CardRequest
             from services.chat_actions import ACTIONS

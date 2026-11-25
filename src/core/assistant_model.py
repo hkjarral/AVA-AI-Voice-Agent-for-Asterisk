@@ -28,7 +28,7 @@ READ_TOOLS = frozenset({
     "get_agent", "effective_settings", "list_changes", "get_change",
 })
 ASSISTANT_TOOLS = READ_TOOLS | {"propose_agent_create", "propose_agent_update", "propose_setting_change"}
-_MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action"}
+_MODEL_TOOLS = ASSISTANT_TOOLS | {"request_action", "prepare_agent_text_update"}
 _MAX_BODY = 128 * 1024
 _ID = re.compile(r"[A-Za-z0-9_-]{1,128}")
 

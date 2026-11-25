@@ -142,13 +142,20 @@ _SAFE_ERRORS = {
 }
 
 
-def _create(principal, kind, target, requested, reasons, summary):
+def _create(principal, kind, target, requested, reasons, summary, *, expected_text=None):
     from assistant.proposal_apply import prepare
     from assistant.proposals import create
 
     # Compare the same live state used to obtain the journal's base revision.
     with writer_lock(journal_path()):
         require_qualified_model()
+        if expected_text is not None:
+            from assistant.tools.text_rewrite import RewriteArgs, snapshot, authorize
+            authorize(principal)
+            actual = snapshot(RewriteArgs(slug=expected_text.slug, field=expected_text.field,
+                                          instruction=expected_text.instruction))
+            if actual != expected_text or kind != "agent_update" or target != "agent:" + expected_text.slug or set(requested) != {expected_text.field}:
+                raise ToolError("superseded")
         try:
             session = active_session.get()
             review = session.review if session else None
