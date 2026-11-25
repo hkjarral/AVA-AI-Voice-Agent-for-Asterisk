@@ -141,6 +141,8 @@ def test_signed_card_delivered_approved_once_then_unknown_result(
         acknowledge(signed, identity, card)
         card = signed("/internal/chat/message", payload).json()
     assert card.get("card", {}).get("kind") == "action_review", card
+    if kind == "endpoint_qualify":
+        assert "sends a test request to the phone" in str(card["card"]).lower()
     assert not any(r[0]["op"].endswith("_execute") for r in requests)
     for kind in ("check_delivery", "delivered"):
         assert signed(

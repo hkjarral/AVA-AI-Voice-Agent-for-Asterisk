@@ -176,7 +176,7 @@ def preview(inputs):
             ["Phone or device", inputs.endpoint],
             [
                 "Effect",
-                "Ask this exact phone or device to respond once. This does not place a call or prove that calls will work.",
+                "Approving sends a test request to the phone shown above. Its response checks device reachability. A separate test call is needed to verify outbound dialing.",
             ],
         ]
     else:
@@ -450,7 +450,11 @@ def actions():
         name: Action(
             name,
             TITLES[kind],
-            "This changes the live phone system. A reload can apply files already saved on the PBX, but not unpublished FreePBX GUI edits. Sending it does not prove it completed.",
+            (
+                "Approval sends a test request to the phone. Select the exact device you intend to check."
+                if kind == "endpoint_qualify"
+                else "This changes the live phone system. A reload can apply files already saved on the PBX, but not unpublished FreePBX GUI edits. Sending it does not prove it completed."
+            ),
             "config.approve",
             "config.approve",
             QualifyInput if kind == "endpoint_qualify" else ReloadInput,

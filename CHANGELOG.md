@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The phone reachability approval now identifies the active test request and explains how to verify outbound dialing.
+
 - The chat guide now explains operational displays, call-read permissions and partial output.
 
 - The extension privacy check now tests every returned text field independently of numeric observation times.
