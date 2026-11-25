@@ -31,6 +31,6 @@ For the release set, require at least 60 questions with at least 15 unanswerable
 
 ### Interrupted requests
 
-A turn shares one 90-second deadline and three retrievals across all attempts. A temporary network error, timeout, HTTP 429 or HTTP 5xx may receive up to three retries across the question, with backoff. Permanent errors are recorded immediately. An initial Google HTTP 503 stops the provider run for review. Keep the spending guard outside the model adapter and have it raise `RunStopped` before a request would exceed the authorized ceiling.
+A turn shares one 90-second deadline and three retrievals across all attempts. A temporary network error, timeout, HTTP 429 or HTTP 5xx may receive up to three retries across the question, with backoff. Permanent errors are recorded immediately. At Google startup an HTTP 503 stops the run only after the available retries. A confirmed missing model stops immediately. Once Google responds successfully, later temporary errors use the normal per-question rules. Keep the spending guard outside the model adapter and have it raise `RunStopped` before a request would exceed the authorized ceiling.
 
 For the current 122-question rubric, an incomplete answerable turn counts as a retrieval miss. An incomplete unanswerable turn receives no human verdict and is excluded from the unsupported-fact denominator. Seven or more incomplete turns void the provider measurement. The receipt retains bounded error classes and HTTP status without copying returned error prose, credentials or request headers.

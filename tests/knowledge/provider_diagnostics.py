@@ -89,8 +89,10 @@ class ObservedSession:
             shape = classify(data)
             self.model.http = (status,shape)
             if status != 200:
-                stop = self.model.provider=="google" and self.model.requests==1 and status==503
+                stop = (self.model.provider == "google" and not self.model.received_success
+                        and (status == 503 or (status == 404 and shape == "NOT_FOUND")))
                 raise ProviderFailure("http_error",status=status,body_class=shape,stop=stop)
+            self.model.received_success = True
             class Stream:
                 async def iter_chunked(self, size):
                     for i in range(0,len(data),size):

@@ -275,7 +275,7 @@ async def test_transient_retries_share_the_turn_budget_and_first_google_503_stop
         async def reply(self, messages, schemas):
             self.calls += 1
             raise gate.ProviderFailure("http_error", status=503, body_class="UNAVAILABLE",
-                                       stop=self.calls==1 and self.stop)
+                                       stop=self.stop)
     for fatal in (False, True):
         model = Unavailable()
         model.stop = fatal
@@ -283,7 +283,7 @@ async def test_transient_retries_share_the_turn_budget_and_first_google_503_stop
         if fatal:
             with pytest.raises(gate.RunStopped):
                 await gate.record_run("google","fixture",model,source,[q],["Desk"],[],path)
-            assert model.calls == 1 and '"body_class": "UNAVAILABLE"' in path.read_text()
+            assert model.calls == 4 and '"body_class": "UNAVAILABLE"' in path.read_text()
         else:
             await gate.record_run("openai","fixture",model,source,[q],["Desk"],[],path)
             turn = gate.read_run(path)["turns"][0]
@@ -393,7 +393,10 @@ def test_private_failures_record_body_class_without_provider_text(body, expected
 
 
 @pytest.mark.asyncio
-async def test_real_google_adapter_first_503_preserves_status_and_error_class(tmp_path):
+async def test_real_google_adapter_first_503_preserves_status_and_error_class(tmp_path,monkeypatch):
+    waits = []
+    async def backoff(seconds): waits.append(seconds)
+    monkeypatch.setattr(gate,"_backoff",backoff)
     source, q = inputs(tmp_path)
     class Response:
         status = 503
@@ -411,7 +414,7 @@ async def test_real_google_adapter_first_503_preserves_status_and_error_class(tm
     out = tmp_path/"stopped.jsonl"
     with pytest.raises(gate.RunStopped):
         await gate.record_run("google","fixture",model,source,[q],["Desk"],[],out)
-    assert model.requests == 1
+    assert model.requests == 4 and waits == [1,2,4]
     text = out.read_text()
     row = json.loads(text.splitlines()[1])["turn"]
     assert row["failure"] == {"class":"http_error","status":503,"body_class":"UNAVAILABLE"}

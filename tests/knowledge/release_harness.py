@@ -143,6 +143,7 @@ class TypedProvider:
         self.path = ModelPath(provider + "_llm", model, provider, "native_text", {})
         self.provider = provider
         self.requests = 0
+        self.received_success = False
         self.http = (None,None)
         self.session_factory = lambda: ObservedSession(self, session_factory)
         self.engine = SimpleNamespace(pipeline_orchestrator=self)
@@ -219,7 +220,7 @@ async def turn(question, tool, model):
             except (ProviderFailure, aiohttp.ClientConnectionError, aiohttp.ClientPayloadError, ConnectionError, TimeoutError) as exc:
                 detail = exc.detail if isinstance(exc,ProviderFailure) else {"class":type(exc).__name__}
                 errors.append(detail)
-                if isinstance(exc,ProviderFailure) and (exc.stop or not exc.transient):
+                if isinstance(exc,ProviderFailure) and not exc.transient:
                     raise
                 if len(errors) > 3:
                     raise
@@ -448,7 +449,7 @@ async def record_run(provider, model_name, model, source, questions, folders, or
             row = await turn(q, tool, model)
             record(stream, {"turn": row, "turn_hash": turn_hash(header, row)})
             if row.get("stop_run"):
-                raise RunStopped("Provider startup gate refused the first request.")
+                raise RunStopped("Provider unavailable at startup.")
         record(stream, {"finished": len(questions)})
 
 
