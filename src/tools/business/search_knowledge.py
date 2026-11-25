@@ -9,7 +9,16 @@ import threading
 
 from src.knowledge.grants import existing_folders
 from src.knowledge.projection import NO_MATCH, model_passage, model_payload
-from src.knowledge.search import search
+from src.knowledge.vault import current_note
+
+# Engine source is bind-mounted. Until an existing image is rebuilt, let
+# ordinary calls and the other tools run with Knowledge disabled.
+try:
+    from src.knowledge.search import search
+except ModuleNotFoundError as exc:
+    if exc.name != "snowballstemmer":
+        raise
+    search = None
 from src.tools.base import Tool, ToolCategory, ToolDefinition, ToolParameter
 
 logger = logging.getLogger(__name__)
@@ -34,7 +43,7 @@ async def _read(function, *args):
 
 
 async def folders_for_call(names):
-    if not names:
+    if not names or search is None:
         return []
     try:
         return await _read(existing_folders, names)
@@ -77,7 +86,7 @@ class SearchKnowledgeTool(Tool):
 
     @property
     def is_enabled(self):
-        return bool(self.folders)
+        return bool(self.folders) and search is not None
 
     @property
     def definition(self):
@@ -129,7 +138,8 @@ class SearchKnowledgeTool(Tool):
             {
                 "status": "ok",
                 "passages": [
-                    model_passage(h) for h in found.passages if h.folder in live
+                    model_passage(h) for h in found.passages
+                    if h.folder in live and current_note(h.note_path, h.folder, data_dir=self.data_dir)
                 ],
             }
         )

@@ -34,6 +34,8 @@ def _address(sock):
 def engine_evidence(engine):
     transport = getattr(engine.config, "audio_transport", None)
     result = {"section": "connection", "ports": {}}
+    if (getattr(engine, "_knowledge_mount", None) or {}).get("state") == "engine_rebuild_required":
+        result["knowledge_rebuild_required"] = True
     ari_host = getattr(getattr(engine.config, "asterisk", None), "host", None)
     if isinstance(ari_host, str):
         try:

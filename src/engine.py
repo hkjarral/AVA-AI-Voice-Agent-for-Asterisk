@@ -18978,7 +18978,13 @@ class Engine:
                                                 logger.debug("Failed to speak slow-response message", call_id=call_id, exc_info=True)
                                     result = await tool_task
                                     tool_duration_ms = (time.time() - _tool_start) * 1000
-                                    logger.info("Tool execution result", tool=name, result=result)
+                                    passages = result.get("passages") if isinstance(result, dict) else None
+                                    logger.info(
+                                        "Tool execution result", tool=name,
+                                        status=normalize_tool_terminal_status(result, name),
+                                        result_fields=len(result) if isinstance(result, dict) else 0,
+                                        passages=len(passages) if isinstance(passages, list) else 0,
+                                    )
 
                                     tool_result_recorded = True
                                     try:
@@ -19118,7 +19124,7 @@ class Engine:
                                                         conversation_history.append(_ts_msg("assistant", response_text))
                                                         session.conversation_history = list(conversation_history)
                                                         await self.session_store.upsert_call(session)
-                                                        logger.info("LLM continuation response", preview=response_text[:80], call_id=call_id)
+                                                        logger.info("LLM continuation response", response_chars=len(response_text), call_id=call_id)
 
                                                         if not self._pipeline_output_allowed(
                                                             call_id,
@@ -25345,6 +25351,11 @@ class Engine:
     async def _knowledge_observation(self):
         """Bound optional mount I/O without abandoning a worker on each health poll."""
         from .knowledge.mount import observe_mount
+        from .tools.business.search_knowledge import search
+
+        if search is None:
+            self._knowledge_mount = {"state": "engine_rebuild_required"}
+            return self._knowledge_mount
         loop = asyncio.get_running_loop()
         unavailable = {"state": "unavailable"}
 

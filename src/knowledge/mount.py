@@ -8,6 +8,11 @@ import secrets
 from .vault import VaultPathError, _directory, layout
 
 
+ENGINE_REBUILD_CAUSE = "Calls can continue, but this engine image cannot search Knowledge."
+ENGINE_REBUILD_FIX = ("When no calls are active, run docker compose up -d --build ai_engine from the AVA "
+                      "installation directory. Then run Connection Check again.")
+
+
 MOUNTINFO = Path("/proc/self/mountinfo")
 
 
@@ -63,10 +68,12 @@ def compare_mounts(admin, engine):
     """Project the observations to a nonblocking operator check. Calling still works without knowledge."""
     status, message = "error", "Check the Admin's writable knowledge directory and shared data mount."
     if admin.get("state") == "rename_unavailable":
-        message = "The knowledge filesystem does not support conditional rename. Use a supported local filesystem for the vault."
+        message = "AVA cannot save notes safely on this file system. Move the Knowledge folder to a supported local disk and run Connection Check again."
     if admin.get("state") == "vault_changed":
         message = "The knowledge vault identity changed or is missing. Restore the original vault and its identity markers before scanning."
-    if admin.get("state") == "ready":
+    if isinstance(engine, dict) and engine.get("state") == "engine_rebuild_required":
+        message = f"{ENGINE_REBUILD_CAUSE} {ENGINE_REBUILD_FIX}"
+    elif admin.get("state") == "ready":
         if not isinstance(engine, dict) or "state" not in engine:
             status, message = "warning", "Waiting for the engine to report its knowledge directory."
         elif engine["state"] != "ready":

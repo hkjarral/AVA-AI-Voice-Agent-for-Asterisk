@@ -85,7 +85,7 @@ def load_questions(file):
 
 @contextmanager
 def prepared(source, folders, *, folder_order=()):
-    """Pin the input directory and recreate only the granted folder identities in scratch storage."""
+    """Pin the input directory and copy only accepted notes from the granted folders into scratch storage."""
     folders = list(dict.fromkeys(vault.validate_name(f) for f in folders))
     order = list(dict.fromkeys(vault.validate_name(f) for f in folder_order))
     if not folders:
@@ -108,6 +108,7 @@ def prepared(source, folders, *, folder_order=()):
             for ref in vault.list_notes(root_fd=pinned):
                 if ref.folder in present:
                     note = vault.read_note(ref.path, root_fd=pinned)
+                    (layout.vault / note.path).write_bytes((note.front_matter + note.body).encode("utf-8"))
                     manifest[note.path] = note.sha256
                     yield note, split(note)
 

@@ -222,6 +222,16 @@ def safe_path(rel: str, *, data_dir: Path | str | None = None) -> Path:
     return layout(data_dir=data_dir).vault.joinpath(*parts)
 
 
+def current_note(rel: str, folder: str, *, data_dir=None) -> bool:
+    """Confirm a selected indexed source still exists inside its granted folder."""
+    try:
+        with note_parent(rel, data_dir=data_dir) as (parent, name):
+            expected_folder = rel.split("/", 1)[0] if "/" in rel else GENERAL
+            return expected_folder == folder and stat.S_ISREG(os.stat(name, dir_fd=parent, follow_symlinks=False).st_mode)
+    except (OSError, VaultPathError):
+        return False
+
+
 def read_note(rel: str, *, data_dir: Path | str | None = None, root_fd: int | None = None) -> Note:
     parts = _parts(rel)
     with note_parent(rel, data_dir=data_dir, root_fd=root_fd) as (parent, filename):

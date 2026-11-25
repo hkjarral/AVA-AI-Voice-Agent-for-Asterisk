@@ -109,3 +109,9 @@ async def test_hung_mount_probe_does_not_queue_workers_and_recovers(monkeypatch)
         await asyncio.sleep(.01)
     assert (await engine._knowledge_observation())["state"] == "ready"
     assert entered == ["engine"]
+
+
+def test_unsupported_storage_guides_the_operator_to_a_local_disk():
+    check = compare_mounts({"state": "rename_unavailable"}, {"state": "ready"})
+    assert check["blocking"] is False and check["status"] == "error"
+    assert "local disk" in check["message"] and "Connection Check" in check["message"]

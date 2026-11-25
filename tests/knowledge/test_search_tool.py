@@ -57,6 +57,8 @@ async def test_scoped_worker_result_exact_and_history_value_free(
     vault, monkeypatch, caplog
 ):
     caplog.set_level(logging.DEBUG)
+    source_note = vault / "knowledge/vault/Desk/ hours.md"
+    source_note.write_text("current source")
     samples = (hit("PRIVATE-FIXTURE-A"), hit("PRIVATE-FIXTURE-B", "Desk manual"))
     calls = []
 
@@ -101,6 +103,7 @@ async def test_scoped_worker_result_exact_and_history_value_free(
     assert (await tool.execute({"query": "hours", "folders": ["Other"]}, None))[
         "status"
     ] == "no_match"
+    source_note.unlink()
     (vault / "knowledge" / "vault" / "Desk").rmdir()
     assert await tool.execute({"query": "hours"}, None) == tools.NO_MATCH
     assert len(calls) == 1
@@ -276,3 +279,28 @@ async def test_explicit_data_directory_scopes_both_the_grant_and_search_index(tm
     got = await tool.execute({"query": "quartz widget"}, None)
     assert got["status"] == "ok"
     assert [p["note"] for p in got["passages"]] == ["Desk/Local.md"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replacement", ["deleted", "symlink", "fifo"])
+async def test_stale_index_cannot_speak_a_removed_or_replaced_note_without_admin(vault, replacement):
+    import os
+    from src.knowledge.fts import FTSBackend
+    from src.knowledge.passages import split
+    from src.knowledge.vault import layout, read_note
+
+    paths = layout(data_dir=vault)
+    note_file = paths.vault / "Desk/Hours.md"
+    note_file.write_text("# Pickup\nQuartz pickup closes at six.")
+    note = read_note("Desk/Hours.md", data_dir=vault)
+    FTSBackend(paths.index).index_note(note, split(note))
+    tool = tools.SearchKnowledgeTool(["Desk"], data_dir=vault)
+    assert (await tool.execute({"query": "quartz pickup"}, None))["status"] == "ok"
+    note_file.unlink()
+    if replacement == "symlink":
+        target = vault / "outside"
+        target.write_text("private")
+        note_file.symlink_to(target)
+    elif replacement == "fifo":
+        os.mkfifo(note_file)
+    assert await tool.execute({"query": "quartz pickup"}, None) == tools.NO_MATCH

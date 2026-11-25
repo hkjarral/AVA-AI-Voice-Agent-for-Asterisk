@@ -335,6 +335,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Calls keep working after a source-only engine update. Connection Check explains how to rebuild an older engine image to enable Knowledge. A call skips a deleted source immediately, and routine pipeline logs omit private tool results and spoken answers.
+
 - AVA warns when Admin and the engine see different Knowledge folders. An unavailable index leaves calls running. A changed, deleted or restored note is checked again before editing; conflicting saves preserve a recoverable copy.
 - Knowledge explains how to compare a draft with the latest saved note and how to check that a restored folder is searchable. Google typed Agent tests preserve the association between each tool result and its model turn.
 

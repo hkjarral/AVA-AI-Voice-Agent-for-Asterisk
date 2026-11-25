@@ -190,3 +190,16 @@ def test_mount_probe_uses_socket_group_membership_and_setgid_directory_mode(monk
     enforce.unlink()
     got = svc._read_host()
     assert got["docker_socket_group"] is got["media_permissions"] is False and "selinux" not in got
+
+
+@pytest.mark.asyncio
+async def test_older_engine_image_gives_operator_a_specific_knowledge_fix(monkeypatch):
+    from unittest.mock import AsyncMock
+    from services import connection_check
+    for probe in ("_host", "_ari", "_setup", "_ports", "_local_listener", "_hosted_knowledge"):
+        monkeypatch.setattr(connection_check, probe, AsyncMock(return_value={}))
+    monkeypatch.setattr(connection_check, "_engine", AsyncMock(return_value={"knowledge_rebuild_required": True}))
+    report = await connection_check.report()
+    check = next(item for item in report.checks if item.id == "knowledge_engine_image")
+    assert check.status == "warn" and "Calls can continue" in check.detail
+    assert "docker compose up -d --build ai_engine" in check.fix
