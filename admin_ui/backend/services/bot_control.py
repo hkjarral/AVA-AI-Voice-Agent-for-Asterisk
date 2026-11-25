@@ -299,7 +299,7 @@ def accept_receipt(principal, conversation, token, *, check_delivery):
 
 
 def retry_install():
-    """Run the existing fixed optional installer only after an explicit administrator retry."""
+    """Only the fixed administrator install-and-retry action starts the optional service."""
     from api import system
     directory = validate_admin_state()
     if directory is None:

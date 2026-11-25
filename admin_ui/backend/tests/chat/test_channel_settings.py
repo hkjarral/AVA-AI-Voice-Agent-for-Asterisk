@@ -157,3 +157,30 @@ def test_whatsapp_or_slack_verified_fresh_health_counts_for_home_even_without_te
         "generation":1,"state":"ready","last_error":None,"count":0,"license_state":"trial","days_remaining":30,"warn":False})
     assert bot_control.public()["channels"]["slack"]["channel_state"] == "ready"
     assert bot_control.home_progress() == (True,True)
+
+
+@pytest.mark.asyncio
+async def test_slack_delivery_and_human_contact_choices_stay_in_the_originating_thread(site, monkeypatch):
+    from unittest.mock import AsyncMock
+    from api import chat_gateway
+    from services import chat_channels, chat_authority, contact_candidates
+    _, owner = site
+    cfg = slack()
+    chat_channels.configure("slack",cfg,actor=owner)
+    origin = bind("slack",1,**{k:cfg[k] for k in ("team_id","app_id","bot_user_id")})
+    assert chat_links.redeem("slack","U321",chat_links.issue(owner,"slack")["code"],**origin)
+    chat_links.allow_group("slack","C321",owner=owner,audience="call_content")
+    dm = {"channel":"slack","external_id":"U321","conversation_id":"C321","group_id":"C321","is_group":True,**origin}
+    one,two = "100.000001","100.000002"
+    monkeypatch.setattr(chat_gateway.dispatcher,"call_tool",AsyncMock(return_value={"total":2}))
+    reply = await chat_gateway.handle_message({**dm,"thread_ts":one,"text":"How many calls today?","want_receipt":True})
+    event = {**dm,"kind":"check_delivery","receipt":reply["receipt"]}
+    assert not (await chat_gateway.handle_message({**event,"thread_ts":two}))["accepted"]
+    assert (await chat_gateway.handle_message({**event,"thread_ts":one}))["accepted"]
+    principal = chat_authority.resolve("slack","U321","C321",**origin)
+    with contact_candidates.conversation(principal,"C321","Find Desk",thread_ts=one) as choices:
+        choices.publish([("Desk","+12025550100",None,"call_history")],"Desk",5)
+    with contact_candidates.conversation(principal,"C321","1",thread_ts=two) as choices:
+        assert choices.pick("1") is None
+    with contact_candidates.conversation(principal,"C321","1",thread_ts=one) as choices:
+        assert choices.pick("1")["card"]["kind"]=="contact_selected"

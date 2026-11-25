@@ -51,7 +51,7 @@ def _envelope(kind, fields, buttons=()):
 
 
 class Lookup:
-    def __init__(self, principal, conversation_id, human_text):
+    def __init__(self, principal, conversation_id, human_text, thread_ts):
         self.principal = principal
         self.text = human_text
         self._choices = None
@@ -60,7 +60,7 @@ class Lookup:
                 and principal.audience in {"direct", "call_content"}
                 and principal.has("calls.read") and principal.has("calls.content")
                 and (principal.group_id is None or principal.group_id == conversation_id)):
-            self._key = (principal, conversation_id)
+            self._key = (principal, conversation_id, thread_ts)
 
     def accepts(self, name):
         return self._key is not None and bool(re.search(
@@ -136,8 +136,8 @@ class Lookup:
 
 
 @contextmanager
-def conversation(principal, conversation_id, human_text):
-    lookup = Lookup(principal, conversation_id, human_text)
+def conversation(principal, conversation_id, human_text, *, thread_ts=None):
+    lookup = Lookup(principal, conversation_id, human_text, thread_ts)
     token = _active.set(lookup)
     try:
         yield lookup

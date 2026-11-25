@@ -31,15 +31,28 @@ class Sender(BaseModel):
     external_id: str = Field(pattern=r"^[!-~]{1,200}$")
     conversation_id: str = Field(pattern=r"^[!-~]{1,200}$")
     is_group: bool
+    thread_ts: str | None = Field(None, pattern=r"^[0-9]{1,12}\.[0-9]{6}$")
+    reply_to: str | None = Field(None, pattern=r"^[!-~]{1,200}$")
     group_id: str | None = Field(default=None, pattern=r"^[!-~]{1,200}$")
 
     @model_validator(mode="after")
     def destination(self):
         if self.is_group != (self.group_id is not None) or (self.is_group and self.group_id != self.conversation_id):
             raise ValueError("Invalid conversation")
-        if self.channel == "telegram" and not self.is_group and self.external_id != self.conversation_id:
+        if self.thread_ts is not None and self.channel != "slack":
+            raise ValueError("Invalid thread")
+        if self.channel == "slack" and not self.conversation_id.startswith(("C","G") if self.is_group else "D"):
+            raise ValueError("Invalid Slack destination")
+        if self.channel == "whatsapp" and self.is_group:
+            raise ValueError("Unsupported WhatsApp group")
+        if self.channel in {"telegram","whatsapp"} and not self.is_group and self.external_id != self.conversation_id:
             raise ValueError("Invalid private conversation")
         return self
+
+    @property
+    def delivery_room(self):
+        # Slack has a separate thread within a room. Its validated room and timestamp cannot contain a newline.
+        return self.conversation_id if self.thread_ts is None else self.conversation_id + "\n" + self.thread_ts
 
 
 class Delivery(Sender):
@@ -83,7 +96,7 @@ async def handle_message(payload):
         sender = await asyncio.to_thread(chat_authority.resolve, event.channel, event.external_id, event.group_id,
                                          generation=event.generation, installation_binding=event.installation_binding)
         accepted = bool(sender and await asyncio.to_thread(
-            bot_control.accept_receipt, sender, event.conversation_id, event.receipt, check_delivery=event.kind == "check_delivery"))
+            bot_control.accept_receipt, sender, event.delivery_room, event.receipt, check_delivery=event.kind == "check_delivery"))
         return {"accepted":accepted}
     try:
         body = Message.model_validate(payload)
@@ -99,7 +112,7 @@ async def handle_message(payload):
     async def finish(result, text, card=None):
         receipt = None
         if body.want_receipt and principal and result == "completed":
-            receipt = await asyncio.to_thread(bot_control.issue_receipt,principal,body.conversation_id,setup_test)
+            receipt = await asyncio.to_thread(bot_control.issue_receipt,principal,body.delivery_room,setup_test)
             if receipt is None:
                 result, text, card = "withheld", UNLINKED, None
         await asyncio.to_thread(
@@ -134,7 +147,7 @@ async def handle_message(payload):
             text = f"{total} {unit} today."
             outcome = "completed"
         else:
-            with contact_candidates.conversation(principal, body.conversation_id, body.text) as lookup:
+            with contact_candidates.conversation(principal, body.conversation_id, body.text, thread_ts=body.thread_ts) as lookup:
                 card = lookup.pick(body.text)
                 if card:
                     outcome, text = "completed", ""
