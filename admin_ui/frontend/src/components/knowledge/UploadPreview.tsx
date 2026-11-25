@@ -1,3 +1,5 @@
+import ReactMarkdown from 'react-markdown';
+import uploadGuide from '../../content/knowledge-upload.md?raw';
 import { useState } from 'react';
 import axios from 'axios';
 import { Button, Field, Select, TextInput, TextArea } from '../ui';
@@ -74,6 +76,12 @@ export function UploadPreview({
     return (
         <section aria-label="Upload preview" className="space-y-3 rounded-xl border border-border p-4">
             <h2 className="text-lg font-semibold">Import a document</h2>
+            <details className="rounded-md border p-3 text-sm">
+                <summary className="cursor-pointer font-medium">How to import a document</summary>
+                <div className="mt-3 space-y-3 [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6">
+                    <ReactMarkdown>{uploadGuide}</ReactMarkdown>
+                </div>
+            </details>
             {!item && (
                 <Field
                     label="Upload a file"

@@ -154,7 +154,7 @@ export default function KnowledgePage({ isAdmin }: { isAdmin: boolean }) {
             )}
             <details id="restore" open={window.location.hash === '#restore' || undefined} className="min-w-0 rounded-xl border border-border p-4">
         <summary className="cursor-pointer font-medium">Recovery steps</summary>
-        <div className="prose mt-3 max-w-none text-foreground dark:prose-invert [&_pre]:max-w-full [&_pre]:overflow-x-auto">
+        <div className="prose mt-3 max-w-none text-foreground dark:prose-invert [&_ol]:list-decimal [&_ol]:pl-6 [&_ul]:list-disc [&_ul]:pl-6 [&_pre]:max-w-full [&_pre]:overflow-x-auto">
           <ReactMarkdown>{recoveryGuide}</ReactMarkdown>
         </div>
       </details>

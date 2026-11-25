@@ -1,5 +1,28 @@
 # Restore knowledge from a configuration backup
 
+Checked on November 24, 2026 against the default Linux Docker Compose installation and AVA's vault-adoption checks. A configuration backup ZIP can contain private business knowledge. Keep the ZIP, extracted notes and previous vault in private storage.
+
+### Steps for the AVA operator and host administrator
+
+1. In **Knowledge → Recovery steps**, check that you and the host administrator are working on the intended AVA installation.
+2. Give the host administrator the path to the approved private backup using your normal secure handoff. Keep the ZIP out of email, chat and shared download folders.
+3. Have the host administrator schedule a pause in Admin editing before replacing the vault.
+4. On the host, open a terminal in the installation directory containing the deployment's Compose file.
+5. In **Extract and review** below, replace only the backup path with the actual path to the ZIP.
+6. Run the extraction block. It creates a new private staging directory and prints the note count and uncompressed size. Check that both are plausible for the backup.
+7. Inspect the extracted folders and a sample of notes before switching. If they are wrong, stop and keep the current vault active.
+8. In the same terminal, run the **Switch and confirm** block only after the host administrator approves the replacement. This pauses Admin and preserves the previous files before starting Admin again.
+9. Sign back into AVA as a named administrator and open **Knowledge**. Compare the mounted-folder note count with the count from extraction.
+10. Select **Use this folder as the knowledge vault** only if the count and installation match.
+11. Select **Adopt folder** in the confirmation. Look for **Folder adopted and indexed** or a notice that index reconciliation is pending.
+12. Under **Test a question**, select the restored folder and ask about a known passage. Select **Test question** and verify the note's source and answer text before resuming normal editing.
+
+**If it doesn't work**
+
+- **No complete knowledge snapshot:** the backup may have omitted knowledge. Choose a backup that includes the knowledge folder. Keep the current vault active.
+- **A move or restart fails:** leave editing paused and have the host administrator inspect the recovery directory. Keep the previously saved vault and folder-order files together.
+- **Wrong note count or unavailable search:** leave the replacement unapproved if the count differs. If indexing is pending after approval, allow reconciliation to finish, then repeat **Test question**.
+
 Configuration import preserves the installed knowledge vault. To use notes from a backup, a host administrator extracts its `knowledge/` folder separately. The Knowledge page then shows the number of notes in the replacement folder and asks an administrator to adopt it.
 
 Run the commands below from the directory containing the default Linux Docker Compose installation. Its shared data directory is `./data`. Use a configuration backup from your installation and schedule a pause in Admin editing. Keep the ZIP and the previous vault private.

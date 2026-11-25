@@ -206,7 +206,7 @@ it('shows the current mounted note count and uses only the confirmed adoption pr
     await waitFor(() =>
         expect(axios.post).toHaveBeenCalledWith('/api/knowledge/vault-adoption', { proof: 'bound-proof' })
     );
-    expect(await screen.findByText(/reconciliation is pending/)).toBeTruthy();
+    expect(await screen.findByText(/reconciliation is pending/, {selector:'p[role="status"]'})).toBeTruthy();
 });
 
 it('shows refusal and discards only the pending upload', async () => {
@@ -276,4 +276,14 @@ it('explains why a hosted Agent cannot answer from assigned notes', async () => 
     expect(await screen.findByText(/Knowledge is not active for this Agent/i)).toBeTruthy();
     expect(screen.getByText(/local prompt/i)).toBeTruthy();
     expect(screen.queryByText('No matching passages.')).toBeNull();
+});
+it('displays numbered upload and restore instructions at each Knowledge entry',async()=>{
+    mount();
+    await screen.findByRole('button',{name:'Hours'});
+    const upload=screen.getByText('How to import a document',{selector:'summary'}).closest('details')!;
+    expect(upload.querySelectorAll('ol li').length).toBeGreaterThan(5);
+    expect(upload.textContent).toContain('Accept note');
+    const restore=document.querySelector('details#restore')!;
+    expect(restore.querySelectorAll('ol li').length).toBeGreaterThan(5);
+    expect(restore.textContent).toContain('Checked on');
 });

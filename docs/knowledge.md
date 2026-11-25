@@ -33,6 +33,8 @@ Use the folder arrows to set precedence. Lexical search selects up to five passa
 
 ## Import a document
 
+[Follow the numbered document import and search checks](knowledge-upload.md).
+
 Choose **Upload a file**, review the converted Markdown and its page, sheet or row attribution, then use **Accept note** or **Discard upload**. You can change the title, destination folder, source label, date and text before acceptance. Only accepted notes enter search. Pending uploads expire after seven days. The source file of an accepted upload is retained in a hidden originals directory.
 
 | Input | What to check in the preview |

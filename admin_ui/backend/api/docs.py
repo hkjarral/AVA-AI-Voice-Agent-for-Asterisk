@@ -25,6 +25,8 @@ DOC_CATEGORIES = {
             {"file": "Appointment-booking-providers.md", "title": "Appointment Booking Providers", "description": "Self-hosted MCP booking and optional provider adapters"},
             {"file": "Calendly-calendar-tool.md", "title": "Optional Calendly Adapter", "description": "Paid-provider booking, confirmation and uncertain outcomes"},
             {"file": "In-Call-Summaries.md", "title": "In-call Summaries", "description": "Generated summaries for supported tools"},
+            {"file": "knowledge-upload.md", "title": "Import a Knowledge Document", "description": "Review and verify a document before adding it to an Agent’s knowledge"},
+            {"file": "knowledge-restore.md", "title": "Restore the Knowledge Vault", "description": "Review an extracted backup before adopting the restored notes"},
             {"file": "AGENTS.md", "title": "Agents", "description": "Agent workspace, permissions and appearance"},
             {"file": "ARI-Endpoint-Discovery.md", "title": "ARI Endpoint Discovery", "description": "Discover and review transfer destinations"},
             {"file": "Microsoft-teams-verification.md", "title": "Microsoft Teams Verification", "description": "Opt-in setup and verification boundaries"},
