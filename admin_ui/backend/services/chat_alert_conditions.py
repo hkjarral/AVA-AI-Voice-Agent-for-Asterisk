@@ -78,7 +78,7 @@ class Waiter(Evidence):
     coverage_since:Seconds|None=None
 
 class Callback(Evidence):
-    source:Literal['vicidial','authored_callback_note']
+    source:Literal['agent_callback_note']
     completed:bool
 
 class Activity(Evidence):

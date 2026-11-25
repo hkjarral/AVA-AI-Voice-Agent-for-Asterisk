@@ -356,6 +356,9 @@ With an assistant model enabled in **Providers**, a call card summarizes what th
 
 Choose **Full summary and transcript** to view what was recorded. AVA explains what the chat provider can store before sharing call content for the first time. Use the next-part instruction to keep reading a long transcript. Choose **Add note or follow-up** and follow the reply to save a note, follow-up, or call-back request. Open Call History to edit the entry, record an optional callback number or due time, or mark it done. A call-back request is a reminder for the operator.
 
+Enable **record_callback_request** in an Agent’s tools to capture a request during a call. The Agent can record the caller’s reason, a confirmed callback number and a requested time. It holds the request in memory until the call ends and Call History saves its shared note. An engine restart before that save can lose the request. The operator can edit or complete the note in Call History. Completing the Agent’s request resolves its alert. Calling the person back is a separate operator action.
+
+
 ### Listening to a call recording
 
 Listen requires call content access and a recording for the selected call. In a private Telegram chat, AVA can send a PCM WAV of up to 64 KiB as a document named `call.wav`. Larger recordings, other playback formats, and recordings on Slack, WhatsApp or in shared chats open in AVA. A recording link expires after ten minutes or when Admin restarts. Open it while signed in with the AVA account linked to that chat. If it expires, ask for Listen again.

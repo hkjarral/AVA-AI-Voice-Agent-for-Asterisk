@@ -55,7 +55,7 @@ def test_wait_duration_needs_entry_and_continuity():
     assert evaluate(event.model_copy(update={'reason':'no_destination'}),now=100.).condition.duration_seconds is None
 
 def test_callback_structured_source_only():
-    event=Callback(known=True,observed_at=10.,subject='callback:x',source='vicidial',completed=False)
+    event=Callback(known=True,observed_at=10.,subject='callback:x',source='agent_callback_note',completed=False)
     assert evaluate(event,now=10.).condition.active is True
     assert evaluate(event.model_copy(update={'completed':True}),now=10.).condition.active is False
     with pytest.raises(ValueError):Callback(known=True,observed_at=10.,subject='callback:x',source='transcript',completed=False)
@@ -94,7 +94,7 @@ def test_every_rule_gates_unknown_and_stale_evidence():
         Failures(known=True,observed_at=10.,subject='agent:a',calls=()),
         Transfer(known=True,observed_at=10.,subject='transfer:a',outcome='unanswered'),
         Waiter(known=True,observed_at=10.,subject='call:a',reason='no_destination'),
-        Callback(known=True,observed_at=10.,subject='callback:a',source='vicidial',completed=False),
+        Callback(known=True,observed_at=10.,subject='callback:a',source='agent_callback_note',completed=False),
         Activity(known=True,observed_at=10.,subject='volume:a',mode='volume',calls=(),period_start=0.),
         Daily(known=True,observed_at=10.,subject='daily:a',states=('good',),due=True,open_alerts=0)]
     assert len(signals)==8
@@ -116,7 +116,7 @@ def test_explicit_missed_count_only_with_independent_source_and_no_prose_fields(
     evidence=Line(known=True,observed_at=10.,subject='trunk:a',state='bad',source='registration',missed_calls=7)
     assert evaluate(evidence,now=10.).condition.missed_calls is None
     assert evaluate(evidence.model_copy(update={'missed_source':'call_records'}),now=10.).condition.missed_calls==7
-    with pytest.raises(ValueError):Callback(known=True,observed_at=10.,subject='callback:a',source='vicidial',completed=False,transcript='private')
+    with pytest.raises(ValueError):Callback(known=True,observed_at=10.,subject='callback:a',source='agent_callback_note',completed=False,transcript='private')
 
 def test_repeat_caller_group_requires_matching_opaque_party_on_each_call():
     event=Activity(known=True,observed_at=120.,subject='party:opaque',mode='repeat',calls=calls(5),period_start=0.)

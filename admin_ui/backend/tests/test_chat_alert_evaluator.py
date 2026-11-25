@@ -55,7 +55,7 @@ async def test_real_history_stage_evidence_callback_and_opaque_subjects(site,mon
         record=CallRecord(call_id='private-call-'+str(n),caller_number='+15551234567',caller_name='Private Visitor',context_name='desk',routing_method='ai_agent',start_time=datetime.fromtimestamp(100+n,timezone.utc),end_time=datetime.fromtimestamp(101+n,timezone.utc),outcome='error',diagnostics_snapshot=bad)
         assert await history.save(record);ids.append(record.id)
     with sqlite3.connect(site/'history.db') as db:
-        db.execute("INSERT INTO call_notes(id,record_id,author_id,author_name,text,follow_up,done,created_at,updated_at,version,kind,origin) VALUES(?,?,?,?,?,1,0,?,?,1,'call_back','operator')",('note-private',ids[0],'owner','Private Author','Private callback text','1970-01-01T00:01:50+00:00','1970-01-01T00:01:50+00:00'))
+        db.execute("INSERT INTO call_notes(id,record_id,author_id,author_name,text,follow_up,done,created_at,updated_at,version,kind,origin) VALUES(?,?,?,?,?,1,0,?,?,1,'call_back','agent')",('note-private',ids[0],'owner','Private Author','Private callback text','1970-01-01T00:01:50+00:00','1970-01-01T00:01:50+00:00'))
     monkeypatch.setattr(sources.PBXStateClient,'read',AsyncMock(return_value=PBXState(coverage={'state':'unknown','since':100.})))
     await evaluator.evaluate(now=110.)
     with alerts._db() as db:
@@ -168,7 +168,7 @@ async def test_generic_transfer_failure_or_request_is_not_unanswered(site,monkey
 @pytest.mark.asyncio
 async def test_unknown_queue_duration_does_not_open_and_deleted_callback_does_not_resolve(site,monkeypatch):
     from services.chat_alert_conditions import Callback
-    callback=Callback(known=True,observed_at=10.,subject='callback:opaque',source='authored_callback_note',completed=False)
+    callback=Callback(known=True,observed_at=10.,subject='callback:opaque',source='agent_callback_note',completed=False)
     evaluator.apply(sources.Batch((sources.Observation(callback,'callback_note'),)),now=10.)
     snapshot=PBXState(observed_at=20.,coverage={'state':'known','since':20.},live_channels=1,queued_callers=1,queues=[{'channel_id':'private','queue':'Private','state':'known','wait_seconds':None}])
     monkeypatch.setattr(sources.PBXStateClient,'read',AsyncMock(return_value=snapshot))
@@ -205,7 +205,7 @@ async def test_stalled_read_has_one_bounded_worker_and_no_early_admission_releas
 
 @pytest.mark.asyncio
 async def test_new_call_alerts_hidden_without_call_grant(site):
-    signal=Callback(known=True,observed_at=10.,subject='callback:opaque',source='authored_callback_note',completed=False)
+    signal=Callback(known=True,observed_at=10.,subject='callback:opaque',source='agent_callback_note',completed=False)
     evaluator.apply(sources.Batch((sources.Observation(signal,'callback_note'),)),now=10.)
     assert not await alerts.list_alerts(include_calls=False)
     assert len(await alerts.list_alerts(include_calls=True))==1

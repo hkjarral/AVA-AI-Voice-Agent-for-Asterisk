@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Agents can capture caller-requested callbacks in shared Call History notes. Completing the agent-originated request resolves its alert.
+
 - Asterisk setup reports which local socket identity answered and gives recovery steps when it cannot verify access.
 
 - Administrators can enable repeat-caller alerts. AVA counts distinct saved ordinary calls and keeps phone numbers out of alert history.
@@ -16,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Administrators can choose alert types, transfer extensions and thresholds under AVA Bot → Alerts. The page also controls whether AVA can read local Asterisk registrations. Saved settings apply to running checks.
 - AVA can monitor outbound registrations on a local Asterisk once per minute. A loss of registration on a previously registered line opens an alert. A missing observation or a stopped registration leaves the outcome unknown.
 - Home flags an attended transfer when Asterisk releases the destination leg before answer or its dial deadline expires. Multiple attempts on one call retain their separate outcomes.
-- Home tracks alert episodes for observed queue waits, configured extensions going offline, confirmed call-stage failures and operator-recorded callback requests. An observation gap leaves an existing episode open.
+- Home tracks alert episodes for observed queue waits, configured extensions going offline, confirmed call-stage failures and agent-recorded callback requests. An observation gap leaves an existing episode open.
 - Ask AVA can report fresh outbound registration status to authorized operators when the local check is enabled, even if endpoint observation is unavailable.
 - A local Asterisk helper can read outbound PJSIP registration status when enabled. Only registration status and opaque identifiers leave the helper.
 - Ask AVA can check observed endpoint availability, live channel counts and queue waits. Group chats with counts-only access receive a health indicator.

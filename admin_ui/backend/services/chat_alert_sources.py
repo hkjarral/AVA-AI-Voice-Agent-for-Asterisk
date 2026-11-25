@@ -149,11 +149,11 @@ def _history(now,roster,key,failure_window=300):
         if {"id","record_id","done","kind","origin","follow_up"}<=note_columns:
             cutoff=datetime.fromtimestamp(now-7*86400,timezone.utc).isoformat()
             notes=db.execute(f'''SELECT n.id,n.done FROM call_notes n JOIN call_records c ON c.id=n.record_id
-                WHERE n.kind='call_back' AND n.origin='operator' AND n.follow_up=1
+                WHERE n.kind='call_back' AND n.origin='agent' AND n.follow_up=1
                 AND c.routing_method IS NOT 'system_phone' AND julianday(c.start_time)>=julianday(?)
                 ORDER BY n.id LIMIT 501''',(cutoff,)).fetchall()
             if len(notes)<=MAX_ROWS:
-                observations += [Observation(rules.Callback(subject=reference(key,'callback',r['id']),observed_at=now,known=True,source='authored_callback_note',completed=bool(r['done'])),'callback_note') for r in notes if r['done'] in (0,1)]
+                observations += [Observation(rules.Callback(subject=reference(key,'callback',r['id']),observed_at=now,known=True,source='agent_callback_note',completed=bool(r['done'])),'callback_note') for r in notes if r['done'] in (0,1)]
     if roster is not None:
         observations += [Observation(rules.Failures(subject=slug,observed_at=now,known=complete and len(grouped[slug])<=500,calls=tuple(grouped[slug]) if len(grouped[slug])<=500 else ()),'history_agent') for slug in sorted(slugs)]
     return tuple(observations),complete

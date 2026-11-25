@@ -33,7 +33,7 @@ _RULES.update({
     "extension_offline": ("warning", "Transfer endpoint offline", "A configured transfer endpoint stopped being reachable. Check Asterisk and the destination device.", "/asterisk"),
     "unanswered_transfer": ("warning", "Transfer unanswered", "A recorded transfer was not answered. Open Call History to check the attempt.", "/history"),
     "caller_waiting": ("warning", "Caller waiting", "An observed caller has waited beyond the threshold. Check the PBX queue.", "/history"),
-    "callback_requested": ("warning", "Callback requested", "An operator-authored callback is pending. Open Call History to review the request.", "/history"),
+    "callback_requested": ("warning", "Callback requested", "A caller requested a callback during the call. Open Call History to review the recorded request.", "/history"),
     "unusual_activity": ("warning", "Unusual call activity", "Verified call counts exceed the activity threshold. Review Call History.", "/history"),
     "daily_all_is_well": ("info", "Observed systems healthy", "Complete fresh observations report healthy systems. Open Home to inspect the evidence.", "/"),
 })

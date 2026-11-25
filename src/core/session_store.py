@@ -429,6 +429,58 @@ class SessionStore:
                 pending["_tool_history_origin"] = dict(deferred_origin)
             return True
 
+    async def queue_callback_request(
+        self, call_id, channel_id, expected_session, request, invocation=None
+    ):
+        from src.core.callback_requests import queued, PENDING, ERROR, Request
+        import hashlib, json
+
+        async with self._lock:
+            session = self._sessions_by_call_id.get(call_id)
+            if (
+                session is None
+                or session is not expected_session
+                or not channel_id
+                or session.caller_channel_id != channel_id
+                or session.cleanup_in_progress
+                or session.cleanup_completed
+                or session.routing_method == "system_phone"
+            ):
+                return dict(ERROR)
+            value = Request.model_validate(request).model_dump(mode="json")
+            fingerprint = hashlib.sha256(
+                json.dumps(value, sort_keys=True).encode()
+            ).hexdigest()
+            if invocation is not None and (
+                not isinstance(invocation, str) or not 1 <= len(invocation) <= 200
+            ):
+                return dict(ERROR)
+            previous = (
+                session.callback_invocations.get(invocation) if invocation else None
+            )
+            if previous is not None:
+                return dict(PENDING if previous == fingerprint else ERROR)
+            if len(session.callback_invocations) >= 16:
+                return dict(ERROR)
+            session.callback_invocations[
+                invocation or "generated:" + str(len(session.callback_invocations))
+            ] = fingerprint
+            if session.callback_request and all(
+                session.callback_request.get(key) == value[key] for key in value
+            ):
+                return dict(PENDING)
+            payload = queued(session, value)
+            if session.callback_request:
+                # Corrections before finalization remain one caller request.
+                payload.update(
+                    {
+                        key: session.callback_request[key]
+                        for key in ("_note_id", "_created_at")
+                    }
+                )
+            session.callback_request = payload
+            return dict(PENDING)
+
     async def update_call_metadata(
         self,
         call_id: str,
@@ -529,6 +581,10 @@ class SessionStore:
             if not session:
                 return None
             
+            # Retire private volatile callback text with the owning call.
+            session.callback_request = None
+            session.callback_invocations.clear()
+
             # Remove all channel mappings
             self._sessions_by_channel_id.pop(session.caller_channel_id, None)
             if session.local_channel_id:

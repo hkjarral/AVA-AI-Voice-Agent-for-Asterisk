@@ -11964,7 +11964,8 @@ class Engine:
                 {"turn_index": index, "total_ms": latency, "stack": stack}
                 for index, latency in enumerate(turn_latencies[:MAX_CALL_TURNS])
             ]
-            saved = await store.save(record, turns=turns)
+            callback_request=getattr(session,"callback_request",None)
+            saved = await store.save(record, turns=turns, **({"callback_request":callback_request} if callback_request else {}))
             if saved:
                 initial_hangup = (snapshot.get("stage_events") or {}).get("hangup")
                 if initial_hangup:
