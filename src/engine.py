@@ -10243,10 +10243,14 @@ class Engine:
 
         # Bridge agent directly to caller bridge.
         try:
+            wait_action = session.current_action
             bridged = await self.ari_client.add_channel_to_bridge(session.bridge_id, agent_channel_id)
             if bridged is True:
                 session.stage_events.transfer("attended_transfer", "answered", evidence="accepted destination leg bridged",
                                               attempt_id=(session.current_action or {}).get("id"))
+                action = session.current_action
+                if action is wait_action and isinstance(action, dict) and action.get("type") == "attended_transfer" and action.get("agent_channel_id") == agent_channel_id:
+                    action["waiting_handoff_confirmed"] = True
                 self._flush_late_stage_hangup(session)
         except Exception:
             logger.error("Failed to bridge agent channel during attended transfer", call_id=call_id, agent_channel_id=agent_channel_id, exc_info=True)

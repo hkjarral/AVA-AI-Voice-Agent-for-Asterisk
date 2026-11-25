@@ -52,6 +52,22 @@ class _Queue(_Data):
     wait_seconds: Age | None
 
 
+class Waiter(_Data):
+    subject: Annotated[StrictStr, Field(pattern=r"^wait:[a-p]{64}$")]
+    state: Literal["known", "unknown"]
+    reason: Literal["ringing", "awaiting_acceptance", "awaiting_handoff", "destination_offline", "destination_busy", "no_destination_configured", "ended", "unknown"]
+    wait_seconds: Age | None
+
+    @model_validator(mode="after")
+    def consistent(self):
+        timed = self.reason in {"ringing", "awaiting_acceptance", "awaiting_handoff"}
+        if self.state == "unknown" and (self.reason != "unknown" or self.wait_seconds is not None):
+            raise ValueError("Unknown waiter cannot assert a cause or duration")
+        if self.state == "known" and (self.reason == "unknown" or timed != (self.wait_seconds is not None)):
+            raise ValueError("Invalid waiter evidence")
+        return self
+
+
 class _Wire(_Data):
     schema_version: StrictInt
     observed_at: Age
@@ -61,6 +77,7 @@ class _Wire(_Data):
     endpoints: Annotated[list[_Endpoint], Field(max_length=500)]
     queues: Annotated[list[_Queue], Field(max_length=500)]
     trunk_registration: Literal["unknown"]
+    waiters: Annotated[list[Waiter], Field(max_length=500)] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def consistent(self):
@@ -69,6 +86,9 @@ class _Wire(_Data):
         ages = [self.coverage.age_seconds]
         ages += [e.since_seconds for e in self.endpoints]
         ages += [q.wait_seconds for q in self.queues]
+        ages += [w.wait_seconds for w in self.waiters]
+        if len({w.subject for w in self.waiters}) != len(self.waiters):
+            raise ValueError("Duplicate waiter")
         if any(age is not None and age > self.observed_at for age in ages):
             raise ValueError("Invalid observation age")
         identities = [(e.technology, e.resource) for e in self.endpoints]
@@ -99,7 +119,8 @@ class _Wire(_Data):
             ):
                 raise ValueError("Incomplete known observation")
         elif (
-            self.live_channels is not None
+            any(w.state != "unknown" for w in self.waiters)
+            or self.live_channels is not None
             or self.queued_callers is not None
             or any(e.state != "unknown" for e in self.endpoints)
             or any(
@@ -135,6 +156,7 @@ class PBXState(_Data):
     endpoints: list[Endpoint] = Field(default_factory=list)
     queues: list[Queue] = Field(default_factory=list)
     trunk_registration: Literal["unknown"] = "unknown"
+    waiters: list[Waiter] = Field(default_factory=list)
 
 
 class PBXStateClient:
@@ -231,6 +253,7 @@ class PBXStateClient:
                     for e in wire.endpoints
                 ],
                 queues=[Queue.model_validate(q.model_dump()) for q in wire.queues],
+                waiters=wire.waiters,
             )
         except (
             OSError,

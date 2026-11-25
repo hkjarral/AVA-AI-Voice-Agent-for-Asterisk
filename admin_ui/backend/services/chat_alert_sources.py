@@ -228,6 +228,12 @@ async def collect(*,now,key,policy=None):
             for identity in sorted(targets):
                 endpoint=lookup.get(identity)
                 observations.append(Observation(rules.Extension(subject=reference(key,'extension','/'.join(identity)),observed_at=stamp,known=known,state={'online':'good','offline':'bad'}.get(endpoint.state if endpoint else '', 'unknown'),configured=True),'configured_extension'))
+        for waiter in snapshot.waiters:
+            start = stamp - waiter.wait_seconds if waiter.wait_seconds is not None else None
+            observations.append(Observation(rules.Waiter(subject=reference(key, 'wait', waiter.subject),
+                observed_at=stamp, known=known and waiter.state=='known',
+                reason=waiter.reason if waiter.reason!='unknown' else 'ringing', start_at=start,
+                coverage_since=start), 'ava_owned_wait'))
         for queue in snapshot.queues:
             subject=reference(key,'wait',queue.channel_id+'\0'+queue.queue)
             start=stamp-queue.wait_seconds if known and queue.state=='known' and queue.wait_seconds is not None and 0<=queue.wait_seconds<=stamp else None

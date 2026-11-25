@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Caller-wait alerts now cover AVA-owned ringing transfers, calls awaiting handoff, and selected live-agent destinations with a confirmed availability problem.
+
 - Administrators can schedule a daily health notice. AVA sends it once per local date when the monitored checks have fresh positive evidence and no unresolved warnings or critical alerts.
 
 - An open call-failure notice can offer its recipient a backup-engine or restart review. Each button opens the existing confirmation flow for the affected agent or AI engine.

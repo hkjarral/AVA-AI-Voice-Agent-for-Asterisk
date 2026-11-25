@@ -9,6 +9,7 @@ import aiohttp
 from aiohttp import web
 
 from .pbx_observer import PBXObserver
+from .transfer_wait import TransferWaitMonitor
 
 
 class PBXObservation:
@@ -16,6 +17,7 @@ class PBXObservation:
         self.ari = ari
         self.clock, self.wall = clock, wall
         self.reducer = PBXObserver(now=clock())
+        self.wait_monitor = TransferWaitMonitor()
         self.capacity = 512
         self.queue = deque()
         self.wake = asyncio.Event()
@@ -27,6 +29,7 @@ class PBXObservation:
         self._fetch = fetch or self._inventory
 
     def connected(self, generation):
+        self.wait_monitor.invalidate(now=self.clock())
         self.queue.clear()
         self._connection = generation
         self._generation = self.reducer.connected(now=self.clock())
@@ -34,6 +37,7 @@ class PBXObservation:
         self.wake.set()
 
     def disconnected(self):
+        self.wait_monitor.invalidate(now=self.clock())
         self._connection = None
         self.queue.clear()
         self._receipt += 1
@@ -41,6 +45,7 @@ class PBXObservation:
         self.wake.set()
 
     def gap(self):
+        self.wait_monitor.invalidate(now=self.clock())
         self.queue.clear()
         self._receipt += 1
         self.reducer.disconnected(now=self.clock())
@@ -103,6 +108,7 @@ class PBXObservation:
         while self.queue:
             generation, event = self.queue.popleft()
             self.reducer.observe(event, generation=generation, now=self.clock())
+            self.wait_monitor.observe(event, now=self.clock())
 
     async def _inventory(self, path):
         session = self.ari.http_session
@@ -138,7 +144,12 @@ class PBXObservation:
                 channels = await self._fetch("channels")
             if receipt != self._receipt:
                 return False
-            return self.reducer.reconcile(token, endpoints, channels, now=self.clock())
+            accepted = self.reducer.reconcile(token, endpoints, channels, now=self.clock())
+            if accepted:
+                self.wait_monitor.reconcile(channels, now=self.clock(), endpoints=endpoints)
+            else:
+                self.wait_monitor.invalidate(now=self.clock())
+            return accepted
         except asyncio.CancelledError:
             raise
         except Exception:
@@ -174,7 +185,8 @@ class PBXObservation:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)
 
-    def view(self):
+    def view(self, *, sessions=(), leg_owners=None):
+        self.drain()
         now = self.clock()
         view = self.reducer.view(now=now)
         since = view["coverage"]["since"]
@@ -200,9 +212,27 @@ class PBXObservation:
             ],
             "queues": view["queues"],
             "trunk_registration": "unknown",
+            "waiters": self.wait_monitor.project(sessions, leg_owners=leg_owners or {},
+                now=now, known=view["coverage"]["state"] == "known"),
         }
 
     async def handle(self, engine, request, body):
         if request.method != "GET" or request.raw_path != "/pbx/state" or body:
             return web.json_response({"error": "invalid_request"}, status=400)
-        return web.json_response(self.view(), headers={"Cache-Control": "no-store"})
+        sessions = ()
+        store = getattr(engine, "session_store", None)
+        if store is not None:
+            try:
+                async with asyncio.timeout(1):
+                    sessions = await store.pbx_alert_sessions()
+            except (TimeoutError, AttributeError):
+                sessions = None
+        attended = getattr(engine, "_attended_transfer_agent_channel_to_call_id", {})
+        predial = getattr(engine, "_predial_transfer_channel_to_call_id", {})
+        owners = {}
+        if isinstance(attended, dict) and isinstance(predial, dict) and len(attended)<=500 and len(predial)<=500:
+            owners = {**attended, **predial}
+            for leg in attended.keys() & predial.keys():
+                if attended[leg] != predial[leg]:owners.pop(leg, None)
+        view = self.view(sessions=sessions, leg_owners=owners)
+        return web.json_response(view, headers={"Cache-Control": "no-store"})

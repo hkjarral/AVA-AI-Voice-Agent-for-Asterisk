@@ -73,7 +73,7 @@ class Transfer(Evidence):
     outcome:Literal['requested','unanswered','answered','unknown']
 
 class Waiter(Evidence):
-    reason:Literal['queue','ringing','no_destination','ended']
+    reason:Literal['queue','ringing','awaiting_acceptance','awaiting_handoff','no_destination','no_destination_configured','destination_offline','destination_busy','ended']
     start_at:Seconds|None=None
     coverage_since:Seconds|None=None
 
@@ -216,7 +216,7 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
         desired={'unanswered':True,'answered':False}.get(evidence.outcome)
     elif isinstance(evidence,Waiter):
         if evidence.reason=='ended':desired=False
-        elif evidence.reason=='no_destination':desired=True
+        elif evidence.reason in {'no_destination','no_destination_configured','destination_offline','destination_busy'}:desired=True
         elif evidence.start_at is None or evidence.coverage_since is None or not evidence.coverage_since<=evidence.start_at<=stamp:return finish()
         else:
             duration=stamp-evidence.start_at

@@ -252,6 +252,36 @@ class LiveAgentTransferTool(Tool):
         return None, {}, "extensions.internal.target_unconfigured"
 
     async def execute(self, parameters: Dict[str, Any], context: ToolExecutionContext) -> Dict[str, Any]:
+        # Observe the structured normal tool request without changing routing.
+        session = request = None
+        try:
+            session = await context.get_session()
+            request = await context.session_store.begin_human_request(session, context.caller_channel_id, context.tool_call_id)
+        except (AttributeError, RuntimeError):
+            pass
+        return await self._execute(parameters, context, session=session, request=request)
+
+    async def _execute(self, parameters, context, *, session, request):
+        async def selected(extension=None, entry=None):
+            if request is None:return
+            import re
+            target=None
+            if isinstance(extension,str) and re.fullmatch('[0-9]{1,6}',extension):
+                internal=context.get_config_value(f"tools.extensions.internal.{extension}") or {}
+                cfg=entry if isinstance(entry,dict) and entry.get('dial_string') else internal if isinstance(internal,dict) else {}
+                explicit=cfg.get('device_state_id')
+                dial=cfg.get('dial_string')
+                tech=cfg.get('device_state_tech')
+                if explicit:
+                    match=re.fullmatch(r'(PJSIP|SIP)/'+re.escape(extension),str(explicit))
+                    if match:target=(match[1],extension)
+                elif dial:
+                    match=re.fullmatch(r'(PJSIP|SIP)/'+re.escape(extension),str(dial))
+                    if match:target=(match[1],extension)
+                else:
+                    tech=tech if tech and tech!='auto' else context.get_config_value("tools.transfer.technology")
+                    if tech in {'PJSIP','SIP'}:target=(tech,extension)
+            await context.session_store.finish_human_request(session, request, 'selected', target)
         unified = UnifiedTransferTool()
         transfer_cfg = context.get_config_value("tools.transfer") or {}
         if isinstance(transfer_cfg, dict) and transfer_cfg.get("enabled") is False:
@@ -271,6 +301,8 @@ class LiveAgentTransferTool(Tool):
                     destination_key=destination_key,
                     resolution_source=source,
                 )
+                entry=(transfer_cfg.get('destinations') or {}).get(destination_key) or {}
+                await selected(entry.get('target') if entry.get('type')=='extension' else None, entry)
                 return await unified.execute({"destination": destination_key}, context)
             logger.warning(
                 "Live agent destination override misconfigured; falling back to Live Agents",
@@ -297,6 +329,7 @@ class LiveAgentTransferTool(Tool):
                     extension=extension,
                     resolution_source=ext_source,
                 )
+                await selected(extension, ext_entry)
                 return await unified.prepare_or_execute_extension_transfer(
                     context,
                     extension,
@@ -360,6 +393,7 @@ class LiveAgentTransferTool(Tool):
                 extension=extension,
                 resolution_source=ext_source,
             )
+            await selected(extension, ext_entry)
             return await unified.prepare_or_execute_extension_transfer(
                 context,
                 extension,
@@ -393,8 +427,12 @@ class LiveAgentTransferTool(Tool):
                 destination_key=destination_key,
                 resolution_source=source,
             )
+            entry=(transfer_cfg.get('destinations') or {}).get(destination_key) or {}
+            await selected(entry.get('target') if entry.get('type')=='extension' else None, entry)
             return await unified.execute({"destination": destination_key}, context)
 
+        if request is not None and isinstance(extensions_cfg,dict) and isinstance(transfer_cfg,dict) and isinstance(transfer_cfg.get('destinations',{}),dict) and not configured_key and source in {'no_destinations','unconfigured'} and ext_source in {'extensions.internal.empty','extensions.internal.unconfigured'}:
+            await context.session_store.finish_human_request(session, request, 'no_destination_configured')
         logger.warning(
             "Live agent transfer not configured",
             call_id=context.call_id,

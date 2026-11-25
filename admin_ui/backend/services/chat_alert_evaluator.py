@@ -116,6 +116,21 @@ def _apply_one(db,observation,now,thresholds):
             "Incoming calls and missed calls were not measured by this check."
         )
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (detail, new["id"]))
+    if observation.driver == "ava_owned_wait":
+        reason = getattr(evidence, "reason", "")
+        duration = result.condition.duration_seconds
+        if phase == "resolved":
+            detail = "The observed AVA transfer wait or destination condition ended. This does not establish that a person is available."
+        elif reason == "no_destination_configured":
+            detail = "A caller requested a live agent, but no default live-agent destination is configured in this call's allowed tool scope. Configure the destination; AVA has not measured whether people are available."
+        elif reason == "destination_busy":
+            detail = "A caller requested a live agent and a fresh scoped native Asterisk device-state check reports the selected extension busy or in use. This does not establish that all people or alternative routes are unavailable."
+        elif reason == "destination_offline":
+            detail = "A caller requested a live agent and ARI reports the selected configured endpoint offline. This is endpoint reachability evidence, not proof that all people are unavailable."
+        else:
+            seconds = int(duration) if duration is not None else 0
+            detail = f"An AVA-owned transfer has been continuously observed {('ringing' if reason=='ringing' else 'awaiting handoff' if reason=='awaiting_handoff' else 'awaiting acceptance')} for {seconds} seconds. Check the active transfer. Caller identity is not included."
+        db.execute("UPDATE alerts SET detail=? WHERE id=?", (detail, new["id"]))
     if kind=='agent_failing':
         db.execute('UPDATE alerts SET detail=? WHERE id=?',(f'Distinct failed calls at one recorded stage met the configured threshold ({(thresholds or rules.Thresholds()).failure_count} in {(thresholds or rules.Thresholds()).failure_window} seconds). Check Call History. Recovery requires a new positive stage observation.',new['id']))
 

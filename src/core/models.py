@@ -252,6 +252,9 @@ class CallSession:
     transfer_destination: Optional[str] = None                       # Transfer target if transferred
     
     # Volatile caller-confirmed note; never copied to diagnostics or tool results.
+    human_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
+    human_invocations: Dict[str, str] = field(default_factory=dict, repr=False)
+    human_availability: Dict[str, Any] = field(default_factory=dict, repr=False)
     callback_request: Optional[Dict[str, Any]] = field(default=None, repr=False)
     callback_invocations: Dict[str, str] = field(default_factory=dict, repr=False)
 

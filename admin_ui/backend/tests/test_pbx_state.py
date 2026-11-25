@@ -327,3 +327,23 @@ async def test_actual_pairing_signer_fixed_get_request(tmp_path, monkeypatch):
         )
     with pytest.raises(pairing.PairingUnavailable):
         pairing.signed_json_request("GET", "http://external.invalid/pbx/state", None)
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('reason,seconds',[('ringing',60.),('awaiting_acceptance',60.),('awaiting_handoff',60.),('destination_busy',None),('destination_offline',None),('no_destination_configured',None),('ended',None)])
+async def test_safe_waiter_projection_has_no_private_mapping(site,reason,seconds):
+    client,_,_,_,_,reply=site
+    reply['body']['waiters']=[{'subject':'wait:'+'a'*64,'state':'known','reason':reason,'wait_seconds':seconds,'caller_name':'PRIVATE','caller_number':'+15551234567'}]
+    result=await client.read()
+    assert result.coverage.state=='known' and result.waiters[0].reason==reason
+    assert 'PRIVATE' not in result.model_dump_json() and '15551234567' not in result.model_dump_json()
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('patch',[
+    {'subject':'private-channel-15551234567'}, {'state':'unknown'},
+    {'reason':'all_people_unavailable'}, {'wait_seconds':None}, {'wait_seconds':-1.},
+])
+async def test_invalid_or_ambiguous_waiter_fails_closed(site,patch):
+    client,_,_,_,_,reply=site
+    reply['body']['waiters']=[{'subject':'wait:'+'a'*64,'state':'known','reason':'ringing','wait_seconds':60.,**patch}]
+    result=await client.read()
+    assert result.coverage.state=='unknown' and result.waiters==[]

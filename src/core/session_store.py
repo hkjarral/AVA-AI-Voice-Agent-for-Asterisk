@@ -429,6 +429,58 @@ class SessionStore:
                 pending["_tool_history_origin"] = dict(deferred_origin)
             return True
 
+    async def begin_human_request(self, session, channel, invocation=None):
+        from uuid import uuid4
+        import hashlib
+        async with self._lock:
+            if self._sessions_by_call_id.get(session.call_id) is not session or session.caller_channel_id != channel or session.cleanup_in_progress or session.cleanup_completed or session.routing_method == 'system_phone':
+                return None
+            key = hashlib.sha256(invocation.encode()).hexdigest() if isinstance(invocation,str) and 1<=len(invocation)<=256 else uuid4().hex
+            prior = session.human_invocations.get(key)
+            if prior is not None:
+                return session.human_request if session.human_request and session.human_request['id']==prior else None
+            if len(session.human_invocations)>=32:
+                session.human_request=None
+                return None
+            request={'id':uuid4().hex,'phase':'unknown','target':None}
+            session.human_invocations[key]=request['id']
+            session.human_request=request
+            return request
+
+    async def finish_human_request(self, session, request, phase, target=None):
+        import re
+        if phase not in {'selected','no_destination_configured'}:return False
+        if target is not None and (not isinstance(target,tuple) or len(target)!=2 or target[0] not in {'PJSIP','SIP'} or not isinstance(target[1],str) or not re.fullmatch('[0-9]{1,6}',target[1])):return False
+        async with self._lock:
+            if self._sessions_by_call_id.get(session.call_id) is not session or session.human_request is not request or session.cleanup_in_progress or session.cleanup_completed:return False
+            session.human_request={**request,'phase':phase,'target':target}
+            return True
+
+    async def note_human_availability(self,session,channel,result,started):
+        import re,math
+        if type(started) not in (int,float) or not math.isfinite(started):return
+        result=result if isinstance(result,dict) else {}
+        raw=result.get('device_state_id')
+        identity=raw if isinstance(raw,str) and re.fullmatch(r'(PJSIP|SIP)/[0-9]{1,6}',raw) else None
+        records=result.get('device_states')
+        records=records if isinstance(records,(list,tuple)) and len(records)<=32 else []
+        native=[r for r in records if isinstance(r,dict) and r.get('role')=='native' and r.get('id')==identity]
+        proof=result.get('status')=='success' and result.get('availability_source') in {'device_state','device_state+endpoint_channels'} and len(native)==1 and native[0].get('state') in {'NOT_INUSE','BUSY','INUSE','RINGING','RINGINUSE','ONHOLD'}
+        state=native[0]['state'] if proof else 'unknown'
+        async with self._lock:
+            if self._sessions_by_call_id.get(session.call_id) is not session or session.caller_channel_id!=channel or session.cleanup_in_progress or session.cleanup_completed:return
+            if identity is None:
+                # An uncorrelatable failed read cannot keep old availability
+                # alive. A later-started independent read still wins.
+                for key,prior in session.human_availability.items():
+                    if prior['at']<=started:session.human_availability[key]={'state':'unknown','at':started}
+                return
+            prior=session.human_availability.get(identity)
+            if prior and prior['at']>started:return
+            if prior and prior['at']==started and prior['state']!=state:state='unknown'
+            if prior is None and len(session.human_availability)>=32:return
+            session.human_availability[identity]={'state':state,'at':started}
+
     async def queue_callback_request(
         self, call_id, channel_id, expected_session, request, invocation=None
     ):
@@ -582,6 +634,9 @@ class SessionStore:
                 return None
             
             # Retire private volatile callback text with the owning call.
+            session.human_request = None
+            session.human_invocations.clear()
+            session.human_availability.clear()
             session.callback_request = None
             session.callback_invocations.clear()
 
@@ -745,6 +800,13 @@ class SessionStore:
         async with self._lock:
             return list(self._sessions_by_call_id.keys())
     
+    async def pbx_alert_sessions(self):
+        """Bounded exact current owners; never allocate a truncated healthy view."""
+        async with self._lock:
+            if len(self._sessions_by_call_id) > 500:
+                return None
+            return tuple(self._sessions_by_call_id.values())
+
     async def get_all_sessions(self) -> List[CallSession]:
         """Get all active sessions."""
         async with self._lock:
