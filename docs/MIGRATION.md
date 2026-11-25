@@ -201,7 +201,7 @@ Resource checks cannot reserve capacity against unrelated activity. A later buil
 
 After fixing the reported build or capacity problem, use **Updates → Retry the build** when AVA offers it for the failed run. Review the exact target and service list, then confirm. Retry keeps the same checked-out commit and pending build, requires zero active calls, and stops on tracked local changes. It does not enable a call override or update the host CLI.
 
-AVA refuses Retry if the ref, checkout, pending journal or components changed, another update superseded the failure, or the runner cannot verify the binding. Use a new normal update preview or the documented host recovery instead. Keep the original failed run and its backup: a successful rebuild is followed by the normal service replacement and health checks, and does not itself prove telephone-call readiness.
+AVA offers a retry only when it can confirm that the selected version, the files on disk, the saved update record and the selected services still match the failed attempt. If a later update has run or AVA cannot confirm those details, start a new update preview or follow the host recovery steps in this guide. Keep the original failed run and its backup: a successful rebuild is followed by the normal service replacement and health checks, and does not itself prove telephone-call readiness.
 
 
 ### Agent greeting and prompt
