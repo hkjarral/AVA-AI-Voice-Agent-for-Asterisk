@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - New installations enable all operator alert rules and schedule the daily check at 09:00 local time. Alerts follow the active agents’ transfer phones automatically unless an administrator selects specific phones. Local phone-system access remains a separate setting. Each threshold explains its default and unit.
 - Asterisk monitoring now refreshes its extension and channel inventory while calls are active. A bounded event replay keeps overlapping channel changes, and lost connections or a full replay buffer still mark coverage unknown.
+- Unanswered transfer attempts create one durable History follow-up, and existing callback requests retain their own work item. Historical notices resolve only from recorded follow-up completion, with the completing operator and time shown only through authorized, consented projection; retries and restarts do not repeat the event. Historical work stays in History and the digest instead of Home’s live alerts or the daily health gate.
 
 - Small permitted engine/Admin clock differences no longer discard fresh signed PBX observations and prevent extension or queue alerts. Local receive-time anchoring preserves elapsed durations and alert holds, rejects out-of-order or stale samples, and checks daily freshness after awaited reads complete.
 

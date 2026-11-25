@@ -104,17 +104,16 @@ def test_daily_one_per_date_across_concurrent_workers_and_restart(site, monkeypa
 def test_after_other_alerts_transactional_gate_includes_acknowledged_and_disabled(
     site, monkeypatch
 ):
-    from services.chat_alert_conditions import Callback
+    from services.chat_alert_conditions import Waiter
 
     policy = enable(site)
     monkeypatch.setattr(daily, "scope_current", lambda scope: True)
     callback = sources.Observation(
-        Callback(
+        Waiter(
             known=True,
             observed_at=NOW,
-            subject="callback:opaque",
-            source="agent_callback_note",
-            completed=False,
+            subject="call:opaque",
+            reason="no_destination_configured",
         ),
         "fixture",
     )
@@ -469,6 +468,20 @@ providers:
             },
         )
     )
+    # Real historical pending work must not veto a fresh scoped daily observation.
+    from types import SimpleNamespace
+    from src.core import callback_requests
+    old_call = CallRecord(
+        call_id="historical-pending", context_name="desk", routing_method="ai_agent",
+        start_time=datetime.fromtimestamp(NOW-1000,timezone.utc),
+        end_time=datetime.fromtimestamp(NOW-900,timezone.utc),
+        diagnostics_snapshot={"stage_events":{"v":1,"events":{},"transfer":{"observations":[
+            {"kind":"attended_transfer","attempt":1,"state":"requested"},
+            {"kind":"attended_transfer","attempt":1,"state":"failed","outcome":"unanswered","source":"engine"}]}}},
+    )
+    pending=callback_requests.queued(SimpleNamespace(call_id=old_call.call_id,history_record_id=old_call.id,context_name="desk"),
+        {"reason":"Synthetic callback"},now=datetime.fromtimestamp(NOW-900,timezone.utc).isoformat())
+    assert await history.save(old_call,callback_request=pending)
     value = settings.read()
     value.pop("version")
     value.update(daily_time="09:00", registration_reads=True)
@@ -502,9 +515,10 @@ providers:
     )
     assert daily._history(NOW, settings.read())
     await evaluator.evaluate(now=NOW)
-    assert [t["phase"] for t in evaluator.transitions()] == ["opened"]
+    assert [t["phase"] for t in evaluator.transitions()] == ["opened"] * 3
     with alerts._db() as db:
-        row = db.execute("SELECT kind,summary,detail FROM alerts").fetchone()
+        assert {r[0] for r in db.execute("SELECT kind FROM alerts")} == {"unanswered_transfer","callback_requested","daily_all_is_well"}
+        row = db.execute("SELECT kind,summary,detail FROM alerts WHERE kind='daily_all_is_well'").fetchone()
         assert (
             row["kind"] == "daily_all_is_well"
             and row["summary"] == "Daily checks passed"
@@ -637,8 +651,6 @@ def test_existing_full_realtime_session_receipt_must_be_fresh(monkeypatch):
     [
         "agent_failing",
         "caller_waiting",
-        "callback_requested",
-        "unanswered_transfer",
         "extension_offline",
     ],
 )
@@ -771,3 +783,111 @@ def test_automatic_transfer_target_requires_positive_daily_evidence():
     # A newly enabled transfer destination has no fresh phone observation.
     assert daily.assess(now=NOW, live=live, pbx=pbx, inputs=inputs, policy=policy,
                         targets={("PJSIP", "100"), ("PJSIP", "101")}) is None
+
+def test_historical_unanswered_after_window_and_callback_do_not_suppress_daily(
+    site, monkeypatch
+):
+    from services.chat_alert_conditions import Callback, Transfer
+
+    policy = enable(site)
+    monkeypatch.setattr(daily, "scope_current", lambda scope: True)
+    for kind, evidence in [
+        (
+            "history_transfer",
+            Transfer(
+                known=True,
+                observed_at=NOW - 600,
+                subject="transfer:old",
+                outcome="unanswered",
+            ),
+        ),
+        (
+            "callback_note",
+            Callback(
+                known=True,
+                observed_at=NOW - 600,
+                subject="callback:old",
+                source="agent_callback_note",
+                completed=False,
+            ),
+        ),
+    ]:
+        evaluator.apply(
+            sources.Batch((sources.Observation(evidence, kind),)),
+            now=NOW - 600,
+            policy=policy,
+        )
+    evaluator.apply(sources.Batch((), daily=good()), now=NOW, policy=policy)
+    with alerts._db() as db:
+        assert (
+            db.execute(
+                "SELECT count(*) FROM alerts WHERE kind='daily_all_is_well'"
+            ).fetchone()[0]
+            == 1
+        )
+
+
+@pytest.mark.asyncio
+async def test_history_health_does_not_require_a_historical_transfer_answer_or_callback_completion(
+    site, tmp_path, monkeypatch
+):
+    import json, sqlite3
+    from src.core.call_history import CallHistoryStore, CallRecord
+
+    path = tmp_path / "daily-history.db"
+    monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(path))
+    monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    saved = CallRecord(
+        call_id="daily-history-fixture",
+        routing_method="ai_agent",
+        context_name="desk",
+        outcome="completed",
+        start_time=datetime.fromtimestamp(NOW - 20, timezone.utc),
+        end_time=datetime.fromtimestamp(NOW - 10, timezone.utc),
+        diagnostics_snapshot={
+            "stage_events": {
+                "v": 1,
+                "events": {
+                    "greeting_audio_first_sent": {"at_ms": 10, "source": "engine"}
+                },
+                "transfer": {
+                    "kind": "attended_transfer",
+                    "attempt": 1,
+                    "state": "failed",
+                    "outcome": "unanswered",
+                    "source": "engine",
+                    "at_ms": 100,
+                    "observations": [
+                        {
+                            "kind": "attended_transfer",
+                            "attempt": 1,
+                            "state": "requested",
+                        },
+                        {
+                            "kind": "attended_transfer",
+                            "attempt": 1,
+                            "state": "failed",
+                            "outcome": "unanswered",
+                            "source": "engine",
+                        },
+                    ],
+                },
+            }
+        },
+    )
+    assert await CallHistoryStore(str(path)).save(saved)
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "INSERT INTO call_notes(id,record_id,author_id,author_name,text,kind,origin,follow_up,done,created_at,updated_at,version) VALUES('callback',?,'agent','AVA','Callback','call_back','agent',1,0,'2020-01-01','2020-01-01',1)",
+            (saved.id,),
+        )
+    assert daily._history(NOW, settings.read())
+    # Live engine/provider-stage failures and uncertain source data still withhold.
+    raw = saved.diagnostics_snapshot
+    raw["stage_events"]["errors"] = [{"stage": "llm", "at_ms": 10, "source": "engine"}]
+    with sqlite3.connect(path) as db:
+        db.execute(
+            "UPDATE call_records SET diagnostics_snapshot=? WHERE id=?",
+            (json.dumps(raw), saved.id),
+        )
+    assert not daily._history(NOW, settings.read())

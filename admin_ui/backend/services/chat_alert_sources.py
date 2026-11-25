@@ -20,6 +20,7 @@ class Observation:
     evidence:object
     driver:str
     history_record: str | None = None
+    followup_note: str | None = None
 
 @dataclass(frozen=True)
 class Batch:
@@ -157,40 +158,59 @@ def _stamp(value):
 
 def transfer_observations(transfer, call_id, key, now, record_id=None):
     """Read correlated transfer outcomes without looking at tool or dialplan text."""
-    if not isinstance(transfer, dict):
-        return []
-    rows = transfer.get("observations", [transfer])
-    if not isinstance(rows, list) or len(rows) > 400:
-        return []
-    requested = set()
-    terminal = {}
-    for row in rows:
-        if not isinstance(row, dict):
-            continue
-        kind, attempt = row.get("kind"), row.get("attempt")
-        if not isinstance(kind, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", kind):
-            continue
-        if type(attempt) is not int or not 1 <= attempt <= 100:
-            continue
-        identity = kind, attempt
-        if row.get("state") == "requested":
-            requested.add(identity)
-        elif row.get("state") == "answered" and row.get("source") == "asterisk":
-            # Historical records can contain only the final answered observation.
-            terminal[identity] = "answered"
-        elif (
-            kind == "attended_transfer" and identity in requested
-            and row.get("state") == "failed" and row.get("outcome") == "unanswered"
-            and row.get("source") in ("asterisk", "engine")
-        ):
-            terminal.setdefault(identity, "unanswered")
-
+    from src.core.transfer_followups import outcomes
+    terminal = outcomes(transfer)
     result = []
     for (kind, attempt), outcome in terminal.items():
         subject = reference(key, "transfer", f"{call_id}\0{kind}\0{attempt}")
         evidence = rules.Transfer(subject=subject, observed_at=now, known=True, outcome=outcome)
         result.append(Observation(evidence, "history_transfer", record_id))
     return result
+
+
+def completion_state(row, now):
+    """Acknowledge, deletion, legacy done bits, and missing provenance are not completion."""
+    if row["follow_up"] != 1 or row["kind"] not in {"follow_up", "call_back"}:
+        return None
+    if row["done"] == 0:
+        return False
+    names_present = (
+        row["done_by_present"] == 1 and row["done_by_id_present"] == 1
+        if "done_by_present" in row.keys()
+        else isinstance(row["done_by"], str)
+        and 1 <= len(row["done_by"].strip()) <= 128
+        and isinstance(row["done_by_id"], str)
+        and 1 <= len(row["done_by_id"]) <= 128
+    )
+    try:
+        completed_at = datetime.fromisoformat(row["done_at"].replace("Z", "+00:00"))
+        stamp = completed_at.timestamp() if completed_at.tzinfo is not None else None
+    except (ValueError, TypeError, AttributeError, OverflowError):
+        stamp = None
+    if row["done"] == 1 and stamp is not None and 0 <= stamp <= now and names_present:
+        return True
+    return None
+
+
+def _pending_history_records():
+    """Bound exact active historical parents; completed archives cannot crowd out work."""
+    from services import alerts
+
+    path = alerts._path()
+    if path.is_symlink() or not path.is_file():
+        return ()
+    try:
+        with closing(
+            sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, timeout=1)
+        ) as db:
+            rows = db.execute(
+                """SELECT DISTINCT t.record_ref FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id
+                WHERE a.kind IN ('unanswered_transfer','callback_requested') AND a.state!='resolved'
+                AND t.phase='opened' AND t.record_ref IS NOT NULL LIMIT 501"""
+            ).fetchall()
+            return tuple(r[0] for r in rows) if len(rows) <= MAX_ROWS else ()
+    except (sqlite3.Error, OSError):
+        return ()
 
 
 def _history(now,roster,key,failure_window=300):
@@ -200,6 +220,8 @@ def _history(now,roster,key,failure_window=300):
     from src.core.call_history import ordinary_call_predicate
     from src.core.call_stages import compute_stages
     slugs={r['slug'] for r in roster or ()};grouped={slug:[] for slug in slugs};observations=[]
+    pending=_pending_history_records()
+    pending_sql=','.join('?' for _ in pending) or 'NULL'
     with closing(sqlite3.connect(path.absolute().as_uri()+'?mode=ro',uri=True,timeout=1)) as db:
         db.row_factory=sqlite3.Row;db.execute('BEGIN')
         deadline=time.monotonic()+2
@@ -220,22 +242,53 @@ def _history(now,roster,key,failure_window=300):
                 except (ValueError,TypeError):continue
                 if not isinstance(snapshot,dict) or not isinstance(snapshot.get('stage_events'),dict) or snapshot['stage_events'].get('v')!=1:continue
                 for stage in compute_stages(dict(row)):
-                    if stage.status not in {'failed','ok'} or stage.at_ms is None:continue
+                    if stage.name=='transfer' or stage.status not in {'failed','ok'} or stage.at_ms is None:continue
                     at=start+stage.at_ms/1000
                     if not start<=at<=end:continue
                     grouped[agent].append(rules.Call(id=reference(key,'call',row['call_id']),at=at,stage=stage.name,outcome='failed' if stage.status=='failed' else 'succeeded',verified=True))
-                observations.extend(transfer_observations(
+                observations.extend(o for o in transfer_observations(
                     snapshot["stage_events"].get("transfer"), row["call_id"], key, now, row["id"]
-                ))
+                ) if o.evidence.outcome == "answered")
         note_columns={r[1] for r in db.execute("PRAGMA table_info(call_notes)")}
-        if {"id","record_id","done","kind","origin","follow_up"}<=note_columns:
-            cutoff=datetime.fromtimestamp(now-7*86400,timezone.utc).isoformat()
-            notes=db.execute(f'''SELECT n.id,n.done,n.record_id FROM call_notes n JOIN call_records c ON c.id=n.record_id
-                WHERE n.kind='call_back' AND n.origin='agent' AND n.follow_up=1
-                AND c.routing_method IS NOT 'system_phone' AND julianday(c.start_time)>=julianday(?)
-                ORDER BY n.id LIMIT 501''',(cutoff,)).fetchall()
+        required={"id","record_id","done","kind","origin","follow_up","done_at","done_by","done_by_id"}
+        if required <= note_columns:
+            # The evaluator needs proof that attribution exists, not the names themselves.
+            note_fields = """n.id,n.record_id,n.follow_up,n.kind,n.done,
+                CASE WHEN length(CAST(n.done_at AS BLOB))<=64 THEN n.done_at END AS done_at,
+                (typeof(n.done_by)='text' AND length(trim(n.done_by)) BETWEEN 1 AND 128) AS done_by_present,
+                (typeof(n.done_by_id)='text' AND length(n.done_by_id) BETWEEN 1 AND 128) AS done_by_id_present"""
+            callback_link = "n.kind='call_back'"
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='agent_callback_requests'").fetchone():
+                callback_link = "(n.kind='call_back' OR EXISTS(SELECT 1 FROM agent_callback_requests r WHERE r.note_id=n.id AND r.record_id=n.record_id))"
+            notes=db.execute(f'''SELECT {note_fields} FROM call_notes n JOIN call_records c ON c.id=n.record_id
+                WHERE {callback_link} AND n.origin='agent' AND n.follow_up=1
+                AND ({predicate}) AND (n.done=0 OR n.record_id IN ({pending_sql})) ORDER BY n.id LIMIT 501''',pending).fetchall()
             if len(notes)<=MAX_ROWS:
-                observations += [Observation(rules.Callback(subject=reference(key,'callback',r['id']),observed_at=now,known=True,source='agent_callback_note',completed=bool(r['done'])),'callback_note',r['record_id']) for r in notes if r['done'] in (0,1)]
+                for row in notes:
+                    completed=completion_state(row,now)
+                    if completed is not None:
+                        observations.append(Observation(rules.Callback(subject=reference(key,'callback',row['id']),observed_at=now,known=True,source='agent_callback_note',completed=completed),'callback_note',row['record_id'],row['id']))
+            if db.execute("SELECT 1 FROM sqlite_schema WHERE name='transfer_followups'").fetchone():
+                linked=db.execute(f'''SELECT {note_fields},f.kind AS transfer_kind,f.attempt,c.call_id,c.start_time,c.end_time,
+                    CASE WHEN length(CAST(c.diagnostics_snapshot AS BLOB))<=65536 THEN c.diagnostics_snapshot END AS snapshot
+                    FROM transfer_followups f JOIN call_notes n ON n.id=f.note_id AND n.record_id=f.record_id
+                    JOIN call_records c ON c.id=f.record_id WHERE ({predicate}) AND (n.done=0 OR n.record_id IN ({pending_sql}))
+                    AND (SELECT count(*) FROM call_records x WHERE x.call_id=c.call_id)=1
+                    ORDER BY f.record_id,f.kind,f.attempt LIMIT 501''',pending).fetchall()
+                if len(linked)<=MAX_ROWS:
+                    from src.core.transfer_followups import outcomes
+                    for row in linked:
+                        start,end=_stamp(row['start_time']),_stamp(row['end_time'])
+                        if start is None or end is None or not 0<=start<=end<=now:continue
+                        try:
+                            stages=json.loads(row['snapshot'] or '{}').get('stage_events',{})
+                            if stages.get('v')!=1 or outcomes(stages.get('transfer')).get((row['transfer_kind'],row['attempt']))!='unanswered':continue
+                        except (ValueError,TypeError,AttributeError,RecursionError):continue
+                        completed=completion_state(row,now)
+                        if completed is None:continue
+                        subject=reference(key,'transfer',f"{row['call_id']}\0{row['transfer_kind']}\0{row['attempt']}")
+                        observations=[o for o in observations if o.evidence.subject!=subject]
+                        observations.append(Observation(rules.Transfer(subject=subject,observed_at=now,known=True,outcome='unanswered',completed=completed),'history_transfer',row['record_id'],row['id']))
     if roster is not None:
         observations += [Observation(rules.Failures(subject=slug,observed_at=now,known=complete and len(grouped[slug])<=500,calls=tuple(grouped[slug]) if len(grouped[slug])<=500 else ()),'history_agent') for slug in sorted(slugs)]
     return tuple(observations),complete

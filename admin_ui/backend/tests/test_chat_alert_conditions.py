@@ -43,7 +43,7 @@ def test_failures_distinct_same_stage_no_idle_recovery():
     assert evaluate(idle.model_copy(update={'calls':(success,)}),now=120.,previous=result.memory).condition.active is False
 
 def test_transfer_definitive_outcome_only():
-    for outcome,expected in [('requested',None),('unanswered',True),('answered',False)]:
+    for outcome,expected in [('requested',None),('unanswered',True),('answered',None)]:
         assert evaluate(Transfer(known=True,observed_at=10.,subject='transfer:x',outcome=outcome),now=10.).condition.active is expected
 
 def test_wait_duration_needs_entry_and_continuity():

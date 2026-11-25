@@ -70,6 +70,7 @@ class Failures(Evidence):
     calls:Annotated[tuple[Call,...],Field(max_length=500)]
 
 class Transfer(Evidence):
+    completed:bool=False
     outcome:Literal['requested','unanswered','answered','unknown']
 
 class Waiter(Evidence):
@@ -223,7 +224,7 @@ def evaluate(evidence,*,now,previous=None,thresholds=None):
             return finish(True)
         return finish()
     if isinstance(evidence,Transfer):
-        desired={'unanswered':True,'answered':False}.get(evidence.outcome)
+        desired=False if evidence.completed else True if evidence.outcome=='unanswered' else None
     elif isinstance(evidence,Waiter):
         if evidence.reason=='ended':desired=False
         elif evidence.reason in {'no_destination','no_destination_configured','destination_offline','destination_busy'}:desired=True

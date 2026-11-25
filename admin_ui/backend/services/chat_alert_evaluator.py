@@ -35,6 +35,8 @@ def _tables(db):
         db.execute("ALTER TABLE chat_alert_transitions ADD COLUMN facts TEXT")
     if "record_ref" not in {col[1] for col in db.execute("PRAGMA table_info(chat_alert_transitions)")}:
         db.execute("ALTER TABLE chat_alert_transitions ADD COLUMN record_ref TEXT")
+    if "followup_ref" not in {col[1] for col in db.execute("PRAGMA table_info(chat_alert_transitions)")}:
+        db.execute("ALTER TABLE chat_alert_transitions ADD COLUMN followup_ref TEXT")
     db.execute(
         "CREATE TABLE IF NOT EXISTS chat_alert_meta(name TEXT PRIMARY KEY,value BLOB)"
     )
@@ -87,10 +89,16 @@ def _apply_one(db,observation,now,thresholds):
     if previous is None and old:
         # Adopt the existing M3 row; never emit a duplicate opening notice.
         previous=rules.Memory(kind=kind,subject=subject,active=True,active_since=old['first_seen'])
+    if kind in {"unanswered_transfer", "callback_requested"} and db.execute(
+        "SELECT 1 FROM alerts WHERE kind=? AND subject=? AND state='resolved' LIMIT 1", (kind,subject)
+    ).fetchone():
+        # A historical attempt/request has one opening and one completion receipt.
+        # Reopening its work item belongs in History/digest, not another event.
+        return
     result=rules.evaluate(evidence,now=now,previous=previous,thresholds=thresholds)
     _save(db,result.memory,observation.driver,now)
     if result.condition.active is None:return
-    alerts._episode(db,kind,subject,result.condition.active,now,reason='verified_recovery')
+    alerts._episode(db,kind,subject,result.condition.active,now,reason='followup_completed' if kind in {'unanswered_transfer','callback_requested'} else 'verified_recovery')
     new=db.execute('SELECT * FROM alerts WHERE kind=? AND subject=? ORDER BY first_seen DESC,rowid DESC LIMIT 1',(kind,subject)).fetchone()
     if new is None:return
     if old is None and new['state']!='resolved':phase='opened'
@@ -98,9 +106,18 @@ def _apply_one(db,observation,now,thresholds):
     else:return
     # The episode and unique transition commit in the same SQLite transaction.
     facts = chat_alert_facts.capture(observation, result, phase, thresholds or rules.Thresholds(), now)
-    from services.chat_alert_history_details import record_reference
+    from services.chat_alert_history_details import record_reference, note_reference
     pointer = record_reference(observation, phase)
-    db.execute('INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at,facts,record_ref) VALUES(?,?,?,?,?)',(new['id'],phase,now,facts,pointer))
+    db.execute(
+        'INSERT OR IGNORE INTO chat_alert_transitions(alert_id,phase,at,facts,record_ref,followup_ref) VALUES(?,?,?,?,?,?)',
+        (new['id'],phase,now,facts,pointer,note_reference(observation)),
+    )
+    if kind in {"unanswered_transfer", "callback_requested"}:
+        label = "Transfer" if kind == "unanswered_transfer" else "Callback"
+        db.execute("UPDATE alerts SET severity='info',summary=?,detail=? WHERE id=?", (
+            label + (" follow-up completed" if phase == "resolved" else " follow-up pending"),
+            "Follow-up completion was recorded. Open Call History to review the work item." if phase == "resolved" else
+            "A historical call event has a follow-up in Call History. Acknowledging this notice does not complete the work item.", new["id"]))
     if observation.driver == "history_saved_volume":
         from statistics import median
         db.execute("UPDATE alerts SET detail=? WHERE id=?", (
@@ -187,9 +204,34 @@ async def evaluate(*,now=None):
     from services import chat_alert_settings
     policy=await asyncio.to_thread(chat_alert_settings.read)
     key=await asyncio.to_thread(_key)
+    await asyncio.to_thread(reconcile_history)
     batch=await sources.collect(now=stamp,key=key,policy=policy,clock=time.time if now is None else None)
     await asyncio.to_thread(apply,batch,now=float(time.time() if now is None else now),
                             policy=policy,thresholds=rules.Thresholds(**policy["thresholds"]))
+
+def reconcile_history():
+    """Scheduled writer boundary: bounded legacy reconciliation, never a read side effect."""
+    import os, sqlite3
+    from pathlib import Path
+    from contextlib import closing
+    from src.core import transfer_followups
+
+    if os.getenv("CALL_HISTORY_ENABLED", "true").lower() not in {"true", "yes", "1"}:
+        return
+    path = Path(os.getenv("CALL_HISTORY_DB_PATH") or "/app/data/call_history.db")
+    if path.is_symlink() or not path.is_file():
+        return
+    try:
+        with closing(
+            sqlite3.connect(path.absolute().as_uri() + "?mode=rw", uri=True, timeout=1)
+        ) as db, db:
+            db.execute("BEGIN IMMEDIATE")
+            deadline = time.monotonic() + 2
+            db.set_progress_handler(lambda: int(time.monotonic() > deadline), 10000)
+            transfer_followups.reconcile(db)
+    except (sqlite3.Error, OSError, ValueError):
+        return
+
 
 async def periodic():
     while True:

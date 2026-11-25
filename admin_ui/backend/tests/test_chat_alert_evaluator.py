@@ -68,7 +68,7 @@ async def test_real_history_stage_evidence_callback_and_opaque_subjects(site,mon
     with alerts._db() as db:assert db.execute("SELECT state FROM alerts WHERE kind='agent_failing'").fetchone()[0]=='open'
     good={'stage_events':{'v':1,'events':{'greeting_audio_first_sent':{'at_ms':10,'source':'engine'}}}}
     assert await history.save(CallRecord(call_id='new-positive',context_name='desk',routing_method='ai_agent',start_time=datetime.fromtimestamp(115,timezone.utc),end_time=datetime.fromtimestamp(116,timezone.utc),diagnostics_snapshot=good))
-    with sqlite3.connect(site/'history.db') as db:db.execute("UPDATE call_notes SET done=1 WHERE id='note-private'")
+    with sqlite3.connect(site/'history.db') as db:db.execute("UPDATE call_notes SET done=1,done_by='Synthetic operator',done_by_id='fixture',done_at='1970-01-01T00:01:59+00:00' WHERE id='note-private'")
     await evaluator.evaluate(now=120.)
     with alerts._db() as db:
         assert all(r[0]=='resolved' for r in db.execute('SELECT state FROM alerts'))
@@ -208,7 +208,7 @@ async def test_new_call_alerts_hidden_without_call_grant(site):
     signal=Callback(known=True,observed_at=10.,subject='callback:opaque',source='agent_callback_note',completed=False)
     evaluator.apply(sources.Batch((sources.Observation(signal,'callback_note'),)),now=10.)
     assert not await alerts.list_alerts(include_calls=False)
-    assert len(await alerts.list_alerts(include_calls=True))==1
+    assert not await alerts.list_alerts(include_calls=True), 'historical work belongs in History, not live Home alerts'
 
 
 def test_older_but_still_fresh_queue_snapshot_cannot_resolve_newer_wait(site):

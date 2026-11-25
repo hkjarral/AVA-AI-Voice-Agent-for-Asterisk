@@ -396,11 +396,14 @@ def release_held(db, row):
     )
 
 
-def text(spec):
+def text(spec, actor=None, *, db=None):
     proof = spec.get("notice") or {}
     label = LABELS.get(proof.get("alert_kind"))
     if label is None or proof.get("phase") not in {"opened", "resolved"}:
         return None
+    if proof["alert_kind"] in {"unanswered_transfer", "callback_requested"} and proof["phase"] == "resolved":
+        from services.chat_alert_history_details import completion_text
+        return completion_text(proof, actor, db=db)
     stamp = datetime.fromtimestamp(proof["at"], timezone.utc).strftime(
         "%Y-%m-%d %H:%M UTC"
     )
@@ -418,7 +421,9 @@ def text(spec):
         + label
         + f". Recorded at {stamp}. "
         + scope
-        + "Open AVA Home to check the evidence."
+        + ("Open AVA Call History to review the follow-up. Acknowledging this notice does not complete it."
+           if proof["alert_kind"] in {"unanswered_transfer", "callback_requested"}
+           else "Open AVA Home to check the evidence.")
     )
 
 

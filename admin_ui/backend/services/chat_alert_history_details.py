@@ -18,13 +18,25 @@ UUID = re.compile(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 def record_reference(observation, phase):
     value = observation.history_record
     if (
-        phase == "opened"
+        phase in {"opened", "resolved"}
         and observation.driver in {"callback_note", "history_transfer"}
         and isinstance(value, str)
         and UUID.fullmatch(value)
     ):
         return value
     return None
+
+
+def note_reference(observation):
+    value = observation.followup_note
+    return (
+        value
+        if isinstance(value, str)
+        and re.fullmatch(
+            r"[0-9a-f]{32}|[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", value
+        )
+        else None
+    )
 
 
 def _episode(source_id, seq, now):
@@ -235,3 +247,68 @@ def check_delivery(db, actor, mode, now):
     row = _current(db, actor, ref, now)
     text = _render(row, actor) if row else None
     return text is not None and _digest(text) == match[2]
+
+
+def completion_text(proof, actor=None, *, db=None):
+    """Names/time come only from the exact current completed work item, never the journal."""
+    fallback = (
+        "Follow-up completion details are unavailable. Open Call History to review the work item."
+    )
+    if not actor or not notices.recipient(actor) or not actor.has("calls.content"):
+        return fallback
+    disclosed = (
+        bool(
+            db.execute(
+                "SELECT 1 FROM call_feed_disclosures WHERE link_id=? AND scope=?",
+                (actor.link_id, feed._scope(actor)),
+            ).fetchone()
+        )
+        if db is not None
+        else feed._disclosed(actor)
+    )
+    if not disclosed:
+        return fallback
+    from datetime import datetime, timezone
+    from services.chat_alert_sources import completion_state
+    from services.viewer_projection import display_id
+
+    try:
+        with notices._source_reader() as source:
+            if source is None or notices._source(source)[0] != proof.get("source_id"):
+                return fallback
+            row = source.execute(
+                """SELECT t.record_ref,t.followup_ref,t.alert_id,t.phase,a.kind,a.resolution_reason
+                FROM chat_alert_transitions t JOIN alerts a ON a.id=t.alert_id
+                WHERE t.seq=? AND t.phase='resolved' """,
+                (proof.get("seq"),),
+            ).fetchone()
+            if (
+                not row
+                or row["resolution_reason"] != "followup_completed"
+                or notices._anchor(row) != proof.get("anchor")
+                or row["kind"] != proof.get("alert_kind")
+                or row["kind"] not in TYPES
+                or not row["record_ref"]
+                or not row["followup_ref"]
+            ):
+                return fallback
+        with _reader(_history_path()) as history:
+            if history is None:
+                return fallback
+            history.execute("BEGIN")
+            note = history.execute(
+                f"""SELECT n.done,n.follow_up,n.kind,n.done_at,n.done_by,n.done_by_id FROM call_notes n JOIN call_records c ON c.id=n.record_id
+                WHERE n.id=? AND n.record_id=? AND ({ordinary_call_predicate(history)})""",
+                (row["followup_ref"], row["record_ref"]),
+            ).fetchone()
+            if note is None or completion_state(note, proof["at"]) is not True:
+                return fallback
+            name = display_id(note["done_by"], None)
+            if not name:
+                return fallback
+            stamp = datetime.fromisoformat(
+                note["done_at"].replace("Z", "+00:00")
+            ).astimezone(timezone.utc)
+            return f"Follow-up completed by {name}. Completed at {stamp:%Y-%m-%d %H:%M UTC}. Open Call History to review the work item."
+    except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+        return fallback

@@ -20,7 +20,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Tuple, Union
 
-from src.core import activity_history, call_feed_events, callback_requests, export_outbox
+from src.core import activity_history, call_feed_events, callback_requests, export_outbox, transfer_followups
 from src.core.export_outbox import enqueue_export
 
 logger = logging.getLogger(__name__)
@@ -215,7 +215,7 @@ MIGRATIONS: list[tuple[int, Callable[[sqlite3.Connection], None]]] = [
     (5, export_outbox.migrate_source_tracking), (6, export_outbox.migrate_delivery_state),
     (7, _migrate_v7), (8, _migrate_v8),
     (9, call_feed_events.migrate), (10, _migrate_v10), (11, _migrate_v11), (12, _migrate_v12), (13, callback_requests.migrate),
-    (14, activity_history.migrate),
+    (14, activity_history.migrate), (15, transfer_followups.migrate),
 ]
 
 
@@ -780,6 +780,7 @@ class CallHistoryStore:
                     if existing:
                         # A callback can attach only to this exact saved parent.
                         self._save_callback(conn,existing[0],record.call_id,callback_request)
+                        self._save_transfer_followups(conn, existing[0])
                         conn.commit()
                         return True
                     
@@ -814,6 +815,7 @@ class CallHistoryStore:
                     cursor.execute(self._insert_record_sql, values)
                     if cursor.rowcount == 0:  # An erased call cannot be recreated by a late save.
                         return False
+                    self._save_transfer_followups(conn, record.id)
                     if turns and self._has_call_turns:
                         cursor.execute("SAVEPOINT save_turns")
                         try:
@@ -868,6 +870,16 @@ class CallHistoryStore:
                 return False
 
         return await asyncio.to_thread(check)
+
+    def _save_transfer_followups(self, conn, record_id):
+        conn.execute("SAVEPOINT transfer_followup_note")
+        try:
+            transfer_followups.capture(conn, record_id)
+        except Exception:
+            conn.execute("ROLLBACK TO transfer_followup_note")
+            logger.warning("Transfer follow-up could not be saved; Call History is retained")
+        finally:
+            conn.execute("RELEASE transfer_followup_note")
 
     def _save_callback(self, conn, record_id, call_id, pending):
         if pending is None:

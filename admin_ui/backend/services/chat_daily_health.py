@@ -86,7 +86,7 @@ def emit(db, readings, *, now, policy):
     # Runs AFTER other new readings/episodes in this same IMMEDIATE transaction.
     # Acknowledged incidents and disabled rules' unresolved incidents still count.
     if db.execute(
-        "SELECT 1 FROM alerts WHERE state!='resolved' AND kind!='daily_all_is_well' AND severity IN ('warning','danger') LIMIT 1"
+        "SELECT 1 FROM alerts WHERE state!='resolved' AND kind IN ('provider_down','phone_line_down','agent_failing','extension_offline','caller_waiting') AND severity IN ('warning','danger') LIMIT 1"
     ).fetchone():
         return
     db.execute(
@@ -228,13 +228,6 @@ def _history(now, policy):
         with _reader(path) as db:
             if db is None:
                 return False
-            pending = db.execute(
-                """SELECT 1 FROM call_notes n JOIN call_records c ON c.id=n.record_id
-              WHERE n.kind='call_back' AND n.origin='agent' AND n.follow_up=1 AND n.done=0
-                AND c.routing_method IS NOT 'system_phone' LIMIT 1"""
-            ).fetchone()
-            if pending:
-                return False
             cutoff = now - policy["thresholds"]["failure_window"]
             rows = db.execute(
                 f"""SELECT start_time,end_time,outcome,
@@ -280,36 +273,8 @@ def _history(now, policy):
                 stage.status == "ok" and stage.at_ms is not None for stage in computed
             ):
                 return False
-            if any(stage.status == "failed" for stage in computed):
+            if any(stage.status == "failed" and stage.name != "transfer" for stage in computed):
                 return False
-            transfer = stages.get("transfer")
-            if transfer:
-                from services.chat_alert_sources import transfer_observations
-
-                proofs = transfer_observations(transfer, "daily-record", b"0" * 32, now)
-                if not proofs or any(p.evidence.outcome != "answered" for p in proofs):
-                    return False
-                rows = (
-                    transfer.get("observations", [transfer])
-                    if isinstance(transfer, dict)
-                    else None
-                )
-                if not isinstance(rows, list) or len(rows) > 400:
-                    return False
-                requested = {
-                    (r.get("kind"), r.get("attempt"))
-                    for r in rows
-                    if isinstance(r, dict) and r.get("state") == "requested"
-                }
-                answered = {
-                    (r.get("kind"), r.get("attempt"))
-                    for r in rows
-                    if isinstance(r, dict)
-                    and r.get("state") == "answered"
-                    and r.get("source") == "asterisk"
-                }
-                if not requested <= answered:
-                    return False
         return True
     except (OSError, sqlite3.Error, ValueError, TypeError, AttributeError):
         return False
@@ -419,9 +384,7 @@ def assess(*, now, live, pbx, inputs, policy, targets):
         return None
     required = {
         "agent_failing",
-        "unanswered_transfer",
         "caller_waiting",
-        "callback_requested",
     }
     if targets or policy.get("selected_extensions"):
         required.add("extension_offline")

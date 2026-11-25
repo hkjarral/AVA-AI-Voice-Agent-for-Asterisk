@@ -734,4 +734,4 @@ def test_alert_preferences_show_current_direct_chat_choices(site):
     report = notices.handle(person, "/alerts")
     assert "Caller waiting — muted" in report
     assert "Agent calls failing — on" in report
-    assert "Phone line needs checking — disabled on this installation" in report
+    assert "Phone line needs checking — on" in report

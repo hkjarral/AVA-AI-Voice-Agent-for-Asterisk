@@ -123,7 +123,7 @@ async def test_tool_shared_note_completion_and_alert_through_existing_grants(sit
     )["notes"][0]
     assert reopened["done_at"] is None and reopened["origin"] == "agent"
     await evaluator.evaluate()
-    assert len(evaluator.transitions()) == 3
+    assert len(evaluator.transitions()) == 2  # Reopened work belongs in History, not a duplicate historical notice.
 
 
 @pytest.mark.asyncio

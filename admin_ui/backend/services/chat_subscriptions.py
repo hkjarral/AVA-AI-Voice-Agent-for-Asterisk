@@ -621,6 +621,10 @@ def _authorize_payload(cmd, actor, occurrence, receipt, mode, text, card=None, f
                     and not chat_operator_notices.reserve_template(db,row,now)):
                 return _held(db,row,now,"awaiting_customer")
             if kind == chat_operator_notices.KIND and mode['mode']=='text':
+                if (spec["notice"]["alert_kind"] in {"unanswered_transfer", "callback_requested"}
+                        and spec["notice"]["phase"] == "resolved"
+                        and text != chat_operator_notices.text(spec, actor, db=db)):
+                    return _held(db,row,now,"followup_changed")
                 if not chat_operator_notices.authorize(db,store,row,actor,occurrence,now,_zone(),consume=True):
                     return _held(db,row,now,"operator_notice_changed")
                 from services import chat_notice_actions, chat_wait_details
@@ -699,7 +703,7 @@ async def exchange(payload):
     if mode["mode"]=="text":
         kind = spec.get("kind", "scheduled")
         if kind == chat_operator_notices.KIND:
-            text = chat_operator_notices.text(spec)
+            text = chat_operator_notices.text(spec, actor)
             if (cmd.op == "attempt"
                     and spec["notice"].get("alert_kind") == "caller_waiting"
                     and spec["notice"].get("phase") == "opened"):

@@ -31,9 +31,9 @@ _RULES = {
 _RULES.update({
     "phone_line_down": ("danger", "Phone line needs checking", "The observed line is down. Check Asterisk; missed calls are unknown unless independently counted.", "/asterisk"),
     "extension_offline": ("warning", "Transfer endpoint offline", "A configured transfer endpoint stopped being reachable. Check Asterisk and the destination device.", "/asterisk"),
-    "unanswered_transfer": ("warning", "Transfer unanswered", "A recorded transfer was not answered. Open Call History to check the attempt.", "/history"),
+    "unanswered_transfer": ("info", "Transfer follow-up pending", "A recorded transfer was not answered. Open Call History to check the attempt.", "/history"),
     "caller_waiting": ("warning", "Caller waiting", "An observed caller has waited beyond the threshold. Check the PBX queue.", "/history"),
-    "callback_requested": ("warning", "Callback requested", "A caller requested a callback during the call. Open Call History to review the recorded request.", "/history"),
+    "callback_requested": ("info", "Callback follow-up pending", "A caller requested a callback during the call. Open Call History to review the recorded request.", "/history"),
     "unusual_activity": ("warning", "Unusual call activity", "Verified call counts exceed the activity threshold. Review Call History.", "/history"),
     "daily_all_is_well": ("info", "Observed systems healthy", "Complete fresh observations report healthy systems. Open Home to inspect the evidence.", "/"),
 })
@@ -300,7 +300,7 @@ def _read(state,limit,include_actor,include_calls,priority):
         # long outage. The event deadline applies immediately on read as well.
         rows=db.execute(f"""WITH events AS (SELECT *, kind='service_restarted' AND state='open'
                                 AND first_seen<=? AS expired FROM alerts)
-                           SELECT * FROM events WHERE (? IS NULL OR (CASE WHEN expired THEN 'resolved' ELSE state END)=?)
+                           SELECT * FROM events WHERE kind NOT IN ('unanswered_transfer','callback_requested') AND (? IS NULL OR (CASE WHEN expired THEN 'resolved' ELSE state END)=?)
                                AND (? OR kind NOT IN ({_CALL_KINDS}))
                            ORDER BY {order} (CASE WHEN expired THEN first_seen+? ELSE last_seen END) DESC,first_seen DESC,id LIMIT ?""",
                         (_now()-_EVENT_TTL,state,state,include_calls,_EVENT_TTL,min(100,max(1,limit))))
