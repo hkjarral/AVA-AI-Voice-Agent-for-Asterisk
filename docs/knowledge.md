@@ -35,6 +35,8 @@ Search matches spoken English numbers, common units and inflected words to their
 
 Use the folder arrows to set precedence. Lexical search selects up to five passages from the Agent's grant. A top score of at least 0.54 opens a match. Other lexical passages need at least 0.38. An explicit, in-scope Markdown or wiki link may supply one related note, with its referring source shown. Results are presented in folder precedence order, followed by effective date and relevance. If two sources disagree, the Agent is instructed to prefer the first returned source and identify it.
 
+A result can use the right topic and still have the wrong size or service. For example, a question about medium pizzas can find rows for large and small pizzas when the medium row is missing. Verify that the passage includes the requested size before quoting its price. Use **Test a question** to find gaps in your notes. A related note reached through an explicit link can contribute its first passage even when that passage alone would score below the match threshold. Only notes in the Agent’s permitted folders can contribute.
+
 ## Import a document
 
 [Follow the numbered document import and search checks](knowledge-upload.md).

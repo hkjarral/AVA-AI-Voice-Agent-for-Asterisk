@@ -235,6 +235,9 @@ it('shows the measured limits and a way to check local wording', async () => {
     mount(false);
     const inspector = await screen.findByRole('region', { name: 'Test a question' });
     const help = within(inspector).getByText(/87 of 99/);
+    expect(help.closest('details:not([open])')).toBe(null);
+    expect(help.textContent).toMatch(/below the 90% target/);
+    expect(help.textContent).toMatch(/only provider measured/);
     expect(help.textContent).toMatch(/0 of 23/);
     expect(help.textContent).toMatch(/OpenAI/);
     expect(help.textContent).toMatch(/aliases/);

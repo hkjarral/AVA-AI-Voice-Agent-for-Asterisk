@@ -63,13 +63,11 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
     return (
         <section aria-label="Test a question" className="space-y-4 rounded-xl border border-border p-4">
             <h2 className="text-lg font-semibold">Test a question</h2>
-            <details className="text-sm text-muted-foreground">
-                <summary>How often did Knowledge find the right passage?</summary>
-                <p>In a test with OpenAI, Knowledge found the right passage for 87 of 99 answerable questions (88%).
-                    The agent stated an unsupported fact on 0 of 23 questions the notes could not answer.
-                    Everyday wording can differ from your notes. Try a question your callers ask here.
-                    Add their wording to the note’s aliases and test it again.</p>
-            </details>
+            <p className="text-sm text-muted-foreground">
+                OpenAI was the only provider measured. It found the right passage for 87 of 99 answerable questions
+                (88%, below the 90% target) and stated an unsupported fact on 0 of 23 questions the notes could not answer.
+                If a question misses, add the caller’s wording to the note’s aliases and test again.
+            </p>
             <Field label="Question">
                 <TextInput maxLength={2000} value={question} onChange={e => setQuestion(e.target.value)} />
             </Field>
@@ -123,7 +121,7 @@ export function QuestionInspector({ folders }: { folders: string[] }) {
                         need {result.companion_floor} or an explicit note link.
                     </p>
                     {result.status === 'unavailable' ? (
-                        <p>The search index is unavailable. Retry after it has been rebuilt.</p>
+                        <p>AVA cannot search the notes right now. Ask an administrator to choose Rebuild index on the Knowledge page, then test the question again.</p>
                     ) : !result.passages.length ? (
                         <div>
                             <p>No matching passages.</p>
