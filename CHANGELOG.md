@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- Operators can enable technical Asterisk displays discovered from local help, request a bounded measurement in Ask AVA or linked direct chat, and explicitly ask for a verified excerpt.
+- Operators can enable technical Asterisk displays discovered from local help, request a bounded measurement in Ask AVA or linked direct chat, and explicitly ask for a verified excerpt using the shared technical-output toggle.
 
 - Local PBX hangup reviews now show the observed connection state, age and masked caller. Every connected call whose time since answer is unverified requires the operator's exact risk confirmation before the ordinary approved card; changed evidence refuses execution. Ambiguous caller punctuation blocks only that target while preserving duplicate detection. Actions accept Asterisk 20 only with verified output shapes, give numbered Connection Check guidance and distinguish saved PBX files from unpublished FreePBX GUI edits.
 

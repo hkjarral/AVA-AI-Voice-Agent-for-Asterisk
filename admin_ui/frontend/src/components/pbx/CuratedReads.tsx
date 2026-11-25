@@ -227,7 +227,7 @@ export default function CuratedReads({ canManage }: { canManage: boolean }) {
                                     onChange={event=>{setInstalledForm(event.target.value); setResults(previous=>({...previous,installed_display:undefined}));}} />
                             </label>
                             <p>1. Enter the full display, such as core show functions. 2. Choose Read Other Asterisk displays. AVA checks which commands your phone system supports.</p>
-                            {settings.enabled.installed_display && <label><input type="checkbox" checked={technical} disabled={busy || !settings.enabled.installed_display}
+                            {settings.enabled.installed_display && <label><Toggle role="checkbox" checked={technical} disabled={busy || !settings.enabled.installed_display}
                                 onChange={event=>{setTechnical(event.target.checked); setResults(previous=>({...previous,installed_display:undefined}));}} /> Include a safe excerpt of the technical output</label>}
                         </div>}
                         {group.key === 'applications' && <label className="w-full space-y-1">

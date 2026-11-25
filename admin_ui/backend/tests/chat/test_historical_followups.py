@@ -147,6 +147,10 @@ async def test_native_completion_current_authority_consent_once_and_open_digest(
     monkeypatch.setattr(chat_subscriptions, "_now", lambda: clock[0])
     monkeypatch.setenv("CALL_HISTORY_DB_PATH", str(tmp_path / "native.db"))
     monkeypatch.setenv("CALL_HISTORY_ENABLED", "true")
+    # Keep the separately scheduled digest outside both follow-up polls.
+    monkeypatch.setattr(chat_subscriptions, "_zone", lambda: "UTC")
+    digest_time = datetime.fromtimestamp(clock[0] + 3 * 3600, timezone.utc).strftime("%H:%M")
+    chat_call_feed.handle(owner, f"/feed digest at {digest_time}")
     chat_call_feed.handle(owner, "/feed digest only")
     # Establish the existing disclosure receipt; no bypass of consent at projection.
     with store.transaction() as db:
