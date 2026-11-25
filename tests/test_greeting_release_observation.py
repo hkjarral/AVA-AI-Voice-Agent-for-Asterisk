@@ -183,7 +183,7 @@ async def test_observer_fault_is_debugged_and_failed_sequence_is_discarded(monke
     await client._listen_with_reconnect()
     await asyncio.wait_for(received.wait(), timeout=1)
     assert result == [None]
-    assert any("greeting" in c.args[0].lower() and c.kwargs.get("exc_info") for c in debug.call_args_list)
+    assert any(c.kwargs.get("error_type") == "ValueError" for c in debug.call_args_list)
 
 
 @pytest.mark.asyncio
@@ -221,3 +221,40 @@ async def test_late_playback_start_for_a_previous_use_of_the_channel():
     await store.upsert_call(CallSession("call", "call"))
     for event in (START, REQUEST, FAILED, END):
         assert await store.observe_greeting_release(event, stream) is None
+
+@pytest.mark.asyncio
+async def test_observer_warning_resets_on_reconnect_and_never_logs_call_content(monkeypatch):
+    from unittest.mock import Mock
+    from src import ari_client
+
+    engine, _ = await call()
+    client = ARIClient("user", "fixture", "http://127.0.0.1/ari", "fixture")
+    client.engine = engine
+    private = "fixture-private-transcript"
+    async def fail(event, stream):
+        raise ValueError(private)
+    monkeypatch.setattr(engine.session_store, "observe_greeting_release", fail)
+    log = Mock()
+    monkeypatch.setattr(ari_client, "logger", log)
+    async def frames():
+        for _ in range(5):
+            yield json.dumps({"type": "PlaybackStarted", "playback": {"id": private}})
+    async def connect():
+        client.running = True
+        client.websocket = frames()
+    async def disconnected(_):
+        client.running = False
+        client.websocket = None
+        return client.connect.await_count == 1
+    client.connect = AsyncMock(side_effect=connect)
+    client._mark_disconnected_and_backoff = disconnected
+    await client._listen_with_reconnect()
+    assert client.connect.await_count == 2
+    assert log.warning.call_count == 2
+    assert log.debug.call_count == 2
+    for entry in log.debug.call_args_list:
+        assert entry.kwargs["event_type"] == "PlaybackStarted"
+        assert entry.kwargs["error_type"] == "ValueError"
+        assert entry.kwargs["location"].endswith(":fail")
+        assert not entry.kwargs.get("exc_info")
+    assert private not in repr(log.mock_calls)

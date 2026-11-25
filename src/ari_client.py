@@ -598,6 +598,7 @@ class ARIClient:
             try:
                 # Note: PlaybackFinished is registered by Engine.start(). Avoid duplicate registration here.
                 greeting_stream = object()
+                greeting_warning_emitted = False
                 async for message in self.websocket:
                     try:
                         event_data = json.loads(message)
@@ -610,9 +611,22 @@ class ARIClient:
                                 store = getattr(getattr(self, "engine", None), "session_store", None)
                                 if store is not None:
                                     greeting_record_id = await store.observe_greeting_release(event_data, greeting_stream)
-                            except Exception:
-                                logger.debug("Greeting release observation failed", event_type=event_type, exc_info=True)
+                            except Exception as exc:
                                 greeting_stream = object()
+                                if not greeting_warning_emitted:
+                                    greeting_warning_emitted = True
+                                    logger.warning("Asterisk greeting playback could not be verified. "
+                                                   "Affected call cards may omit the greeting detail.")
+                                    # Exception messages, source lines and frame locals can contain call content.
+                                    frame = exc.__traceback__
+                                    while frame.tb_next is not None:
+                                        frame = frame.tb_next
+                                    module = frame.tb_frame.f_globals.get("__name__", "unknown")
+                                    logger.debug(
+                                        "Greeting release observation failed",
+                                        event_type=event_type, error_type=type(exc).__name__,
+                                        location=f"{module}:{frame.tb_frame.f_code.co_name}", line=frame.tb_lineno,
+                                    )
                             if event_type == "ChannelDestroyed":
                                 event_data["_ava_greeting_record_id"] = greeting_record_id
 
