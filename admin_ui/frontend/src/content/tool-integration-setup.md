@@ -1,4 +1,4 @@
-# Set up external notification and scheduling services
+# Set up external tool services
 
 Checked on November 24, 2026 against the AVA tool forms and the linked service documentation.
 
@@ -54,3 +54,21 @@ Checked on November 24, 2026 against the AVA tool forms and the linked service d
 5. Select **Refresh from Calendly** and choose supported event types. If an event type is unavailable, check its host, one-on-one format and location. Save and apply the selection, then assign the tool and permitted appointment types in **Agents → Tools**.
 6. Preview setup test times. To test booking, use a test event type and a mailbox you control. Approve the exact details before enabling booking and submitting the setup test. Submission can create a real appointment and send an invitation.
 7. Check the actual destination calendar and the recipient mailbox. Use **Verify tracking readback** to check the booking reference, then remove the test booking through Calendly. A valid token alone does not establish availability, invitation delivery or booking entitlement.
+
+## Connect a remote A2A agent
+
+1. Ask the remote service administrator for its approved HTTPS base URL, the public Agent Card and the intended task. Confirm which caller-supplied information may be sent. The remote service must support the Agent2Agent 1.0 JSON-RPC interface and return a text result. [Agent2Agent specification](https://a2a-protocol.org/latest/specification/)
+2. Open the public Agent Card at the address provided by the administrator. Check that the advertised task interface has the same scheme, host and port as the configured base URL. If task submission needs a bearer token, have the administrator issue one for AVA with access limited to the chosen service.
+3. In **Tools → In-Call → Add Tool**, choose **A2A Agent**. Name it, enter the **Agent endpoint** and describe the narrow task in **Description**. Under **Authentication**, choose **Bearer token** and enter the credential when the remote service requires it.
+4. Set the timeout and request/response limits. Select **Update tool**, then review and **Save & Apply**. Configuration validation checks AVA's settings. Remote discovery and task execution take place on invocation.
+5. In **Agents → Tools → In-call** enable the configured tool for a test Agent. To verify the remote service end to end, use a controlled test call and a harmless synthetic read request agreed with its administrator. Check the returned result and corresponding task state.
+6. For a discovery error ask the remote administrator to check the public card, network route and advertised interface. For an authorization error verify the bearer credential and intended service. After a timeout with an uncertain outcome, check the existing task with that administrator before repeating the request.
+
+## Connect an MCP tool server
+
+1. Ask the server operator which transport is provided, which tools AVA should expose and how the engine authenticates. For a calendar service, start with the intended availability lookup. Record its tool name and expected result using synthetic input. [MCP transports](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+2. For a **stdio** server, have the deployment administrator install the approved server package where the AI Engine runs. Obtain its executable path, arguments and working directory inside the engine. In **MCP Servers** choose **Add Server** and enter these values in the separate controls.
+3. For **Streamable HTTP**, have the operator supply the HTTPS endpoint and a credential dedicated to AVA. Configure the server in the engine YAML with `transport: streamable_http`, its `url`, and any required authorization header using a protected engine environment reference. The stdio editor manages local processes. The examples in `docs/MCP_INTEGRATION.md` and `docs/Appointment-booking-providers.md` show the HTTP configuration.
+4. Configure only the agreed remote tool names and their AVA names. Save the configuration, follow the engine restart guidance in a safe window, and refresh **MCP Servers** status. Check for the expected names in the discovered tool list.
+5. For a stdio server use **Test** on its saved row to check discovery. For a remote booking server, first check its status and expected inventory. Select only the approved read tool for a test Agent under **Agents → Tools** and verify availability with a synthetic request. Scheduling writes need separate recipient and booking confirmation.
+6. If a stdio server fails to start, check the engine-side executable, working directory and configured environment. For an HTTP connection or authorization error check the HTTPS endpoint, the named environment variable loaded by the engine, the credential's scope, and whether the server supports Streamable HTTP. If connected tools are unavailable to an Agent, check both the configured tool list and that Agent's own selection.

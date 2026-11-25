@@ -1,3 +1,4 @@
+import { ExternalToolSetupGuide } from '../components/config/ExternalToolSetupGuide';
 import { TextInput, Toggle } from '@/components/ui';
 import { useEffect, useMemo, useState } from 'react';
 import { useConfirmDialog } from '../hooks/useConfirmDialog';
@@ -307,6 +308,7 @@ const MCPPage = () => {
                 </ConfigCard>
             </ConfigSection>
 
+            <ExternalToolSetupGuide title="Connect an MCP tool server"/>
             <ConfigSection
                 title="Configured MCP Servers"
                 description="Servers defined in YAML. Add servers and tool overrides; use Agents to enable MCP tools for each agent."

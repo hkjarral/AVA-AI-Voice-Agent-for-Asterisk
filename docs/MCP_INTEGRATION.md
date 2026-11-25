@@ -2,6 +2,8 @@
 **Status**: Shipped (v4.5.2+)  
 **Scope**: `ai_engine` (`src/`) tool calling + provider adapters + config + Admin UI
 
+For setup, credential ownership and a first read-only test, see [Connect an MCP tool server](tool-integration-setup.md#connect-an-mcp-tool-server).
+
 This document describes how AVA integrates Model Context Protocol (MCP) tools into the existing unified tool calling system. It is written to match the repo’s current architecture (ToolRegistry, per-Agent tool lists, provider adapters, SessionStore) and to support safe testing on a development server without impacting production baselines.
 
 ## Goals

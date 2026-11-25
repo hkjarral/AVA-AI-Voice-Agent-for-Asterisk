@@ -468,6 +468,9 @@ describe('A2A setup', () => {
         fireEvent.click(await screen.findByRole('button', { name: 'Add Tool' }));
         fireEvent.change(screen.getByLabelText('Tool type'), { target: { value: 'a2a_agent' } });
         fireEvent.change(screen.getByLabelText('Tool Name'), { target: { value: 'delegate' } });
+        const setup=screen.getByText('Connect a remote A2A agent',{selector:'summary'}).closest('details');
+        expect(setup?.querySelectorAll('li')).toHaveLength(6);
+        expect(setup?.textContent).toContain('public Agent Card');
         fireEvent.change(screen.getByLabelText('Agent endpoint'), { target: { value: 'https://agent.example.com' } });
         fireEvent.change(screen.getByLabelText('Description'), { target: { value: 'Research a caller request' } });
         fireEvent.change(screen.getByLabelText('Authentication'), { target: { value: 'token' } });
