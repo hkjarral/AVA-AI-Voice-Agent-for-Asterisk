@@ -187,3 +187,22 @@ def test_retry_uses_only_the_fixed_optional_installer_and_withholds_its_output(s
     bot_control.control({'op':'handshake','api_version':2})
     with pytest.raises(bot_control.Stale):
         bot_control.retry_install()
+
+
+def test_handshake_time_never_rewinds_after_control_or_store_restart(site, monkeypatch):
+    now = [100]
+    monkeypatch.setattr(bot_control, "_now", lambda: now[0])
+    cfg = bot_control.configure({"expected":0,"enabled":True,"telegram_token":"123456789:synthetic_telegram_token_for_testing"},actor="fixture")
+    identity = {"api_version":2,"channel":"telegram","install_id":cfg["install_id"],"generation":cfg["generation"]}
+    assert bot_control.control({"op":"handshake","api_version":2})["core_time"] == 100
+    bot_control.control({"op":"connected","bot_id":"123456789",**identity})
+    now[0] += 42 * 86400
+    bot_control.control({"op":"health", **identity, "state":"ready","last_error":None,
+        "count":0,"license_state":"lapsed","days_remaining":0,"warn":False})
+    latest = now[0]
+    now[0] = 101
+    # All service calls reopen SQLite; discard the store and use a fresh connection for this handshake.
+    AccountStore()
+    assert bot_control.control({"op":"handshake","api_version":2})["core_time"] == latest
+    now[0] = latest + 10
+    assert bot_control.control({"op":"handshake","api_version":2})["core_time"] == latest + 10

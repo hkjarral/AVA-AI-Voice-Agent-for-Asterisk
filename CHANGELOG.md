@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- The signed bot handshake returns the latest time Core has observed, including after a restart or a backward host-clock adjustment.
+
 - AVA Bot can verify installation-specific extensions with the offline issuer’s public key.
 
 - Added a WhatsApp direct-message adapter for Evolution API 2.3.8. Linked-device mode supports QR pairing and numbered contact choices. Official Cloud mode waits for a verified inbound message and has only been exercised with synthetic services.

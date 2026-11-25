@@ -176,12 +176,14 @@ def control(payload):
     now = int(_now())
     with chat_links._store().transaction() as db:
         row = db.execute("SELECT * FROM bot_install WHERE id=1").fetchone()
+        db.execute("UPDATE bot_clock SET latest=? WHERE id=1 AND latest<?", (now, now))
+        core_time = db.execute("SELECT latest FROM bot_clock WHERE id=1").fetchone()[0]
         if isinstance(cmd, Handshake):
             db.execute("UPDATE bot_install SET api_version=?,last_seen_at=? WHERE id=1",(cmd.api_version,now))
             compatible = cmd.api_version == API_VERSION
             result = {"compatible":compatible, "api_version":API_VERSION, "core_version":__version__,
                       "install_id":row["install_id"], "generation":row["generation"],"channels":{},
-                      "first_connected_at":row["first_connected_at"]}
+                      "first_connected_at":row["first_connected_at"], "core_time":core_time}
             if not compatible:
                 return result
             supported = cmd.supported_channels or ["telegram"]
@@ -213,8 +215,8 @@ def control(payload):
                     db.execute("DELETE FROM bot_exchange_counts WHERE installation_binding=?", (prior["binding"],))
                 db.execute("INSERT OR REPLACE INTO chat_installations(channel,identity,binding,generation,epoch) "
                            "VALUES(?,?,?,?,?)", (cmd.channel,cmd.bot_id,binding,cmd.generation,epoch))
-            db.execute("UPDATE bot_install SET first_connected_at=coalesce(first_connected_at,?),last_seen_at=?,telegram_username=? WHERE id=1",(now,now,cmd.bot_username))
-            return {"installation_binding":binding, "first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else now}
+            db.execute("UPDATE bot_install SET first_connected_at=coalesce(first_connected_at,?),last_seen_at=?,telegram_username=? WHERE id=1",(core_time,now,cmd.bot_username))
+            return {"installation_binding":binding, "first_connected_at":row["first_connected_at"] if row["first_connected_at"] is not None else core_time}
         if cmd.state == "ready" and not chat_links.active(db, cmd.channel):
             raise Stale
         health = cmd.model_dump(include={"state","last_error","count","license_state","days_remaining","warn"})
