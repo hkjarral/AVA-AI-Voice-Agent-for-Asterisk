@@ -3,6 +3,7 @@ import asyncio
 import copy
 import json
 import logging
+import re
 import sqlite3
 from typing import Literal
 
@@ -258,6 +259,21 @@ def _candidate_key(call):
     # An acknowledgment of a current-value preview cannot revise a grounded
     # argument, including prose fields that might otherwise relay its contents.
     return (call.name, json.dumps(call.arguments, ensure_ascii=False, sort_keys=True))
+
+
+async def _missing_display_target(arguments, question, conversation):
+    from pbx_helper.catalog import Refused, resolve_request
+
+    try:
+        _, target = resolve_request(arguments.get("command"))
+    except Refused:
+        return False  # The dispatcher handles unsupported command forms.
+    if target is None:
+        return False
+    words = (question,) if conversation is None else await asyncio.to_thread(conversation.operator_messages, question)
+    # Reject substrings of other names, paths and addresses. A sentence may end in a period.
+    pattern = r"(?<![\w./@:+;-])" + re.escape(target) + r"(?![\w/@:+;-]|\.(?=[\w.]))"
+    return not any(re.search(pattern, text) for text in words)
 
 
 async def _answer(principal, question, call_id, stage_data, trace, provider, *, evaluation_model=None, evaluation_qualification=None, review=None):
@@ -555,6 +571,10 @@ async def _answer(principal, question, call_id, stage_data, trace, provider, *, 
                             # The model only needs the server-issued reference and pending state.
                             value = {"proposal_id":ref.id, "state":"pending"}
                         else:
+                            if call.name == "pbx_curated_read" and await _missing_display_target(call.arguments, question, conversation):
+                                trace.append(ToolTrace(name=call.name, ok=False))
+                                return Answer(text="Please give the exact queue or module name you want to check.",
+                                              model=model, tool_trace=trace, evidence=evidence)
                             value = await call_tool(principal, call.name, call.arguments)
                             if conversation:
                                 conversation.observed(call.name, value, call.arguments)

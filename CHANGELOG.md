@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- When the assistant requests a named PBX display, it asks for the exact target if the operator has not supplied its name.
+
 - The Operations and Alerts settings explain where to configure plain Asterisk and how the wait threshold applies to queues and transfers.
 
 - PJSIP display counts distinguish endpoints marked Not in use and contacts marked NonQual, Avail or Unavail without inferring registration, carrier service or call health. An opt-in listing schema preserves older API meanings, with aggregate browser fallback for older servers.
