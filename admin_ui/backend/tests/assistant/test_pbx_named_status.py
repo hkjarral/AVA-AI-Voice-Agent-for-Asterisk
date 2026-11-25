@@ -9,6 +9,19 @@ from services.pbx_state import PBXState, PBXStateClient
 from services.principal import Principal
 
 
+def assert_extension_hidden(result, extension):
+    """Check every returned text field, keeping numeric observation times out of the search."""
+    if isinstance(result, dict):
+        for key, value in result.items():
+            assert_extension_hidden(key, extension)
+            assert_extension_hidden(value, extension)
+    elif isinstance(result, list):
+        for value in result:
+            assert_extension_hidden(value, extension)
+    elif isinstance(result, str):
+        assert extension not in result
+
+
 @pytest.fixture
 def named(tmp_path, monkeypatch):
     import auth
@@ -100,7 +113,7 @@ async def test_extension_name_and_agent_scope_resolve_actual_native_target(named
         and unknown["endpoints"] == []
         and "?" in unknown["clarification"]
     )
-    assert "202" not in json.dumps(unknown)
+    assert_extension_hidden(unknown, "202")
     assert (
         PBXStateClient.read.await_count == 1
     ), "unknown names must not fall back to an aggregate/native guessed target"
@@ -197,7 +210,7 @@ async def test_ambiguous_destinations_and_actual_agent_subset_never_guess(
     assert scoped["state"] == "healthy" and [
         e["resource"] for e in scoped["endpoints"]
     ] == ["201"]
-    assert "202" not in json.dumps(scoped)
+    assert_extension_hidden(scoped, "202")
 
 
 @pytest.mark.asyncio
