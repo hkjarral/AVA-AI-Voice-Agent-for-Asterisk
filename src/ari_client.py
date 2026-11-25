@@ -431,6 +431,9 @@ class ARIClient:
             http_url=self.http_url,
         )
         self._connected = False
+        observation = getattr(self, "pbx_observation", None)
+        if observation is not None:
+            observation.disconnected()
         try:
             # Configure SSL context for HTTPS/WSS
             ssl_context = None
@@ -484,6 +487,9 @@ class ARIClient:
             self._connected = True
             self._reconnect_attempt = 0  # Reset on successful connect
             self._connection_generation += 1
+            observation = getattr(self, "pbx_observation", None)
+            if observation is not None:
+                observation.connected(self._connection_generation)
             self._set_module_inventory_unavailable(
                 "ARI module inventory refresh pending after connection"
             )
@@ -502,6 +508,9 @@ class ARIClient:
             )
         except Exception as e:
             self._connected = False
+            observation = getattr(self, "pbx_observation", None)
+            if observation is not None:
+                observation.disconnected()
             self._set_module_inventory_unavailable(
                 f"ARI connection unavailable: {type(e).__name__}"
             )
@@ -535,6 +544,9 @@ class ARIClient:
         """Clear ARI connection state and sleep before reconnecting."""
         self._connected = False
         self.running = False
+        observation = getattr(self, "pbx_observation", None)
+        if observation is not None:
+            observation.disconnected()
         self._set_module_inventory_unavailable("ARI connection is disconnected")
 
         websocket = self.websocket
@@ -597,12 +609,16 @@ class ARIClient:
             logger.info("Starting ARI event listener.")
             try:
                 # Note: PlaybackFinished is registered by Engine.start(). Avoid duplicate registration here.
+                receipt_generation = self._connection_generation
                 greeting_stream = object()
                 greeting_warning_emitted = False
                 async for message in self.websocket:
                     try:
                         event_data = json.loads(message)
                         event_type = event_data.get("type")
+                        observation = getattr(self, "pbx_observation", None)
+                        if observation is not None:
+                            observation.receive(event_data, receipt_generation)
                         
                         if event_type in ("PlaybackStarted", "PlaybackFinished", "ChannelHangupRequest",
                                           "ChannelDestroyed", "StasisStart"):
@@ -650,6 +666,9 @@ class ARIClient:
                                 # Call the handler with just the event data
                                 asyncio.create_task(handler(event_data))
                     except json.JSONDecodeError as exc:
+                        observation = getattr(self, "pbx_observation", None)
+                        if observation is not None:
+                            observation.gap()
                         greeting_stream = object()
                         logger.warning("Failed to decode ARI event JSON", error_type=type(exc).__name__)
 
@@ -687,6 +706,9 @@ class ARIClient:
         self._should_reconnect = False  # Stop the reconnect supervisor
         self._connected = False
         self.running = False
+        observation = getattr(self, "pbx_observation", None)
+        if observation is not None:
+            observation.disconnected()
         self._set_module_inventory_unavailable("ARI connection was explicitly disconnected")
         if self.websocket:
             with contextlib.suppress(Exception):

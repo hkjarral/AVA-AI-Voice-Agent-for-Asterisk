@@ -487,6 +487,9 @@ class Engine:
         )
         # Set engine reference for event propagation
         self.ari_client.engine = self
+        from .core.pbx_observation import PBXObservation
+        self.pbx_observation = PBXObservation(self.ari_client)
+        self.ari_client.pbx_observation = self.pbx_observation
         
         # Initialize core components
         self.session_store = SessionStore()
@@ -1227,6 +1230,10 @@ class Engine:
                     error=str(exc),
                     exc_info=True,
                 )
+
+        observation = getattr(self, "pbx_observation", None)
+        if observation is not None:
+            observation.start()
 
         # 6) Start ARI reconnect supervisor (initial connect happens in the background).
         # This avoids a startup race after host reboot where Asterisk/ARI isn't ready yet.
@@ -4339,6 +4346,9 @@ class Engine:
             graceful_timeout: Maximum seconds to wait for active calls to complete.
                              Set to 0 for immediate shutdown.
         """
+        observation = getattr(self, "pbx_observation", None)
+        if observation is not None:
+            await observation.close()
         phone = await self.session_store.phone() if getattr(self, "phone_gate", None) else None
         if phone is not None:
             await self.phone_gate.end(phone.call_id, hangup=True)
@@ -22918,6 +22928,9 @@ class Engine:
             return web.json_response({"error": exc.code}, status=exc.status)
         return await service.handle(self, request, raw_body)
 
+    async def _pbx_state_handler(self, request):
+        return await self._guarded_admin_request(request, self.pbx_observation)
+
     async def _pbx_ari_probe_handler(self, request):
         from .core.pbx_probe import ARIProbe
         return await self._guarded_admin_request(request, ARIProbe())
@@ -22948,6 +22961,7 @@ class Engine:
             app.router.add_get('/live', self._live_handler)
             app.router.add_get('/ready', self._ready_handler)
             app.router.add_get('/health', self._health_handler)
+            app.router.add_get('/pbx/state', self._pbx_state_handler)
             app.router.add_get('/metrics', self._metrics_handler)
             from .core.phone_pairing_control import register as register_phone_pairing
             register_phone_pairing(app, self)

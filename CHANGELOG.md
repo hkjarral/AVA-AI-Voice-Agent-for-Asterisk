@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- AVA can observe endpoint availability and queue entries through its Asterisk connection. After a connection gap it reports what it can verify, including when a caller’s waiting time is unknown.
+
 - Linked administrators can enable reviewed chat actions for service restarts, backup-engine switches, agent availability and outbound calls. Each confirmation rechecks current permissions and the exact draft. Long call instructions can be reviewed page by page in chat or in full on the Calling page. Web and chat approvals share one dispatch and one quota charge.
 - AVA Bot now provides backup-engine settings, calling hours, suppression and account limits, recent call outcomes, and a full draft review for the originating operator in the Admin UI.
 - Proposal reviews can show the operator’s quoted wording alongside the proposed change. Editing the proposal invalidates its earlier evidence and approval proof.

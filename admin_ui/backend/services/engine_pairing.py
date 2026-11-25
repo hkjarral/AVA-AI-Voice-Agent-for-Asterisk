@@ -249,7 +249,7 @@ def signed_json_request(method, url, payload):
         method == "POST"
         and path in _POST_PATHS
         or method == "GET"
-        and re.fullmatch(r"/pbx/selftest/[a-zA-Z0-9_-]{1,128}", path)
+        and (path == "/pbx/state" or re.fullmatch(r"/pbx/selftest/[a-zA-Z0-9_-]{1,128}", path))
     ):
         raise PairingUnavailable()
     raw = (
