@@ -24,3 +24,14 @@ it('shows unsafe mount recovery without enabling key rotation',async()=>{
   mount();expect(await screen.findByText(/correct the trust volume/i)).toBeVisible();
   expect(screen.queryByRole('button',{name:'Re-pair engine'})).toBeNull();
 });
+
+it('explains which host and mounts own the trust files before offering repair',async()=>{
+  vi.mocked(axios.get).mockResolvedValue({data:{status:'unavailable',mounts:'unsafe'}});
+  mount();
+  await screen.findByText('Pairing storage unavailable.');
+  const guide=screen.getByText('Check or restore engine pairing',{selector:'summary'}).closest('details')!;
+  expect(guide.querySelectorAll('ol > li').length).toBeGreaterThanOrEqual(6);
+  for(const label of ['loopback','admin.pub','read-only','AAVA_ADMIN_STATE_DIR','agent check','Replace key'])
+    expect(guide).toHaveTextContent(label);
+  expect(axios.post).not.toHaveBeenCalled();
+});

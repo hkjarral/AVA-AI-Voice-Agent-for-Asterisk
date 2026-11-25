@@ -16,6 +16,7 @@ DOC_CATEGORIES = {
         "icon": "📖",
         "description": "Installation, setup, and quick start guides",
         "docs": [
+            {"file": "engine-pairing.md", "title": "Check or Restore Engine Pairing", "description": "Verify same-host signing, trust mounts and key ownership"},
             {"file": "INSTALLATION.md", "title": "Installation Guide", "description": "Complete setup instructions"},
             {"file": "FreePBX-Integration-Guide.md", "title": "FreePBX Integration", "description": "Dialplan and queue configuration"},
             {"file": "Configuration-Reference.md", "title": "Configuration Reference", "description": "All YAML settings explained"},
