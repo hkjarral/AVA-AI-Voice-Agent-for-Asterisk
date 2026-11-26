@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Update preflight can verify a narrow native rootful external-containerd overlayfs layout after explicit root host preparation. Live plugin exports, daemon/process identity and store mount topology bind fresh capacity checks to the actual content, snapshots and metadata filesystem; unknown, changed or remote layouts still refuse.
+
 - The 7.x backup saves a private summary of source, running image IDs, agent and call counts, and login count. After restore, operators can compare that summary with the running installation in one command.
 
 - Operators can preview and run a versioned backup before upgrading from 7.x. Recovery restores saved source, configuration, databases and Docker images, and rebinds the saved image tags so a later service recreation uses the restored version.

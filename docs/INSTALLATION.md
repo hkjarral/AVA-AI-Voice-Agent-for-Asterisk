@@ -753,6 +753,51 @@ Before you begin, ensure your system meets the following requirements:
     docker --version && docker compose version
     ```
 
+### External containerd update capacity (narrow native overlayfs support)
+
+DockerRootDir may be on a different filesystem from containerd's image content,
+overlay snapshots and metadata. AVA does not accept a manually supplied store path
+or a saved free-space value. The supported external layout is a native rootful
+Linux Docker/containerd pair, Docker's default builder, the live `overlayfs`
+snapshotter, and all five verified content/blob/snapshot/metadata paths on the
+same filesystem as `/var/lib/aava-update-storage`. Other layouts remain refused.
+
+An administrator must first review the exact versioned `probe.py` being qualified
+and set `STORAGE_PROBE` to that verified file's absolute path. Keep the same native
+Docker daemon used by the installation; compare `docker info --format '{{.ID}} {{.DockerRootDir}}'` in the ordinary Docker user's shell and the root shell before
+preparation. TCP, forwarded sockets, rootless daemons and unknown plugin roots are
+not covered. Then run on that host:
+
+```bash
+sudo python3 "$STORAGE_PROBE" --prepare-external-storage
+```
+
+This explicit root preparation queries the actual listening containerd's live
+plugin exports with `ctr --address SOCKET plugins ls -d`. It verifies native daemon
+processes (including bounded systemd socket activation), boot/process/socket
+identities and storage mount topology. It writes only a root-owned private empty
+capacity marker in `/var/lib/aava-update-storage` and a private versioned evidence
+file in DockerRootDir. It does not write into containerd-managed stores, change
+operator-data permissions or global umask, restart services, build, pull or prune.
+The evidence contains identities and paths, no credentials or cached capacity.
+
+Repeat preparation after Docker/containerd restarts or relevant storage mount
+changes. Also repeat it after any root-administrator store path change, including
+symlink replacement, directory rename or store reconfiguration, even without a
+restart. Keep that storage topology fixed between preparation and the update.
+The helper deliberately does not mount image data stores: its runtime proof
+rechecks the recorded relevant mount topology and private marker, not arbitrary
+root-administrator directory edits. A fresh preparation must verify those paths
+again before continuing. Replacing a listener or marker invalidates the evidence. Every
+normal host/Web/updater preflight rechecks live identities and current available
+bytes; a previous successful check does not authorize a later build. A normal
+Docker-group host user can use the installed immutable Admin image as a bounded
+helper, with the candidate probe injected, only after matching local boot/process
+and exact checkout identity. The helper mounts only read-only identity files and
+the empty marker, never control sockets, image data stores or a host-wide root/proc
+mount. If any proof is unavailable, keep the installation unchanged and investigate
+the refusal. Do not add an alternate path or disable the checks to proceed.
+
 ### Rootless Docker (best-effort)
 
 If your host uses **rootless Docker**, the Admin UI needs the rootless socket mounted. Set `DOCKER_SOCK` before starting `admin_ui`:
