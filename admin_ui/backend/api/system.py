@@ -158,12 +158,11 @@ def _compose_service_command(
 
 def _compose_labels_host_command(service: str, labels: dict, host_root: str) -> str:
     """Produce only safely quoted operator guidance; never include env values."""
-    inspect = (
-        'docker inspect --format \'{{index .Config.Labels "com.docker.compose.project"}} {{index .Config.Labels "com.docker.compose.project.config_files"}} {{index .Config.Labels "com.docker.compose.project.environment_file"}}\' '
-        + shlex.quote(service)
-    )
-    # Labels alone do not prove the host daemon/socket or current file contents.
-    return inspect
+    return _compose_inspection_advice(
+        service=service,
+        host_root=host_root,
+        reason="The recorded labels alone do not verify the host Docker socket.",
+    )["command"]
 
 
 def _compose_recovery_files(
@@ -357,7 +356,13 @@ def _compose_stack_container(client, host_root: str, project_root: str):
         except Exception:
             raise HTTPException(
                 409,
-                "Cannot inspect this Admin's running stack. Check Docker access; no service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project\"}}' admin_ui",
+                _compose_inspection_hint(
+                    service="admin_ui",
+                    client=client,
+                    host_root=host_root,
+                    project_root=project_root,
+                    reason="Cannot inspect this Admin's running stack. Check Docker access; no service was changed.",
+                ),
             )
         attrs = getattr(container, "attrs", None) or {}
         if any(
@@ -372,7 +377,13 @@ def _compose_stack_container(client, host_root: str, project_root: str):
     if len(matches) != 1:
         raise HTTPException(
             409,
-            "Cannot identify exactly one Admin stack for this checkout. No service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project\"}}' admin_ui",
+            _compose_inspection_hint(
+                service="admin_ui",
+                client=client,
+                host_root=host_root,
+                project_root=project_root,
+                reason="Cannot identify exactly one Admin stack for this checkout. No service was changed.",
+            ),
         )
     return next(iter(matches.values()))
 
@@ -384,7 +395,7 @@ def _compose_stack_labels(client, host_root: str, project_root: str) -> dict:
 
 
 def _compose_environment_files(
-    service_name: str, labels: dict, project_root: str, host_root: str
+    service_name: str, labels: dict, project_root: str, host_root: str, *, client=None
 ) -> tuple[str, tuple]:
     """Select the recorded CLI environment files, never process-env guesses."""
     selected = dict(labels)
@@ -400,8 +411,13 @@ def _compose_environment_files(
     except HTTPException:
         raise HTTPException(
             409,
-            "The recorded Compose environment file is missing, outside this checkout or cannot be verified. Restore the selected environment file before retrying. No service was changed. On the host run: docker inspect --format '{{index .Config.Labels \"com.docker.compose.project.environment_file\"}}' "
-            + shlex.quote(service_name),
+            _compose_inspection_hint(
+                service=service_name,
+                client=client,
+                host_root=host_root,
+                project_root=project_root,
+                reason="The selected Compose environment file is missing or unverified. Restore it before retrying; no service was changed.",
+            ),
         ) from None
     paths = shlex.split(flags)[1::2]
     return (
@@ -430,36 +446,207 @@ except Exception:
 """
 
 
+def _compose_admin_project_mounts(client, project_root):
+    """Read Admin project mounts without requiring coherent Compose files/labels."""
+    if not _host_command_builder().canonical_absolute(project_root):
+        raise ValueError("The current installation path cannot be verified.")
+    names = [
+        os.getenv("AAVA_ADMIN_UI_CONTAINER_NAME"),
+        "admin_ui",
+        os.getenv("HOSTNAME"),
+    ]
+    matches = {}
+    for name in dict.fromkeys(value for value in names if value):
+        try:
+            container = client.containers.get(name)
+            container.reload()
+        except docker.errors.NotFound:
+            continue
+        except Exception:
+            raise ValueError(
+                "The current Admin containers cannot be inspected."
+            ) from None
+        attrs = getattr(container, "attrs", None) or {}
+        mounts = attrs.get("Mounts")
+        if not isinstance(mounts, list) or len(mounts) > 1000:
+            raise ValueError("The current Admin project mounts cannot be verified.")
+        selected = [
+            mount
+            for mount in mounts
+            if isinstance(mount, dict)
+            and mount.get("Type") == "bind"
+            and mount.get("Destination") == project_root
+        ]
+        if not selected:
+            continue
+        source = selected[0].get("Source")
+        if (
+            len(selected) != 1
+            or not _host_command_builder().canonical_absolute(source)
+            or (attrs.get("State") or {}).get("Running") is not True
+        ):
+            raise ValueError(
+                "The current Admin project mount is not positively identified."
+            )
+        matches[container.id] = (container, source)
+    if not matches:
+        raise ValueError("No running Admin project bind identifies this installation.")
+    return tuple(matches.values())
+
+
+def _compose_bound_project_root(client, project_root):
+    """Return a unique actual host Source, independently of Compose-file authority."""
+    sources = {
+        source for _, source in _compose_admin_project_mounts(client, project_root)
+    }
+    if len(sources) != 1:
+        raise ValueError("The Admin project mounts identify different installations.")
+    return next(iter(sources))
+
+
+def _compose_inspection_socket(client, host_root, project_root):
+    rows = _compose_admin_project_mounts(client, project_root)
+    if {source for _, source in rows} != {host_root}:
+        raise ValueError("The Admin project mounts do not identify this installation.")
+    observed = {
+        container.id: _compose_host_socket(client, container) for container, _ in rows
+    }
+    if len(set(observed.values())) != 1:
+        raise ValueError(
+            "The current Admin containers use different host Docker sockets."
+        )
+    latest = _compose_admin_project_mounts(client, project_root)
+    if {source for _, source in latest} != {host_root} or {
+        container.id: _compose_host_socket(client, container) for container, _ in latest
+    } != observed:
+        raise ValueError("The current Admin socket binding changed during inspection.")
+    return next(iter(observed.values()))
+
+
+_COMPOSE_INSPECTION_REASONS = frozenset(
+    [
+        "The current installation path cannot be verified.",
+        "The current Admin containers cannot be inspected.",
+        "The current Admin project mounts cannot be verified.",
+        "The current Admin project mount is not positively identified.",
+        "No running Admin project bind identifies this installation.",
+        "The Admin project mounts identify different installations.",
+        "The Admin project mounts do not identify this installation.",
+        "The current Admin containers use different host Docker sockets.",
+        "The current Admin socket binding changed during inspection.",
+        "Docker endpoint is not a verified local Unix socket",
+        "Docker socket destination is not canonical",
+        "Bound Admin is not running",
+        "Admin mount evidence is unavailable",
+        "Docker socket bind is ambiguous",
+        "Docker socket is not an exact verified host bind",
+    ]
+)
+
+
+def _compose_inspection_advice(
+    binding=None,
+    service="ai_engine",
+    *,
+    client=None,
+    host_root=None,
+    project_root=None,
+    project=None,
+    reason=None,
+    metadata_only=False,
+):
+    """Safe observation guidance; never infer an ambient/default Docker daemon."""
+    binding = binding if isinstance(binding, dict) else {}
+    builder = _host_command_builder()
+    selected = service or binding.get("service")
+    if selected not in (None, "ai_engine", "admin_ui", "local_ai_server", "ava_bot"):
+        selected = None
+    project = project or binding.get("project")
+    if not isinstance(project, str) or not re.fullmatch(
+        r"[a-z0-9][a-z0-9_-]{0,199}", project
+    ):
+        project = None
+    client = client or binding.get("_client")
+    host_root = host_root or binding.get("host_root")
+    project_root = project_root or binding.get("project_root")
+    socket = None
+    failure = "This response has no verified Admin Docker socket binding."
+    if client is not None:
+        try:
+            socket = _compose_inspection_socket(client, host_root, project_root)
+        except ValueError as error:
+            # These explanations originate only from our fixed metadata checks.
+            explanation = str(error)
+            failure = (
+                explanation
+                if explanation in _COMPOSE_INSPECTION_REASONS
+                else "The current Admin Docker socket cannot be verified."
+            )
+        except Exception:
+            failure = "The current Admin Docker socket cannot be inspected."
+    if socket is None:
+        return {
+            "command": builder.inspection_command(service=selected),
+            "reason": ((reason + " ") if reason else "")
+            + failure
+            + " The command lists local Docker contexts only; it does not query a daemon.",
+            "daemon_verified": False,
+        }
+    if binding and not metadata_only:
+        try:
+            _verify_compose_operation_binding(binding, inspection=False)
+            files = shlex.split(binding["files"])
+            envs = shlex.split(binding["environment"])
+            if (
+                len(files) % 2
+                or files[::2] != ["-f"] * (len(files) // 2)
+                or len(envs) % 2
+                or envs[::2] != ["--env-file"] * (len(envs) // 2)
+            ):
+                raise ValueError("Unverified selectors")
+            command = builder.inspection_command(
+                docker_host=socket,
+                root=host_root,
+                project=project,
+                compose_files=files[1::2],
+                environment_files=envs[1::2],
+                service=selected,
+            )
+            return {
+                "command": command,
+                "reason": reason
+                or "Inspect the selected stack without changing services.",
+                "daemon_verified": True,
+            }
+        except Exception:
+            reason = (
+                ((reason + " ") if reason else "")
+                + "The saved Compose or environment files cannot be verified; inspect current container state first."
+            )
+    return {
+        "command": builder.inspection_command(
+            docker_host=socket, project=project, service=selected
+        ),
+        "reason": reason
+        or "Inspect current container names, state and image on the verified host Docker socket.",
+        "daemon_verified": True,
+    }
+
+
+def _compose_inspection_hint(*args, **kwargs):
+    advice = _compose_inspection_advice(*args, **kwargs)
+    return advice["reason"] + " On the Docker host, run: " + advice["command"]
+
+
 def _compose_inspection_command(
     binding: dict, service: Optional[str] = None, *, metadata_only: bool = False
 ) -> str:
-    """An observation command, never a retry of possibly failing settings."""
-    selected = service or binding.get("service")
-    if metadata_only:
-        command = [
-            "docker",
-            "ps",
-            "-a",
-            "--filter",
-            "label=com.docker.compose.project=" + binding["project"],
-        ]
-        if selected:
-            command.extend(["--filter", "label=com.docker.compose.service=" + selected])
-        command.extend(["--format", "table {{.Names}}\t{{.Status}}\t{{.Image}}"])
-        return shlex.join(command)
-    command = [
-        "docker",
-        "compose",
-        *shlex.split(binding["files"]),
-        *shlex.split(binding["environment"]),
-        "-p",
-        binding["project"],
-        "ps",
-        "--all",
-    ]
-    if selected:
-        command.append(selected)
-    return "cd " + shlex.quote(binding["host_root"]) + " && " + shlex.join(command)
+    """Observe only via the same formatter, pinned socket or neutral fallback."""
+    return _compose_inspection_advice(
+        binding,
+        service or binding.get("service"),
+        metadata_only=metadata_only,
+    )["command"]
 
 
 def _normalize_group_gpu_files(flags: str) -> str:
@@ -500,7 +687,7 @@ def _compose_group_files(
     return _compose_recreate_files("local_ai_server", selected, project_root, host_root)
 
 
-def _host_command_builder():
+def _load_host_command_builder():
     try:
         import host_command
     except ModuleNotFoundError as error:
@@ -508,6 +695,14 @@ def _host_command_builder():
             raise
         from scripts.upgrade_recovery import host_command
     return host_command
+
+
+# Pure, immutable code is loaded once with the API, before filesystem probes.
+_HOST_COMMAND_BUILDER = _load_host_command_builder()
+
+
+def _host_command_builder():
+    return _HOST_COMMAND_BUILDER
 
 
 def _compose_host_socket(client, admin):
@@ -621,14 +816,26 @@ def _compose_operation_binding(
         except Exception:
             raise HTTPException(
                 409,
-                "AVA could not inspect the selected service; no command was sent. On the host run: docker compose "
-                + shlex.join(["-p", project, "ps", service_name]),
+                _compose_inspection_hint(
+                    service=service_name,
+                    client=client,
+                    host_root=host_root,
+                    project_root=project_root,
+                    project=project,
+                    reason="AVA could not inspect the selected service; no command was sent.",
+                ),
             ) from None
         if labels.get("com.docker.compose.project") != project:
             raise HTTPException(
                 409,
-                "The selected container belongs to another project; no command was sent. On the host run: docker compose "
-                + shlex.join(["-p", project, "ps", service_name]),
+                _compose_inspection_hint(
+                    service=service_name,
+                    client=client,
+                    host_root=host_root,
+                    project_root=project_root,
+                    project=project,
+                    reason="The selected container belongs to another project; no command was sent.",
+                ),
             )
     elif service_name:
         labels = _compose_labels_for_absent_service(
@@ -644,8 +851,14 @@ def _compose_operation_binding(
         if not isinstance(siblings, list) or len(siblings) > 1000:
             raise HTTPException(
                 409,
-                "AVA cannot verify this project's service set. No command was sent. On the host run: docker compose "
-                + shlex.join(["-p", project, "ps"]),
+                _compose_inspection_hint(
+                    service=None,
+                    client=client,
+                    host_root=host_root,
+                    project_root=project_root,
+                    project=project,
+                    reason="AVA cannot verify this project's service set. No command was sent.",
+                ),
             )
         stack_files, _ = _compose_recovery_files(
             "admin_ui", labels, project_root, host_root
@@ -672,8 +885,14 @@ def _compose_operation_binding(
             ):
                 raise HTTPException(
                     409,
-                    "This project's running services use different Compose or environment files. AVA did not choose one for all services. Restart them individually after reviewing their recorded commands. On the host run: docker compose "
-                    + shlex.join(["-p", project, "ps"]),
+                    _compose_inspection_hint(
+                        service=None,
+                        client=client,
+                        host_root=host_root,
+                        project_root=project_root,
+                        project=project,
+                        reason="This project's running services use different Compose or environment files. AVA did not choose one for all services. Restart them individually after reviewing their recorded commands.",
+                    ),
                 )
     files, signatures = (
         _compose_group_files(labels, project_root, host_root)
@@ -681,7 +900,7 @@ def _compose_operation_binding(
         else _compose_recreate_files(role, labels, project_root, host_root)
     )
     environment, env_signatures = _compose_environment_files(
-        role, labels, project_root, host_root
+        role, labels, project_root, host_root, client=client
     )
     # Runtime-writable custom bind mounts must not supply execution policy.
     for writer in ("ai_engine", "local_ai_server"):
@@ -697,8 +916,14 @@ def _compose_operation_binding(
         if not isinstance(rows, list) or len(rows) > 1:
             raise HTTPException(
                 409,
-                "AVA cannot verify service-writable paths. No command was sent. On the host run: docker compose "
-                + shlex.join(["-p", project, "ps"]),
+                _compose_inspection_hint(
+                    service=None,
+                    client=client,
+                    host_root=host_root,
+                    project_root=project_root,
+                    project=project,
+                    reason="AVA cannot verify service-writable paths. No command was sent.",
+                ),
             )
         for row in rows:
             for mount in (getattr(row, "attrs", None) or {}).get("Mounts") or []:
@@ -715,8 +940,14 @@ def _compose_operation_binding(
                     if os.path.commonpath([source, selected]) == source:
                         raise HTTPException(
                             409,
-                            "A selected Compose or environment file is writable by a voice service. Move it into an operator-owned configuration directory before retrying; no command was sent. On the host run: docker compose "
-                            + shlex.join(["-p", project, "ps"]),
+                            _compose_inspection_hint(
+                                service=None,
+                                client=client,
+                                host_root=host_root,
+                                project_root=project_root,
+                                project=project,
+                                reason="A selected Compose or environment file is writable by a voice service. Move it into an operator-owned configuration directory before retrying; no command was sent.",
+                            ),
                         )
     return {
         "host_root": host_root,
@@ -734,7 +965,9 @@ def _compose_operation_binding(
     }
 
 
-def _verify_compose_operation_binding(binding: dict) -> None:
+def _verify_compose_operation_binding(
+    binding: dict, *, inspection: bool = True
+) -> None:
     role = binding["service"] or "admin_ui"
     select = (
         _compose_recovery_files
@@ -751,7 +984,11 @@ def _verify_compose_operation_binding(binding: dict) -> None:
         )
     )
     environment, env_signatures = _compose_environment_files(
-        role, binding["labels"], binding["project_root"], binding["host_root"]
+        role,
+        binding["labels"],
+        binding["project_root"],
+        binding["host_root"],
+        client=binding.get("_client"),
     )
     if (
         files != binding["files"]
@@ -759,10 +996,14 @@ def _verify_compose_operation_binding(binding: dict) -> None:
         or signatures != binding["signatures"]
         or env_signatures != binding["environment_signatures"]
     ):
+        reason = "The selected Compose or environment files changed. AVA sent no further command. Review the saved settings."
         raise HTTPException(
             409,
-            "The selected Compose or environment files changed. AVA sent no further command. Review the saved settings. Inspect the service on the host: "
-            + _compose_inspection_command(binding, metadata_only=True),
+            (
+                _compose_inspection_hint(binding, metadata_only=True, reason=reason)
+                if inspection
+                else reason
+            ),
         )
 
 
@@ -893,7 +1134,7 @@ def _compose_labels_for_absent_service(
     project_root: str,
     host_root: str,
     *,
-    stack_labels: Optional[dict] = None
+    stack_labels: Optional[dict] = None,
 ) -> dict:
     """No prior generation exists: inherit only this verified running stack."""
     labels = dict(
@@ -921,8 +1162,14 @@ def _compose_labels_for_absent_service(
     except Exception:
         raise HTTPException(
             409,
-            "Cannot establish that the service is absent from this stack. No replacement was started. On the host run: docker compose "
-            + shlex.join(["-p", project, "ps", service_name]),
+            _compose_inspection_hint(
+                service=service_name,
+                client=client,
+                host_root=host_root,
+                project_root=project_root,
+                project=project,
+                reason="Cannot establish that the service is absent from this stack. No replacement was started.",
+            ),
         ) from None
     labels["com.docker.compose.service"] = service_name
     # A successful Admin recovery's transient marker belongs only to Admin.
@@ -1908,8 +2155,12 @@ async def _recreate_via_compose(
         if previous_labels.get("com.docker.compose.project") != project:
             raise HTTPException(
                 409,
-                "This service name belongs to another Compose project. No service was changed. Check the selected stack on the host with docker compose "
-                + shlex.join(["-p", project, "ps", service_name]),
+                _compose_inspection_hint(
+                    binding,
+                    service_name,
+                    metadata_only=True,
+                    reason="This service name belongs to another Compose project. No service was changed.",
+                ),
             )
         compose_files, compose_binding = _compose_recovery_files(
             service_name,
@@ -4087,7 +4338,7 @@ def _check_port(port: int, is_own_port: bool = False) -> dict:
 
 def _preflight_admin_inspection() -> str:
     # These checks run precisely when Docker authority may be unavailable.
-    # Inspect recorded metadata first; never manufacture a replacement command.
+    # Enumerate client contexts only; do not query an unverified daemon.
     return _compose_labels_host_command(
         "admin_ui", {}, os.getenv("PROJECT_ROOT", "/app/project")
     )
@@ -4168,7 +4419,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
                 "blocking": True,
                 "action": {
                     "type": "command",
-                    "label": "Inspect the recorded Admin stack",
+                    "label": "List Docker contexts (no daemon connection)",
                     "value": _preflight_admin_inspection(),
                     "docs_url": _github_docs_url(docker_cfg.get("rootless_docs")) or _github_docs_url("docs/contributing/references/CROSS_PLATFORM_PLAN.md"),
                     "docs_label": "Rootless Docker docs",
@@ -4215,7 +4466,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
                 "blocking": True,
                 "action": {
                     "type": "command",
-                    "label": "Inspect socket and Admin stack",
+                    "label": "Inspect the local socket and list Docker contexts",
                     "value": "\n".join(permission_commands),
                     "docs_url": _github_docs_url("docs/TROUBLESHOOTING_GUIDE.md"),
                     "docs_label": "Troubleshooting guide",
@@ -4230,7 +4481,7 @@ def _build_checks(os_info, docker_info, compose_info, selinux_info, dir_info, as
             "blocking": True,
             "action": {
                 "type": "command",
-                "label": "Inspect Admin stack before rebuilding",
+                "label": "List Docker contexts before restoring access",
                 "value": _preflight_admin_inspection(),
                 "docs_url": _github_docs_url("docs/INSTALLATION.md"),
                 "docs_label": "AAVA installation docs",

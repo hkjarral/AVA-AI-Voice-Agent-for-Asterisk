@@ -114,7 +114,7 @@ def test_detect_docker_uses_rootless_docker_host_for_adapter_failure(monkeypatch
     adapter_check = next(
         check for check in docker_checks if check["id"] == "docker_client_adapter"
     )
-    assert adapter_check["action"]["label"] == "Inspect Admin stack before rebuilding"
+    assert adapter_check["action"]["label"] == "List Docker contexts before restoring access"
     assert "DOCKER_SOCK" not in adapter_check["action"]["value"]
 
 
@@ -229,7 +229,7 @@ def test_client_adapter_failure_never_recommends_installing_docker():
         check for check in checks if check["id"] == "docker_client_adapter"
     )
     assert docker_check["blocking"] is True
-    assert docker_check["action"]["label"] == "Inspect Admin stack before rebuilding"
+    assert docker_check["action"]["label"] == "List Docker contexts before restoring access"
     assert all(
         (check.get("action") or {}).get("label") != "Install Docker" for check in checks
     )
@@ -267,8 +267,8 @@ def test_unverified_preflight_stack_never_offers_a_hardcoded_recreate():
             in {"docker_socket", "docker_socket_perms", "docker_client_adapter"}
         )
         command = selected["action"]["value"]
-        assert "inspect" in command and "admin_ui" in command
+        assert command.endswith(system._host_command_builder().inspection_command(service="admin_ui"))
         assert "asterisk-ai-voice-agent" not in command
         assert "--force-recreate" not in command
         assert "compose-build.sh" not in command and "sed -i" not in command
-        assert "environment_file" in command and "config_files" in command
+        assert "docker inspect" not in command and "docker compose" not in command

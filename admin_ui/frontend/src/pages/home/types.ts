@@ -52,4 +52,7 @@ export type EngineRecovery = {
     message: string;
     guidance: string;
     host_command: string | null;
+    inspection_command?: string | null;
+    reason?: string | null;
+    steps?: string[];
 };

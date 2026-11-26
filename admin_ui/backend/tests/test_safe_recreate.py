@@ -135,7 +135,11 @@ async def test_digest_only_previous_image_aborts_before_compose():
 
     assert exc.value.status_code == 409
     assert "no restorable tag" in exc.value.detail["message"]
-    assert "ps" in exc.value.detail["inspection_command"]
+    assert __import__("shlex").split(exc.value.detail["inspection_command"])[-3:] == [
+        "docker",
+        "context",
+        "ls",
+    ]
     assert "--force-recreate" not in exc.value.detail["inspection_command"]
     assert "image" in exc.value.detail["remediation"]
     previous.image.tag.assert_not_called()
@@ -568,7 +572,11 @@ async def test_deleted_override_after_failed_replacement_never_falls_back_to_bas
     assert result["service_available"] is False
     assert result["settings_pending"] is None
     assert not result.get("host_command")
-    assert "ps" in result["inspection_command"]
+    assert __import__("shlex").split(result["inspection_command"])[-3:] == [
+        "docker",
+        "context",
+        "ls",
+    ]
     assert "--force-recreate" not in result["inspection_command"]
     assert "synthetic-private-key-canary" not in __import__("json").dumps(result)
     assert "missing or unreadable" in result["recovery_reason"]

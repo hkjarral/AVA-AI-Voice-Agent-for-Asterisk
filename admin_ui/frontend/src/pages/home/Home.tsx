@@ -53,7 +53,11 @@ export default function Home() {
         value => value.item === null || (
             ['recovery_configuration', 'unverified'].includes(value.item?.state) &&
             typeof value.item?.message === 'string' && typeof value.item?.guidance === 'string' &&
-            (value.item.host_command === null || typeof value.item.host_command === 'string')
+            (value.item.host_command === null || typeof value.item.host_command === 'string') &&
+            (value.item.inspection_command == null || typeof value.item.inspection_command === 'string') &&
+            (value.item.reason == null || typeof value.item.reason === 'string') &&
+            (value.item.steps === undefined || (Array.isArray(value.item.steps) &&
+                value.item.steps.length === 3 && value.item.steps.every((step: unknown) => typeof step === 'string' && step.length > 0)))
         ));
     const agents = useHomeQuery<{ agents: Agent[]; next_after: string | null }>(
         'agents/' + cursor,
@@ -107,6 +111,9 @@ export default function Home() {
     ];
     const failed = reads.filter(q => q.error);
     const loading = reads.some(q => q.loading && !q.data);
+    const recoveryItem = engineRecovery.data?.item;
+    const recoveryCommand = recoveryItem?.state === 'recovery_configuration'
+        ? recoveryItem.host_command : recoveryItem?.inspection_command;
     return (
         <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
             <PageHeader title="Home" actions={config && (
@@ -147,12 +154,24 @@ export default function Home() {
                     {isAdmin && capabilities.includes('config.approve') && <Link className="mt-3 inline-flex min-h-11 items-center text-sm text-primary underline" to="/agents/new/describe">Describe an agent</Link>}
                 </Card>
             )}
-            {isAdmin && !engineRecovery.loading && !engineRecovery.error && engineRecovery.data?.item && (
+            {isAdmin && !engineRecovery.loading && !engineRecovery.error && recoveryItem && (
                 <Card title="Engine recovery needs attention">
-                    <p>{engineRecovery.data.item.message}</p>
-                    <p className="mt-2">{engineRecovery.data.item.guidance}</p>
-                    {engineRecovery.data.item.state === 'recovery_configuration' && engineRecovery.data.item.host_command && (
-                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded bg-surface-2 p-3 text-sm">{engineRecovery.data.item.host_command}</pre>
+                    <p>{recoveryItem.message}</p>
+                    <p className="mt-2">{recoveryItem.guidance}</p>
+                    {recoveryItem.reason && <p className="mt-2">{recoveryItem.reason}</p>}
+                    {recoveryItem.steps ? (
+                        <ol aria-label="Engine recovery steps" className="mt-3 list-decimal space-y-2 pl-5">
+                            {recoveryItem.steps.map((step, index) => (
+                                <li key={index}>
+                                    {step}
+                                    {index === 1 && recoveryCommand && (
+                                        <pre className="mt-2 overflow-x-auto whitespace-pre-wrap break-all rounded bg-surface-2 p-3 text-sm">{recoveryCommand}</pre>
+                                    )}
+                                </li>
+                            ))}
+                        </ol>
+                    ) : recoveryCommand && (
+                        <pre className="mt-3 overflow-x-auto whitespace-pre-wrap break-all rounded bg-surface-2 p-3 text-sm">{recoveryCommand}</pre>
                     )}
                     <Link className="mt-2 inline-block text-brand-text underline" to="/docker">Review Docker Services</Link>
                 </Card>

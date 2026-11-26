@@ -16,14 +16,30 @@ from services import home_engine_recovery as recovery
 
 _REAL_STACK_CONTAINER = system._compose_stack_container
 _REAL_VERIFY = system._verify_compose_operation_binding
+_REAL_BOUND_ROOT = system._compose_bound_project_root
 
 
 @pytest.fixture
 def engine(monkeypatch):
-    labels = {"org.ava.recreate-recovery": "invented-verified-proof"}
+    labels = {
+        "org.ava.recreate-recovery": "invented-verified-proof",
+        "com.docker.compose.service": "ai_engine",
+        "com.docker.compose.project": "fixture",
+        "com.docker.compose.project.working_dir": "/srv/AVA install",
+    }
     container = SimpleNamespace(
         id="current-id",
-        attrs={"Config": {"Labels": labels}, "State": {"Running": True}},
+        attrs={
+            "Config": {"Labels": labels},
+            "State": {"Running": True},
+            "Mounts": [
+                {
+                    "Type": "bind",
+                    "Source": "/srv/AVA install/src",
+                    "Destination": "/app/src",
+                }
+            ],
+        },
         reload=Mock(),
     )
     binding = {
@@ -62,6 +78,12 @@ def engine(monkeypatch):
         system, "_compose_stack_container", lambda *a: admin, raising=False
     )
     monkeypatch.setattr(system.docker, "from_env", lambda: client)
+    monkeypatch.setattr(
+        system,
+        "_compose_bound_project_root",
+        lambda *args: binding["host_root"],
+        raising=False,
+    )
     monkeypatch.setattr(
         system,
         "_project_host_root_from_admin_ui_container",
@@ -106,7 +128,7 @@ def test_current_recovered_engine_has_readonly_canonical_host_command(engine):
             "compose_files": ["docker-compose.yml", "custom.yml"],
         }
     )
-    assert "fix" in result["guidance"].lower() and "calls" in result["guidance"]
+    assert "Fix" in result["steps"][0] and "calls" in result["guidance"]
     verify.assert_called_once_with(binding)
     assert container.reload.call_count >= 2
 
@@ -362,7 +384,7 @@ def test_ambiguous_refusal_returns_inspection_instead_of_mutation(engine):
     binding["_test_admin"].attrs["Mounts"] *= 2
     result = system._compose_host_command(binding, "ai_engine")
     assert "--force-recreate" not in result
-    assert "docker ps" in result
+    assert "docker context ls" in result
 
 
 def test_real_admin_stack_bind_is_the_socket_authority(engine, tmp_path, monkeypatch):
@@ -399,7 +421,9 @@ def test_real_admin_stack_bind_is_the_socket_authority(engine, tmp_path, monkeyp
     assert result["host_command"] is not None
     assert "--host unix:///run/user/501/docker.sock" in result["host_command"]
     admin.attrs["Mounts"][1]["Source"] = "/srv/foreign"
-    assert recovery.read(True) is None
+    unverified = recovery.read(True)
+    assert unverified["state"] == "unverified"
+    assert unverified["host_command"] is None
 
 
 def test_shared_pure_formatter_shipped_in_production_admin_context():
@@ -442,5 +466,193 @@ def test_labels_without_socket_authority_only_offer_inspection(engine):
     result = system._compose_labels_host_command(
         "ai_engine", binding["labels"], binding["host_root"]
     )
-    assert "docker inspect" in result
+    assert "docker context ls" in result
     assert "--force-recreate" not in result
+
+
+def test_marked_current_engine_remains_visible_when_admin_stack_is_ambiguous(
+    engine, monkeypatch
+):
+    container, binding, _ = engine
+    order = []
+    binding["_test_client"].containers.list.side_effect = lambda **kw: order.append(
+        "engine"
+    ) or [container]
+
+    def ambiguous(*args):
+        order.append("admin")
+        raise HTTPException(409, "PRIVATE upstream password diagnostic")
+
+    monkeypatch.setattr(system, "_compose_stack_container", ambiguous)
+    result = recovery.read(True)
+    assert result and result["state"] == "unverified"
+    assert order.index("engine") < order.index("admin")
+    assert result["host_command"] is None
+    assert result["inspection_command"] and result["reason"]
+    assert "Admin" in result["reason"]
+    assert "PRIVATE" not in str(result) and "password diagnostic" not in str(result)
+    assert len(result["steps"]) == 3
+
+
+@pytest.mark.parametrize("fault", ["foreign_workdir", "foreign_mount", "wrong_service"])
+def test_foreign_recovery_marker_is_not_attributed_to_this_install(
+    engine, monkeypatch, fault
+):
+    container, _, _ = engine
+    if fault == "foreign_workdir":
+        container.attrs["Config"]["Labels"][
+            "com.docker.compose.project.working_dir"
+        ] = "/srv/other"
+    elif fault == "foreign_mount":
+        container.attrs["Mounts"][0]["Source"] = "/srv/other/src"
+    else:
+        container.attrs["Config"]["Labels"]["com.docker.compose.service"] = "foreign"
+    binding = Mock(side_effect=AssertionError("foreign marker must not bind Admin"))
+    monkeypatch.setattr(system, "_compose_stack_container", binding)
+    assert recovery.read(True) is None
+    binding.assert_not_called()
+
+
+def test_verified_recovery_uses_agreed_message_and_numbered_steps(engine):
+    result = recovery.read(True)
+    assert (
+        result["message"]
+        == "The engine is running a temporary recovery setup from AVA's last restart attempt."
+    )
+    assert result["steps"] == [
+        "Fix the setting that failed in the same settings page and save.",
+        "Run this command on the server to return the engine to your saved configuration:",
+        "Check that this message is gone.",
+    ]
+    assert result["reason"] is None and result["inspection_command"] is None
+
+
+def test_unverified_recovery_uses_the_shared_read_only_advice(engine, monkeypatch):
+    monkeypatch.setattr(
+        system,
+        "_compose_stack_container",
+        Mock(side_effect=HTTPException(409, "PRIVATE")),
+    )
+    advice = Mock(
+        return_value={
+            "command": "shared read-only inspection",
+            "reason": "Fixed safe reason",
+            "daemon_verified": False,
+        }
+    )
+    monkeypatch.setattr(system, "_compose_inspection_advice", advice, raising=False)
+    result = recovery.read(True)
+    assert result["inspection_command"] == "shared read-only inspection"
+    assert result["reason"] == "Fixed safe reason"
+    advice.assert_called_once()
+
+
+def test_stopped_marked_engine_does_not_describe_active_canonical_engine_as_recovered(
+    engine,
+):
+    import copy
+
+    stopped, binding, _ = engine
+    stopped.attrs["State"]["Running"] = False
+    active = SimpleNamespace(
+        id="active-canonical", attrs=copy.deepcopy(stopped.attrs), reload=Mock()
+    )
+    active.attrs["State"]["Running"] = True
+    active.attrs["Config"]["Labels"].pop(system._RECREATE_PROVENANCE_LABEL)
+    binding["_test_client"].containers.list.return_value = [stopped, active]
+    result = recovery.read(True)
+    assert result["state"] == "unverified" and result["host_command"] is None
+    assert "stopped" in result["message"]
+    assert "engine is running a temporary" not in result["message"]
+
+
+def test_actual_unique_project_bind_preserves_warning_despite_missing_admin_labels(
+    engine, monkeypatch
+):
+    _, binding, _ = engine
+    admin = binding["_test_admin"]
+    admin.attrs["Config"]["Labels"] = {}
+    admin.attrs["Mounts"].append(
+        {"Type": "bind", "Source": binding["host_root"], "Destination": "/app/project"}
+    )
+
+    def get(name):
+        if name == "admin_ui":
+            return admin
+        raise docker.errors.NotFound("invented")
+
+    binding["_test_client"].containers.get = get
+    monkeypatch.setenv("PROJECT_ROOT", "/app/project")
+    monkeypatch.delenv("AAVA_ADMIN_UI_CONTAINER_NAME", raising=False)
+    monkeypatch.delenv("HOSTNAME", raising=False)
+    monkeypatch.setattr(system, "_compose_bound_project_root", _REAL_BOUND_ROOT)
+    monkeypatch.setattr(system, "_compose_stack_container", _REAL_STACK_CONTAINER)
+    result = recovery.read(True)
+    assert result["state"] == "unverified" and result["host_command"] is None
+    assert result["reason"] and result["inspection_command"]
+    assert "--force-recreate" not in result["inspection_command"]
+
+
+def test_engine_enumeration_is_filtered_to_the_current_checkout(engine):
+    _, binding, _ = engine
+    recovery.read(True)
+    discovery = binding["_test_client"].containers.list.call_args_list[0]
+    assert discovery.kwargs == {
+        "all": True,
+        "filters": {
+            "label": [
+                "com.docker.compose.service=ai_engine",
+                "com.docker.compose.project.working_dir=" + binding["host_root"],
+            ]
+        },
+    }
+
+
+def test_failed_refresh_never_claims_a_live_recovery_state_or_echoes_diagnostics(
+    engine,
+):
+    container, _, _ = engine
+    container.reload.side_effect = RuntimeError(
+        "PRIVATE credential-shaped upstream diagnostic"
+    )
+    result = recovery.read(True)
+    assert result["state"] == "unverified"
+    assert "cannot verify its current state" in result["message"]
+    assert result["host_command"] is None and result["inspection_command"]
+    assert "PRIVATE" not in str(result)
+
+
+@pytest.mark.parametrize("unreadable", [False, True])
+def test_project_peer_from_another_checkout_prevents_recreate_hint(
+    engine, monkeypatch, unreadable
+):
+    import copy
+
+    local, binding, _ = engine
+    attrs = copy.deepcopy(local.attrs)
+    attrs["Config"]["Labels"][
+        "com.docker.compose.project.working_dir"
+    ] = "/srv/other-checkout"
+    attrs["Mounts"][0]["Source"] = "/srv/other-checkout/src"
+    peer = SimpleNamespace(id="foreign-project-peer", attrs=attrs, reload=Mock())
+    if unreadable:
+        peer.reload.side_effect = RuntimeError("PRIVATE unreadable peer diagnostic")
+
+    def listed(**kwargs):
+        labels = kwargs["filters"]["label"]
+        return (
+            [local]
+            if any(
+                value.startswith("com.docker.compose.project.working_dir=")
+                for value in labels
+            )
+            else [local, peer]
+        )
+
+    binding["_test_client"].containers.list.side_effect = listed
+    command = Mock(return_value="NEVER OFFER PROJECT-WIDE MUTATION")
+    monkeypatch.setattr(system, "_compose_verified_host_command", command)
+    result = recovery.read(True)
+    assert result["state"] == "unverified" and result["host_command"] is None
+    assert result["inspection_command"] and "PRIVATE" not in str(result)
+    command.assert_not_called()

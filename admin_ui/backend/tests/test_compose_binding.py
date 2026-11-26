@@ -61,6 +61,29 @@ async def test_readiness_recovery_resolves_same_real_network_volume_and_environm
     replacement = MagicMock(status="running", id="new-container")
     recovered = MagicMock(status="running", id="recovered-container")
     client = MagicMock()
+    # Current Admin's real SDK endpoint and exact host binds prove inspection authority.
+    client.api = system.docker.APIClient(
+        base_url="unix:///var/run/docker.sock", version="1.41"
+    )
+    admin = MagicMock(id="bound-admin")
+    admin.attrs = {
+        "State": {"Running": True},
+        "Mounts": [
+            {"Type": "bind", "Source": str(project), "Destination": str(project)},
+            {
+                "Type": "bind",
+                "Source": "/run/user/501/docker.sock",
+                "Destination": "/var/run/docker.sock",
+            },
+        ],
+    }
+
+    def get_admin(name):
+        if name == "admin_ui":
+            return admin
+        raise system.docker.errors.NotFound("invented missing")
+
+    client.containers.get.side_effect = get_admin
     client.images.get.return_value.tag.return_value = True
     binding = {
         "host_root": str(project),
@@ -162,8 +185,14 @@ async def test_readiness_recovery_resolves_same_real_network_volume_and_environm
         assert model["name"] == "operator"
     assert result["settings_pending"] is True
     assert "undo" in result["remediation"].lower()
-    assert "--env-file operator.env" in result["inspection_command"]
-    assert "-f docker-compose.override.yml" in result["inspection_command"]
+    inspection = shlex.split(result["inspection_command"])
+    assert inspection[inspection.index("--env-file") + 1] == str(
+        project / "operator.env"
+    )
+    assert str(project / "docker-compose.override.yml") in inspection
+    assert (
+        inspection[inspection.index("--host") + 1] == "unix:///run/user/501/docker.sock"
+    )
     assert "up" not in shlex.split(result["inspection_command"])
     assert "--force-recreate" not in result["inspection_command"]
     assert not result.get("host_command")

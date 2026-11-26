@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import '@testing-library/jest-dom/vitest';
-import { act, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import axios from 'axios';
 import { beforeEach, expect, it, vi } from 'vitest';
@@ -424,5 +424,46 @@ it('shows ambiguous recovery status without any mutation command even if supplie
     expect(await screen.findByText('Current recovery configuration cannot be verified.')).toBeInTheDocument();
     expect(screen.queryByText('NEVER SHOW AMBIGUOUS COMMAND')).not.toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Review Docker Services' })).toHaveAttribute('href', '/docker');
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+
+it('puts the protected command beside step two of a semantic numbered recovery list', async () => {
+    access.isAdmin = true;
+    data['/api/home/engine-recovery'] = { item: {
+        state: 'recovery_configuration',
+        message: "The engine is running a temporary recovery setup from AVA's last restart attempt.",
+        guidance: 'Pause new calls at the PBX and let current calls finish.',
+        steps: ['Fix the setting that failed.', 'Run this command on the server to return the engine to your saved configuration:', 'Check that this message is gone.'],
+        reason: null, inspection_command: null,
+        host_command: 'env -u DOCKER_CONTEXT docker --host unix:///invented.sock compose up --no-deps ai_engine',
+    }};
+    page();
+    const heading = await screen.findByRole('heading', {name: 'Engine recovery needs attention'});
+    const card = heading.parentElement!.parentElement!.parentElement!;
+    const list = within(card).getByRole('list');
+    expect(list.tagName).toBe('OL');
+    const steps = within(list).getAllByRole('listitem');
+    expect(steps).toHaveLength(3);
+    expect(within(steps[1]).getByText(/env -u DOCKER_CONTEXT/)).toBeInTheDocument();
+    expect(within(card).getByText(/Pause new calls at the PBX/)).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('shows a specific verification reason and only read-only inspection in numbered steps', async () => {
+    access.isAdmin = true;
+    data['/api/home/engine-recovery'] = { item: {
+        state: 'unverified', message: "The engine is running a temporary recovery setup from AVA's last restart attempt.",
+        guidance: 'Pause new calls at the PBX and let current calls finish.',
+        steps: ['Resolve the verification issue.', 'Run this read-only inspection command:', 'Refresh Home.'],
+        reason: 'AVA cannot identify exactly one Admin stack for this installation.',
+        inspection_command: 'env -u DOCKER_CONTEXT docker context ls',
+        host_command: 'NEVER RECREATE AN AMBIGUOUS ENGINE',
+    }};
+    page();
+    expect(await screen.findByText('AVA cannot identify exactly one Admin stack for this installation.')).toBeInTheDocument();
+    const list = screen.getByRole('list', {name: 'Engine recovery steps'});
+    expect(within(within(list).getAllByRole('listitem')[1]).getByText('env -u DOCKER_CONTEXT docker context ls')).toBeInTheDocument();
+    expect(screen.queryByText('NEVER RECREATE AN AMBIGUOUS ENGINE')).not.toBeInTheDocument();
     expect(axios.post).not.toHaveBeenCalled();
 });
