@@ -317,3 +317,24 @@ async def test_existing_home_health_api_retains_the_granted_reference_warning(mo
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://fixture') as client:
         reply=await client.get('/api/v1/health')
     assert reply.status_code==200 and reply.json()['checks']==[row.model_dump()]
+
+
+@pytest.mark.asyncio
+async def test_timed_out_worker_is_not_relaunched_by_subsequent_checks(monkeypatch):
+    from services import connection_check as svc
+    import threading
+    release = threading.Event()
+    started = []
+    def blocked_read():
+        started.append(True)
+        release.wait(2)
+        return {"observed": True}
+    monkeypatch.setattr(svc, "_read_host", blocked_read)
+    monkeypatch.setattr(svc, "_timeout", .01)
+    try:
+        for _ in range(5):
+            assert await svc._bounded(svc._host) == {}
+        assert len(started) == 1
+    finally:
+        release.set()
+        await svc.stop_cached_checks()

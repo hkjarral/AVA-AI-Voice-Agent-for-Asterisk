@@ -20,7 +20,7 @@ import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats, E
 
 function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean, options?: AxiosRequestConfig) {
     return useQuery<T>('home/' + key, async () => {
-        const {data} = await axios.get<T>(url, options);
+        const {data} = await axios.get<T>(url, {timeout: 10_000, ...options});
         if (!data || typeof data !== 'object' || !usable(data)) {
             throw new Error('Unexpected Home response');
         }
@@ -80,7 +80,14 @@ export default function Home() {
         const timer = window.setInterval(() => {
             if (!document.hidden) store.invalidate(['home']);
         }, 60_000);
-        return () => window.clearInterval(timer);
+        const onVisible = () => {
+            if (!document.hidden) store.invalidate(['home']);
+        };
+        document.addEventListener('visibilitychange', onVisible);
+        return () => {
+            window.clearInterval(timer);
+            document.removeEventListener('visibilitychange', onVisible);
+        };
     }, [store]);
     async function update(kind: 'alerts' | 'checklist' | 'chat' | 'whats-new' | 'agents-reviewed', url: string) {
         if (!isAdmin || job) return;
@@ -231,8 +238,9 @@ export default function Home() {
                     )}
                 </div>
             )}
-            {calls && (stats.data || latency.data || activity.data) && (
-                <MetricTiles stats={stats.data} latency={latency.data} activity={activity.data} />
+            {calls && (
+                <MetricTiles stats={stats.data} latency={latency.data} activity={activity.data}
+                    statsFailed={!!stats.error} latencyFailed={!!latency.error} activityFailed={!!activity.error} />
             )}
             <div className="grid gap-4 lg:grid-cols-2">
                 {config && calls && agents.data && (

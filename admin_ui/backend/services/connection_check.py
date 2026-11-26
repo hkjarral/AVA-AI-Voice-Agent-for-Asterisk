@@ -69,14 +69,37 @@ def _journal_status():
         return None
 
 
+# Timed-out asyncio.to_thread awaiters do not stop their underlying workers.
+# Retain one real read per producer until it finishes so repeated dashboard or
+# diagnostic reads cannot fill the shared executor with abandoned copies.
+_worker_reads = WeakKeyDictionary()
+
+
+async def _worker_read(function, *args):
+    loop = asyncio.get_running_loop()
+    active = _worker_reads.setdefault(loop, {})
+    key = (function, args)
+    task = active.get(key)
+    if task is None or task.done():
+        task = loop.create_task(asyncio.to_thread(function, *args))
+        active[key] = task
+        def finished(done):
+            if active.get(key) is done:
+                active.pop(key, None)
+            if not done.cancelled():
+                done.exception()  # Observe failures even after all readers timed out.
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)
+
+
 async def _setup() -> SetupFacts:
     from services.pbx_detect import recent_dialplan_presence
 
     from services import pbx_audio, pbx_setup
 
     presence, journal, dialplan, diagnostic = await asyncio.gather(
-        asyncio.to_thread(recent_dialplan_presence), asyncio.to_thread(_journal_status),
-        pbx_setup.last_verified_dialplan(), asyncio.to_thread(pbx_audio.latest_test_facts),
+        _worker_read(recent_dialplan_presence), _worker_read(_journal_status),
+        pbx_setup.last_verified_dialplan(), _worker_read(pbx_audio.latest_test_facts),
         return_exceptions=True,
     )
     return SetupFacts(dialplan_present=presence if isinstance(presence, bool) else None,
@@ -150,7 +173,7 @@ def _read_ports():
 
 
 async def _ports():
-    return await asyncio.to_thread(_read_ports)
+    return await _worker_read(_read_ports)
 
 
 def _scope(host):
@@ -197,7 +220,7 @@ def _read_host():
 
 
 async def _host():
-    return await asyncio.to_thread(_read_host)
+    return await _worker_read(_read_host)
 
 
 async def _read_json(client, url, **kwargs):
@@ -218,7 +241,7 @@ async def _read_json(client, url, **kwargs):
 
 async def _ari():
     from api.system import _ari_env_settings, _resolve_app_name
-    settings, app = await asyncio.gather(asyncio.to_thread(_ari_env_settings), asyncio.to_thread(_resolve_app_name))
+    settings, app = await asyncio.gather(_worker_read(_ari_env_settings), _worker_read(_resolve_app_name))
     host = settings["host"]
     if settings["scheme"] not in ("http", "https") or any(c in host for c in "/@?#\\"):
         return {}
@@ -282,8 +305,8 @@ async def _local_listener():
 
 async def _engine():
     from api.system import _ai_engine_health_urls, _get_health_api_token
-    urls, token = await asyncio.gather(asyncio.to_thread(_ai_engine_health_urls, "/health"),
-                                       asyncio.to_thread(_get_health_api_token))
+    urls, token = await asyncio.gather(_worker_read(_ai_engine_health_urls, "/health"),
+                                       _worker_read(_get_health_api_token))
     async with httpx.AsyncClient(timeout=1.2, trust_env=False, follow_redirects=False) as client:
         for url in urls:
             try:
@@ -314,12 +337,12 @@ def _check(key, title, status, detail, fix, source):
 
 async def _call_history():
     from src.core.call_history_mount import observe
-    return await asyncio.to_thread(observe)
+    return await _worker_read(observe)
 
 
 async def _hosted_knowledge():
     from services.knowledge_agents import hosted_knowledge_counts
-    return await asyncio.to_thread(hosted_knowledge_counts)
+    return await _worker_read(hosted_knowledge_counts)
 
 
 async def report() -> Report:
@@ -451,8 +474,16 @@ async def cached_checks():
 
 
 async def stop_cached_checks():
-    state = _home_cache.pop(asyncio.get_running_loop(), None)
+    loop = asyncio.get_running_loop()
+    state = _home_cache.pop(loop, None)
     if state and state["task"] is not None:
         task = state["task"]
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    # Stop the producer first; callbacks can remove entries as cancellation runs,
+    # so retain an immutable task list before awaiting worker cleanup.
+    tasks = list(_worker_reads.pop(loop, {}).values())
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)

@@ -167,7 +167,7 @@ it('shows the dominant stack’s sampled median with its own sample count and th
     expect(await screen.findByText('0.22 s')).toBeInTheDocument();
     expect(screen.getByText('local · 8 turns · last 24 hours')).toBeInTheDocument();
     expect(screen.getByText('80%')).toBeInTheDocument();
-    expect(screen.getByText('Current · 1 session sample')).toBeInTheDocument();
+    expect(screen.getByText('Latest session sample')).toBeInTheDocument();
 });
 it('reuses a warm Home cache across navigation and cleans up its interval on unmount', async () => {
     const store = new QueryStore();
@@ -257,7 +257,7 @@ it.each([true,false])('keeps topology and role-appropriate recovery when a healt
     expect(axios.post).not.toHaveBeenCalled();
 });
 
-it('times out only the stalled health read after ten seconds and restores the status on Retry', async () => {
+it('times out the stalled health read after ten seconds and restores the status on Retry', async () => {
     vi.useFakeTimers();
     try {
         access.isAdmin = true;
@@ -286,7 +286,7 @@ it('times out only the stalled health read after ten seconds and restores the st
         expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
         expect(screen.queryByRole('button',{name:'Reconnect ARI'})).toBeNull();
         expect(attempts).toBe(2);
-        expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url!=='/api/v1/health').every(([,opt])=>!opt?.timeout)).toBe(true);
+        expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url!=='/api/v1/health').every(([,opt])=>opt?.timeout===10_000)).toBe(true);
         expect(axios.post).not.toHaveBeenCalled();
     } finally {vi.useRealTimers();}
 });
@@ -466,4 +466,79 @@ it('shows a specific verification reason and only read-only inspection in number
     expect(within(within(list).getAllByRole('listitem')[1]).getByText('env -u DOCKER_CONTEXT docker context ls')).toBeInTheDocument();
     expect(screen.queryByText('NEVER RECREATE AN AMBIGUOUS ENGINE')).not.toBeInTheDocument();
     expect(axios.post).not.toHaveBeenCalled();
+});
+
+it('distinguishes loading metrics from failures while independent reads finish', async () => {
+    const get = vi.mocked(axios.get).getMockImplementation()!;
+    let finish!: (value: unknown) => void;
+    vi.mocked(axios.get).mockImplementation((url, options) =>
+        url === '/api/calls/latency?hours=24'
+            ? new Promise(resolve => { finish = resolve; })
+            : get(url, options));
+    page();
+    expect(within(screen.getByRole('region', {name: 'Call metrics'})).getAllByText('Loading…')).toHaveLength(4);
+    await screen.findByText('••••0149');
+    const latency = screen.getByText('Median turn latency').closest('div')!;
+    expect(within(latency).getByText('Loading…')).toBeVisible();
+    expect(within(latency).queryByText('Unavailable')).toBeNull();
+    await act(async () => finish({data: {stacks: [], window_hours: 24}}));
+    expect(within(latency).getByText('No samples yet')).toBeVisible();
+});
+
+it('bounds a stalled metrics request and lets Retry replace unavailable data', async () => {
+    vi.useFakeTimers();
+    try {
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        let attempts = 0;
+        vi.mocked(axios.get).mockImplementation((url, options) => {
+            if (url === '/api/v1/calls/stats?window_hours=24' && ++attempts === 1) {
+                return new Promise((_resolve, reject) => {
+                    if (options?.timeout) setTimeout(() => reject(Error('stats timeout')), options.timeout);
+                });
+            }
+            return get(url, options);
+        });
+        page();
+        await act(() => vi.advanceTimersByTimeAsync(9_999));
+        const total = screen.getByText('Recorded calls').closest('div')!;
+        expect(within(total).getByText('Loading…')).toBeVisible();
+        await act(() => vi.advanceTimersByTimeAsync(1));
+        expect(within(total).getByText('Unavailable')).toBeVisible();
+        fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        expect(within(total).getByText('No samples yet')).toBeVisible();
+        expect(attempts).toBe(2);
+    } finally {vi.useRealTimers();}
+});
+
+it('marks retained metrics as stale on failed refresh and clears the warning after retry', async () => {
+    vi.useFakeTimers();
+    try {
+        data['/api/home/activity'] = {active_calls: 2, buckets: []};
+        const get = vi.mocked(axios.get).getMockImplementation()!;
+        let fail = false;
+        vi.mocked(axios.get).mockImplementation((url, options) =>
+            url === '/api/home/activity' && fail ? Promise.reject(Error('offline')) : get(url, options));
+        page();
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        const active = screen.getByText('Active calls').closest('div')!;
+        expect(within(active).getByText('2')).toBeVisible();
+        fail = true;
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        expect(within(active).getByText('2')).toBeVisible();
+        expect(within(active).getByText(/Last received.*refresh failed/i)).toBeVisible();
+        expect(within(active).queryByText(/Current/)).toBeNull();
+        fail = false;
+        fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        expect(within(active).queryByText(/refresh failed/i)).toBeNull();
+    } finally {vi.useRealTimers();}
+});
+
+it('refreshes Home immediately when returning to a visible tab', async () => {
+    page();
+    await screen.findByText('••••0149');
+    const count = vi.mocked(axios.get).mock.calls.length;
+    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+    await waitFor(() => expect(vi.mocked(axios.get).mock.calls.length).toBeGreaterThan(count));
 });

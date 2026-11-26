@@ -28,6 +28,8 @@ router = APIRouter()
 publish_router = APIRouter()
 status_hub = StatusHub()
 _probe_task: asyncio.Task | None = None
+_refresh_task: asyncio.Task | None = None
+_component_tasks: dict[str, asyncio.Task] = {}
 _PUSH_COMPONENTS = {"ai_engine", "local_ai_server", "sessions"}
 _PROBE_COMPONENTS = {"directories", "platform", "asterisk", "metrics"}
 
@@ -291,22 +293,55 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
 
 
 async def probe_live_status() -> Dict[str, Any]:
-    names = ["health", "sessions", "directories", "platform", "asterisk", "metrics"]
-    values = await asyncio.gather(
-        system_api.get_system_health(),
-        system_api.get_active_sessions(),
-        system_api.get_directory_health(),
-        system_api.get_platform(),
-        system_api.asterisk_status(),
-        system_api.get_system_metrics(),
-        return_exceptions=True,
-    )
-    return dict(zip(names, values))
+    probes = {
+        "health": system_api.get_system_health,
+        "sessions": system_api.get_active_sessions,
+        "directories": system_api.get_directory_health,
+        "platform": system_api.get_platform,
+        "asterisk": system_api.asterisk_status,
+        "metrics": system_api.get_system_metrics,
+    }
+
+    async def observe(name, probe):
+        try:
+            result = await probe()
+        except Exception as exc:
+            result = exc
+        # Normalize only this observation. Missing siblings are still pending,
+        # and must not replace already observed/pushed components with unknown.
+        normalized = normalize_probe_results({name: result})
+        names = {"ai_engine", "local_ai_server"} if name == "health" else {name}
+        await status_hub.upsert_components({key: value for key, value in normalized.items() if key in names})
+        return name, result
+
+    tasks = []
+    for name, probe in probes.items():
+        task = _component_tasks.get(name)
+        if task is None or task.done():
+            task = asyncio.create_task(observe(name, probe), name="live-status-" + name)
+            _component_tasks[name] = task
+        tasks.append(task)
+    # An optional slow component must neither stall the next sessions sample nor
+    # spawn duplicate thread work each poll. Retain its task until it truly ends.
+    done, _ = await asyncio.wait(tasks, timeout=_initial_probe_timeout_seconds())
+    return dict(task.result() for task in done)
+
+
+def _start_refresh() -> asyncio.Task:
+    global _refresh_task
+    if _refresh_task is None or _refresh_task.done():
+        async def refresh():
+            await probe_live_status()
+            # Each observation is published when it arrives; batch completion
+            # must not reset the freshness of a previously observed component.
+            return await status_hub.snapshot()
+        _refresh_task = asyncio.create_task(refresh(), name="live-status-refresh")
+    return _refresh_task
 
 
 async def refresh_live_status() -> dict:
-    results = await probe_live_status()
-    return await status_hub.upsert_components(normalize_probe_results(results))
+    # Reader timeouts cancel only their wait, never the shared producer.
+    return await asyncio.shield(_start_refresh())
 
 
 def _poll_interval_seconds() -> float:
@@ -341,11 +376,14 @@ def _ensure_probe_loop() -> None:
 
 
 async def stop_probe_loop() -> None:
-    global _probe_task
-    task, _probe_task = _probe_task, None
-    if task is not None:
+    global _probe_task, _refresh_task
+    tasks = [task for task in (_probe_task, _refresh_task, *_component_tasks.values()) if task is not None]
+    _probe_task = _refresh_task = None
+    _component_tasks.clear()
+    for task in tasks:
         task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def _probe_loop() -> None:
@@ -391,13 +429,24 @@ async def read_live_status(principal: Principal = Depends(get_principal)):
 async def get_live_status():
     _ensure_probe_loop()
     snapshot = await status_hub.snapshot()
-    if snapshot.get("components") and _has_probe_components(snapshot):
+    def useful(value):
+        sessions = (value.get("components") or {}).get("sessions") or {}
+        return sessions.get("freshness") == "fresh"
+    if useful(snapshot):
         return snapshot
+    _start_refresh()
+    queue = await status_hub.subscribe()
     try:
-        return await asyncio.wait_for(refresh_live_status(), timeout=_initial_probe_timeout_seconds())
-    except (asyncio.TimeoutError, Exception) as exc:
-        logger.debug("live-status initial probe fallback failed: %s", exc)
+        async def initial():
+            while True:
+                event = await queue.get()
+                if useful(event["data"]):
+                    return event["data"]
+        return await asyncio.wait_for(initial(), timeout=_initial_probe_timeout_seconds())
+    except asyncio.TimeoutError:
         return await status_hub.snapshot()
+    finally:
+        await status_hub.unsubscribe(queue)
 
 
 @publish_router.post("/live-status/publish")

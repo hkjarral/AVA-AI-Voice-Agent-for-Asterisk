@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, HTTPException
 from services.private_inputs import PrivateInputRoute
 from api import call_export
 import asyncio
+from collections import OrderedDict
+from functools import lru_cache
 import docker
 from typing import List, Optional
 from pydantic import BaseModel
@@ -68,24 +70,48 @@ def _extract_mounts(container) -> List[dict]:
     return mounts
 
 
-def _dotenv_value(key: str) -> Optional[str]:
-    """
-    Read a key from the project's `.env` file (not the current process environment).
+def _settings_file_identity(path):
+    path = os.fspath(path)
+    try:
+        item = os.stat(path)
+    except FileNotFoundError:
+        return (path, None)
+    return (path, item.st_dev, item.st_ino, item.st_size, item.st_mtime_ns, item.st_ctime_ns)
 
-    This is used for diagnostics and Tier-3 friendliness where users edit `.env` directly.
-    Note: Many settings are loaded into the container environment at *container creation time*,
-    so relying on os.environ alone can appear "stale" after editing `.env` without recreating.
+
+_dotenv_snapshots = OrderedDict()
+_dotenv_snapshot_lock = threading.Lock()
+
+
+def _dotenv_value(key: str) -> Optional[str]:
+    """Read current project values, preserving edits and environment interpolation.
+
+    Dashboard probes request many keys per poll. Parsing/interpolating the whole
+    file for every key is expensive for large installations. A bounded private
+    snapshot is reusable only while both file identity and interpolation inputs
+    remain unchanged; no credentials or paths are added to API responses.
     """
     try:
         from settings import ENV_PATH
-        if not os.path.exists(ENV_PATH):
-            return None
         from dotenv import dotenv_values
-        raw = dotenv_values(ENV_PATH)
-        val = raw.get(key)
-        if val is None:
+        identity = _settings_file_identity(ENV_PATH)
+        if identity[1] is None:
             return None
-        return str(val).strip()
+        environment = frozenset(os.environ.items())
+        cache_key = (identity, environment)
+        with _dotenv_snapshot_lock:
+            raw = _dotenv_snapshots.get(cache_key)
+        if raw is None:
+            raw = dotenv_values(ENV_PATH)
+            # A concurrent edit cannot publish a snapshot under the wrong key.
+            if identity == _settings_file_identity(ENV_PATH) and environment == frozenset(os.environ.items()):
+                with _dotenv_snapshot_lock:
+                    _dotenv_snapshots[cache_key] = raw
+                    _dotenv_snapshots.move_to_end(cache_key)
+                    while len(_dotenv_snapshots) > 3:
+                        _dotenv_snapshots.popitem(last=False)
+        val = raw.get(key)
+        return None if val is None else str(val).strip()
     except Exception:
         return None
 
@@ -1506,23 +1532,35 @@ def _parse_health_port(raw) -> Optional[int]:
     return None
 
 
-def _configured_ai_engine_health_port() -> int:
-    for raw in (os.getenv("HEALTH_BIND_PORT"), _dotenv_value("HEALTH_BIND_PORT")):
-        port = _parse_health_port(raw)
-        if port:
-            return port
-
+@lru_cache(maxsize=8)
+def _yaml_health_port(identities) -> int:
     try:
-        from settings import CONFIG_PATH, LOCAL_CONFIG_PATH
-        for path in (LOCAL_CONFIG_PATH, CONFIG_PATH):
-            if not os.path.exists(path):
+        for identity in identities:
+            if identity[1] is None:
                 continue
-            with open(path, "r", encoding="utf-8") as fh:
+            with open(identity[0], "r", encoding="utf-8") as fh:
                 cfg = yaml.safe_load(fh) or {}
             if isinstance(cfg, dict):
                 port = _parse_health_port((cfg.get("health") or {}).get("port"))
                 if port:
                     return port
+    except Exception:
+        pass
+    return 15000
+
+
+def _configured_ai_engine_health_port() -> int:
+    for read in (lambda: os.getenv("HEALTH_BIND_PORT"), lambda: _dotenv_value("HEALTH_BIND_PORT")):
+        port = _parse_health_port(read())
+        if port:
+            return port
+    try:
+        from settings import CONFIG_PATH, LOCAL_CONFIG_PATH
+        for _ in range(2):
+            identities = tuple(_settings_file_identity(path) for path in (LOCAL_CONFIG_PATH, CONFIG_PATH))
+            port = _yaml_health_port(identities)
+            if identities == tuple(_settings_file_identity(path) for path in (LOCAL_CONFIG_PATH, CONFIG_PATH)):
+                return port
     except Exception:
         pass
     return 15000
@@ -1621,11 +1659,11 @@ async def _fetch_ai_engine_sessions_stats() -> Optional[dict]:
     import json
 
     headers = {}
-    token = _get_health_api_token()
+    def settings_for_read():
+        return _get_health_api_token(), _ai_engine_sessions_stats_urls()
+    token, urls = await asyncio.to_thread(settings_for_read)
     if token:
         headers["Authorization"] = f"Bearer {token}"
-
-    urls = _ai_engine_sessions_stats_urls()
     last_status: Optional[int] = None
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
@@ -1704,8 +1742,6 @@ PY"""
             return None
 
     if last_status == 403 or not token:
-        import asyncio
-
         return await asyncio.to_thread(_exec_fetch_sync)
 
     return None
@@ -3088,7 +3124,7 @@ async def get_system_health():
             import asyncio
             from settings import get_setting
             
-            env_uri = (_dotenv_value("HEALTH_CHECK_LOCAL_AI_URL") or "").strip()
+            env_uri = ((await asyncio.to_thread(_dotenv_value, "HEALTH_CHECK_LOCAL_AI_URL")) or "").strip()
             if not env_uri:
                 env_uri = (os.getenv("HEALTH_CHECK_LOCAL_AI_URL") or "").strip()
             candidates = (
@@ -3202,7 +3238,7 @@ async def get_system_health():
     async def check_ai_engine():
         try:
             import httpx
-            env_url = (_dotenv_value("HEALTH_CHECK_AI_ENGINE_URL") or "").strip()
+            env_url = ((await asyncio.to_thread(_dotenv_value, "HEALTH_CHECK_AI_ENGINE_URL")) or "").strip()
             if not env_url:
                 env_url = (os.getenv("HEALTH_CHECK_AI_ENGINE_URL") or "").strip()
             candidates = (
@@ -7916,7 +7952,7 @@ async def _engine_health_ari_connected() -> Optional[bool]:
     """
     import httpx
 
-    env_url = (_dotenv_value("HEALTH_CHECK_AI_ENGINE_URL") or "").strip()
+    env_url = ((await asyncio.to_thread(_dotenv_value, "HEALTH_CHECK_AI_ENGINE_URL")) or "").strip()
     if not env_url:
         env_url = (os.getenv("HEALTH_CHECK_AI_ENGINE_URL") or "").strip()
     candidates: List[str] = []
@@ -8079,12 +8115,12 @@ async def asterisk_status():
         "uptime": None,
         "last_reload": None,
         "app_registered": False,
-        "app_name": _resolve_app_name(),
+        "app_name": await asyncio.to_thread(_resolve_app_name),
         "audio_transport": "externalmedia",
         "modules": {},
     }
     try:
-        merged_config = _read_merged_config_dict_for_system()
+        merged_config = await asyncio.to_thread(_read_merged_config_dict_for_system)
         if isinstance(merged_config, dict):
             live["websocket_control_format"] = (merged_config.get("websocket_media") or {}).get("control_format", "json")
         # Engine precedence is YAML first (defaults.py setdefault), env only as fallback.
