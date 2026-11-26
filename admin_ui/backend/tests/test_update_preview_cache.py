@@ -178,3 +178,81 @@ async def test_real_plan_flow_reuses_only_resources_not_plan_or_active_calls(cac
     second=await system.updates_plan(ref='main')
     assert measurements.call_count==1 and plans.call_count==2
     assert first.plan['active_calls']==0 and second.plan['active_calls']==1
+
+
+@pytest.fixture
+def external_cache(tmp_path, monkeypatch):
+    p.invalidate()
+    root = tmp_path / 'install'
+    root.mkdir()
+    policy = tmp_path / 'policy.py'
+    policy.write_text('synthetic external policy')
+    info = {'ID': 'daemon', 'DockerRootDir': '/docker', 'Driver': 'overlayfs',
+            'ServerVersion': '29.0.0', 'Containerd': {'Address': '/run/containerd/containerd.sock'}}
+    admin = {'Id': 'a' * 64, 'Image': 'sha256:' + 'b' * 64,
+             'State': {'StartedAt': 'started'},
+             'Mounts': [{'Source': '/host/install', 'Destination': str(root)}]}
+    reads = Mock(side_effect=lambda args: info if args[1] == 'info' else [admin])
+    probe = Mock(return_value={'docker_free': 40 * 1024**3, 'project_free': 40 * 1024**3})
+    monkeypatch.setattr(p, '_json_command', reads)
+    monkeypatch.setattr(p, '_script', lambda: policy)
+    monkeypatch.setattr(p, '_probe', probe)
+    monkeypatch.setenv('PROJECT_ROOT', str(root))
+    monkeypatch.setenv('DOCKER_CONFIG', str(tmp_path / 'client'))
+    return info, reads, probe
+
+
+def test_external_containerd_remeasures_without_extra_identity_or_full_probes(external_cache):
+    _, reads, probe = external_cache
+    assert p.preview('/host/install')['docker_free'] > 0
+    probe.return_value = {'docker_free': 1, 'project_free': 1}
+    assert p.preview('/host/install')['docker_free'] == 1
+    assert probe.call_count == 2
+    assert reads.call_count == 4  # Existing Docker info + Admin inspect only.
+    assert not p._cache
+
+
+def test_external_concurrent_previews_keep_inflight_gate_and_then_refresh(external_cache, monkeypatch):
+    _, _, probe = external_cache
+    entered, joined, release = threading.Event(), threading.Event(), threading.Event()
+    original_future = p.Future
+    class ObservedFuture(original_future):
+        def result(self, *args, **kwargs):
+            joined.set()
+            return super().result(*args, **kwargs)
+    monkeypatch.setattr(p, 'Future', ObservedFuture)
+    def measure(*args):
+        entered.set()
+        assert release.wait(3)
+        return {'docker_free': 10}
+    probe.side_effect = measure
+    with ThreadPoolExecutor(max_workers=2) as workers:
+        first = workers.submit(p.preview, '/host/install')
+        assert entered.wait(3)
+        second = workers.submit(p.preview, '/host/install')
+        assert joined.wait(3)
+        release.set()
+        assert first.result(timeout=3) == second.result(timeout=3)
+    assert probe.call_count == 1
+    assert not p._pending
+    p.preview('/host/install')
+    assert probe.call_count == 2
+
+
+def test_external_invalidation_still_withholds_inflight_result(external_cache):
+    _, _, probe = external_cache
+    def invalidate(*args):
+        p.invalidate()
+        return {'docker_free': 10}
+    probe.side_effect = invalidate
+    with pytest.raises(HTTPException, match='409'):
+        p.preview('/host/install')
+    assert not p._pending and not p._cache
+
+
+def test_managed_containerd_retains_successful_forecast_reuse(external_cache):
+    info, _, probe = external_cache
+    info['Containerd']['Address'] = '/var/run/docker/containerd/containerd.sock'
+    p.preview('/host/install')
+    p.preview('/host/install')
+    assert probe.call_count == 1

@@ -28,6 +28,10 @@ TTL = 60
 MAX_ENTRIES = 32
 
 
+class _InFlightOnlyKey(str):
+    """Share concurrent checks without retaining their completed measurement."""
+
+
 def forecast(endpoint):
     """Mark only this preview request, including its copied thread context."""
     @wraps(endpoint)
@@ -188,7 +192,15 @@ def _measurement_key(host_root, services, context):
             "project_access": _stamps([local], limit=2, recursive=False),
             "client_configuration": configuration,
         }
-        return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        digest = hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+        containerd = info.get("Containerd") or {}
+        address = containerd.get("Address") if isinstance(containerd, dict) else None
+        # Docker identity is not an identity for an external containerd process,
+        # its effective configuration, or its mounted store. Share only the
+        # in-flight check; every later preview must revalidate those resources.
+        if containerd and (not isinstance(address, str) or not address.endswith("/docker/containerd/containerd.sock")):
+            return _InFlightOnlyKey(digest)
+        return digest
     except (OSError, ValueError, TypeError, KeyError, subprocess.TimeoutExpired):
         return None
 
@@ -197,7 +209,9 @@ def preview(host_root: str, services=(), *, context=()):
     """Reuse a successful measurement for strictly less than 60 seconds.
 
     Age starts before the actual probe. Refusals are never cached, and writes
-    invalidate even an in-flight preview. Authorization is never stored here.
+    invalidate even an in-flight preview. External containerd layouts share
+    only in-flight measurements; completed results are never reused for them.
+    Authorization is never stored here.
     """
     key = _measurement_key(host_root, services, context)
     token = _forecast.set(True)
@@ -206,7 +220,8 @@ def preview(host_root: str, services=(), *, context=()):
             return _probe(host_root, services)
         with _cache_lock:
             now = _clock()
-            previous = _cache.get(key)
+            reusable = not isinstance(key, _InFlightOnlyKey)
+            previous = _cache.get(key) if reusable else None
             if previous is not None and 0 <= now - previous[0] < TTL:
                 _cache.move_to_end(key)
                 return copy.deepcopy(previous[1])
@@ -235,9 +250,10 @@ def preview(host_root: str, services=(), *, context=()):
                     raise HTTPException(409, "Installation checks changed while this preview was measured. Refresh the preview; no update has been attempted.")
                 if not 0 <= _clock() - started < TTL:
                     raise HTTPException(409, "The preview measurement expired while it was running. Refresh the preview; no update has been attempted.")
-                _cache[key] = (started, copy.deepcopy(value))
-                while len(_cache) > MAX_ENTRIES:
-                    _cache.popitem(last=False)
+                if reusable:
+                    _cache[key] = (started, copy.deepcopy(value))
+                    while len(_cache) > MAX_ENTRIES:
+                        _cache.popitem(last=False)
             waiting.set_result(copy.deepcopy(value))
             return value
         except BaseException as error:
