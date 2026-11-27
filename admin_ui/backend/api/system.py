@@ -1,4 +1,4 @@
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from services.private_inputs import PrivateInputRoute
 import asyncio
 import docker
@@ -17,7 +17,9 @@ import tempfile
 import time
 import uuid
 import yaml
+import auth
 from services.fs import upsert_env_vars
+from services import update_job_control
 
 logger = logging.getLogger(__name__)
 
@@ -3785,6 +3787,7 @@ _UPDATES_STATUS_CACHE: dict = {"checked_at": 0.0, "data": None, "checked_remote"
 _UPDATES_STATUS_CACHE_TTL_SEC = 600  # 10 minutes
 _UPDATES_STATUS_CACHE_LOCK = None
 _UPDATE_RUNNING_STATUSES = {"starting", "running"}
+_UPDATE_TERMINAL_STATUSES = {"success", "failed", "validation_failed", "cancelled"}
 _UPDATE_STALE_AFTER_SEC = 60 * 60
 
 
@@ -3995,6 +3998,8 @@ def _read_update_job(job_id: str) -> tuple[dict, str, str]:
     else:
         job = {"job_id": job_id, "status": "running"}
     job.setdefault("job_id", job_id)
+    job["control_version"] = update_job_control.state_hash(job)
+    job["recorded_status"] = job.get("status")
 
     if _is_update_job_stale(job, state_path=state_path, log_path=log_path):
         job = {
@@ -4016,7 +4021,7 @@ def _find_active_update_job() -> Optional[dict]:
     for state_path in sorted(glob.glob(os.path.join(jobs_dir, "*.json")), key=os.path.getmtime, reverse=True):
         job_id = os.path.splitext(os.path.basename(state_path))[0]
         job, _state, log_path = _read_update_job(job_id)
-        if str(job.get("status") or "").lower() in _UPDATE_RUNNING_STATUSES and not job.get("stale"):
+        if str(job.get("recorded_status") or job.get("status") or "unknown").lower() not in _UPDATE_TERMINAL_STATUSES:
             return job
     return None
 
@@ -4967,6 +4972,16 @@ def _update_plan_failure_detail(
     """Build an actionable plan error without polluting successful plan JSON."""
     import shlex
 
+    # A precise runner guard is a distinct recovery case. Do not attach the
+    # legacy generic command block to it or reclassify unrelated failures.
+    ownership_refusal = re.search(
+        r"(?:^|\r?\n)(ERR: checkout owner UID [0-9]+ differs from "
+        r"(?:Git metadata|updater state) owner UID (?:[0-9]+|unknown) "
+        r"at [^\r\n]+; use host CLI recovery)(?:\r?\n|$)",
+        updater_output or "",
+    )
+    if ownership_refusal:
+        return ownership_refusal.group(1)
     output = (updater_output or "Updater exited without an error message").strip()
     quoted_root = shlex.quote(host_root)
     quoted_ref = shlex.quote(ref)
@@ -5669,7 +5684,71 @@ def _write_update_job_marker(job_id: str, payload: dict) -> None:
     tmp = f"{state_path}.{os.getpid()}.{threading.get_ident()}.{uuid.uuid4().hex}.tmp"
     with open(tmp, "w", encoding="utf-8") as f:
         json.dump(payload, f)
+        f.flush()
+        os.fsync(f.fileno())
     os.replace(tmp, state_path)
+    directory_fd = os.open(jobs_dir, os.O_RDONLY)
+    try:
+        os.fsync(directory_fd)
+    finally:
+        os.close(directory_fd)
+
+
+async def _finish_update_io(work):
+    """Finish bounded SDK work even if a request disconnects repeatedly."""
+    while True:
+        try:
+            return await asyncio.shield(work)
+        except asyncio.CancelledError:
+            if work.cancelled():
+                raise
+
+
+async def _update_docker_io(function, *args, discard=None, **kwargs):
+    # Keep the caller's lease/client alive until its worker has actually ended.
+    # No detached task may later launch a runner or use an already closed client.
+    work = asyncio.create_task(asyncio.to_thread(function, *args, **kwargs))
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        try:
+            value = await _finish_update_io(work)
+            if discard is not None:
+                await _finish_update_io(asyncio.create_task(asyncio.to_thread(discard, value)))
+        except Exception:
+            pass
+        raise
+
+
+def _close_update_client(client):
+    if hasattr(client, "close"):
+        try:
+            client.close()
+        except Exception:
+            pass
+
+
+def _record_runner_daemon(job_id: str, daemon_id: str) -> None:
+    """Bind new reservations before launch, while the submission lease is held."""
+    from pathlib import Path
+    path = Path(_updates_jobs_dir()) / (job_id + ".json")
+    payload = update_job_control.read_job(path, job_id)
+    if not isinstance(daemon_id, str) or not daemon_id:
+        raise RuntimeError("Cannot verify runner daemon identity")
+    payload["runner_daemon_id"] = daemon_id
+    _write_update_job_marker(job_id, payload)
+
+
+async def _prepare_update_runner_client(job_id: str):
+    client = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+    try:
+        observed = await _update_docker_io(client.info)
+        _record_runner_daemon(job_id, observed.get("ID"))
+        return client
+    except BaseException:
+        await _update_docker_io(_close_update_client, client)
+        raise
+
 
 
 def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed", exit_code: int = 1) -> None:
@@ -5699,6 +5778,7 @@ def _mark_update_job_failed(job_id: str, reason: str, *, status: str = "failed",
 
 
 @router.post("/updates/run", response_model=UpdateRunResponse)
+@update_job_control.serialized_submission
 async def updates_run(body: UpdateRunRequest):
     host_root = _project_host_root_from_admin_ui_container()
     host_docker_sock = _docker_sock_host_path_from_admin_ui_container()
@@ -5771,7 +5851,6 @@ async def updates_run(body: UpdateRunRequest):
         _mark_update_job_failed(job_id, "Failed to prepare updater image")
         raise HTTPException(status_code=500, detail="Failed to prepare updater image") from e
 
-    client = docker.from_env()
     name = f"aava-update-{job_id[:12]}"
 
     volumes = {
@@ -5797,6 +5876,12 @@ async def updates_run(body: UpdateRunRequest):
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_path
 
     try:
+        client = await _prepare_update_runner_client(job_id)
+    except Exception:
+        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
+
+    try:
         client.containers.run(
             tag,
             environment=env,
@@ -5805,10 +5890,14 @@ async def updates_run(body: UpdateRunRequest):
             detach=True,
             auto_remove=True,
         )
-    except Exception as e:
-        logger.exception("Failed to start update runner: %s", e)
-        _mark_update_job_failed(job_id, "Failed to start update runner")
-        raise HTTPException(status_code=500, detail="Failed to start update runner")
+    except Exception:
+        logger.warning("Update runner receipt is uncertain for job %s", job_id)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Runner startup is unconfirmed for job {job_id}. Follow this job in System → Updates → Recent Runs before any retry. The existing reservation is retained until actual completion or verified cancellation.",
+        ) from None
+    finally:
+        await _update_docker_io(_close_update_client, client)
 
     return UpdateRunResponse(job_id=job_id)
 
@@ -5823,6 +5912,7 @@ class UpdateRollbackResponse(BaseModel):
 
 
 @router.post("/updates/rollback", response_model=UpdateRollbackResponse)
+@update_job_control.serialized_submission
 async def updates_rollback(body: UpdateRollbackRequest):
     """
     Roll back to the pre-update branch + restore config from the backup captured by a prior update job.
@@ -5911,7 +6001,6 @@ async def updates_rollback(body: UpdateRollbackRequest):
         _mark_update_job_failed(job_id, "Failed to prepare updater image")
         raise HTTPException(status_code=500, detail="Failed to prepare updater image") from e
 
-    client = docker.from_env()
     name = f"aava-rollback-{job_id[:12]}"
 
     volumes = {
@@ -5934,6 +6023,12 @@ async def updates_rollback(body: UpdateRollbackRequest):
         env["AAVA_UPDATE_CLI_INSTALL_PATH"] = cli_install_path
 
     try:
+        client = await _prepare_update_runner_client(job_id)
+    except Exception:
+        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
+
+    try:
         client.containers.run(
             tag,
             environment=env,
@@ -5942,10 +6037,14 @@ async def updates_rollback(body: UpdateRollbackRequest):
             detach=True,
             auto_remove=True,
         )
-    except Exception as e:
-        logger.exception("Failed to start rollback runner: %s", e)
-        _mark_update_job_failed(job_id, "Failed to start rollback runner")
-        raise HTTPException(status_code=500, detail="Failed to start rollback runner")
+    except Exception:
+        logger.warning("Rollback runner receipt is uncertain for job %s", job_id)
+        raise HTTPException(
+            status_code=503,
+            detail=f"Runner startup is unconfirmed for job {job_id}. Follow this job in System → Updates → Recent Runs before any retry. The existing reservation is retained until actual completion or verified cancellation.",
+        ) from None
+    finally:
+        await _update_docker_io(_close_update_client, client)
 
     return UpdateRollbackResponse(job_id=job_id)
 
@@ -5953,6 +6052,68 @@ async def updates_rollback(body: UpdateRollbackRequest):
 class UpdateJobResponse(BaseModel):
     job: dict
     log_tail: Optional[str] = None
+
+
+class UpdateCancelRequest(BaseModel):
+    expected_state: str
+
+
+@router.post("/updates/jobs/{job_id}/cancel", response_model=UpdateJobResponse)
+async def updates_cancel(job_id: str, body: UpdateCancelRequest,
+                         person: auth.User = Depends(auth.get_current_user)):
+    """Mark an absent interrupted runner; never stop or restart a process."""
+    try:
+        canonical = uuid.UUID(job_id).hex
+    except ValueError:
+        raise HTTPException(400, "Invalid job_id format") from None
+    from pathlib import Path
+    client = None
+    try:
+        root = Path(os.getenv("PROJECT_ROOT", "/app/project"))
+        original = update_job_control.read_job(root / ".agent/updates/jobs" / (canonical + ".json"), canonical)
+        host_root = original.get("repo_root")
+        if not isinstance(host_root, str) or not os.path.isabs(host_root):
+            raise update_job_control.Blocked("This job has no verified installation identity. No job was marked stopped.")
+        client = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+        def cancel_and_audit():
+            result = update_job_control.cancel_stopped_job(root, host_root, canonical,
+                body.expected_state, actor=person.username, client=client)
+            logger.info("Update job %s marked stopped by operator %s", canonical, _sanitize_for_log(person.username))
+            return result
+        result = await _update_docker_io(cancel_and_audit)
+        return UpdateJobResponse(job=result)
+    except update_job_control.Blocked as error:
+        raise HTTPException(409, str(error)) from None
+    except update_job_control.OutcomeUnknown as error:
+        raise HTTPException(503, str(error)) from None
+    except HTTPException:
+        raise
+    except Exception:
+        raise HTTPException(409, "Runner verification is unavailable. Refresh this job; no stopped state was confirmed.") from None
+    finally:
+        if client is not None:
+            await _update_docker_io(_close_update_client, client)
+
+
+async def _reconcile_update_job(job: dict) -> dict:
+    from pathlib import Path
+    client = None
+    try:
+        host_root = job.get("repo_root")
+        if not isinstance(host_root, str) or not os.path.isabs(host_root):
+            raise ValueError("unverified installation")
+        client = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+        result = await _update_docker_io(
+            update_job_control.reconcile_job, Path(os.getenv("PROJECT_ROOT", "/app/project")),
+            host_root, job["job_id"], job["control_version"], client=client,
+        )
+    except Exception:
+        result = {"state": "unknown", "can_cancel": False,
+                  "detail": "AVA cannot confirm whether this update stopped. Check Docker access and refresh this job."}
+    finally:
+        if client is not None:
+            await _update_docker_io(_close_update_client, client)
+    return result
 
 
 class UpdateJobLogResponse(BaseModel):
@@ -6078,6 +6239,17 @@ async def updates_job(job_id: str):
         raise HTTPException(status_code=404, detail="Update job not found")
 
     job, _state_path, log_path = _read_update_job(job_id)
+    if str(job.get("recorded_status") or job.get("status") or "unknown").lower() not in _UPDATE_TERMINAL_STATUSES:
+        observation = await _reconcile_update_job(job)
+        if observation.get("state") == "terminal":
+            refreshed, _state_path, log_path = _read_update_job(job_id)
+            if refreshed.get("recorded_status") == observation.get("status"):
+                job = refreshed
+            else:
+                job["runner_reconciliation"] = {"state": "unknown", "can_cancel": False,
+                    "detail": "The saved result changed while AVA checked it. Refresh this job."}
+        else:
+            job["runner_reconciliation"] = observation
 
     tail = None
     if os.path.exists(log_path):

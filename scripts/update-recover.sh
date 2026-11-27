@@ -41,8 +41,11 @@ usage() {
 Usage:
   sudo bash scripts/update-recover.sh [options]
 
-Recommended for a stuck release upgrade (only after v7.7.5 is published):
-  AAVA_RECOVERY_REF=v7.7.5
+For a stuck upgrade, use a verified corrected 7.7.6 or 8.x release or RC tag
+from the upgrade guide. Choose 7.7.6 for the first hop or 8.x for the major hop.
+Do not use the v7.7.5 script or substitute main. If no corrected tag is
+available, stop and get upgrade help. Replace the placeholder before running:
+  AAVA_RECOVERY_REF=REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG
   AAVA_RECOVERY_STATUS=0
   AAVA_RECOVERY_SCRIPT="$(mktemp)" &&
     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/${AAVA_RECOVERY_REF}/scripts/update-recover.sh" -o "${AAVA_RECOVERY_SCRIPT}" &&
@@ -50,11 +53,6 @@ Recommended for a stuck release upgrade (only after v7.7.5 is published):
   AAVA_RECOVERY_STATUS=$?
   rm -f "${AAVA_RECOVERY_SCRIPT:-}"
   ( exit "${AAVA_RECOVERY_STATUS}" )
-
-Before publication, use the latest published release guide for stable recovery.
-Authorized pre-release evaluation may set AAVA_RECOVERY_REF=main after the target
-backup prerequisite (#775) merges and main passes CI. This is development code;
-never silently substitute main for an unavailable release tag.
 
 Options:
   --repo PATH                  AAVA checkout path (default: current Git checkout, then /opt/Asterisk-AI-Voice-Agent)
@@ -229,23 +227,96 @@ st = os.lstat(root)
 if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
     raise SystemExit(f"refusing unsafe ownership root: {root}")
 
-for dirpath, dirnames, filenames, dirfd in os.fwalk(root, topdown=True, follow_symlinks=False):
-    os.fchown(dirfd, uid, gid)
-    keep = []
-    for name in list(dirnames):
-        try:
-            child = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
-        os.chown(name, uid, gid, dir_fd=dirfd, follow_symlinks=False)
-        if stat.S_ISDIR(child.st_mode):
-            keep.append(name)
-    dirnames[:] = keep
-    for name in filenames:
-        try:
-            os.chown(name, uid, gid, dir_fd=dirfd, follow_symlinks=False)
-        except FileNotFoundError:
-            continue
+no_follow = getattr(os, "O_NOFOLLOW", 0)
+file_flags = os.O_RDONLY | no_follow | os.O_NOCTTY | os.O_CLOEXEC | os.O_NONBLOCK
+root_fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | no_follow)
+observed = {}
+
+
+def identity(value):
+    return (value.st_dev, value.st_ino, value.st_mode, value.st_nlink, value.st_uid, value.st_gid)
+
+
+def validate_file(fd, before, rel):
+    current = os.fstat(fd)
+    if not stat.S_ISREG(current.st_mode) or current.st_dev != st.st_dev:
+        raise SystemExit(f"refusing unsafe ownership file: {rel}")
+    if current.st_nlink != 1:
+        raise SystemExit(f"refusing shared ownership file: {rel}")
+    if identity(current) != identity(before):
+        raise SystemExit(f"refusing changed ownership file: {rel}")
+
+
+def remember(value, rel, apply):
+    if apply:
+        if rel not in observed or identity(value) != identity(observed[rel]):
+            raise SystemExit(f"refusing changed ownership entry: {rel}")
+    else:
+        observed[rel] = value
+
+
+def walk_error(error):
+    raise error
+
+
+def walk(apply):
+    seen = set()
+    for dirpath, dirnames, filenames, dirfd in os.fwalk(".", topdown=True,
+            follow_symlinks=False, dir_fd=root_fd, onerror=walk_error):
+        directory = os.fstat(dirfd)
+        if directory.st_dev != st.st_dev:
+            raise SystemExit(f"refusing ownership directory on another device: {dirpath}")
+        remember(directory, dirpath, apply)
+        seen.add(dirpath)
+        if apply:
+            os.fchown(dirfd, uid, gid)
+            observed[dirpath] = os.fstat(dirfd)
+        keep = []
+        for name in list(dirnames) + filenames:
+            rel = os.path.join(dirpath, name)
+            try:
+                child = os.stat(name, dir_fd=dirfd, follow_symlinks=False)
+            except FileNotFoundError:
+                if apply:
+                    raise SystemExit(f"refusing missing ownership entry: {rel}")
+                continue
+            remember(child, rel, apply)
+            seen.add(rel)
+            if stat.S_ISLNK(child.st_mode):
+                if (child.st_uid, child.st_gid) != (uid, gid):
+                    raise SystemExit(f"refusing symlink requiring ownership repair: {rel}")
+                continue  # Already-owner links are untouched and never traversed.
+            if stat.S_ISDIR(child.st_mode):
+                if child.st_dev != st.st_dev:
+                    raise SystemExit(f"refusing ownership directory on another device: {rel}")
+                keep.append(name)
+                continue
+            if not stat.S_ISREG(child.st_mode):
+                raise SystemExit(f"refusing unsafe ownership file: {rel}")
+            fd = os.open(name, file_flags, dir_fd=dirfd)
+            try:
+                validate_file(fd, child, rel)
+                if apply:
+                    os.fchown(fd, uid, gid)
+                    observed[rel] = os.fstat(fd)
+            finally:
+                os.close(fd)
+        dirnames[:] = keep
+    if apply and seen != set(observed):
+        raise SystemExit("refusing changed ownership tree")
+
+
+try:
+    if identity(os.fstat(root_fd)) != identity(st):
+        raise SystemExit(f"refusing changed ownership root: {root}")
+    # Preflight the entire operation before its first write. Reopen component by
+    # component and verify identities at apply, keeping FD use bounded by depth.
+    walk(False)
+    # Concurrent checkout/Git mutation is unsupported. A later apply failure may
+    # leave earlier changes; each file is rechecked and fchowned on the same FD.
+    walk(True)
+finally:
+    os.close(root_fd)
 PY
 }
 
@@ -309,7 +380,7 @@ def grant_acl_access(dir_fd, display_path, st):
         fh.write(f"acl\t{display_path}\t{acl_snapshot}\t{st.st_dev}\t{st.st_ino}\n")
 
 
-def ensure_protected_dir_access(name, dir_fd, st, display_rel):
+def ensure_protected_dir_access(dir_fd, st, display_rel):
     if owner_can_read_write_execute(st) or display_rel in adjusted_protected_dirs:
         return
     if not traversal_state:
@@ -317,35 +388,40 @@ def ensure_protected_dir_access(name, dir_fd, st, display_rel):
     original_mode = stat.S_IMODE(st.st_mode)
     display_path = os.path.join(repo, display_rel)
     if st.st_uid != uid and st.st_gid not in groups:
-        acl_fd = os.open(name, os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0), dir_fd=dir_fd)
-        try:
-            acl_st = os.fstat(acl_fd)
-            if not stat.S_ISDIR(acl_st.st_mode) or (acl_st.st_dev, acl_st.st_ino) != (st.st_dev, st.st_ino):
-                raise SystemExit(f"refusing changed protected tracked directory: {display_rel}")
-            grant_acl_access(acl_fd, display_path, acl_st)
-            adjusted_protected_dirs.add(display_rel)
-            return
-        finally:
-            os.close(acl_fd)
+        grant_acl_access(dir_fd, display_path, st)
+        adjusted_protected_dirs.add(display_rel)
+        return
     with open(traversal_state, "a", encoding="utf-8") as fh:
         fh.write(f"{original_mode:o}\t{display_path}\n")
-    os.chmod(name, mode_with_owner_access(st), dir_fd=dir_fd, follow_symlinks=False)
-    updated = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
-    if not owner_can_read_write_execute(updated):
+    os.fchmod(dir_fd, mode_with_owner_access(st))
+    if not owner_can_read_write_execute(os.fstat(dir_fd)):
         raise SystemExit(f"failed to make protected tracked directory writable by checkout owner: {display_rel}")
     adjusted_protected_dirs.add(display_rel)
+
+
+def identity(value):
+    return (value.st_dev, value.st_ino, value.st_mode, value.st_nlink, value.st_uid, value.st_gid)
+
+
+def validate_file(fd, before, rel):
+    current = os.fstat(fd)
+    if not stat.S_ISREG(current.st_mode) or current.st_dev != repo_st.st_dev:
+        raise SystemExit(f"refusing unsafe tracked file: {rel}")
+    if current.st_nlink != 1:
+        raise SystemExit(f"refusing shared tracked file: {rel}")
+    if identity(current) != identity(before):
+        raise SystemExit(f"refusing changed tracked file: {rel}")
 
 repo_st = os.lstat(repo)
 if stat.S_ISLNK(repo_st.st_mode) or not stat.S_ISDIR(repo_st.st_mode):
     raise SystemExit(f"refusing unsafe checkout root: {repo}")
 
 root_fd = os.open(repo, os.O_RDONLY | os.O_DIRECTORY | no_follow)
-try:
-    root_st = os.fstat(root_fd)
-    if not stat.S_ISDIR(root_st.st_mode) or (root_st.st_dev, root_st.st_ino) != (repo_st.st_dev, repo_st.st_ino):
-        raise SystemExit(f"refusing changed checkout root: {repo}")
-    with open(tracked_list, "rb") as fh:
-        rels = [entry.decode("utf-8", "surrogateescape") for entry in fh.read().split(b"\0") if entry]
+observed = {}
+file_flags = os.O_RDONLY | no_follow | os.O_NOCTTY | os.O_CLOEXEC | os.O_NONBLOCK
+
+
+def process(rels, apply):
     for rel in rels:
         parts = rel.split("/")
         if rel.startswith("/") or any(part in ("", ".", "..") for part in parts):
@@ -355,31 +431,60 @@ try:
         try:
             for index, part in enumerate(parts):
                 last = index == len(parts) - 1
+                display_rel = "/".join(parts[:index + 1])
                 try:
                     child = os.stat(part, dir_fd=parent_fd, follow_symlinks=False)
                 except FileNotFoundError:
+                    if apply and display_rel in observed:
+                        raise SystemExit(f"refusing missing tracked path: {rel}")
                     break
-                if not (protected_subtree and not last):
-                    os.chown(part, uid, gid, dir_fd=parent_fd, follow_symlinks=False)
-                if not last:
-                    if not stat.S_ISDIR(child.st_mode):
-                        raise SystemExit(f"refusing non-directory tracked parent: {rel}")
-                    if protected_subtree:
-                        ensure_protected_dir_access(
-                            part,
-                            parent_fd,
-                            child,
-                            "/".join(parts[: index + 1]),
-                        )
-                    next_fd = os.open(
-                        part,
-                        os.O_RDONLY | os.O_DIRECTORY | getattr(os, "O_NOFOLLOW", 0),
-                        dir_fd=parent_fd,
-                    )
-                    os.close(parent_fd)
-                    parent_fd = next_fd
+                if apply:
+                    if display_rel not in observed or identity(child) != identity(observed[display_rel]):
+                        raise SystemExit(f"refusing changed tracked path: {rel}")
+                else:
+                    observed[display_rel] = child
+                if not last and not stat.S_ISDIR(child.st_mode):
+                    raise SystemExit(f"refusing non-directory tracked parent: {rel}")
+                if stat.S_ISLNK(child.st_mode):
+                    if (child.st_uid, child.st_gid) != (uid, gid):
+                        raise SystemExit(f"refusing symlink requiring ownership repair: {rel}")
+                    break  # Already-owner leaf links are untouched.
+                directory = stat.S_ISDIR(child.st_mode)
+                if child.st_dev != repo_st.st_dev or not (directory or stat.S_ISREG(child.st_mode)):
+                    raise SystemExit(f"refusing unsafe tracked path: {rel}")
+                fd = os.open(part, os.O_RDONLY | os.O_DIRECTORY | no_follow if directory else file_flags,
+                             dir_fd=parent_fd)
+                try:
+                    if identity(os.fstat(fd)) != identity(child):
+                        raise SystemExit(f"refusing changed tracked path: {rel}")
+                    if not directory:
+                        validate_file(fd, child, rel)
+                    if apply:
+                        if protected_subtree and not last:
+                            ensure_protected_dir_access(fd, child, display_rel)
+                        else:
+                            os.fchown(fd, uid, gid)
+                        observed[display_rel] = os.fstat(fd)
+                    if not last:
+                        os.close(parent_fd)
+                        parent_fd = fd
+                        fd = None
+                finally:
+                    if fd is not None:
+                        os.close(fd)
         finally:
             os.close(parent_fd)
+
+
+try:
+    root_st = os.fstat(root_fd)
+    if identity(root_st) != identity(repo_st):
+        raise SystemExit(f"refusing changed checkout root: {repo}")
+    with open(tracked_list, "rb") as fh:
+        rels = [entry.decode("utf-8", "surrogateescape") for entry in fh.read().split(b"\0") if entry]
+    # Validate every listed path before any parent chown/chmod/ACL operation.
+    process(rels, False)
+    process(rels, True)
 finally:
     os.close(root_fd)
 PY
@@ -1437,7 +1542,8 @@ repair_git_metadata_ownership() {
   expected_git_dir="$(resolve_existing_path "${REPO}/.git")" || die "failed to resolve .git directory"
 
   safe_chown_tree "${expected_git_dir}" \
-    || die "failed to repair .git ownership"
+    || die "failed to repair .git ownership; earlier recovery operations may already be complete"
+  log "==> Git metadata ownership repair completed"
 }
 
 repair_tracked_paths_ownership() {
@@ -1454,7 +1560,7 @@ repair_tracked_paths_ownership() {
   }
   safe_chown_tracked_paths "${tracked_list}" || {
     rm -f -- "${tracked_list}"
-    die "failed to repair tracked checkout ownership"
+    die "failed to repair tracked checkout ownership; earlier Git metadata repair may already be complete"
   }
   rm -f -- "${tracked_list}"
 }
@@ -1471,7 +1577,7 @@ repair_agent_state_ownership() {
   if [ -e "${REPO}/.agent" ]; then
     [ -d "${REPO}/.agent" ] || die "refusing non-directory .agent state"
     safe_chown_tree "${REPO}/.agent" \
-      || die "failed to repair .agent ownership"
+      || die "failed to repair .agent ownership; earlier Git and tracked ownership repair may already be complete"
   fi
 }
 

@@ -2,6 +2,9 @@ package main
 
 import (
 	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
 
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/wizard"
 	"github.com/spf13/cobra"
@@ -39,7 +42,7 @@ Notes:
 			}
 			return nil
 		}
-		w, err := wizard.NewWizard()
+		w, err := wizard.NewWizard(setupComposeActions())
 		if err != nil {
 			return fmt.Errorf("failed to initialize wizard: %w", err)
 		}
@@ -59,4 +62,73 @@ Notes:
 func init() {
 	setupCmd.Flags().BoolVar(&setupListTargets, "list-targets", false, "list configured providers and pipelines without making changes")
 	rootCmd.AddCommand(setupCmd)
+}
+
+func setupComposeActions() wizard.ComposeActions {
+	return wizard.ComposeActions{
+		Prepare: func(envPath string) error {
+			// Fresh installation and save-only setup without Docker remain supported.
+			if wizard.TestDockerRunning() != nil {
+				return nil
+			}
+			root, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			bound, err := resolveComposeTopology(root)
+			if err != nil {
+				return err
+			}
+			env, err := filepath.Abs(envPath)
+			if err != nil {
+				return err
+			}
+			if env != filepath.Join(bound.root, ".env") || len(bound.envFiles) > 1 || len(bound.envFiles) == 1 && bound.envFiles[0] != env {
+				return composeRefusal("Setup edits only the project .env, but this stack uses a different or multiple environment files. No setup files were saved. Edit the selected environment files on the host or use Admin settings; then restart with that verified selection")
+			}
+			return nil
+		},
+		Rebuild: func(pipeline string) error {
+			root, err := os.Getwd()
+			if err != nil {
+				return err
+			}
+			ctx := &updateContext{repoRoot: root}
+			if err := ctx.bindCompose(); err != nil {
+				return err
+			}
+			targets := []string{"ai_engine"}
+			if strings.Contains(pipeline, "local") {
+				out, err := ctx.composeCommand("ps", "--all", "--services")
+				if err != nil {
+					return err
+				}
+				if containsString(strings.Fields(out), "local_ai_server") {
+					targets = append(targets, "local_ai_server")
+				}
+			}
+			wizard.PrintInfo("Rebuilding containers: " + strings.Join(targets, ", "))
+			if err := buildBoundDockerServices(ctx, targets); err != nil {
+				return err
+			}
+			for _, name := range targets {
+				if _, err := ctx.composeCommand("up", "-d", "--force-recreate", "--no-build", "--pull", "never", name); err != nil {
+					return err
+				}
+			}
+			wizard.PrintSuccess("Containers rebuilt successfully")
+			return nil
+		},
+		RecoveryHint: func() string {
+			root, err := os.Getwd()
+			if err != nil {
+				return "Inspect the installation on its host: " + composeInspectionCommand
+			}
+			bound, err := resolveComposeTopology(root)
+			if err != nil {
+				return err.Error()
+			}
+			return "Run on the installation host in the same Docker context: " + bound.hostCommand("up", "-d", "--no-build", "--pull", "never", "--force-recreate", "ai_engine")
+		},
+	}
 }

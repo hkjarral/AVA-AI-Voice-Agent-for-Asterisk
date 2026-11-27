@@ -26,7 +26,8 @@ def setup_submission(monkeypatch, tmp_path):
     image = Mock(return_value="synthetic:runner")
     monkeypatch.setattr(system, "_ensure_updater_image_for_ref", image)
     run = Mock()
-    monkeypatch.setattr(system.docker, "from_env", lambda: SimpleNamespace(containers=SimpleNamespace(run=run)))
+    monkeypatch.setattr(system.docker, "from_env", lambda **kwargs: SimpleNamespace(
+        info=lambda: {"ID": "synthetic-daemon"}, containers=SimpleNamespace(run=run)))
 
     async def idle():
         return {"active_calls": 0, "reachable": True}
@@ -68,9 +69,10 @@ async def test_normal_run_checks_real_plan_before_uuid_or_job(monkeypatch, tmp_p
         result = await system.updates_run(body)
         saved = json.loads((jobs / (result.job_id + ".json")).read_text())
         assert saved["status"] == "starting"
+        assert saved["runner_daemon_id"] == "synthetic-daemon"
         assert run.call_count == 1
         assert run.call_args.kwargs["environment"]["AAVA_UPDATE_MODE"] == "run"
-        assert marker.call_count == 1
+        assert marker.called
         image.assert_called_once()
     else:
         with pytest.raises(HTTPException) as failure:
@@ -123,3 +125,105 @@ async def test_cancelled_foreground_request_never_reserves_or_launches(monkeypat
     marker.assert_not_called()
     image.assert_not_called()
     run.assert_not_called()
+
+
+@pytest.mark.parametrize('kind', ['Git metadata', 'updater state'])
+def test_ownership_plan_refusal_preserves_only_the_exact_guard_line(kind):
+    exact = OWNERSHIP_ERROR.replace('Git metadata', kind)
+    detail = system._update_plan_failure_detail(host_root='/synthetic/project', ref='v7.7.6',
+        include_ui=True, checkout=False, updater_output='earlier output\r\n' + exact + '\r\ntrailer')
+    assert detail == exact
+
+
+@pytest.mark.parametrize('output', [
+    'ERR: unrelated failure', 'prefix ' + OWNERSHIP_ERROR, OWNERSHIP_ERROR + ' extra',
+    OWNERSHIP_ERROR.replace('Git metadata', 'tracked file'),
+])
+def test_ordinary_plan_failure_keeps_existing_recovery_detail(output):
+    detail = system._update_plan_failure_detail(host_root='/synthetic/project', ref='v7.7.6',
+        include_ui=True, checkout=False, updater_output=output)
+    assert detail.startswith('Failed to compute update plan.')
+    assert output in detail
+
+
+@pytest.mark.parametrize('other_action', ['update', 'rollback'])
+@pytest.mark.parametrize('lost_reply', [False, True])
+def test_two_api_processes_cannot_duplicate_a_submission_or_lost_launch_intent(monkeypatch, tmp_path, other_action, lost_reply):
+    import multiprocessing
+    context = multiprocessing.get_context('fork')
+    preparing, release = context.Event(), context.Event()
+    first_result, first_write = context.Pipe(duplex=False)
+    other_result, other_write = context.Pipe(duplex=False)
+    setup_submission(monkeypatch, tmp_path)
+    jobs_dir = tmp_path / '.agent/updates/jobs'
+    if other_action == 'rollback':
+        jobs_dir.mkdir(parents=True)
+        (jobs_dir / ('e' * 32 + '.json')).write_text(json.dumps({
+            'job_id': 'e' * 32, 'status': 'failed', 'include_ui': True,
+            'pre_update_branch': 'synthetic-old', 'backup_dir_rel': '.agent/update-backups/' + 'e' * 32,
+        }))
+
+    def plan(root, **kwargs):
+        preparing.set()
+        if not release.wait(5):
+            raise RuntimeError('synthetic test synchronization timed out')
+        return 0, json.dumps({'services_rebuild': ['ai_engine'], 'services_restart': []})
+
+    def runner(*args, **kwargs):
+        if lost_reply:
+            raise TimeoutError('synthetic Docker reply lost after creating runner')
+
+    monkeypatch.setattr(system, '_run_updater_ephemeral', plan)
+    monkeypatch.setattr(system.docker, 'from_env', lambda **kwargs: SimpleNamespace(
+        info=lambda: {'ID': 'synthetic-daemon'}, containers=SimpleNamespace(run=runner)))
+
+    def request(action, output):
+        try:
+            if action == 'update':
+                result = asyncio.run(system.updates_run(system.UpdateRunRequest(ref='v7.7.6')))
+            else:
+                result = asyncio.run(system.updates_rollback(system.UpdateRollbackRequest(from_job_id='e' * 32)))
+            output.send(('accepted', result.job_id))
+        except HTTPException as error:
+            output.send((error.status_code, str(error.detail)))
+        finally:
+            output.close()
+
+    first = context.Process(target=request, args=('update', first_write))
+    other = context.Process(target=request, args=(other_action, other_write))
+    first.start()
+    try:
+        assert preparing.wait(5)
+        assert all(json.loads(path.read_text())['status'] == 'failed' for path in jobs_dir.glob('*.json'))
+        if lost_reply:
+            # The first API process has gone away, releasing its kernel lease;
+            # the next API process must still honor its durable unknown intent.
+            release.set()
+            assert first_result.poll(5)
+            assert first_result.recv()[0] == 503
+            first.join(5)
+            assert first.exitcode == 0
+        other.start()
+        assert other_result.poll(5)
+        assert other_result.recv()[0] == 409
+        other.join(5)
+        assert other.exitcode == 0
+        release.set()
+        if not lost_reply:
+            assert first_result.poll(5)
+            assert first_result.recv()[0] == 'accepted'
+            first.join(5)
+            assert first.exitcode == 0
+        jobs = [path for path in jobs_dir.glob('*.json') if path.stem != 'e' * 32]
+        assert len(jobs) == 1
+        assert json.loads(jobs[0].read_text())['status'] == 'starting'
+    finally:
+        release.set()
+        for child in (first, other):
+            if child.pid is not None:
+                child.join(5)
+                if child.is_alive():
+                    child.terminate()
+                    child.join(5)
+        first_result.close()
+        other_result.close()

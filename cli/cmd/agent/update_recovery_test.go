@@ -22,6 +22,10 @@ func recoveryContext(root, base, target string) *updateContext {
 // run/plan entry points, rather than calling the planner in isolation.
 func initRecoveryUpdateRepo(t *testing.T) (string, string, string) {
 	t.Helper()
+	withInjectedComposePolicy(t)
+	oldPreflight := checkUpdateResources
+	checkUpdateResources = func(string, []string) error { return nil }
+	t.Cleanup(func() { checkUpdateResources = oldPreflight })
 	if runtime.GOOS == "windows" {
 		t.Skip("fixture uses a POSIX Docker CLI shim")
 	}
@@ -148,6 +152,54 @@ func TestUpdateRebuildAllAtSameCommit(t *testing.T) {
 	}
 	if !commandSeen(*commands, "docker compose up -d --no-build --pull never ai_engine") {
 		t.Fatalf("explicit rebuild-all ignored: %v", *commands)
+	}
+}
+
+func TestManualRecoveryRetainsOldPendingIntentForNewTarget(t *testing.T) {
+	root, base, manualTarget := initRecoveryUpdateRepo(t)
+	runLocalGit(t, "checkout", "--detach", manualTarget)
+	if err := os.MkdirAll("admin_ui", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("admin_ui/change", []byte("new target\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/change")
+	runLocalGit(t, "commit", "-m", "later UI change")
+	newTarget, _ := gitRevParse("HEAD")
+	runLocalGit(t, "checkout", "--detach", manualTarget)
+	// A manual recovery can complete the old target without consuming the CLI
+	// journal. A later preview must not silently erase that recovery evidence.
+	pending := recoveryContext(root, base, manualTarget)
+	pending.composeChanged, pending.pairingTransition = true, true
+	pending.runningBeforeUpdate = map[string]bool{}
+	for _, service := range []string{"ai_engine", "admin_ui", "local_ai_server"} {
+		pending.servicesToRebuild[service] = true
+		pending.runningBeforeUpdate[service] = true
+	}
+	if err := os.MkdirAll(filepath.Dir(pendingDockerPath(root)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePendingDockerActions(pending); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(pendingDockerPath(root))
+	preview := recoveryContext(root, manualTarget, newTarget)
+	preview.changedFiles = []string{"admin_ui/change"}
+	if err := planDockerActions(preview); err != nil {
+		t.Fatal(err)
+	}
+	if !preview.pendingDocker || !preview.composeChanged || !preview.pairingTransition {
+		t.Fatalf("lost historical pending intent: %#v", preview)
+	}
+	for _, service := range []string{"ai_engine", "admin_ui", "local_ai_server"} {
+		if !preview.servicesToRebuild[service] || !preview.runningBeforeUpdate[service] {
+			t.Fatalf("lost pending service %s", service)
+		}
+	}
+	after, _ := os.ReadFile(pendingDockerPath(root))
+	if string(before) != string(after) {
+		t.Fatal("preview consumed the old manual-recovery journal")
 	}
 }
 
@@ -286,7 +338,7 @@ func TestSharedBuildFailureRetainsStateAndDoesNotRecreate(t *testing.T) {
 	commands := withDockerActionState(t, "ai_engine\n", map[string]bool{})
 	ctx := recoveryContext(t.TempDir(), "", "")
 	ctx.servicesToRebuild["ai_engine"] = true
-	runComposeBuildForUpdate = func(services []string) (string, error) {
+	runComposeBuildForUpdate = func(_ *composeTopology, services []string) (string, error) {
 		if len(services) != 1 || services[0] != "ai_engine" {
 			t.Fatalf("scope widened: %v", services)
 		}
@@ -394,6 +446,10 @@ func TestPendingRecoveryAcceptsInterruptedBranchCheckout(t *testing.T) {
 }
 
 func TestComposeOnlyBuildChangesRebuildEligibleServices(t *testing.T) {
+	previousRead := readComposeForPairingUpdate
+	t.Cleanup(func() { readComposeForPairingUpdate = previousRead })
+	readComposeForPairingUpdate = func(_ string, _ string) (string, error) { return "services: {ai_engine: {}}", nil }
+
 	withUpdateRebuildMode(t, rebuildAuto)
 	withDockerActionState(t, "ai_engine\n", map[string]bool{})
 	withLocalAIUpdateState(t, localAIUpdateState{selectionKnown: true, existingKnown: true})
@@ -426,6 +482,7 @@ func TestHealthProbeRejectsMissingOrInvalidCounts(t *testing.T) {
 }
 
 func TestEngineStartingDuringBuildIsRecheckedBeforeRecovery(t *testing.T) {
+	withInjectedComposePolicy(t)
 	commands := withDockerActionState(t, "", map[string]bool{})
 	ctx := recoveryContext(t.TempDir(), "", "")
 	ctx.servicesToRebuild["ai_engine"] = true

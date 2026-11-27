@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Check updates runs Git metadata commands as the checkout owner without replacing the index, recognizes unchanged binary files, and accepts only complete stable release tags with quoted helper values.
 - Normal Web updates validate the foreground plan before reserving a job; permission failures, timeouts and cancelled previews cannot leave a new starting job or launch a runner.
+- The updater carries its matching CLI, runtime evidence and recovery modules while preserving the 7.x Compose layout. Host recovery refuses shared files and unsafe links before changing ownership; release-specific command templates distinguish the 7.7.6 first hop from an 8.x upgrade.
+- Web update and rollback admission now spans Admin processes. Lost runner replies retain their saved intent; current runner observations distinguish running, stopped and unconfirmed states. An authenticated operator can mark an interrupted job stopped only after AVA verifies runner absence again, without killing a process or discarding backups.
 
 ## [7.7.5] - 2026-11-25
 

@@ -6,6 +6,8 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { copyTextToClipboard, extractUpdateRecoveryCommands } from '../../utils/clipboard';
+import {ownershipRefusal} from '../../utils/updateOwnershipRecovery';
+import {UpdateOwnershipNotice} from '../../components/ui/UpdateOwnershipNotice';
 
 type UpdateAvailable = boolean | null;
 interface PlanQuery {
@@ -86,20 +88,30 @@ interface UpdaterImageStatus {
   finished_at?: string;
 }
 
-const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale']);
+const TERMINAL_UPDATE_STATUSES = new Set(['success', 'failed', 'validation_failed', 'stale', 'cancelled']);
 const isTerminalUpdateStatus = (st?: string) => TERMINAL_UPDATE_STATUSES.has((st || '').toLowerCase());
 // Matches the backend's reservation/runner states; unknown history is not proof of a running job.
 const activeJobId = (value: unknown): string | null => {
   if (!value || typeof value !== 'object') return null;
   const job = value as Record<string, unknown>;
-  const status = typeof job.status === 'string' ? job.status.toLowerCase() : '';
-  return typeof job.job_id === 'string' && job.job_id.trim() && !job.stale &&
+  const recorded = typeof job.recorded_status === 'string' ? job.recorded_status.toLowerCase() : null;
+  const status = recorded ?? (typeof job.status === 'string' ? job.status.toLowerCase() : '');
+  return typeof job.job_id === 'string' && job.job_id.trim() && (recorded !== null || !job.stale) &&
     (status === 'starting' || status === 'running') ? job.job_id : null;
 };
 const isUncertainSubmission = (error: unknown) => {
   const { status } = describeApiError(error);
   return status === undefined || status === 409 || status >= 500;
 };
+const isOwnershipRefusalResponse = (error: unknown) => {
+  const info = describeApiError(error);
+  return info.kind === 'http' && ownershipRefusal(info.detail);
+};
+const InterruptedUpdateGuidance = () => <p>
+  Do not repeat this update while its state is unconfirmed. Check Docker access and follow the same job in Recent Runs. If it stays unconfirmed,{' '}
+  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update"
+    target="_blank" rel="noreferrer" className="text-primary underline">Follow interrupted update recovery</a>.
+</p>;
 const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
@@ -139,6 +151,10 @@ const UpdatesPage = () => {
   const [actionPending, setActionPending] = useState(false);
   const [runError, setRunError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submissionOwnershipRefusal,setSubmissionOwnershipRefusal] = useState(false);
+  const [submissionRecoveryRef,setSubmissionRecoveryRef] = useState<string | undefined>();
+  const [submissionUnconfirmed,setSubmissionUnconfirmed] = useState(false);
+  const [cancelError,setCancelError] = useState<string | null>(null);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [localChangesPolicy, setLocalChangesPolicy] = useState<'retain' | 'overwrite' | 'abort' | ''>('');
   const [updaterImageStatus, setUpdaterImageStatus] = useState<UpdaterImageStatus | null>(null);
@@ -197,6 +213,11 @@ const UpdatesPage = () => {
   const planLoading = Boolean(planQuery && !plan && !planError);
   const jobView = useMemo(() => ({ id: jobId }), [jobId]);
   const activeJobView = useRef<typeof jobView | null>(null);
+  const jobOwnershipRefusal = Boolean(job) && ['failed','validation_failed'].includes(String(job.status).toLowerCase()) &&
+    !job.build_failure && !job.runtime_failure &&
+    (ownershipRefusal(job.failure_reason)||ownershipRefusal(logTail.trim().split(/\r?\n/).pop()));
+  const unfinishedJob = Boolean(job) && !['success','failed','validation_failed','cancelled'].includes(String(job.recorded_status ?? job.status).toLowerCase());
+  const unconfirmedJob = unfinishedJob && ['unknown','stopped'].includes(job?.runner_reconciliation?.state);
   const historyRef = useRef(history);
   const targetModeRef = useRef(targetMode);
   const actionView = useMemo(() => ({ preview: planResult, planQuery, updateCliHost, cliInstallPath, forceActiveCalls }),
@@ -420,8 +441,52 @@ const UpdatesPage = () => {
     } finally { request.finish(); }
   };
 
+  const refreshObservedJob = async () => {
+    const owner=jobView;
+    if (!owner.id) return null;
+    const request=startRead('job');
+    if (!request) return null;
+    try {
+      const response=await axios.get<UpdateJobResponse>(`/api/system/updates/jobs/${owner.id}`,{signal:request.signal,timeout:15000});
+      if (!request.isCurrent()||activeJobView.current!==owner) return null;
+      setJob(response.data.job);setLogTail(response.data.log_tail||'');
+      return response.data.job;
+    } catch {
+      if (request.isCurrent()&&activeJobView.current===owner) setCancelError('AVA cannot confirm this update’s state. Refresh this job before taking another action.');
+      return null;
+    } finally {request.finish();}
+  };
+
+  const markUpdateStopped = async () => {
+    const owner=jobView;
+    if (actionLock.current||!owner.id) return;
+    actionLock.current=true;setActionPending(true);setCancelError(null);
+    const stillOwned=()=>mounted.current&&activeJobView.current===owner;
+    try {
+      const fresh=await refreshObservedJob();
+      if (!stillOwned()||fresh?.job_id!==owner.id||fresh?.runner_reconciliation?.state!=='stopped'||
+          fresh.runner_reconciliation.can_cancel!==true||!fresh.control_version) return;
+      const accepted=await confirm({title:'Mark this update as stopped?',
+        description:'Mark this update as stopped. AVA has checked that no updater is running. Your installation is not changed by this.',
+        confirmText:'Mark as stopped',variant:'default'});
+      if (!accepted||!stillOwned()) return;
+      const response=await axios.post<UpdateJobResponse>(`/api/system/updates/jobs/${owner.id}/cancel`,{expected_state:fresh.control_version});
+      if (!stillOwned()) return;
+      if (response.data.job?.job_id!==owner.id||response.data.job?.status!=='cancelled') throw new Error('No stopped state was confirmed. Refresh this job.');
+      setJob(response.data.job);setRunning(false);
+      setRecoveryNotice('This update is marked stopped. Its backups are kept. Review any recovery action separately.');
+      void fetchHistory();
+    } catch(error) {
+      if (stillOwned()) {
+        const detail=apiErrorMessage(error,'No stopped state was confirmed. Refresh this job.');
+        setCancelError(detail);
+        setJob((previous:Record<string,unknown>|null)=>previous?{...previous,runner_reconciliation:{state:'unknown',can_cancel:false,detail}}:previous);
+      }
+    } finally {actionLock.current=false;if(mounted.current)setActionPending(false);}
+  };
+
   const rollbackFromJob = async (sourceJob: any) => {
-    if (actionLock.current || running || !canRollbackJob(sourceJob)) return;
+    if (actionLock.current || running || unfinishedJob || !canRollbackJob(sourceJob)) return;
     actionLock.current = true;
     setActionPending(true);
     const owner = jobView;
@@ -446,14 +511,22 @@ const UpdatesPage = () => {
       setRunError(null);
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
+      setSubmissionRecoveryRef(undefined);
+      setSubmissionUnconfirmed(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/rollback', { from_job_id: fromJobId, force_active_calls: force });
       followJob(response.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse=submitted&&isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
         if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
-          setSubmissionError(`Rollback from ${fromJobId} failed: ${apiErrorMessage(error, 'Failed to start rollback')}`);
+          const unconfirmed=!ownershipResponse&&isUncertainSubmission(error)&&describeApiError(error).status!==409;
+          setSubmissionError(`Rollback from ${fromJobId} ${unconfirmed?'startup unconfirmed':'failed'}: ${apiErrorMessage(error, unconfirmed?'Startup receipt was not confirmed':'Failed to start rollback')}`);
+          setSubmissionOwnershipRefusal(ownershipResponse);
+          setSubmissionRecoveryRef(typeof sourceJob.ref==='string'?sourceJob.ref:undefined);
+          setSubmissionUnconfirmed(unconfirmed);
         }
       } else if (mounted.current && activeJobView.current === owner) {
         setRunError(apiErrorMessage(error, 'Failed to confirm rollback'));
@@ -501,7 +574,7 @@ const UpdatesPage = () => {
   };
 
   const runUpdate = async () => {
-    if (actionLock.current || running || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
+    if (actionLock.current || running || unfinishedJob || !plan || !planQuery || planLoading || localChangeChoiceRequired ||
         (activeCallOverrideRequired && !forceActiveCalls)) return;
     actionLock.current = true;
     setActionPending(true);
@@ -530,14 +603,22 @@ const UpdatesPage = () => {
       if (!accepted || !stillOwned()) return;
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
+      setSubmissionRecoveryRef(undefined);
+      setSubmissionUnconfirmed(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/run', payload);
       followJob(response.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse=submitted&&isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
         if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
-          setSubmissionError(`Update to ${payload.ref} failed: ${apiErrorMessage(error, 'Failed to start update')}`);
+          const unconfirmed=!ownershipResponse&&isUncertainSubmission(error)&&describeApiError(error).status!==409;
+          setSubmissionError(`Update to ${payload.ref} ${unconfirmed?'startup unconfirmed':'failed'}: ${apiErrorMessage(error, unconfirmed?'Startup receipt was not confirmed':'Failed to start update')}`);
+          setSubmissionOwnershipRefusal(ownershipResponse);
+          setSubmissionRecoveryRef(payload.ref);
+          setSubmissionUnconfirmed(unconfirmed);
         }
       } else if (stillOwned()) {
         setRunError(apiErrorMessage(error, 'Failed to confirm update'));
@@ -870,7 +951,7 @@ const UpdatesPage = () => {
             <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <div className="font-medium text-destructive">Update preview failed</div>
-                {planRecoveryCommands && (
+                {planRecoveryCommands && !ownershipRefusal(planError) && (
                   <button
                     type="button"
                     onClick={copyPlanErrorRecovery}
@@ -880,17 +961,16 @@ const UpdatesPage = () => {
                   </button>
                 )}
               </div>
-              <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">
-                {planError}
-              </pre>
-              <a
+              {ownershipRefusal(planError) ? <UpdateOwnershipNotice key={planQuery?.ref} targetRef={planQuery?.ref}/> :
+                <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">{planError}</pre>}
+              {!ownershipRefusal(planError) && <a
                 href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/INSTALLATION.md#update-planner-recovery-including-issue-518"
                 target="_blank"
                 rel="noreferrer"
                 className="mt-2 inline-block text-xs text-primary hover:underline"
               >
                 Open the full upgrade recovery guide
-              </a>
+              </a>}
             </div>
           )}
           {renderUpdaterImageStatus('plan')}
@@ -1038,19 +1118,22 @@ const UpdatesPage = () => {
         </div>
 
         <div className="space-y-3">
-          {submissionError && <div role="alert" className="text-sm text-destructive">{submissionError}</div>}
+          {submissionError && <div role="alert" className="text-sm text-destructive">
+            {submissionOwnershipRefusal ? <UpdateOwnershipNotice key={submissionRecoveryRef} targetRef={submissionRecoveryRef}/> : submissionError}
+            {submissionUnconfirmed&&<InterruptedUpdateGuidance/>}
+          </div>}
           {runError && <div className="text-sm text-destructive">{runError}</div>}
           {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
           {renderUpdaterImageStatus('run')}
           <div className="flex items-center gap-2">
             <button
               onClick={runUpdate}
-              disabled={actionPending || running || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
+              disabled={actionPending || running || unfinishedJob || !initialized || !plan || planLoading || localChangeChoiceRequired || (activeCallOverrideRequired && !forceActiveCalls)}
               className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-primary text-primary-foreground hover:bg-primary/90 disabled:opacity-50"
               title="Proceed"
             >
               <Play className="w-4 h-4" />
-              {running ? 'Update running…' : 'Proceed'}
+              {unconfirmedJob ? 'Update status unconfirmed' : running ? 'Update running…' : 'Proceed'}
             </button>
             {job && (
               <div className="text-sm text-muted-foreground">
@@ -1061,19 +1144,32 @@ const UpdatesPage = () => {
 
           {job && (
             <div className="flex items-center gap-2 text-sm">
-              {String(job.status || '').toLowerCase() === 'success' ? (
+              {unconfirmedJob ? (
+                <RefreshCw className="w-4 h-4 text-muted-foreground" />
+              ) : String(job.status || '').toLowerCase() === 'success' ? (
                 <CheckCircle2 className="w-4 h-4 text-primary" />
-              ) : ['failed', 'validation_failed', 'stale'].includes(String(job.status || '').toLowerCase()) ? (
+              ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(String(job.status || '').toLowerCase()) ? (
                 <XCircle className="w-4 h-4 text-destructive" />
               ) : (
-                <RefreshCw className="w-4 h-4 animate-spin text-muted-foreground" />
+                <RefreshCw className={`w-4 h-4 text-muted-foreground${unconfirmedJob?'':' animate-spin'}`} />
               )}
-              <div className="font-medium capitalize">{String(job.status || 'running').replace(/_/g, ' ')}</div>
+              <div className="font-medium capitalize">{unconfirmedJob?'Status unconfirmed':String(job.status || 'running').replace(/_/g, ' ')}</div>
               {job.exit_code !== undefined && job.exit_code !== null && <div className="text-muted-foreground">exit={job.exit_code}</div>}
             </div>
           )}
 
-          {job?.failure_reason && (
+          {unfinishedJob && job?.runner_reconciliation && <section role="status" className="space-y-2 rounded-md border border-border p-3 text-sm">
+            <h3 className="font-medium">{job.runner_reconciliation.state==='running'?'Update still in progress':job.runner_reconciliation.state==='stopped'?'Update status unconfirmed':'Cannot confirm update state'}</h3>
+            <p>{job.runner_reconciliation.detail}</p>
+            {unconfirmedJob&&<InterruptedUpdateGuidance/>}
+            <button type="button" onClick={()=>{void refreshObservedJob();}} disabled={actionPending} className="rounded-md border border-border px-3 py-2 hover:bg-accent">Check update state again</button>
+            {job.runner_reconciliation.state==='stopped'&&job.runner_reconciliation.can_cancel===true&&job.control_version&&
+              <button type="button" onClick={markUpdateStopped} disabled={actionPending} className="ml-2 rounded-md border border-border px-3 py-2 hover:bg-accent">Mark this update as stopped</button>}
+            {cancelError&&<p role="alert" className="text-destructive">{cancelError}</p>}
+          </section>}
+
+          {jobOwnershipRefusal && <UpdateOwnershipNotice key={job?.job_id} targetRef={job?.ref}/>}
+          {job?.failure_reason && !jobOwnershipRefusal && (
             <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-sm">
               <div className="font-medium text-destructive">{job.failed_stage ? String(job.failed_stage).replace(/_/g, ' ') : 'Failure reason'}</div>
               <div className="mt-1 text-muted-foreground">{job.failure_reason}</div>

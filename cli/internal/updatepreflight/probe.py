@@ -1,0 +1,1100 @@
+"""Bounded update planning checks. Stdlib only; also embedded in the CLI.
+
+Budgets are conservative planning allowances, not universal build minima. No
+image, builder cache, stopped container, or recovery image is removed here.
+"""
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import stat
+import socket
+import struct
+import subprocess
+import sys
+import uuid
+
+G = 1024**3
+
+
+class Refusal(Exception):
+    pass
+
+
+class LocalExternalEvidenceUnavailable(Refusal):
+    """Local daemon identity passed, but its private evidence needs a helper."""
+
+
+def requirements(services):
+    costs = {"ai_engine": 6, "admin_ui": 4, "local_ai_server": 16}
+    if set(services) - costs.keys():
+        raise ValueError("Unknown update image set")
+    return {
+        "disk": (2 + sum(costs[x] for x in set(services))) * G,
+        "local_ai": "local_ai_server" in services,
+    }
+
+
+def assess(required, measured):
+    for key, need in [
+        ("docker_free", required["disk"]),
+        ("project_free", measured.get("snapshot_required", 2 * G)),
+    ]:
+        available = measured[key]
+        if available < need:
+            free_gib = available // G
+            needed_gib = (need + G - 1) // G
+            if key == "docker_free":
+                raise Refusal(
+                    f"Docker has {free_gib} GiB free on this server. This update needs {needed_gib} GiB. "
+                    "1. Run `docker system df -v` on the Docker host and look for reclaimable build cache. "
+                    "2. If there is old reclaimable build cache, run `docker builder prune --filter until=168h` "
+                    "and review the confirmation before removing it. "
+                    "3. Check the update again. If space is still short, expand the disk shown by "
+                    "`docker info --format '{{.DockerRootDir}}'`. Keep service images and backups for rollback."
+                )
+            raise Refusal(
+                f"The disk holding your AVA installation has {free_gib} GiB free. Saving the update backup needs {needed_gib} GiB. "
+                "1. From the AVA installation directory, run `df -h .` to identify the disk. "
+                "2. Expand that disk or move unrelated files elsewhere, keeping AVA data and backups. "
+                "3. Check the update again."
+            )
+    external = measured.get("external_stores", [])
+    devices = {}
+    for store in external:
+        devices[store["device"]] = min(devices.get(store["device"], store["free"]), store["free"])
+    for device, available in devices.items():
+        need = required["disk"]
+        if measured.get("same_filesystem"):
+            need -= measured.get("snapshot_required", 2 * G)
+        if device == measured.get("project_device"):
+            need += measured.get("snapshot_required", 2 * G)
+        if available < need:
+            raise Refusal(
+                f"Update preflight: external containerd filesystem {device} has {available // G} GiB available; "
+                f"this update needs {(need + G - 1) // G} GiB there. Expand that verified store filesystem "
+                "and repeat preflight. DockerRootDir free space does not establish containerd capacity; "
+                "no build or update started."
+            )
+    if required["local_ai"]:
+        available = measured["mem_available"] + measured["swap_free"]
+        if measured["mem_total"] < 3.5 * G or available < 8 * G:
+            raise Refusal(
+                f"Local AI needs more memory for this build. The server has {int(available // G)} GiB available "
+                f"across RAM and unused swap. It needs 8 GiB combined and at least 3584 MiB of physical RAM "
+                f"(this server has {int(measured['mem_total'] // (1024**2))} MiB). "
+                "1. Ask your server administrator to add RAM or swap. Additional swap cannot replace the physical RAM requirement. "
+                "2. Check the update again before starting it."
+            )
+
+
+def check_spool(project):
+    """Probe with the caller's normal identity; never repair or follow links.
+
+    Missing directories are tested in a disposable sibling subtree. A Web caller
+    separately checks the expected runner identity and cold-directory ownership.
+    """
+    project = os.path.abspath(project)
+    root = os.open(project, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    fd = root
+    try:
+        for part in (".agent", "updates", "jobs"):
+            try:
+                next_fd = os.open(
+                    part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd
+                )
+            except FileNotFoundError:
+                break
+            except OSError as e:
+                raise Refusal(
+                    "Update preflight: updater spool is a symlink, non-directory or inaccessible. On the installation host, inspect .agent/updates/jobs and give only the normal Admin writer and checkout-owner runner access; do not run the update as root to bypass this check."
+                ) from e
+            if fd != root:
+                os.close(fd)
+            fd = next_fd
+        name = ".preflight-" + uuid.uuid4().hex
+        target = name + "-renamed"
+        try:
+            handle = os.open(
+                name,
+                os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+                0o600,
+                dir_fd=fd,
+            )
+            os.close(handle)
+            os.rename(name, target, src_dir_fd=fd, dst_dir_fd=fd)
+            os.unlink(target, dir_fd=fd)
+        except OSError as e:
+            for candidate in (name, target):
+                try:
+                    os.unlink(candidate, dir_fd=fd)
+                except OSError:
+                    pass
+            raise Refusal(
+                "Update preflight: the normal writer cannot create and atomically rename a job in .agent/updates/jobs (or its existing parent). On the installation host, give the normal Admin writer and checkout-owner runner shared directory access, then retry; no permission repair was performed."
+            ) from e
+    finally:
+        if fd != root:
+            os.close(fd)
+        os.close(root)
+
+
+def check_runner_spool(project):
+    owner = os.stat(project, follow_symlinks=False).st_uid
+    if owner == 0:
+        return  # Matches the normal root-owned-checkout runner path.
+    pending = [os.path.join(project, ".agent")]
+    count = 0
+    while pending:
+        path = pending.pop()
+        count += 1
+        if count > 10000:
+            raise Refusal(
+                "Updater state exceeds the bounded ownership check; inspect it on the installation host before updating."
+            )
+        try:
+            item = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(item.st_mode) or item.st_uid != owner:
+            raise Refusal(
+                "Update preflight: updater-state ownership does not match the checkout-owner runner. Inspect .agent on the installation host using the documented host-CLI recovery; no ownership repair was performed."
+            )
+        if stat.S_ISDIR(item.st_mode):
+            with os.scandir(path) as directory:
+                for entry in directory:
+                    pending.append(entry.path)
+                    if count + len(pending) > 10000:
+                        raise Refusal(
+                            "Updater state exceeds the bounded ownership check; inspect it on the installation host."
+                        )
+
+
+def command(args, timeout=12, *, input=None):
+    options = {"capture_output": True, "text": True, "timeout": timeout}
+    if input is not None:
+        options["input"] = input
+    try:
+        result = subprocess.run(args, **options)
+    except FileNotFoundError:
+        raise Refusal("Docker CLI is missing from the environment running this check. Install the matching Docker CLI and Buildx plugin there, then retry.") from None
+    if result.returncode:
+        if args[:2] == ["docker", "buildx"]:
+            error = (result.stderr or "")[:4096].lower()
+            if "buildx" in error and ("not a docker command" in error or "unknown command" in error):
+                raise Refusal(
+                    "Docker Buildx is missing from the environment running this check. "
+                    "1. For the host CLI, install Docker's docker-buildx-plugin package for your platform. "
+                    "2. For Web updates, install/rebuild the matching AVA Admin/updater image with Buildx; changing only the host does not repair that container. "
+                    "3. Run docker buildx version in the same environment and retry."
+                )
+            raise Refusal("Docker Buildx could not inspect its default worker. 1. Run docker buildx inspect default in the same environment. 2. Check the Docker connection and plugin installation, then retry.")
+        raise Refusal(
+            "Update preflight could not verify Docker host resources. Run this update directly on the Docker host with Python 3 and access to its daemon; no build or update has started."
+        )
+    return result.stdout
+
+
+def snapshot_allowance(project):
+    total = 0
+    entries = 0
+    stack = [
+        os.path.join(project, x)
+        for x in (
+            ".env",
+            "config",
+            "data/operator",
+            "data/call_history.db",
+            "data/call_history.db-wal",
+            "secrets",
+        )
+    ]
+    while stack:
+        path = stack.pop()
+        entries += 1
+        if entries > 10000:
+            raise Refusal(
+                "Snapshot inventory exceeds 10000 entries; verify private backup space on the installation host before updating."
+            )
+        try:
+            item = os.lstat(path)
+        except FileNotFoundError:
+            continue
+        if stat.S_ISLNK(item.st_mode):
+            raise Refusal(
+                "Snapshot input contains a symlink; verify the normal private backup paths before updating."
+            )
+        if stat.S_ISDIR(item.st_mode):
+            with os.scandir(path) as directory:
+                for entry in directory:
+                    stack.append(entry.path)
+                    if len(stack) + entries > 10000:
+                        raise Refusal(
+                            "Snapshot inventory exceeds 10000 entries; verify private backup space before updating."
+                        )
+        elif stat.S_ISREG(item.st_mode):
+            total += item.st_size
+        else:
+            raise Refusal(
+                "Snapshot input is not an ordinary file or directory; verify private backup paths before updating."
+            )
+    return max(2 * G, 2 * total)
+
+
+def memory(path):
+    with open(path, encoding="ascii") as stream:
+        rows = dict(line.split(":", 1) for line in stream if ":" in line)
+    return {
+        key: int(rows[key].split()[0]) * 1024
+        for key in ("MemTotal", "MemAvailable", "SwapFree")
+    }
+
+
+def free(path):
+    s = os.statvfs(path)
+    return s.f_bavail * s.f_frsize
+
+
+def measure_local(info, project):
+    sentinel = os.path.join(info["DockerRootDir"], "engine-id")
+    mem_path = "/proc/meminfo"
+    try:
+        with open(sentinel, encoding="ascii") as stream:
+            if stream.read(256).strip() != info["ID"]:
+                raise Refusal(
+                    "Docker host identity does not match the local filesystem; use direct Docker-host preflight."
+                )
+    except OSError:
+        # Legacy daemons have no engine-id. Only a native Linux dockerd peer,
+        # reached through the exact CLI endpoint, proves its mount namespace.
+        endpoint = (
+            os.environ.get("DOCKER_HOST")
+            if not os.environ.get("DOCKER_CONTEXT")
+            else None
+        )
+        endpoint = endpoint or json.loads(
+            command(
+                [
+                    "docker",
+                    "context",
+                    "inspect",
+                    "--format",
+                    "{{json .Endpoints.docker.Host}}",
+                ]
+            )
+        )
+        if not endpoint.startswith("unix://") or not hasattr(socket, "SO_PEERCRED"):
+            raise Refusal(
+                "Docker host filesystem is not locally verifiable. Run agent update directly on the Linux Docker host; TCP/forwarded sockets are not host disk evidence."
+            )
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+            peer.settimeout(2)
+            peer.connect(endpoint[7:])
+            pid, _, _ = struct.unpack(
+                "3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12)
+            )
+        if pid <= 1:
+            raise Refusal(
+                "Docker peer process is outside this namespace; use Docker-host CLI preflight."
+            )
+        with open("/proc/" + str(pid) + "/comm", encoding="ascii") as stream:
+            if stream.read(64).strip() != "dockerd":
+                raise Refusal(
+                    "Docker socket peer is not a directly verifiable dockerd; use Docker-host CLI preflight."
+                )
+        if not info["DockerRootDir"].startswith("/"):
+            raise Refusal("Docker storage path is unknown")
+        sentinel = "/proc/" + str(pid) + "/root" + info["DockerRootDir"]
+        mem_path = "/proc/" + str(pid) + "/root/proc/meminfo"
+        try:
+            os.stat(sentinel)
+        except PermissionError:
+            # Ordinary rootful Docker-group users may read mountinfo but not
+            # /proc/<root-pid>/root. Verify the daemon's storage device before
+            # measuring the same absolute path in this host namespace.
+            root = info["DockerRootDir"]
+            with open("/proc/" + str(pid) + "/mountinfo", encoding="utf-8") as stream:
+                mountinfo = stream.read(2 * 1024 * 1024 + 1)
+            if len(mountinfo) > 2 * 1024 * 1024:
+                raise Refusal(
+                    "Docker host mount inventory exceeds the verification bound"
+                )
+            matches = [
+                line.split()
+                for line in mountinfo.splitlines()
+                if len(line.split()) > 6
+                and (
+                    root == line.split()[4]
+                    or root.startswith(line.split()[4].rstrip("/") + "/")
+                )
+            ]
+            if not matches:
+                raise Refusal("Docker storage mount could not be verified")
+            mount = max(matches, key=lambda fields: len(fields[4]))
+            device = os.stat(root).st_dev
+            if mount[2] != str(os.major(device)) + ":" + str(os.minor(device)):
+                raise Refusal("Docker storage differs from this host filesystem")
+            sentinel = root
+            mem_path = "/proc/meminfo"
+    m = memory(mem_path)
+    external = []
+    if external_containerd(info):
+        try:
+            evidence = read_external_evidence(info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE, info)
+        except PermissionError:
+            raise LocalExternalEvidenceUnavailable() from None
+        except FileNotFoundError:
+            raise external_refusal() from None
+        external = verify_external_runtime(evidence)
+    return {
+        "external_stores": external,
+        "docker_device": os.stat(sentinel).st_dev,
+        "project_device": os.stat(project).st_dev,
+        "docker_free": free(sentinel),
+        "project_free": free(project),
+        "snapshot_required": snapshot_allowance(project),
+        "same_filesystem": os.stat(sentinel).st_dev == os.stat(project).st_dev,
+        "mem_total": m["MemTotal"],
+        "mem_available": m["MemAvailable"],
+        "swap_free": m["SwapFree"],
+    }
+
+
+def check_builder():
+    builder = os.environ.get("BUILDX_BUILDER") or "default"
+    if builder != "default":
+        raise Refusal(
+            "Update preflight: an external/custom build worker is selected. Verify free disk and memory on that worker, or select the ordinary default Docker builder before retrying; daemon free space does not prove worker capacity."
+        )
+    # buildx inspect has no universally supported format flag. Only the
+    # top-level Driver header identifies the builder, before its Nodes section.
+    report = command(["docker", "buildx", "inspect", builder])
+    headers = report.split("\nNodes:", 1)[0].splitlines()
+    drivers = [line.partition(":")[2].strip() for line in headers if line.startswith("Driver:")]
+    if drivers != ["docker"]:
+        raise Refusal(
+            "Update preflight: build worker filesystem is unknown. Select the ordinary default Docker builder or verify resources on the actual worker; no build started."
+        )
+
+
+
+def _host_identity_guidance():
+    return (
+        "This Docker host's storage identity could not be verified. No capacity result is assumed. "
+        "1. On the installation host, run agent update-preflight with the intended components. "
+        "2. If its native Docker-process/filesystem checks pass, use the normal guarded host CLI update. "
+        "3. If that check also cannot identify the host, keep the installation unchanged and contact support; do not substitute a socket path or another filesystem."
+    )
+
+
+def helper(mode, expected_id, storage_info=None, evidence_digest=""):
+    if mode in {"spool", "spool-only"}:
+        if mode == "spool-only":
+            check_runner_spool("/project")
+        check_spool("/project")
+        return (
+            {"snapshot_required": snapshot_allowance("/project")}
+            if mode == "spool"
+            else {}
+        )
+    with open("/sentinel", encoding="ascii") as stream:
+        if stream.read(256).strip() != expected_id:
+            raise Refusal("Docker sentinel identity changed; retry preflight.")
+    external = []
+    if storage_info:
+        info = json.loads(storage_info)
+        evidence = read_external_evidence("/evidence", info)
+        digest = hashlib.sha256(bounded_read("/evidence", 16384)).hexdigest()
+        if mode == "storage-discover":
+            return {"evidence": evidence, "digest": digest}
+        if digest != evidence_digest:
+            raise external_refusal()
+        external = verify_external_runtime(evidence, "/external")
+    m = memory("/meminfo")
+    st = os.stat("/project", follow_symlinks=False)
+    return {
+        "external_stores": external,
+        "docker_device": os.stat("/sentinel").st_dev,
+        "project_device": os.stat("/project").st_dev,
+        "docker_free": free("/sentinel"),
+        "project_free": free("/project"),
+        "snapshot_required": 2 * G,
+        "same_filesystem": os.stat("/sentinel").st_dev == os.stat("/project").st_dev,
+        "mem_total": m["MemTotal"],
+        "mem_available": m["MemAvailable"],
+        "swap_free": m["SwapFree"],
+        "project_inode": st.st_ino,
+        "project_uid": st.st_uid,
+        "project_gid": st.st_gid,
+        "spool_exists": os.path.isdir("/project/.agent/updates/jobs"),
+    }
+
+
+def require_web_version(info):
+    """Refuse unsupported/unknown Web daemons before any helper or build work."""
+    value = info.get("ServerVersion") if isinstance(info, dict) else None
+    version = (
+        re.fullmatch(
+            r"([0-9]{1,3})\.[0-9]{1,3}\.[0-9]{1,5}(?:[-+~][A-Za-z0-9._+~-]{1,48})?", value
+        )
+        if isinstance(value, str)
+        else None
+    )
+    if version and int(version.group(1)) >= 23:
+        return
+    installed = f"Docker {value} is installed. " if version else "AVA could not verify the installed Docker version. "
+    raise Refusal(
+        installed + "Web updates and rollback require Docker 23 or later. "
+        "1. Upgrade Docker using https://docs.docker.com/engine/install/ and try again from this page. "
+        "2. Or, from the AVA installation directory on the server, run `agent update --plan`, "
+        "then `agent update-preflight --services ai_engine,admin_ui` with the components selected by that plan. "
+        "If its checks pass, use the normal guarded `agent update`. If any check fails, keep the installation unchanged and follow its instructions."
+    )
+
+
+def measure_web(info, project):
+    require_web_version(info)
+    def helper_command(args):
+        try:
+            return command(args)
+        except Refusal:
+            if external_containerd(info):
+                raise external_refusal() from None
+            raise
+    # Only reuse this running Admin image, by immutable digest. Never pull/build
+    # a helper to learn whether pulling/building is safe.
+    container = json.loads(
+        command(["docker", "inspect", "--type", "container", "admin_ui"])
+    )[0]
+    local_root = next(
+        (
+            x.split("=", 1)[1]
+            for x in container.get("Config", {}).get("Env", [])
+            if x.startswith("PROJECT_ROOT=")
+        ),
+        "/app/project",
+    )
+    if container.get("Config", {}).get("Labels", {}).get(
+        "com.docker.compose.service"
+    ) != "admin_ui" or not any(
+        x.get("Source") == project and x.get("Destination") == local_root
+        for x in container.get("Mounts", [])
+    ):
+        raise Refusal(
+            "Cannot bind preflight to the running Admin checkout. Use the normal host CLI update."
+        )
+    image = container["Image"]
+    if not image.startswith("sha256:") or len(image) != 71:
+        raise Refusal("Cannot verify the installed Admin image identity.")
+    for path in (project, info["DockerRootDir"]):
+        if not path.startswith("/") or "," in path or "\n" in path:
+            raise Refusal(
+                "Unsupported Docker mount path; use direct host CLI preflight."
+            )
+    # __file__ exists in both packaged Admin checkout and the embedded CLI path.
+    source = globals().get("EMBEDDED_SOURCE")
+    if source is None:
+        with open(__file__, encoding="utf-8") as stream:
+            source = stream.read()
+    base = [
+        "docker",
+        "run",
+        "--rm",
+        "--pull=never",
+        "--network=none",
+        "--read-only",
+        "--cap-drop=ALL",
+        "--security-opt=no-new-privileges",
+        "--pids-limit=32",
+        "--memory=64m",
+        "--entrypoint=python3",
+    ]
+    mounts = [
+        "--mount",
+        "type=bind,src=" + project + ",dst=/project,readonly",
+        "--mount",
+        "type=bind,src=" + info["DockerRootDir"] + "/engine-id,dst=/sentinel,readonly",
+        "--mount",
+        "type=bind,src=/proc/meminfo,dst=/meminfo,readonly",
+    ]
+    storage_args = []
+    if external_containerd(info):
+        mounts += ["--mount", "type=bind,src=" + info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE + ",dst=/evidence,readonly"]
+        storage_args = ["--storage-info", json.dumps({key: info[key] for key in ("ID", "DockerRootDir", "Containerd")})]
+        discovery = json.loads(helper_command(base + ["--user=0:0"] + mounts + [
+            image, "-c", source, "--helper", "storage-discover", "--expected-id", info["ID"],
+        ] + storage_args))
+        evidence = validate_external_evidence(discovery["evidence"], info)
+        for name in ("dockerd", "containerd"):
+            for field in ("stat", "cmdline", "exe"):
+                source_path = evidence[name]["exe_path"] if field == "exe" else "/proc/" + str(evidence[name]["pid"]) + "/" + field
+                mounts += ["--mount", "type=bind,src=" + source_path + ",dst=/external/" + name + "/" + field + ",readonly"]
+            proc = evidence[name]
+            mounts += ["--mount", "type=bind,src=/proc/" + str(proc["pid"]) + "/net/unix,dst=/external/" + name + "/net-unix,readonly"]
+        mounts += ["--mount", "type=bind,src=/proc/sys/kernel/random/boot_id,dst=/external/boot,readonly",
+                   "--mount", "type=bind,src=/proc/" + str(evidence["containerd"]["pid"]) + "/mountinfo,dst=/external/mountinfo,readonly"]
+        mounts += ["--mount", "type=bind,src=" + evidence["marker"]["path"] + ",dst=/external/marker,readonly"]
+        storage_args += ["--storage-evidence-digest", discovery["digest"]]
+    measured = json.loads(
+        helper_command(
+            base
+            + ["--user=0:0"]
+            + mounts
+            + [image, "-c", source, "--helper", "measure", "--expected-id", info["ID"]]
+            + storage_args
+        )
+    )
+    if external_containerd(info):
+        measured["_external_identity"] = evidence
+    if measured["project_uid"] != 0 and os.getuid() != measured["project_uid"]:
+        raise Refusal(
+            "Update preflight: the normal Admin UID differs from the non-root checkout owner. The normal runner refuses mixed-owned updater state; use the documented installation-owner host CLI recovery instead of creating a Web job or changing ownership automatically."
+        )
+    if not measured["spool_exists"] and os.getuid() != measured["project_uid"]:
+        raise Refusal(
+            "Update preflight: job spool is not prepared for both writers. On the installation host, create .agent/updates/jobs with shared access for the normal Admin UID and checkout owner (including inherited group write), then retry. No ownership or permission repair was performed."
+        )
+    # No socket or host-wide mount is given to either writer probe.
+    for index, (uid, gid, groups) in enumerate(
+        [
+            (os.getuid(), os.getgid(), os.getgroups()),
+            (measured["project_uid"], measured["project_gid"], []),
+        ]
+    ):
+        group_args = [a for group in groups for a in ["--group-add", str(group)]]
+        writer = json.loads(
+            command(
+                base
+                + ["--user=" + str(uid) + ":" + str(gid)]
+                + group_args
+                + ["--mount", "type=bind,src=" + project + ",dst=/project"]
+                + [
+                    image,
+                    "-c",
+                    source,
+                    "--helper",
+                    "spool" if index == 0 else "spool-only",
+                ]
+            )
+        )
+        if index == 0:
+            measured["snapshot_required"] = writer.get("snapshot_required", 2 * G)
+    return measured
+
+
+# Versioned, root-generated evidence is an identity record, never a capacity
+# cache. Only native rootful overlayfs containerd with live plugin exports is
+# covered. Every invocation revalidates processes, relevant mounts and sentinels.
+EXTERNAL_EVIDENCE = "aava-external-storage-v1.json"
+EXTERNAL_SENTINEL = ".aava-capacity-v1"
+
+
+def external_containerd(info):
+    address = (info.get("Containerd") or {}).get("Address")
+    return bool(address and not address.endswith("/docker/containerd/containerd.sock"))
+
+
+def external_refusal():
+    return Refusal(
+        "External containerd capacity is not verified. On the native Linux Docker host, "
+        "have the administrator review and run the versioned preflight script with "
+        "--prepare-external-storage (root required), then retry. Reprepare after Docker "
+        "or containerd restarts or storage mount changes. No update/build started; "
+        "do not substitute an operator-supplied store path."
+    )
+
+
+def storage_path(path):
+    if (not isinstance(path, str) or not path.startswith("/") or path == "/"
+            or os.path.normpath(path) != path or any(c in path for c in ",\n\r\t\\")
+            or len(path) > 1024):
+        raise external_refusal()
+    return path
+
+
+def bounded_read(path, limit=65536):
+    with open(path, "rb") as stream:
+        value = stream.read(limit + 1)
+    if len(value) > limit:
+        raise external_refusal()
+    return value
+
+
+def external_plugin_paths(report):
+    if len(report) > 1024 * 1024:
+        raise external_refusal()
+    plugins = {}
+    current = None
+    exporting = False
+    for line in report.splitlines():
+        if line.startswith("Type:"):
+            current = {"type": line.partition(":")[2].strip(), "exports": {}}
+            exporting = False
+        elif current is not None and line.startswith("ID:"):
+            key = (current["type"], line.partition(":")[2].strip())
+            if key in plugins:
+                raise external_refusal()
+            plugins[key] = current
+        elif current is not None and line.startswith("Error:"):
+            current["error"] = True
+            exporting = False
+        elif line.startswith("Exports:"):
+            exporting = True
+        elif line and not line[0].isspace():
+            exporting = False
+        elif exporting and line.strip():
+            values = line.split(None, 1)
+            if len(values) != 2 or values[0] in current["exports"]:
+                raise external_refusal()
+            current["exports"][values[0]] = values[1].strip()
+    roots = []
+    for kind, name, field in [
+        ("content", "content", "root"),
+        ("snapshotter", "overlayfs", "root"),
+        ("metadata", "bolt", "path"),
+    ]:
+        item = plugins.get(("io.containerd." + kind + ".v1", name), {})
+        if item.get("error") or field not in item.get("exports", {}):
+            raise external_refusal()
+        path = storage_path(item["exports"][field])
+        if kind == "metadata":
+            if os.path.basename(path) != "meta.db":
+                raise external_refusal()
+            roots.append(storage_path(os.path.dirname(path)))
+        else:
+            roots.extend([path, path + ("/blobs" if kind == "content" else "/snapshots")])
+    if len(set(roots)) != 5:
+        raise external_refusal()
+    return roots
+
+
+def private_root_path(path, directory=False):
+    # Inspect each component rather than following a symlink in any ancestor.
+    storage_path(path)
+    current = "/"
+    for part in path.strip("/").split("/"):
+        current = os.path.join(current, part)
+        st = os.lstat(current)
+        if st.st_uid != 0 or st.st_mode & 0o022 or stat.S_ISLNK(st.st_mode):
+            raise external_refusal()
+    if directory and not stat.S_ISDIR(st.st_mode):
+        raise external_refusal()
+    return st
+
+
+def process_start(raw):
+    try:
+        value = raw.rsplit(b")", 1)[1].split()[19].decode("ascii")
+        if not value.isdigit():
+            raise external_refusal()
+        return value
+    except (IndexError, ValueError, UnicodeError):
+        raise external_refusal() from None
+
+
+def process_record(pid, name):
+    if type(pid) is not int or pid <= 1:
+        raise external_refusal()
+    prefix = "/proc/" + str(pid)
+    if bounded_read(prefix + "/comm", 64).strip() != name.encode("ascii"):
+        raise external_refusal()
+    exe = os.stat(prefix + "/exe")
+    exe_path = storage_path(os.readlink(prefix + "/exe"))
+    disk_exe = private_root_path(exe_path)
+    if not stat.S_ISREG(disk_exe.st_mode) or (disk_exe.st_dev, disk_exe.st_ino) != (exe.st_dev, exe.st_ino):
+        raise external_refusal()
+    if exe.st_uid != 0 or exe.st_mode & 0o022 or not stat.S_ISREG(exe.st_mode):
+        raise external_refusal()
+    raw = bounded_read(prefix + "/stat", 4096)
+    start = process_start(raw)
+    return {"pid": pid, "start": start,
+            "cmdline": hashlib.sha256(bounded_read(prefix + "/cmdline")).hexdigest(),
+            "exe_device": exe.st_dev, "exe_inode": exe.st_ino, "exe_path": exe_path}
+
+
+def listening_socket(raw, path):
+    matches = []
+    for line in raw.decode("utf-8").splitlines()[1:]:
+        fields = line.split()
+        if len(fields) == 8 and fields[3:6] == ["00010000", "0001", "01"] and os.path.realpath(fields[7]) == path:
+            matches.append(fields[6])
+    if len(matches) != 1 or not matches[0].isdigit():
+        raise external_refusal()
+    return matches[0]
+
+
+def socket_fd(pid, inode):
+    matches = []
+    with os.scandir("/proc/" + str(pid) + "/fd") as directory:
+        for index, entry in enumerate(directory):
+            if index >= 1024:
+                raise external_refusal()
+            try:
+                if os.readlink(entry.path) == "socket:[" + inode + "]":
+                    matches.append(entry.name)
+            except FileNotFoundError:
+                continue
+    if len(matches) != 1 or not matches[0].isdigit():
+        raise external_refusal()
+    return int(matches[0])
+
+
+def native_peer(path, name):
+    path = os.path.realpath(storage_path(path))
+    private_root_path(os.path.dirname(path), directory=True)
+    st = os.lstat(path)
+    if st.st_uid != 0 or st.st_mode & 0o002 or not stat.S_ISSOCK(st.st_mode) or not hasattr(socket, "SO_PEERCRED"):
+        raise external_refusal()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(2)
+        peer.connect(path)
+        pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != 0:
+        raise external_refusal()
+    if pid == 1 and name == "dockerd":
+        # Socket activation is accepted only when native root systemd owns the
+        # listener and the resolved dockerd demonstrably holds that same socket.
+        exe = os.stat("/proc/1/exe")
+        if (bounded_read("/proc/1/comm", 64).strip() != b"systemd"
+                or os.path.basename(os.readlink("/proc/1/exe")) != "systemd"
+                or exe.st_uid != 0 or exe.st_mode & 0o022):
+            raise external_refusal()
+        main_pid = command(["systemctl", "show", "docker.service", "-p", "MainPID", "--value"]).strip()
+        if not main_pid.isdigit():
+            raise external_refusal()
+        pid = int(main_pid)
+    process = process_record(pid, name)
+    inode = listening_socket(bounded_read("/proc/" + str(pid) + "/net/unix", 2 * 1024 * 1024), path)
+    process["socket"] = {"path": path, "inode": inode, "fd": socket_fd(pid, inode)}
+    return process
+
+
+def docker_endpoint():
+    endpoint = os.environ.get("DOCKER_HOST") if not os.environ.get("DOCKER_CONTEXT") else None
+    endpoint = endpoint or json.loads(command([
+        "docker", "context", "inspect", "--format", "{{json .Endpoints.docker.Host}}",
+    ]))
+    if not isinstance(endpoint, str) or not endpoint.startswith("unix://"):
+        raise external_refusal()
+    return storage_path(endpoint[7:])
+
+
+def storage_mounts(raw, roots):
+    selected = []
+    for line in raw.decode("utf-8").splitlines():
+        fields = line.split()
+        if len(fields) < 10 or "-" not in fields:
+            raise external_refusal()
+        mount = fields[4]
+        if any(mount == path or path.startswith(mount.rstrip("/") + "/")
+               or mount.startswith(path + "/") for path in roots):
+            if "\\" in mount:
+                raise external_refusal()
+            # Unknown submounts below the verified roots need separate proof.
+            if any(mount.startswith(path + "/") for path in roots) and mount not in roots:
+                raise external_refusal()
+            selected.append(fields[2:])
+    if not selected:
+        raise external_refusal()
+    return hashlib.sha256(json.dumps(selected, sort_keys=True).encode()).hexdigest()
+
+
+def live_external_identity(info):
+    if info.get("Driver") != "overlayfs" or ["driver-type", "io.containerd.snapshotter.v1"] not in info.get("DriverStatus", []):
+        raise external_refusal()
+    dockerd = native_peer(docker_endpoint(), "dockerd")
+    containerd = native_peer((info.get("Containerd") or {}).get("Address"), "containerd")
+    namespaces = [os.stat("/proc/" + str(proc["pid"]) + "/ns/net") for proc in (dockerd, containerd)]
+    host_ns = os.stat("/proc/self/ns/net")
+    if any((item.st_dev, item.st_ino) != (host_ns.st_dev, host_ns.st_ino) for item in namespaces):
+        raise external_refusal()
+    root = storage_path(info["DockerRootDir"])
+    private_root_path(root, directory=True)
+    for proc in (dockerd, containerd):
+        actual = os.stat("/proc/" + str(proc["pid"]) + "/root" + root)
+        local = os.stat(root)
+        if (actual.st_dev, actual.st_ino) != (local.st_dev, local.st_ino):
+            raise external_refusal()
+    return dockerd, containerd
+
+
+def prepare_external_storage(info):
+    if os.geteuid() != 0 or not external_containerd(info) or os.path.exists("/.dockerenv"):
+        raise external_refusal()
+    check_builder()
+    dockerd, containerd = live_external_identity(info)
+    address = info["Containerd"]["Address"]
+    report = command(["ctr", "--address", address, "plugins", "ls", "-d"])
+    roots = external_plugin_paths(report)
+    mount_path = "/proc/" + str(containerd["pid"]) + "/mountinfo"
+    mounts = storage_mounts(bounded_read(mount_path, 2 * 1024 * 1024), roots)
+    stores = []
+    for path in roots:
+        st = private_root_path(path, directory=True)
+        actual = os.stat("/proc/" + str(containerd["pid"]) + "/root" + path)
+        if (actual.st_dev, actual.st_ino) != (st.st_dev, st.st_ino):
+            raise external_refusal()
+        stores.append({"path": path, "device": st.st_dev, "inode": st.st_ino})
+    # Never place files in containerd-managed content/snapshot/metadata trees.
+    # This RC covers only stores on the same filesystem as this fixed private
+    # administrative location; other layouts remain explicitly unsupported.
+    marker_dir = "/var/lib/aava-update-storage"
+    if any(marker_dir == root or marker_dir.startswith(root + "/") for root in roots):
+        raise external_refusal()
+    private_root_path("/var/lib", directory=True)
+    try:
+        os.mkdir(marker_dir, 0o700)
+        os.chmod(marker_dir, 0o700)
+    except FileExistsError:
+        pass
+    st = private_root_path(marker_dir, directory=True)
+    if any(item["device"] != st.st_dev for item in stores):
+        raise external_refusal()
+    marker_path = marker_dir + "/" + hashlib.sha256(info["ID"].encode()).hexdigest() + ".capacity"
+    try:
+        fd = os.open(marker_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+    except FileExistsError:
+        pass
+    else:
+        os.fchmod(fd, 0o400)
+        os.fsync(fd)
+        os.close(fd)
+    marker_st = private_root_path(marker_path)
+    if not stat.S_ISREG(marker_st.st_mode) or marker_st.st_size != 0 or marker_st.st_dev != st.st_dev:
+        raise external_refusal()
+    marker = {"path": marker_path, "device": marker_st.st_dev, "inode": marker_st.st_ino}
+    if live_external_identity(info) != (dockerd, containerd) or storage_mounts(bounded_read(mount_path, 2 * 1024 * 1024), roots) != mounts:
+        raise external_refusal()
+    if external_plugin_paths(command(["ctr", "--address", address, "plugins", "ls", "-d"])) != roots:
+        raise external_refusal()
+    evidence = {"version": 1, "engine_id": info["ID"], "docker_root": info["DockerRootDir"],
+                "address": address, "boot": bounded_read("/proc/sys/kernel/random/boot_id", 128).decode().strip(),
+                "dockerd": dockerd, "containerd": containerd, "stores": stores, "marker": marker, "mounts": mounts}
+    destination = info["DockerRootDir"] + "/" + EXTERNAL_EVIDENCE
+    temporary = destination + "." + uuid.uuid4().hex
+    fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o400)
+    try:
+        os.fchmod(fd, 0o400)
+        with os.fdopen(fd, "w") as stream:
+            json.dump(evidence, stream, sort_keys=True)
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, destination)
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+    return {"evidence": destination, "stores": len(stores), "capacity_cached": False}
+
+
+def validate_external_evidence(value, info):
+    try:
+        if (set(value) != {"version", "engine_id", "docker_root", "address", "boot", "dockerd", "containerd", "stores", "marker", "mounts"}
+                or value["version"] != 1 or value["engine_id"] != info["ID"]
+                or value["docker_root"] != info["DockerRootDir"] or value["address"] != info["Containerd"]["Address"]
+                or not external_containerd(info) or len(value["stores"]) != 5):
+            raise external_refusal()
+        for proc in (value["dockerd"], value["containerd"]):
+            if (set(proc) != {"pid", "start", "cmdline", "exe_device", "exe_inode", "exe_path", "socket"}
+                    or type(proc["pid"]) is not int or proc["pid"] <= 1
+                    or not re.fullmatch(r"[0-9]+", proc["start"])
+                    or not re.fullmatch(r"[a-f0-9]{64}", proc["cmdline"])):
+                raise external_refusal()
+            storage_path(proc["exe_path"])
+            sock = proc["socket"]
+            if (set(sock) != {"path", "inode", "fd"} or type(sock["fd"]) is not int
+                    or sock["fd"] < 0 or sock["fd"] >= 1048576 or not re.fullmatch(r"[0-9]+", sock["inode"])):
+                raise external_refusal()
+            storage_path(sock["path"])
+        if not re.fullmatch(r"[a-f0-9]{64}", value["mounts"]) or not re.fullmatch(r"[a-f0-9-]{36}", value["boot"]):
+            raise external_refusal()
+        for item in value["stores"]:
+            if (set(item) != {"path", "device", "inode"} or type(item["device"]) is not int
+                    or type(item["inode"]) is not int or item["device"] < 0 or item["inode"] <= 0
+                    or not storage_path(item["path"])):
+                raise external_refusal()
+        if len({item["path"] for item in value["stores"]}) != 5:
+            raise external_refusal()
+        marker = value["marker"]
+        expected_marker = "/var/lib/aava-update-storage/" + hashlib.sha256(info["ID"].encode()).hexdigest() + ".capacity"
+        if (set(marker) != {"path", "device", "inode"} or marker["path"] != expected_marker
+                or type(marker["device"]) is not int or type(marker["inode"]) is not int or marker["inode"] <= 0
+                or any(item["device"] != marker["device"] for item in value["stores"])):
+            raise external_refusal()
+    except (KeyError, TypeError, ValueError):
+        raise external_refusal() from None
+    return value
+
+
+def read_external_evidence(path, info):
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        item = os.fstat(fd)
+        if item.st_uid != 0 or item.st_mode & 0o022 or not stat.S_ISREG(item.st_mode) or item.st_size > 16384:
+            raise external_refusal()
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            value = json.loads(stream.read(16385))
+    finally:
+        os.close(fd)
+    return validate_external_evidence(value, info)
+
+
+def verify_external_runtime(evidence, prefix=""):
+    # prefix is an internal helper layout, never a user-selected filesystem.
+    boot = prefix + "/boot" if prefix else "/proc/sys/kernel/random/boot_id"
+    if bounded_read(boot, 128).decode().strip() != evidence["boot"]:
+        raise external_refusal()
+    for name in ("dockerd", "containerd"):
+        proc = evidence[name]
+        base = prefix + "/" + name if prefix else "/proc/" + str(proc["pid"])
+        raw = bounded_read(base + "/stat", 4096)
+        if process_start(raw) != proc["start"]:
+            raise external_refusal()
+        if hashlib.sha256(bounded_read(base + "/cmdline")).hexdigest() != proc["cmdline"]:
+            raise external_refusal()
+        exe = os.stat(base + "/exe")
+        if not prefix:
+            disk_exe = os.stat(proc["exe_path"], follow_symlinks=False)
+            if (disk_exe.st_dev, disk_exe.st_ino) != (exe.st_dev, exe.st_ino):
+                raise external_refusal()
+        if (exe.st_dev, exe.st_ino) != (proc["exe_device"], proc["exe_inode"]):
+            raise external_refusal()
+        net_path = base + "/net-unix" if prefix else base + "/net/unix"
+        if listening_socket(bounded_read(net_path, 2 * 1024 * 1024), proc["socket"]["path"]) != proc["socket"]["inode"]:
+            raise external_refusal()
+    roots = [item["path"] for item in evidence["stores"]]
+    mount_path = prefix + "/mountinfo" if prefix else "/proc/" + str(evidence["containerd"]["pid"]) + "/mountinfo"
+    if storage_mounts(bounded_read(mount_path, 2 * 1024 * 1024), roots) != evidence["mounts"]:
+        raise external_refusal()
+    item = evidence["marker"]
+    path = prefix + "/marker" if prefix else item["path"]
+    st = os.stat(path, follow_symlinks=False)
+    if (st.st_uid != 0 or st.st_mode & 0o022 or not stat.S_ISREG(st.st_mode)
+            or st.st_size != 0 or (st.st_dev, st.st_ino) != (item["device"], item["inode"])):
+        raise external_refusal()
+    return [{"device": st.st_dev, "free": free(path)}]
+
+
+def measure_external_host(info, project):
+    # Docker-group users can query the native socket but normally cannot read
+    # the root-owned engine-id/evidence or stat /proc/root/exe. A helper can read
+    # those files, but only accept its result after independent local identity
+    # checks; a remote daemon with an identically named checkout is insufficient.
+    endpoint = os.path.realpath(docker_endpoint())
+    if not hasattr(socket, "SO_PEERCRED"):
+        raise external_refusal()
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as peer:
+        peer.settimeout(2)
+        peer.connect(endpoint)
+        pid, uid, _ = struct.unpack("3i", peer.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, 12))
+    if uid != 0 or pid < 1:
+        raise external_refusal()
+    comm = bounded_read("/proc/" + str(pid) + "/comm", 64).strip()
+    if comm != b"dockerd" and not (pid == 1 and comm == b"systemd"):
+        raise external_refusal()
+    measured = measure_web(info, project)
+    evidence = validate_external_evidence(measured.pop("_external_identity", None), info)
+    if (bounded_read("/proc/sys/kernel/random/boot_id", 128).decode().strip() != evidence["boot"]
+            or evidence["dockerd"]["socket"]["path"] != endpoint
+            or (pid > 1 and pid != evidence["dockerd"]["pid"])):
+        raise external_refusal()
+    local_project = os.stat(project, follow_symlinks=False)
+    if (local_project.st_dev, local_project.st_ino) != (measured["project_device"], measured["project_inode"]):
+        raise external_refusal()
+    for name in ("dockerd", "containerd"):
+        proc = evidence[name]
+        base = "/proc/" + str(proc["pid"])
+        if (process_start(bounded_read(base + "/stat", 4096)) != proc["start"]
+                or hashlib.sha256(bounded_read(base + "/cmdline")).hexdigest() != proc["cmdline"]
+                or listening_socket(bounded_read(base + "/net/unix", 2 * 1024 * 1024), proc["socket"]["path"]) != proc["socket"]["inode"]):
+            raise external_refusal()
+    return measured
+
+
+def check_storage_shape(info):
+    if info.get("Driver") not in {"overlay2", "overlayfs", "fuse-overlayfs"}:
+        raise Refusal(
+            "Update preflight: this Docker storage driver is not covered by the planning allowance. Verify build and snapshot capacity on the actual storage backend before using the normal host recovery procedure."
+        )
+    if external_containerd(info) and (info.get("Driver") != "overlayfs" or ["driver-type", "io.containerd.snapshotter.v1"] not in info.get("DriverStatus", [])):
+        raise Refusal("Update preflight: external containerd snapshotter/driver identity is unsupported or unknown; no update started.")
+
+
+
+def run(project, services):
+    web = os.environ.get("AAVA_PREFLIGHT_WEB") == "1"
+    if web:
+        info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
+        require_web_version(info)
+        check_builder()
+    else:
+        check_builder()
+        info = json.loads(command(["docker", "info", "--format", "{{json .}}"]))
+    check_storage_shape(info)
+    if os.environ.get("AAVA_PREFLIGHT_WEB") == "1":
+        # A Web refusal must not repeat the same three helpers or fall back to
+        # the Admin container's root filesystem.
+        measured = measure_web(info, project)
+    else:
+        try:
+            measured = measure_local(info, project)
+        except (OSError, KeyError, ValueError, Refusal) as error:
+            if os.path.exists("/.dockerenv"):
+                measured = measure_web(info, project)
+            elif external_containerd(info):
+                measured = measure_external_host(info, project)
+            elif isinstance(error, Refusal):
+                raise
+            else:
+                raise Refusal(_host_identity_guidance()) from error
+    measured.pop("_external_identity", None)
+    required = requirements(services)
+    if measured.get("same_filesystem"):
+        required["disk"] += measured.get("snapshot_required", 2 * G)
+    assess(required, measured)
+    if os.environ.get("AAVA_PREFLIGHT_WEB") != "1":
+        check_spool(project)
+    return measured
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--project")
+    parser.add_argument("--helper", choices=["measure", "spool", "spool-only", "storage-discover"])
+    parser.add_argument("--expected-id", default="")
+    parser.add_argument("--services", default="")
+    parser.add_argument("--prepare-external-storage", action="store_true")
+    parser.add_argument("--storage-info", default="")
+    parser.add_argument("--storage-evidence-digest", default="")
+    args = parser.parse_args()
+    try:
+        if args.helper:
+            print(json.dumps(helper(args.helper, args.expected_id, args.storage_info, args.storage_evidence_digest)))
+            return 0
+        if args.prepare_external_storage:
+            print(json.dumps({"ok": True, "prepared": prepare_external_storage(json.loads(command(["docker", "info", "--format", "{{json .}}"]))) }))
+            return 0
+        if not args.project:
+            raise Refusal("Installation project path is required")
+        print(
+            json.dumps(
+                {
+                    "ok": True,
+                    "measured": run(
+                        args.project, [s for s in args.services.split(",") if s]
+                    ),
+                }
+            )
+        )
+    except Refusal as e:
+        print(json.dumps({"ok": False, "detail": str(e)}))
+        return 2
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        print(json.dumps({"ok": False, "detail": "Docker host capacity or job-directory access could not be verified. Check the installation host and retry."}))
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

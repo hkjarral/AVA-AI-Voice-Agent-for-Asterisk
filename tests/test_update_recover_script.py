@@ -415,10 +415,19 @@ def test_update_recover_tracked_repair_preserves_runtime_parent_ownership(tmp_pa
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_chown_calls = []\n"
         "def _record_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    _chown_calls.append(os.fsdecode(name))\n"
-        "os.chown = _record_chown\n",
+        "os.fchown = lambda fd, uid, gid: _chown_calls.append(_fd_name(fd))\n",
         1,
     )
     instrumented_source += "\nprint(json.dumps(_chown_calls))\n"
@@ -483,15 +492,24 @@ def test_update_recover_grants_and_records_protected_root_access(tmp_path: Path)
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_chmod_calls = []\n"
-        "_real_chmod = os.chmod\n"
+        "_real_fchmod = os.fchmod\n"
         "def _ignore_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    return None\n"
-        "def _record_chmod(name, mode, *, dir_fd=None, follow_symlinks=True):\n"
-        "    _chmod_calls.append([os.fsdecode(name), mode])\n"
-        "    _real_chmod(name, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)\n"
-        "os.chown = _ignore_chown\n"
-        "os.chmod = _record_chmod\n",
+        "def _record_fchmod(fd, mode):\n"
+        "    _chmod_calls.append([_fd_name(fd), mode])\n"
+        "    _real_fchmod(fd, mode)\n"
+        "os.fchown = lambda fd, uid, gid: None\n"
+        "os.fchmod = _record_fchmod\n",
         1,
     )
     instrumented_source += "\nprint(json.dumps(_chmod_calls))\n"
@@ -539,15 +557,24 @@ def test_update_recover_respects_permission_class_precedence(tmp_path: Path) -> 
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_chmod_calls = []\n"
-        "_real_chmod = os.chmod\n"
+        "_real_fchmod = os.fchmod\n"
         "def _ignore_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    return None\n"
-        "def _record_chmod(name, mode, *, dir_fd=None, follow_symlinks=True):\n"
-        "    _chmod_calls.append([os.fsdecode(name), mode])\n"
-        "    _real_chmod(name, mode, dir_fd=dir_fd, follow_symlinks=follow_symlinks)\n"
-        "os.chown = _ignore_chown\n"
-        "os.chmod = _record_chmod\n",
+        "def _record_fchmod(fd, mode):\n"
+        "    _chmod_calls.append([_fd_name(fd), mode])\n"
+        "    _real_fchmod(fd, mode)\n"
+        "os.fchown = lambda fd, uid, gid: None\n"
+        "os.fchmod = _record_fchmod\n",
         1,
     )
     instrumented_source += "\nprint(json.dumps(_chmod_calls))\n"
@@ -595,6 +622,15 @@ def test_update_recover_uses_acl_instead_of_world_access_for_foreign_protected_r
         "import os\n",
         "import os\n"
         "import json\n"
+        "import sys\n"
+        "def _fd_name(fd):\n"
+        "    target = os.fstat(fd)\n"
+        "    for parent, dirs, files in os.walk(sys.argv[1]):\n"
+        "        for path in [parent] + [os.path.join(parent, n) for n in files]:\n"
+        "            value = os.stat(path)\n"
+        "            if (value.st_dev, value.st_ino) == (target.st_dev, target.st_ino):\n"
+        "                return os.path.basename(path)\n"
+        "    raise AssertionError('unknown fixture descriptor')\n"
         "_run_calls = []\n"
         "def _fake_which(name):\n"
         "    return '/usr/bin/' + name\n"
@@ -605,7 +641,7 @@ def test_update_recover_uses_acl_instead_of_world_access_for_foreign_protected_r
         "    return None\n"
         "def _ignore_chown(name, uid, gid, *, dir_fd=None, follow_symlinks=True):\n"
         "    return None\n"
-        "os.chown = _ignore_chown\n"
+        "os.fchown = lambda fd, uid, gid: None\n"
         "_real_exists = os.path.exists\n"
         "def _fake_exists(path):\n"
         "    if os.fsdecode(path).startswith('/proc/self/fd/'):\n"
@@ -1137,3 +1173,11 @@ validate_args
 
     assert result.returncode == 2
     assert "--stash-untracked requires --local-changes=retain" in result.stderr
+
+
+def test_recovery_help_requires_the_corrected_release_stage() -> None:
+    usage = _script().split("usage() {", 1)[1].split("\nOptions:", 1)[0]
+    assert "verified corrected 7.7.6 or 8.x release or RC tag" in usage
+    assert "REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG" in usage
+    assert "Do not use the v7.7.5 script or substitute main" in usage
+    assert "AAVA_RECOVERY_REF=v7.7.5" not in usage

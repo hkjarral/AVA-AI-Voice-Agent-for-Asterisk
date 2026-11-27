@@ -76,6 +76,129 @@ const jobReads = (id: string) => vi.mocked(axios.get).mock.calls.filter(([url]) 
 const tick = async () => act(async () => { await poll?.(); });
 const readFailure = (status: number) => Object.assign(new Error(`Synthetic HTTP ${status}`), { isAxiosError: true, response: { status, data: {} } });
 
+const ownershipError = 'ERR: checkout owner UID 1000 differs from Git metadata owner UID 0 at /synthetic/install/.git/index; use host CLI recovery';
+
+describe('specific ownership recovery', () => {
+  it.each(['Git metadata', 'updater state'])('shows the notice for the exact %s preview refusal', async kind => {
+    loadPlan = async () => { throw {isAxiosError:true,response:{status:500,data:{detail:ownershipError.replace('Git metadata',kind)}}}; };
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button',{name:'Check updates'}));
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(proceed()).toBeDisabled();
+    expect(screen.queryByRole('button',{name:'Copy recovery commands'})).not.toBeInTheDocument();
+  });
+
+  it('does not reconcile a definite refusal into an unrelated old job', async () => {
+    vi.mocked(axios.post).mockRejectedValue({isAxiosError:true,response:{status:500,data:{detail:ownershipError}}});
+    render(<UpdatesPage />);
+    await check();
+    fireEvent.click(proceed());
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(axios.get).not.toHaveBeenCalledWith('/api/system/updates/history', expect.objectContaining({params:{limit:25}}));
+    expect(localStorage.getItem('aava_update_job_id')).toBeNull();
+  });
+
+  it.each(['success','cancelled'])('ignores an old ownership line on a %s job', async status => {
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{...failedJob,status},log_tail:ownershipError}});
+    render(<UpdatesPage />);
+    await screen.findByText('Live output (tail)');
+    await tick();
+    expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
+  });
+
+  it('keeps a delayed ownership refusal bound to the submitted release stage',async()=>{
+    loadStatus=async()=>({data:{local:{head_sha:'synthetic-old'},remote:{latest_tag:'v7.7.6'}}});
+    const submission=deferred<Reply>();
+    vi.mocked(axios.post).mockReturnValueOnce(submission.promise);
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button',{name:'Check updates'}));
+    await screen.findByText('synthetic-v7.7.6');
+    fireEvent.click(proceed());
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
+    main();
+    await screen.findByText('synthetic-main');
+    await flush(()=>submission.reject({isAxiosError:true,response:{status:500,data:{detail:ownershipError}}}));
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(screen.getByRole('combobox',{name:'Recovery target'})).toHaveValue('7.7.6');
+  });
+});
+
+describe('verified stopped-job acknowledgement', () => {
+  const pending = (state='stopped',canCancel=true) => ({...failedJob,status:'stale',recorded_status:'starting',
+    control_version:'a'.repeat(64),runner_reconciliation:{state,can_cancel:canCancel,detail:'Synthetic current observation'}});
+
+  it.each(['running','unknown'])('offers no stopped acknowledgement for %s evidence',async state=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending(state,false)}});
+    render(<UpdatesPage />);
+    await screen.findByText('Synthetic current observation');
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+  });
+
+  it('refreshes absence proof before the exact confirmation and writes once',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending()}});
+    vi.mocked(axios.post).mockResolvedValue({data:{job:{...pending(),status:'cancelled',recorded_status:'cancelled'}}});
+    render(<UpdatesPage />);
+    const action=await screen.findByRole('button',{name:'Mark this update as stopped'});
+    fireEvent.click(action);fireEvent.click(action);
+    await waitFor(()=>expect(axios.post).toHaveBeenCalledTimes(1));
+    expect(mocks.confirm).toHaveBeenCalledWith(expect.objectContaining({description:'Mark this update as stopped. AVA has checked that no updater is running. Your installation is not changed by this.'}));
+    expect(axios.post).toHaveBeenCalledWith('/api/system/updates/jobs/old-job/cancel',{expected_state:'a'.repeat(64)});
+    expect(jobReads('old-job').length).toBeGreaterThanOrEqual(2);
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+  });
+
+  it('refuses confirmation when the fresh observation no longer proves absence',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    let reads=0;
+    loadJob=async()=>({data:{job:++reads===1?pending():pending('unknown',false)}});
+    render(<UpdatesPage />);
+    fireEvent.click(await screen.findByRole('button',{name:'Mark this update as stopped'}));
+    await waitFor(()=>expect(reads).toBe(2));
+    expect(mocks.confirm).not.toHaveBeenCalled();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it.each([['stopped','stale'],['unknown','starting']])('does not imply a running update from %s evidence and provides host recovery', async (state,status)=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{...pending(state,state==='stopped'),status}}});
+    const view=render(<UpdatesPage />);
+    await screen.findByText('Synthetic current observation');
+    expect(screen.queryByRole('button',{name:'Update running…'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'Update status unconfirmed'})).toBeDisabled();
+    expect(view.container.querySelector('.animate-spin')).toBeNull();
+    expect(screen.getByText('Status unconfirmed').parentElement?.querySelector('.lucide-circle-x')).toBeNull();
+    expect(screen.getByRole('link',{name:'Follow interrupted update recovery'})).toHaveAttribute('href',expect.stringContaining('UPGRADE_7_7_6.md#follow-an-interrupted-update'));
+  });
+
+  it.each([409,503])('keeps stopped acknowledgement unconfirmed after HTTP %s without repeating it',async status=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending()}});
+    vi.mocked(axios.post).mockRejectedValueOnce(readFailure(status));
+    render(<UpdatesPage />);
+    fireEvent.click(await screen.findByRole('button',{name:'Mark this update as stopped'}));
+    await screen.findByRole('alert');
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not cancel after the page unmounts during fresh proof or confirmation',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:pending()}});
+    const confirmation=deferred<boolean>();
+    mocks.confirm.mockReturnValue(confirmation.promise);
+    const view=render(<UpdatesPage />);
+    fireEvent.click(await screen.findByRole('button',{name:'Mark this update as stopped'}));
+    await waitFor(()=>expect(mocks.confirm).toHaveBeenCalledTimes(1));
+    view.unmount();
+    await flush(()=>confirmation.resolve(true));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+});
+
 describe('update preview ownership', () => {
   it('ignores a late release preview after the main preview is ready', async () => {
     const old = deferred<Reply>();
@@ -402,7 +525,7 @@ describe('updater action and job lifecycle', () => {
     else if (change === 'ui') fireEvent.click(screen.getByRole('checkbox', { name: /Update UI too/ }));
     else fireEvent.change(screen.getByLabelText('Agent CLI install path'), { target: { value: '/synthetic/changed-agent' } });
     await flush(() => submission.reject(readFailure(503)));
-    await screen.findByText('Update to v-fixture failed: Synthetic HTTP 503');
+    await screen.findByText('Update to v-fixture startup unconfirmed: Synthetic HTTP 503');
     expect(proceed()).toBeEnabled();
     expect(axios.post).toHaveBeenCalledTimes(1);
   });
@@ -488,6 +611,22 @@ describe('updater metadata ownership', () => {
 });
 
 describe('uncertain submission recovery', () => {
+  it.each(['update','rollback'] as const)('follows a durable %s intent after actual 503 uncertainty without claiming failure or repeating',async action=>{
+    render(<UpdatesPage />);
+    await check();
+    loadHistory=async()=>({data:{jobs:[{job_id:'reserved-job',status:'stale',recorded_status:'starting',stale:true},failedJob]}});
+    loadJob=async id=>({data:{job:{job_id:id,status:'starting',recorded_status:'starting',runner_reconciliation:{state:'unknown',can_cancel:false,detail:'Synthetic uncertain runner'}}}});
+    const error=readFailure(503);
+    error.response.data={detail:'Runner startup is unconfirmed for job reserved-job. Follow this job in Recent Runs.'};
+    vi.mocked(axios.post).mockRejectedValueOnce(error);
+    fireEvent.click(action==='update'?proceed():screen.getByRole('button',{name:'Rollback'}));
+    await screen.findByText('Synthetic uncertain runner');
+    expect(localStorage.getItem('aava_update_job_id')).toBe('reserved-job');
+    expect(screen.queryByText(/(?:Update to|Rollback from).* failed:/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button',{name:'Update status unconfirmed'})).toBeDisabled();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+  });
   it.each(['update', 'rollback'] as const)('follows the unique active server job after a lost %s response', async action => {
     render(<UpdatesPage />);
     await check();
@@ -565,7 +704,7 @@ describe('uncertain submission recovery', () => {
     };
     vi.mocked(axios.post).mockRejectedValueOnce(readFailure(503));
     fireEvent.click(proceed());
-    await screen.findByText('Update to v-fixture failed: Synthetic HTTP 503');
+    await screen.findByText('Update to v-fixture startup unconfirmed: Synthetic HTTP 503');
     expect(localStorage.getItem('aava_update_job_id')).toBeNull();
     expect(axios.post).toHaveBeenCalledTimes(1);
     expect(proceed()).toBeEnabled();
@@ -584,7 +723,7 @@ describe('uncertain submission recovery', () => {
     fireEvent.click(proceed());
     expect(axios.post).toHaveBeenCalledTimes(1);
     await flush(() => history.resolve({ data: { jobs: [] } }));
-    await screen.findByText(/Update to v-fixture failed/);
+    await screen.findByText(/Update to v-fixture startup unconfirmed/);
   });
 
   it('aborts reconciliation and ignores a late history reply after unmount', async () => {
