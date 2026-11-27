@@ -6394,17 +6394,16 @@ def _run_updater_ephemeral(
             pass
 
 
+_STABLE_RELEASE_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
 def _parse_semver_tag(tag: str) -> Optional[tuple[int, int, int]]:
-    tag = (tag or "").strip()
-    if not tag.startswith("v"):
+    # The whole refname must be a stable release: selected tags are later used
+    # in helper commands, and Git refnames may contain shell metacharacters.
+    match = _STABLE_RELEASE_TAG.fullmatch(tag or "")
+    if not match:
         return None
-    parts = tag[1:].split(".")
-    if len(parts) < 3:
-        return None
-    try:
-        return int(parts[0]), int(parts[1]), int(parts[2])
-    except Exception:
-        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def _select_latest_v_tag(ls_remote_text: str) -> Optional[dict]:
@@ -6943,10 +6942,12 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
     tag = latest["tag"]
     tag_sha = latest["sha"]
 
+    # Values are data, even after strict tag selection.
+    tag_refspec = shlex.quote(f"refs/tags/{tag}:refs/tags/{tag}")
     rel_cmd = (
         "cd \"$PROJECT_ROOT\"; "
-        f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin refs/tags/{tag}:refs/tags/{tag} >/dev/null 2>&1 || true; "
-        f"head='{head_sha.strip()}'; target='{tag_sha.strip()}'; "
+        f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
+        f"head={shlex.quote(head_sha.strip())}; target={shlex.quote(str(tag_sha or '').strip())}; "
         "git -c safe.directory=\"$PROJECT_ROOT\" cat-file -e \"$target^{commit}\" >/dev/null 2>&1 || { echo unknown; exit 0; }; "
         "if [ \"$head\" = \"$target\" ]; then echo equal; exit 0; fi; "
         "git -c safe.directory=\"$PROJECT_ROOT\" merge-base --is-ancestor \"$head\" \"$target\" >/dev/null 2>&1 && { echo behind; exit 0; }; "
@@ -6993,8 +6994,8 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin refs/tags/{tag}:refs/tags/{tag} >/dev/null 2>&1 || true; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" show {tag}:CHANGELOG.md 2>/dev/null || true"
+                f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
+                f"git -c safe.directory=\"$PROJECT_ROOT\" show {shlex.quote(tag + ':CHANGELOG.md')} 2>/dev/null || true"
             ),
             timeout_sec=20,
             prefer_pull_ref="latest",

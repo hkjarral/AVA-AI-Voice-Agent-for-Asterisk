@@ -12,6 +12,76 @@ import pytest
 
 from api import system
 
+HOSTILE_TAGS = [
+    "v999.0.0.$(touch${IFS}injected)",
+    "v999.0.0.;touch${IFS}injected",
+    "v999.0.0.|printf${IFS}injected",
+    "v999.0.0.&printf${IFS}injected",
+    "v999.0.0.`touch${IFS}injected`",
+    "v999.0.0.'quoted'",
+    'v999.0.0."quoted"',
+    "v999.0.0.4",
+]
+
+
+@pytest.mark.parametrize("tag", HOSTILE_TAGS)
+def test_release_selection_ignores_entire_nonstable_refname(tag):
+    subprocess.run(["git", "check-ref-format", "refs/tags/" + tag], check=True, capture_output=True)
+    stable = "a" * 40 + "\trefs/tags/v1.0.0\n"
+    hostile = "b" * 40 + "\trefs/tags/" + tag + "\n"
+    hostile += "c" * 40 + "\trefs/tags/" + tag + "^{}\n"
+    assert system._select_latest_v_tag(stable + hostile) == {"tag": "v1.0.0", "sha": "a" * 40}
+    assert system._select_latest_v_tag(hostile) is None
+
+
+@pytest.mark.parametrize("peeled_first", [False, True])
+def test_release_selection_keeps_valid_numeric_order_and_annotated_tag(peeled_first):
+    object_ref = "b" * 40 + "\trefs/tags/v1.10.0\n"
+    peeled_ref = "c" * 40 + "\trefs/tags/v1.10.0^{}\n"
+    text = "a" * 40 + "\trefs/tags/v1.9.9\n"
+    text += peeled_ref + object_ref if peeled_first else object_ref + peeled_ref
+    assert system._select_latest_v_tag(text) == {"tag": "v1.10.0", "sha": "c" * 40}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("field", ["head", "target", "tag"])
+async def test_status_shell_interpolation_treats_values_as_data(monkeypatch, tmp_path, field):
+    root = tmp_path / "project"
+    root.mkdir()
+    binary = tmp_path / "bin"
+    binary.mkdir()
+    git = binary / "git"
+    git.write_text("#!/bin/sh\nfor arg do\ncase \"$arg\" in\n"
+                   "cat-file) exit 1;;\n"
+                   "show) printf '## [0.0.2] - 2000-01-01\\n'; exit 0;;\n"
+                   "esac\ndone\nexit 0\n")
+    git.chmod(0o755)
+    head = "x';touch${IFS}injected;#" if field == "head" else "a" * 40
+    target = "x';touch${IFS}injected;#" if field == "target" else "b" * 40
+    calls = []
+
+    def helper(_root, *, command, **_kwargs):
+        calls.append(command)
+        if len(calls) == 1:
+            return 0, f"main\n{head}\nv0.0.1\nv0.0.1\n"
+        if len(calls) == 2:
+            return 0, f"{target}\trefs/tags/v0.0.2\n"
+        result = subprocess.run(["bash", "-c", command], cwd=root, capture_output=True, text=True,
+                                env={**os.environ, "PROJECT_ROOT": str(root),
+                                     "PATH": str(binary) + os.pathsep + os.environ["PATH"]})
+        return result.returncode, result.stdout + result.stderr
+
+    monkeypatch.setattr(system, "_project_host_root_from_admin_ui_container", lambda: str(root))
+    monkeypatch.setattr(system, "_run_updater_ephemeral", helper)
+    monkeypatch.setattr(system, "_UPDATES_STATUS_CACHE", {})
+    if field == "tag":
+        # Quoting remains a defense even if a future selector returns an opaque tag.
+        monkeypatch.setattr(system, "_select_latest_v_tag", lambda _text: {"tag": HOSTILE_TAGS[0], "sha": target})
+    result = await system.updates_status(check_remote=True, build_updater=True, force=True)
+    assert len(calls) == 4
+    assert not (root / "injected").exists()
+    assert result.error == "Unable to compare local version to remote (offline or missing objects)"
+
 
 def _git(root, *args):
     return subprocess.check_output(["git", "-C", str(root), *args], text=True).strip()
@@ -68,7 +138,8 @@ async def test_remote_status_and_changelog_preserve_git_ownership(monkeypatch, t
     _git(source, "add", "CHANGELOG.md")
     _git(source, "commit", "-qm", "release")
     _git(source, "tag", "v0.0.2")
-    _git(source, "push", "origin", "HEAD", "refs/tags/v0.0.2")
+    _git(source, "tag", HOSTILE_TAGS[0])
+    _git(source, "push", "origin", "HEAD", "refs/tags/v0.0.2", "refs/tags/" + HOSTILE_TAGS[0])
     _git(root, "remote", "add", "origin", str(root / "origin.git"))
     payload = io.BytesIO()
 
@@ -141,6 +212,7 @@ async def test_remote_status_and_changelog_preserve_git_ownership(monkeypatch, t
         monkeypatch.setattr(system, "_UPDATES_STATUS_CACHE", {})
         monkeypatch.setattr(system.docker, "from_env", lambda: Docker())
         result = await system.updates_status(check_remote=True, build_updater=True, force=True)
+        assert run('test ! -e "$PROJECT_ROOT/injected"').returncode == 0
         assert result.error is None
         assert result.update_available is True
         assert result.remote["latest_tag"] == "v0.0.2"

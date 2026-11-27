@@ -163,6 +163,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - Update status checks run Git as the checkout owner and preserve the index while reading local changes and fetching release tags, preventing privileged metadata writes from blocking the next Web update preview.
+- Update checks consider only stable release tags in the exact `vX.Y.Z` form and pass tag and commit values to helper commands as quoted data.
 
 - Dashboard keeps valid Agent slugs visible, resolves legacy pipeline role aliases through their configured base providers, and treats credential files outside Admin's view as unknown. Essential call history remains available when optional response-time measurements reach their separate deadline.
 - Live-status freshness follows the server's declared polling cadence; hidden tabs pause their clocks and fallback polling, and map geometry avoids rebuilding every second. Runtime maps recognize Ollama pipeline adapters, and pre-call enrichment preserves an already captured route until actual selection begins.
