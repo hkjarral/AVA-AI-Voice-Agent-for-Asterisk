@@ -52,6 +52,10 @@ def _number(value):
 def _roster():
     with _agent_reader() as db:
         if db is None: raise FileNotFoundError('Agent roster unavailable')
+        # Name joins are optional; a locked roster must not hold call history.
+        db.execute('PRAGMA busy_timeout=250')
+        deadline=time.monotonic()+.25
+        db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
         return [dict(row) for row in db.execute('SELECT slug,display_name,provider,extra_json,is_active FROM agents ORDER BY slug LIMIT 10001')]
 
 
@@ -392,7 +396,8 @@ def _history(path, since, until, minutes, roster, principal):
         return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent},buckets
 
 
-def overview(principal, minutes=5, *, now=None):
+def overview(principal, minutes=5, *, now=None, section='all'):
+    if section not in {'all','history','agents'}: raise ValueError('Unknown Overview section')
     if minutes not in (5,30): raise ValueError('Arrivals window must be 5 or 30 minutes')
     until=(now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
     since=until-timedelta(hours=24)
@@ -401,13 +406,22 @@ def overview(principal, minutes=5, *, now=None):
         if len(roster)>10000: raise ValueError('Roster exceeds bound')
     except (OSError,sqlite3.Error,ValueError): roster=None
     agents={'state':'unavailable','enabled':None,'disabled':None,'total':None,'issues':None,'rows':[]}
-    if roster is not None:
-        try: agents=agent_catalog(roster,effective_config())
+    if section != 'history' and roster is not None:
+        try:
+            config=effective_config()
         except Exception:
-            agents=agent_catalog(roster,{'providers':{},'pipelines':{}})
-            agents['issues']=None
-            agents['issues_state']='unavailable'
-            for row in agents['rows']: row['issues']=[]
+            try:
+                agents=agent_catalog(roster,{'providers':{},'pipelines':{}})
+                agents['issues']=None
+                agents['issues_state']='unavailable'
+                for row in agents['rows']: row['issues']=[]
+            except Exception:
+                pass  # This section stays unavailable; independent history remains usable.
+        else:
+            try: agents=agent_catalog(roster,config)
+            except Exception: pass
+    if section == 'agents':
+        return {'observed_at':_iso(until),'agents':agents}
     state='unavailable' if principal.has('calls.read') else 'forbidden'
     history={'state':state,'total':None,'outcomes':None,
              'duration':{'average_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
@@ -418,5 +432,7 @@ def overview(principal, minutes=5, *, now=None):
             history,buckets=_history(Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db'),since,until,minutes,roster or [],principal)
             arrivals.update(state='ready',buckets=buckets)
         except (OSError,sqlite3.Error,ValueError,TypeError): pass
-    return {'window':{'since':_iso(since),'until':_iso(until),'hours':24,'timezone':'UTC'},
-            'observed_at':_iso(until),'history':history,'arrivals':arrivals,'agents':agents}
+    result={'window':{'since':_iso(since),'until':_iso(until),'hours':24,'timezone':'UTC'},
+            'observed_at':_iso(until),'history':history,'arrivals':arrivals}
+    if section == 'all': result['agents']=agents
+    return result

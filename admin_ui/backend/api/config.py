@@ -292,7 +292,7 @@ def _assert_no_duplicate_yaml_keys(
     visiting: Optional[set[int]] = None,
 ) -> None:
     """
-    Detect duplicate mapping keys before calling yaml.safe_load().
+    Detect duplicate mapping keys before constructing a safe YAML document.
 
     We avoid yaml.load() here to keep CodeQL happy while still enforcing our
     "no duplicate keys" constraint for Admin UI config edits.
@@ -347,10 +347,18 @@ def _assert_no_duplicate_yaml_keys(
 
 
 def _safe_load_no_duplicates(content: str):
-    node = yaml.compose(content, Loader=yaml.SafeLoader)
-    if node is not None:
+    # Both implementations use SafeConstructor; validate the composed graph before
+    # construction so aliases and duplicate keys retain the same strict behavior.
+    loader_type = getattr(yaml, "CSafeLoader", yaml.SafeLoader) if getattr(yaml, "__with_libyaml__", False) else yaml.SafeLoader
+    loader = loader_type(content)
+    try:
+        node = loader.get_single_node()
+        if node is None:
+            return None
         _assert_no_duplicate_yaml_keys(node)
-    return yaml.safe_load(content)
+        return loader.construct_document(node)
+    finally:
+        loader.dispose()
 
 
 class _RecursiveConfigAliasError(ValueError):

@@ -1,17 +1,17 @@
 import DashboardCard from '../../components/dashboard/DashboardCard';
-import type { Overview } from './types';
+import type { Overview, OverviewCardData } from './types';
 const value = (n: number | null | undefined) => n == null ? 'Unavailable' : n.toLocaleString();
 const duration = (n: number | null | undefined) => n == null ? 'No samples yet' : `${Math.floor(Math.round(n) / 60)}m ${Math.round(n) % 60}s`;
-export function OverviewCards({ data, activeCalls, observedAt, minutes, setMinutes, loading = false, activeLoading = false, arrivalData, arrivalsLoading = false }: {
-    arrivalData?: Overview['arrivals'] | null; arrivalsLoading?: boolean; loading?: boolean; activeLoading?: boolean; data?: Overview; activeCalls: number | null; observedAt?: string; minutes: 5 | 30; setMinutes: (n: 5 | 30) => void;
+export function OverviewCards({ data, activeCalls, observedAt, minutes, setMinutes, loading = false, agentsLoading = loading, activeLoading = false, arrivalData, arrivalsLoading = false }: {
+    arrivalData?: Overview['arrivals'] | null; arrivalsLoading?: boolean; loading?: boolean; agentsLoading?: boolean; activeLoading?: boolean; data?: OverviewCardData; activeCalls: number | null; observedAt?: string; minutes: 5 | 30; setMinutes: (n: 5 | 30) => void;
 }) {
-    const label = loading ? 'Loading…' : 'Unavailable';
+    const label = agentsLoading ? 'Loading…' : 'Unavailable';
     const metric = (n: number | null | undefined) => n == null ? label : value(n);
-    const history = data?.history.state === 'ready' ? data.history : undefined;
-    const agents = data?.agents.state === 'ready' ? data.agents : undefined;
+    const history = data?.history?.state === 'ready' ? data.history : undefined;
+    const agents = data?.agents?.state === 'ready' ? data.agents : undefined;
     const arrivals = arrivalData === undefined ? data?.arrivals : arrivalData;
     const buckets = !arrivalsLoading && arrivals?.state === 'ready' && arrivals.minutes === minutes ? arrivals.buckets : undefined;
-    const historyLabel = data?.history.state === 'forbidden' ? 'No access' : label;
+    const historyLabel = data?.history?.state === 'forbidden' ? 'No access' : loading ? 'Loading…' : 'Unavailable';
     const historyMetric = (n: number | null | undefined) => n == null ? historyLabel : value(n);
     const max = Math.max(1, ...(buckets?.map(b => b.calls) ?? []));
     const outcomes = [['Completed','completed'],['Transferred','transferred'],['Abandoned','abandoned'],['No response','no_response'],['Failed','failed'],['Unknown','unknown']] as const;
@@ -28,7 +28,7 @@ export function OverviewCards({ data, activeCalls, observedAt, minutes, setMinut
         <DashboardCard title="Conversation quality" description="Last 24 hours · UTC">
             <strong className="text-2xl font-semibold">{history ? history.latency.median_ms == null ? 'Not measured for this agent type' : `${(history.latency.median_ms/1000).toFixed(2)} s` : historyLabel}</strong>
             <p className="text-xs text-muted-foreground">Median observed response latency</p>
-            <p className="mt-1 text-[11px] text-muted-foreground">{history ? `${history.latency.sample_calls} calls · ${history.latency.sample_turns} measured replies` : data?.history.state === 'forbidden' ? 'You do not have access to call history.' : 'Response timings unavailable'}</p>
+            <p className="mt-1 text-[11px] text-muted-foreground">{history ? `${history.latency.sample_calls} calls · ${history.latency.sample_turns} measured replies` : data?.history?.state === 'forbidden' ? 'You do not have access to call history.' : 'Response timings unavailable'}</p>
             <p className="text-[11px] text-muted-foreground">Pipeline calls only · from the start of processing caller speech to first reply audio</p>
             <div className="mt-auto flex justify-between gap-2 pt-2 text-xs"><span>Average duration <strong>{history ? duration(history.duration.average_seconds) : historyLabel}</strong></span><span className="text-muted-foreground">{history ? `${history.duration.sample_calls} measured calls` : ''}</span></div>
         </DashboardCard>

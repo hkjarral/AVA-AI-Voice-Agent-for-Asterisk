@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dashboard loads call summaries independently from Agent configuration checks, so a slow or failed Agent check no longer hides available history. Configuration reads use compiled safe YAML parsing when available and reuse validated data until either file changes, while preserving strict errors and independent caller copies.
+
 - Dashboard and setup status avoid redundant configuration reads and validation while preserving YAML errors, local override deletions, and immediate visibility of edits.
 - Dashboard keeps valid Agent slugs visible, resolves legacy pipeline role aliases through their configured base providers, and treats credential files outside Admin's view as unknown. Essential call history remains available when optional response-time measurements reach their separate deadline.
 - Live-status freshness follows the server's declared polling cadence; hidden tabs pause their clocks and fallback polling, and map geometry avoids rebuilding every second. Runtime maps recognize Ollama pipeline adapters, and pre-call enrichment preserves an already captured route until actual selection begins.

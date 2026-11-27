@@ -74,18 +74,40 @@ export type Overview = {
         rows: { slug: string; name: string; enabled: boolean; issues: { code: string; detail: string; href: string }[] }[] };
 };
 
-/** Reject incomplete API responses before rendering independent Dashboard sections. */
-export function isOverview(value: unknown): value is Overview {
-    const record = (item: unknown): item is Record<string, any> => !!item && typeof item === 'object' && !Array.isArray(item);
-    const count = (item: unknown) => item === null || (typeof item === 'number' && Number.isFinite(item) && item >= 0);
-    if (!record(value) || !record(value.window) || !record(value.history) || !record(value.agents) || !record(value.arrivals)) return false;
-    const {window, history, agents, arrivals} = value;
-    if (window.hours !== 24 || window.timezone !== 'UTC' || typeof window.since !== 'string' || typeof window.until !== 'string') return false;
-    if (!['ready','unavailable','forbidden'].includes(history.state) || !record(history.duration) || !record(history.latency) || !Array.isArray(history.recent_calls)) return false;
+export type OverviewHistory = Pick<Overview, 'window' | 'observed_at' | 'history'> & Partial<Pick<Overview, 'arrivals'>>;
+export type OverviewAgents = Pick<Overview, 'observed_at' | 'agents'>;
+export type OverviewCardData = Partial<Pick<Overview, 'history' | 'agents' | 'arrivals'>>;
+
+const record = (item: unknown): item is Record<string, any> => !!item && typeof item === 'object' && !Array.isArray(item);
+const count = (item: unknown) => item === null || (typeof item === 'number' && Number.isFinite(item) && item >= 0);
+function validHistory(history: unknown): history is Overview['history'] {
+    if (!record(history) || !['ready','unavailable','forbidden'].includes(history.state) || !record(history.duration) || !record(history.latency) || !Array.isArray(history.recent_calls)) return false;
     if (!count(history.total) || !count(history.duration.average_seconds) || !count(history.duration.sample_calls) || !count(history.latency.median_ms) || !count(history.latency.sample_calls) || !count(history.latency.sample_turns)) return false;
     if (history.state === 'ready' && (!record(history.outcomes) || !['completed','transferred','abandoned','no_response','failed','unknown'].every(key => count(history.outcomes[key])))) return false;
-    if (!history.recent_calls.every((call: unknown) => record(call) && (call.record_id === null || typeof call.record_id === 'string') && (call.start_time === null || typeof call.start_time === 'string') && count(call.duration_seconds) && typeof call.agent_name === 'string' && typeof call.outcome === 'string' && (call.caller_label === null || typeof call.caller_label === 'string'))) return false;
-    if (!['ready','unavailable'].includes(agents.state) || !['enabled','disabled','total','issues'].every(key => count(agents[key])) || !Array.isArray(agents.rows)) return false;
-    if (!agents.rows.every((agent: unknown) => record(agent) && typeof agent.slug === 'string' && typeof agent.name === 'string' && typeof agent.enabled === 'boolean' && Array.isArray(agent.issues) && agent.issues.every((issue: unknown) => record(issue) && typeof issue.code === 'string' && typeof issue.detail === 'string' && typeof issue.href === 'string'))) return false;
-    return ['ready','unavailable','forbidden'].includes(arrivals.state) && [5,30].includes(arrivals.minutes) && Array.isArray(arrivals.buckets) && arrivals.buckets.every((bucket: unknown) => record(bucket) && typeof bucket.since === 'string' && count(bucket.calls));
+    return history.recent_calls.every((call: unknown) => record(call) && (call.record_id === null || typeof call.record_id === 'string') && (call.start_time === null || typeof call.start_time === 'string') && count(call.duration_seconds) && typeof call.agent_name === 'string' && typeof call.outcome === 'string' && (call.caller_label === null || typeof call.caller_label === 'string'));
+}
+export function isOverviewArrivals(arrivals: unknown): arrivals is Overview['arrivals'] {
+    return record(arrivals) && ['ready','unavailable','forbidden'].includes(arrivals.state) && [5,30].includes(arrivals.minutes) && arrivals.bucket_seconds === 60 && Array.isArray(arrivals.buckets) && arrivals.buckets.every((bucket: unknown) => record(bucket) && typeof bucket.since === 'string' && count(bucket.calls));
+}
+/** Parse each independent read without trusting unrelated sections in its response. */
+export function parseOverviewHistory(value: unknown): OverviewHistory | null {
+    if (!record(value) || !record(value.window) || typeof value.observed_at !== 'string' || !validHistory(value.history)) return null;
+    const window = value.window;
+    if (window.hours !== 24 || window.timezone !== 'UTC' || typeof window.since !== 'string' || typeof window.until !== 'string') return null;
+    return {window:window as Overview['window'], observed_at:value.observed_at, history:value.history,
+        ...(isOverviewArrivals(value.arrivals) ? {arrivals:value.arrivals} : {})};
+}
+export function parseOverviewAgents(value: unknown): OverviewAgents | null {
+    if (!record(value) || typeof value.observed_at !== 'string' || !record(value.agents)) return null;
+    const agents = value.agents;
+    if (!['ready','unavailable'].includes(agents.state) || !['enabled','disabled','total','issues'].every(key => count(agents[key])) || !Array.isArray(agents.rows)) return null;
+    if (!agents.rows.every((agent: unknown) => record(agent) && typeof agent.slug === 'string' && typeof agent.name === 'string' && typeof agent.enabled === 'boolean' && Array.isArray(agent.issues) && agent.issues.every((issue: unknown) => record(issue) && typeof issue.code === 'string' && typeof issue.detail === 'string' && typeof issue.href === 'string'))) return null;
+    return {observed_at:value.observed_at, agents:agents as Overview['agents']};
+}
+export function parseOverviewArrivals(value: unknown): Overview['arrivals'] | null {
+    return record(value) && isOverviewArrivals(value.arrivals) ? value.arrivals : null;
+}
+/** Compatibility validator for callers requesting the original complete projection. */
+export function isOverview(value: unknown): value is Overview {
+    return !!parseOverviewHistory(value) && !!parseOverviewAgents(value) && !!parseOverviewArrivals(value);
 }

@@ -79,11 +79,12 @@ async def home_activity():
 
 @router.get("/home/overview")
 @policy(cap("config.read"))
-async def home_overview(minutes: int = Query(5), principal: Principal = Depends(get_principal)):
+async def home_overview(minutes: int = Query(5), section: Literal['all', 'history', 'agents'] = Query('all'),
+                        principal: Principal = Depends(get_principal)):
     if minutes not in (5,30):
         raise HTTPException(422, "Arrivals window must be 5 or 30 minutes.")
     from services.dashboard import overview
-    return await asyncio.to_thread(overview, principal, minutes)
+    return await asyncio.to_thread(overview, principal, minutes, section=section)
 
 
 @router.get("/home/topology")

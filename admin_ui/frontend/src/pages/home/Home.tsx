@@ -16,7 +16,7 @@ import { AvaBotSummary } from './AvaBotSummary';
 import OnboardingBanner from '../../components/OnboardingBanner';
 import { RecentCallsCard } from './RecentCallsCard';
 import { SystemSummaryCard } from './SystemSummaryCard';
-import { isOverview, type Alert, type Checklist, type Health, type EngineRecovery, type Overview } from './types';
+import { parseOverviewHistory, parseOverviewAgents, parseOverviewArrivals, type Alert, type Checklist, type Health, type EngineRecovery, type Overview, type OverviewHistory, type OverviewAgents } from './types';
 
 const HOME_STALE_MS = 15_000;
 
@@ -62,12 +62,24 @@ export default function Home() {
             (value.item.steps === undefined || (Array.isArray(value.item.steps) &&
                 value.item.steps.length === 3 && value.item.steps.every((step: unknown) => typeof step === 'string' && step.length > 0)))
         ));
-    const overview = useHomeQuery<Overview>('overview/5', '/api/home/overview?minutes=5',
-        config, value => isOverview(value) && value.arrivals.minutes === 5);
+    const overview = useQuery<OverviewHistory>('home/overview/history/5', async () => {
+        const {data} = await axios.get('/api/home/overview?minutes=5&section=history', {timeout:10_000});
+        const parsed = parseOverviewHistory(data);
+        if (!parsed) throw new Error('Unexpected Dashboard history response');
+        if (parsed.arrivals?.minutes !== 5) delete parsed.arrivals;
+        return parsed;
+    }, {enabled:config, staleMs:HOME_STALE_MS});
+    const agentOverview = useQuery<OverviewAgents>('home/overview/agents', async () => {
+        const {data} = await axios.get('/api/home/overview?section=agents', {timeout:10_000});
+        const parsed = parseOverviewAgents(data);
+        if (!parsed) throw new Error('Unexpected Dashboard agents response');
+        return parsed;
+    }, {enabled:config, staleMs:HOME_STALE_MS});
     const arrivals = useQuery<Overview['arrivals']>('home/arrivals/' + minutes, async () => {
-        const {data} = await axios.get<Overview>('/api/home/overview?minutes=' + minutes, {timeout:10_000});
-        if (!isOverview(data) || data.arrivals.minutes !== minutes) throw new Error('Unexpected Dashboard response');
-        return data.arrivals;
+        const {data} = await axios.get('/api/home/overview?minutes=' + minutes + '&section=history', {timeout:10_000});
+        const parsed = parseOverviewArrivals(data);
+        if (!parsed || parsed.minutes !== minutes) throw new Error('Unexpected Dashboard arrivals response');
+        return parsed;
     }, {enabled:config && minutes !== 5, staleMs:HOME_STALE_MS});
     const arrivalData = minutes === 5 ? overview.data?.arrivals : arrivals.data;
     const arrivalLoading = minutes === 5 ? overview.loading && !overview.data : arrivals.loading && !arrivals.data;
@@ -111,7 +123,7 @@ export default function Home() {
     }
     const reads = [
         ...(isAdmin ? [engineRecovery] : []),
-        ...(config ? [overview] : []),
+        ...(config ? [overview, agentOverview] : []),
         ...(config && minutes !== 5 ? [arrivals] : []),
         ...(config ? [alerts, checklist, health] : []),
 
@@ -125,7 +137,7 @@ export default function Home() {
         ? recoveryItem.host_command : recoveryItem?.inspection_command;
     return (
         <div className="space-y-4">
-            {config && <OverviewCards data={overview.error ? undefined : overview.data} loading={overview.loading && !overview.data} activeLoading={live.loading && !live.snapshot} activeCalls={active}
+            {config && <OverviewCards data={{history:overview.error ? undefined : overview.data?.history, agents:agentOverview.error ? undefined : agentOverview.data?.agents}} loading={overview.loading && !overview.data} agentsLoading={agentOverview.loading && !agentOverview.data} activeLoading={live.loading && !live.snapshot} activeCalls={active}
                 observedAt={session?.updated_at} minutes={minutes} setMinutes={setMinutes}
                 arrivalData={arrivalFailed ? null : arrivalData ?? null} arrivalsLoading={arrivalLoading}/>}
 
@@ -172,9 +184,9 @@ export default function Home() {
                 </p>
             )}
             {config && <AttentionBanner alert={alerts.data?.attention} canUndo={isAdmin}/>}
-            {!overview.error && overview.data?.agents.state === 'ready' && overview.data.agents.rows.some(agent => agent.enabled && agent.issues.length > 0) && <section aria-label="Agent routing attention" className="rounded-xl border border-warning/40 bg-warning/5 p-4 text-sm">
+            {!agentOverview.error && agentOverview.data?.agents.state === 'ready' && agentOverview.data.agents.rows.some(agent => agent.enabled && agent.issues.length > 0) && <section aria-label="Agent routing attention" className="rounded-xl border border-warning/40 bg-warning/5 p-4 text-sm">
                 <h2 className="font-semibold">Agents need attention</h2>
-                <ul className="mt-2 space-y-2">{overview.data.agents.rows.filter(agent => agent.enabled && agent.issues.length > 0).slice(0,3).map(agent => <li key={agent.slug}><strong>{agent.name}</strong><ul className="mt-1 space-y-1">{agent.issues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.detail} <Link className="text-brand-text underline" to={issue.href}>Review settings</Link></li>)}</ul></li>)}</ul>
+                <ul className="mt-2 space-y-2">{agentOverview.data.agents.rows.filter(agent => agent.enabled && agent.issues.length > 0).slice(0,3).map(agent => <li key={agent.slug}><strong>{agent.name}</strong><ul className="mt-1 space-y-1">{agent.issues.map((issue, index) => <li key={`${issue.code}-${index}`}>{issue.detail} <Link className="text-brand-text underline" to={issue.href}>Review settings</Link></li>)}</ul></li>)}</ul>
                 <Link className="mt-2 inline-flex min-h-11 items-center text-brand-text underline" to="/agents">Review all agents</Link>
             </section>}
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
