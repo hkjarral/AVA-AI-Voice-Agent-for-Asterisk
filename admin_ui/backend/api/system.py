@@ -6243,6 +6243,38 @@ def _pin_retry_runner_image(tag: str) -> str:
             close()
 
 
+def _checkout_owner_command(command: str) -> str:
+    """Run trusted Git commands as the observed owner, never repair the checkout.
+
+    Custom ephemeral commands bypass run.sh. Mirror its owner drop using tools
+    already in deployed helpers; only the container's HOME/ancestors are prepared.
+    """
+    body = shlex.quote("set -euo pipefail; " + command)
+    return (
+        "set -euo pipefail; "
+        "case \"${PROJECT_ROOT:-}\" in /*) ;; *) echo 'ERR: unverified project path' >&2; exit 2;; esac; "
+        "if [ ! -d \"$PROJECT_ROOT\" ] || [ -L \"$PROJECT_ROOT\" ]; then "
+        "echo 'ERR: unverified project directory' >&2; exit 2; fi; "
+        "owner=$(stat -c '%u:%g' -- \"$PROJECT_ROOT\" 2>/dev/null "
+        "|| stat -f '%u:%g' -- \"$PROJECT_ROOT\"); "
+        "[[ \"$owner\" =~ ^[0-9]+:[0-9]+$ ]] || { echo 'ERR: unverified project owner' >&2; exit 2; }; "
+        "current=$(id -u):$(id -g); "
+        "umask 0022; "
+        "if [ \"$current\" = \"$owner\" ]; then "
+        f"exec env GIT_OPTIONAL_LOCKS=0 bash --noprofile --norc -c {body}; fi; "
+        "if [ \"${current%%:*}\" != 0 ]; then "
+        "echo 'ERR: helper user differs from project owner' >&2; exit 2; fi; "
+        "command -v gosu >/dev/null; "
+        "home=$(mktemp -d /tmp/aava-git-home.XXXXXXXXXX); "
+        "chmod 0700 \"$home\"; chown \"$owner\" \"$home\"; "
+        "parent=$(dirname \"$PROJECT_ROOT\"); while [ \"$parent\" != / ]; do "
+        "if [ -L \"$parent\" ]; then echo 'ERR: unverified project ancestor' >&2; exit 2; fi; "
+        "if ! gosu \"$owner\" test -x \"$parent\"; then chmod a+x \"$parent\"; fi; "
+        "parent=$(dirname \"$parent\"); done; "
+        f"exec gosu \"$owner\" env HOME=\"$home\" GIT_OPTIONAL_LOCKS=0 bash --noprofile --norc -c {body}"
+    )
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -6764,14 +6796,14 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" rev-parse --abbrev-ref HEAD; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" rev-parse HEAD; "
                 # describe --dirty refreshes/replaces the index, even with
-                # optional locks disabled. This entrypoint runs as root, so use
-                # read-only comparisons and preserve the checkout owner's index.
+                # optional locks disabled. Preserve the index itself as well as
+                # running commands with the checkout owner's identity.
                 "description=$(git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --always); "
                 "dirty=0; "
                 "if git -c safe.directory=\"$PROJECT_ROOT\" diff-index --cached --no-ext-diff --no-textconv --quiet HEAD --; then :; "
@@ -6856,7 +6888,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --tags origin 'refs/tags/v*'"
@@ -6927,7 +6959,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=rel_cmd,
+            command=_checkout_owner_command(rel_cmd),
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -6958,7 +6990,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin refs/tags/{tag}:refs/tags/{tag} >/dev/null 2>&1 || true; "
@@ -7013,7 +7045,7 @@ async def updates_branches(build_updater: bool = False):
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --heads origin"

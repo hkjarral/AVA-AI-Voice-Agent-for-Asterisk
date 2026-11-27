@@ -59,11 +59,8 @@ async def test_web_status_root_command_preserves_index(monkeypatch, tmp_path, ch
     elif change == "corrupt-index":
         (root / ".git/index").write_bytes(b"synthetic invalid index")
 
-    # On isolated Linux root runs this also proves the non-root-checkout boundary.
-    # Same-UID developer runs prove bytes/inode invariance, not that boundary.
-    if os.geteuid() == 0:
-        for path in [root, *root.rglob("*")]:
-            os.chown(path, 1000, 1000, follow_symlinks=False)
+    # Native runs prove same-UID invariance; the Linux container below separately
+    # asserts a root reader with a UID1000-owned index.
     before = _index_state(root)
     calls = []
     payload = io.BytesIO()
