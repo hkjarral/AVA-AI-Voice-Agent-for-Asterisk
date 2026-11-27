@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Shared preparation-report projection and bounded, isolated read-only Agent census; this partial component does not certify upgrade readiness or create preparation records.
+- Preparation status presentation with plain reasons, next steps and checked times; live page integration, backup actions and owner acceptance remain separate.
 - Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
 
 ### Fixed
