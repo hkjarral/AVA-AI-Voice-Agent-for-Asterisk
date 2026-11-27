@@ -11,6 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
 
+### Fixed
+
+- Check updates runs Git metadata commands as the checkout owner without replacing the index, recognizes unchanged binary files, and accepts only complete stable release tags with quoted helper values.
+- Normal Web updates validate the foreground plan before reserving a job; permission failures, timeouts and cancelled previews cannot leave a new starting job or launch a runner.
+
 ## [7.7.5] - 2026-11-25
 
 Prepared from verified main `408407d4`, covering nine merged PRs after v7.7.4:
