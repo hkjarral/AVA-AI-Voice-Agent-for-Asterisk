@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Optional bot compatibility tests retain real scheduler and Core delivery coverage through an offline JSON process boundary, with the required component license headers.
+
 - Conversation completion and dialplan transfers retain attempt-scoped call stages and owner-fenced history. Delayed hangup evidence updates its original conversation row without changing a later conversation on the same PBX channel.
 
 - Dashboard loads call summaries independently from Agent configuration checks, so a slow or failed Agent check no longer hides available history. Configuration reads use compiled safe YAML parsing when available and reuse validated data until either file changes, while preserving strict errors and independent caller copies.

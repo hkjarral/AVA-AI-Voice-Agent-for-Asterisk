@@ -394,12 +394,14 @@ def test_operator_identifier_matches_secret_is_redacted(site, monkeypatch):
     assert "sales-secret" not in repr(details.routes("PJSIP/100", actor))
 
 
-def test_new_core_accepts_absent_v1_or_v2_capabilities_and_rejects_others(site):
+@pytest.mark.asyncio
+async def test_new_core_accepts_absent_v1_or_v2_capabilities_and_rejects_others(site):
     from api.chat_gateway import Message
     from services.chat_subscriptions import Attempt
-    from ava_bot.channels.feed import operator_buttons
+    from .native_bot_bridge import run_native_bot
 
-    for values in (None, operator_buttons(1), operator_buttons(2)):
+    versions = [await run_native_bot({"mode": "buttons", "version": version}) for version in (1, 2)]
+    for values in (None, *versions):
         supplied = {} if values is None else {"operator_buttons": values}
         assert Message.model_validate(
             {**payload("hello"), **supplied}

@@ -130,23 +130,18 @@ async def test_failure_buttons_open_scoped_review_only_for_current_recipient(
 async def test_native_scheduler_delivers_review_card_once(
     site, monkeypatch, channel, peer
 ):
-    from ava_bot.channels.base import SentRef
-    from ava_bot.channels.feed import command_for
-    from ava_bot.scheduler import DeliveryScheduler
-    from ava_bot.tests.test_scheduler import Channel
+    from .native_bot_bridge import run_native_bot
     from .installations import source
 
     store, admin, _ = site
     person = link(admin, channel, peer)
     now = int(chat_call_feed.settings(person).started_at) + 3
     monkeypatch.setattr(chat_subscriptions, "_now", lambda: now)
-    native = Channel(channel)
     with store.transaction() as db:
         db.execute(
             "INSERT OR REPLACE INTO chat_action_switches VALUES('service.restart',1,1)"
         )
         if channel == "whatsapp":
-            native.mode = "WHATSAPP-BAILEYS"
             db.execute(
                 "UPDATE chat_channel_settings SET settings=? WHERE channel='whatsapp'",
                 ('{"mode":"WHATSAPP-BAILEYS"}',),
@@ -162,31 +157,15 @@ async def test_native_scheduler_delivers_review_card_once(
             (incident, "opened", now - 1),
         )
 
-    class Core:
-        async def post(self, path, body):
-            assert path == "/internal/chat/deliveries"
-            return await chat_subscriptions.exchange(body)
-
-    delivered = []
-
-    async def send_card(room, card):
-        delivered.append((room, card))
-        return SentRef(room, "42")
-
-    native.send_card = send_card
-    scheduler = DeliveryScheduler(Core())
-    for _ in range(2):
-        await scheduler.poll(
-            native,
-            {"channel": channel, **source(channel)},
-            current=lambda: True,
-            licensed=lambda: True,
-            operator_buttons=["alert_switch", "alert_restart"],
-        )
-    assert len(delivered) == 1
-    room, card = delivered[0]
-    assert room == ("D1234" if channel == "slack" else peer)
-    assert card.kind == "operator_alert" and len(card.buttons) == 1
-    assert command_for(card.buttons[0]).startswith("/alertreview restart ")
+    result = await run_native_bot({"mode": "deliver", "channel": channel,
+                                   "scope": {"channel": channel, **source(channel)},
+                                   "capture_cards": True,
+                                   "operator_buttons": ["alert_switch", "alert_restart"]},
+                                  chat_subscriptions.exchange)
+    assert len(result["cards"]) == 1
+    card = result["cards"][0]
+    assert card["room"] == ("D1234" if channel == "slack" else peer)
+    assert card["kind"] == "operator_alert" and card["buttons"] == 1
+    assert card["commands"][0].startswith("/alertreview restart ")
     with store.transaction() as db:
         assert db.execute("SELECT COUNT(*) FROM chat_action_intents").fetchone()[0] == 0

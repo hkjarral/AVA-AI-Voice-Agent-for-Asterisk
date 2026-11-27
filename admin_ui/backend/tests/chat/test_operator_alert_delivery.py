@@ -491,8 +491,7 @@ async def test_signed_chat_mute_route_uses_current_direct_sender(site, words):
 async def test_production_native_scheduler_delivers_fixed_episode_once(
     site, monkeypatch, channel, peer
 ):
-    from ava_bot.scheduler import DeliveryScheduler
-    from ava_bot.tests.test_scheduler import Channel
+    from .native_bot_bridge import run_native_bot
 
     _, admin, _ = site
     person = link(admin, channel, peer)
@@ -500,26 +499,17 @@ async def test_production_native_scheduler_delivers_fixed_episode_once(
     monkeypatch.setattr(chat_subscriptions, "_now", lambda: now)
     record("caller_waiting", now - 1)
 
-    class Core:
-        async def post(self, path, body):
-            assert path == "/internal/chat/deliveries"
-            return await chat_subscriptions.exchange(body)
-
-    native = Channel(channel)
     if channel == "whatsapp":
-        native.mode = "WHATSAPP-BAILEYS"
         with chat_links._store().transaction() as db:
             db.execute(
                 "UPDATE chat_channel_settings SET settings=? WHERE channel='whatsapp'",
                 ('{"mode":"WHATSAPP-BAILEYS"}',),
             )
-    scheduler = DeliveryScheduler(Core())
-    scope = {"channel": channel, **source(channel)}
-    for _ in range(2):
-        await scheduler.poll(native, scope, current=lambda: True, licensed=lambda: True)
-    sent = [item for item in native.calls if item[0] == "text"]
+    result = await run_native_bot({"mode": "deliver", "channel": channel,
+                                   "scope": {"channel": channel, **source(channel)}}, chat_subscriptions.exchange)
+    sent = [item for item in result["calls"] if item[0] == "text"]
     assert len(sent) == 1 and "Caller waiting" in sent[0][2]
-    assert "private-caller-canary" not in str(native.calls)
+    assert "private-caller-canary" not in str(result["calls"])
 
 
 def test_legacy_reports_keep_unowned_m3_alerts_and_ineligible_recipients(site):

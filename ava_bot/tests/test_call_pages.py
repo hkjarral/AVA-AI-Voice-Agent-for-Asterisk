@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
 """Every continuation is separately admitted, delivered and native-bound."""
 
 import pytest

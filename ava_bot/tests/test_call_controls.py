@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
 """Call controls carry the original native proof; bare approval never places a call."""
 import pytest
 from ava_bot.channels.base import ButtonPress,Message,Card

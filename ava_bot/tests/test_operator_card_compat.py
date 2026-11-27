@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Elastic-2.0
 """Old/new presentation contracts on each fake transport; no provider I/O."""
 
 import hashlib
