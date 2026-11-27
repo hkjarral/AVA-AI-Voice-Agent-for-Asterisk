@@ -151,6 +151,12 @@ def test_cancel_endpoint_uses_the_existing_authenticated_update_boundary(setup, 
     caplog.set_level('INFO', logger=system.logger.name)
     root, path, job, docker = setup
     monkeypatch.setenv('PROJECT_ROOT', str(root))
+    monkeypatch.setattr(auth, 'USERS_PATH', str(root / 'users.json'))
+    auth.save_users({'synthetic-admin': {
+        'username': 'synthetic-admin',
+        'hashed_password': auth.get_password_hash('synthetic-cancel-password'),
+        'must_change_password': False,
+    }})
     monkeypatch.setattr(system.docker, 'from_env', lambda **kwargs: docker)
     app = FastAPI()
     app.include_router(system.router, prefix='/api/system', dependencies=[Depends(auth.get_current_user)])
@@ -158,8 +164,10 @@ def test_cancel_endpoint_uses_the_existing_authenticated_update_boundary(setup, 
     url = '/api/system/updates/jobs/' + JOB + '/cancel'
     body = {'expected_state': control.state_hash(job)}
     assert client.post(url, json=body).status_code == 401
-    app.dependency_overrides[auth.get_current_user] = lambda: auth.User(username='synthetic-admin')
-    result = client.post(url, json=body)
+    # Auth may have been reloaded after the route captured its dependency.
+    # Exercise actual bearer verification and current-user lookup in either case.
+    token = auth.create_access_token({'sub': 'synthetic-admin'})
+    result = client.post(url, json=body, headers={'Authorization': 'Bearer ' + token})
     assert result.status_code == 200, result.text
     assert result.json()['job']['status'] == 'cancelled'
     assert result.json()['job']['cancellation']['actor'] == 'synthetic-admin'

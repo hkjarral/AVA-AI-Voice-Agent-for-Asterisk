@@ -117,7 +117,7 @@ def _node_budget(node, seen=None, depth=0, budget=None):
         _node_budget(child,seen,depth+1,budget)
 
 
-def _selected_fields(loader, declaration, fields, file_presence):
+def _selected_fields(loader, declaration, fields, file_presence, file_reference=None):
     selected = {}
     for field, field_node in _mapping(loader,declaration):
         name = field.value if isinstance(field,ScalarNode) else None
@@ -132,6 +132,9 @@ def _selected_fields(loader, declaration, fields, file_presence):
             if isinstance(field_node,ScalarNode) and '$' in field_node.value:
                 selected[name] = {'typing':'ambiguous'}
                 continue
+            if (file_reference is not None and isinstance(field_node,ScalarNode)
+                    and field_node.tag == 'tag:yaml.org,2002:str'):
+                file_reference(name,field_node.value)
             try:
                 state = file_presence(field_node.value) if file_presence and isinstance(field_node,ScalarNode) else 'unknown'
             except (OSError,ValueError):
@@ -177,7 +180,7 @@ def _retired_demo_metadata(name,node,loader):
     return {'_retired_demo':token}
 
 
-def parse_metadata(text, *, file_presence=None):
+def parse_metadata(text, *, file_presence=None, file_reference=None):
     result = {'schema_version':1, 'source_state':'invalid'}
     loader = None
     try:
@@ -226,7 +229,9 @@ def parse_metadata(text, *, file_presence=None):
                 elif section == 'pipelines' and isinstance(declaration,ScalarNode):
                     entry['fields'] = {'provider_shorthand':_atom(declaration,'identifier')}
                 else:
-                    entry['fields'] = _selected_fields(loader,declaration,fields,file_presence)
+                    reference = (lambda field,path,section=section,owner=key.value:
+                                 file_reference(section,owner,field,path)) if file_reference is not None else None
+                    entry['fields'] = _selected_fields(loader,declaration,fields,file_presence,reference)
                     if section == 'contexts':
                         entry['fields'].update(_retired_demo_metadata(key.value,declaration,loader))
                 entries.append(entry)

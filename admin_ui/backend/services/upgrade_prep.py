@@ -1,11 +1,13 @@
 """Bounded preparation reads only. No route, updater action, backup or record."""
 import asyncio
+import datetime
 from functools import lru_cache
 import importlib.util
 import json
 import os
 from pathlib import Path
 import signal
+import re
 import sys
 import threading
 
@@ -16,6 +18,11 @@ _PARSER_BOOTSTRAP = """import sys
 sys.path.insert(0,sys.argv[1])
 from services.upgrade_prep_inputs import _parser_main
 raise SystemExit(_parser_main(sys.argv[2:]))
+"""
+_COLLECTION_BOOTSTRAP = """import sys
+sys.path.insert(0,sys.argv[1])
+from services.upgrade_prep_collection import _collection_main
+raise SystemExit(_collection_main(sys.argv[2:]))
 """
 
 
@@ -130,4 +137,109 @@ async def read_config_inputs(project_root):
     finally:
         if work is not None and not work.done():
             work.cancel();await _finish(work)
+        _READ_SLOT.release()
+
+
+def _sample_environment(names):
+    # Raw selected strings live only in this caller until the final comparison.
+    # Only definition/truthiness facts enter the child, never values or hashes.
+    from services.upgrade_prep_presence import binding_fact
+    before = {name:os.environ.get(name) for name in names}
+    return {name:binding_fact(value,defined=value is not None) for name,value in before.items()},before
+
+
+def _validate_collection_message(value,stamp):
+    if (not isinstance(value,dict) or set(value)!={'schema_version','kind','observation'}
+            or type(value['schema_version']) is not int or value['schema_version']!=1
+            or value['kind']!='observation'):
+        raise ValueError
+    observation = value['observation']
+    if (not isinstance(observation,dict) or set(observation)-{'state','reason','checked_at','counts'}
+            or observation.get('checked_at') not in (stamp,None)
+            or 'counts' in observation and (not isinstance(observation['counts'],dict)
+                or set(observation['counts'])-set(_canonical().COUNT_FIELDS['config_agents']))):
+        raise ValueError
+    result = _canonical()._item('config_agents',observation)
+    if result['reason']=='invalid_observation':
+        raise ValueError
+    result.pop('id')
+    return result
+
+
+async def _read_collection(project_root,database,stamp):
+    process = None
+    complete = False
+    before = None
+    try:
+        backend = str(Path(__file__).resolve().parents[1])
+        process = await asyncio.create_subprocess_exec(
+            sys.executable,'-I','-B','-c',_COLLECTION_BOOTSTRAP,backend,
+            os.fspath(project_root),os.fspath(database),stamp,
+            stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.DEVNULL,close_fds=True,start_new_session=True,
+            env={'PATH':os.defpath,'LC_ALL':'C'},limit=128*1024)
+        line = await process.stdout.readline()
+        if len(line)>65536 or not line.endswith(b'\n'):
+            raise ValueError
+        value = json.loads(line)
+        if isinstance(value,dict) and value.get('kind')=='environment_request':
+            names = value.get('names')
+            if (set(value)!={'schema_version','kind','names'} or type(value['schema_version']) is not int
+                    or value['schema_version']!=1 or not isinstance(names,list) or len(names)>256
+                    or any(not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None for name in names)
+                    or names!=sorted(set(names))):
+                raise ValueError
+            facts,before = _sample_environment(names)
+            reply = json.dumps({'schema_version':1,'kind':'environment_facts','values':facts},allow_nan=False).encode()+b'\n'
+            if len(reply)>65536:
+                raise ValueError
+            process.stdin.write(reply)
+            await process.stdin.drain()
+            process.stdin.close()
+            line = await process.stdout.readline()
+            if len(line)>16384 or not line.endswith(b'\n'):
+                raise ValueError
+            value = json.loads(line)
+        result = _validate_collection_message(value,stamp)
+        if await process.stdout.read(1) or await process.wait()!=0:
+            raise ValueError
+        if before is not None and before!={name:os.environ.get(name) for name in before}:
+            result = _canonical()._unchecked('input_changed')
+        complete = True
+        return result
+    finally:
+        if process is not None:
+            if not complete:
+                try:os.killpg(process.pid,signal.SIGKILL)
+                except ProcessLookupError:pass
+            if process.stdin is not None:process.stdin.close()
+            await _finish(asyncio.create_task(process.wait()))
+
+
+async def read_configuration_observation(project_root,database,*,checked_at=None):
+    """Fixed internal collection; no API, arbitrary worker or action dispatch.
+
+    One shared preparation read slot and deadline include both finite protocol
+    phases and cancellation draining. SQLite is never opened in this process.
+    """
+    canonical = _canonical()
+    stamp = (datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+             if checked_at is None else canonical._timestamp(checked_at))
+    unavailable = canonical._observation('config_inputs_unavailable',stamp)
+    if stamp is None or not _READ_SLOT.acquire(blocking=False):
+        return unavailable
+    work = None
+    deadline = asyncio.get_running_loop().time()+READ_BUDGET_SECONDS
+    try:
+        work = asyncio.create_task(_read_collection(project_root,database,stamp))
+        return await asyncio.wait_for(asyncio.shield(work),max(.001,deadline-asyncio.get_running_loop().time()))
+    except asyncio.CancelledError:
+        if work is not None:
+            work.cancel();await _finish(work)
+        raise
+    except Exception:
+        if work is not None and not work.done():
+            work.cancel();await _finish(work)
+        return unavailable
+    finally:
         _READ_SLOT.release()
