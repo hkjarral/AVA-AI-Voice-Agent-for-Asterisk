@@ -124,12 +124,56 @@ Use this route when an assistant committed code, the installed source has diverg
 | What you see | What to do next |
 | --- | --- |
 | Disk, memory, build-tool or job-directory refusal | Follow the measured message and [capacity guide](UPDATER_PREFLIGHT.md). Repair the named resource or permissions; do not make the directory world-writable, delete recovery images, or use a general Docker cleanup. |
+| `checkout owner UID … differs from Git metadata owner UID 0` or `differs from updater state owner UID 0` | Follow the [numbered ownership recovery steps](#update-file-ownership). A status refresh does not replace an older cached updater helper. |
 | Local-file conflict or **diverged** | Preserve the original files and stash. Use Route 3 and [get upgrade help](../README.md#community-and-support); do not force checkout or run a partly merged tree. |
 | **First job started on 7.7.5:** build failed | Keep the failed job log and recovery copy. The 7.7.5 page has no **Retry the build** or **Review a normal update**. Confirm the job has a terminal status and no corresponding updater container or lock holder remains using the [stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused), then fix the space/memory/build error named in its log, then start the same selected update again through its normal preview and confirmation. This is a new update attempt. If the running state is uncertain, use the verified restore script below instead. **Do not press that first job's Rollback button.** |
 | **Job started on 8.0:** build failed, existing services unchanged | Use **Retry the build** only if offered on that failed run. After three failed retries, investigate the cause. Keep its saved build record. [Failed-build recovery](UPDATER_RECOVERY.md#failed-builds-and-unhealthy-replacement-services) |
 | **Job started on 8.0:** replacement unhealthy or uncertain | Establish which services are running and that the previous updater stopped. **Review a normal update** opens a fresh preview; it does not repair the runtime by itself. If that control is absent, keep the evidence and [get upgrade help](../README.md#community-and-support). |
 | Job appears stuck | Follow that same job. Use the [cancellation procedure](UPDATER_RECOVERY.md) only if the installed version offers it. Cancellation does not kill a working updater or restore source/data. Leave locks and saved jobs in place. |
 | 7.x says stash conflict after build failure | Read the end of the log: configuration restoration may have succeeded before the build failed. Preserve the stash and diagnose the actual build error. [7.x recovery](MIGRATION.md#if-an-older-web-updater-reports-a-stash-conflict-during-an-image-build) |
+
+<a id="update-file-ownership"></a>
+
+### If the update refuses with checkout owner UID … differs from Git metadata owner UID 0
+
+This can affect installations whose files belong to a normal Linux user while Docker runs as root. An earlier AVA update check could leave Git files owned by root. The same refusal can name **updater state owner** instead of **Git metadata owner**. A root-owned installation or a rootless Docker installation does not have this particular owner mismatch. If the message names an owner other than UID `0`, or the installation owner is unclear, stop and [get upgrade help](../README.md#community-and-support).
+
+An older Admin may reuse its cached 7.x updater even when the target is 8.0. Its **Force refresh** refreshes status, not that helper image. For this affected population, the first upgrade to 8.0 needs the existing host recovery route below. The new notice cannot appear in an unchanged 7.x page; its raw refusal points to the same recovery route.
+
+**Release selection:** `v8.0.0` is an illustrative release tag, not evidence that it has been published or contains this correction. Use only the corrected published 8.x release or RC tag specified for this recovery path. If none is available, stop, stay on v7.7.5 and [get upgrade help](../README.md#community-and-support). Do not fetch the v7.7.5 recovery script or substitute `main` for an unavailable tag.
+
+1. Keep new calls paused and use the existing tmux/screen session on the actual AVA Docker server. Confirm the earlier update has stopped using the [stopped-job checks](UPDATER_RECOVERY.md#when-cancellation-is-refused). Keep the verified recovery copy from **Before you start**. The script's smaller pre-update copy does not replace it.
+2. Use an administrative SSH account with `sudo`. Replace both placeholders below: use the exact installation path found earlier and a verified corrected 8.x release or RC tag (for example, `v8.0.0` only after its publication). The block refuses unresolved placeholders before downloading or requesting elevated permission. The script runs with elevated permission for recovery, but runs the update as the installation's file owner. If already in the root shell described above, omit `sudo` on the `bash` line. Fetch the script and target the update at the **same exact published tag**, not a raw commit SHA or branch:
+
+   ```bash
+   AAVA_RECOVERY_REF='REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG'
+   AAVA_REPO='/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH'
+   (
+     set -e
+     if ! [[ "$AAVA_RECOVERY_REF" =~ ^v8\.[0-9]+\.[0-9]+(-rc[.-]?[0-9]+)?$ ]]; then
+       printf '%s\n' 'Replace AAVA_RECOVERY_REF with a verified corrected 8.x release or RC tag. Do not use v7.7.5 or main.' >&2
+       exit 2
+     fi
+     case "$AAVA_REPO" in
+       /REPLACE_*|'')
+         printf '%s\n' 'Replace AAVA_REPO with the confirmed absolute installation path.' >&2
+         exit 2 ;;
+       /*) ;;
+       *)
+         printf '%s\n' 'Replace AAVA_REPO with the confirmed absolute installation path.' >&2
+         exit 2 ;;
+     esac
+     AAVA_RECOVERY_SCRIPT="$(mktemp)"
+     trap 'rm -f -- "$AAVA_RECOVERY_SCRIPT"' EXIT
+     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/$AAVA_RECOVERY_REF/scripts/update-recover.sh" -o "$AAVA_RECOVERY_SCRIPT"
+     sudo bash "$AAVA_RECOVERY_SCRIPT" --repo "$AAVA_REPO" --ref "$AAVA_RECOVERY_REF" --include-ui
+   )
+   ```
+
+   The host needs `python3`; follow the [existing recovery prerequisites](INSTALLATION.md#update-planner-recovery-including-issue-518). Review the script's local-change choice and update plan before answering its final confirmation. The command does not include `--yes`. Keep its printed `/var/tmp/aava-update-recovery-*` directory and private logs. Do not start another update while it runs.
+3. Require a successful command result and **Recovery completed**, then [check the result before reopening calls](#check-the-result-before-reopening-calls): confirm the source version, replaced service images, accounts, Agents and History, and the agreed test call. Open the updated Admin and check a fresh update preview; the ownership refusal should be absent. If recovery fails or the refusal returns, keep its recovery directory and job ID and [get upgrade help](../README.md#community-and-support) before another attempt.
+
+After the fixed 8.x Admin is running, its status reads run as the checkout owner and no longer introduce these root-owned Git files. This does not prevent a separate root-run Git command or an older Admin from creating another ownership mismatch. Do not treat a successful repair alone as proof that calls work.
 
 ### Go back to the previous version
 

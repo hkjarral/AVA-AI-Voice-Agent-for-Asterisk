@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Update recovery refuses shared files and unsafe ownership links before changing that repair phase. Updates and the upgrade guide explain host recovery for older rootful Docker installations whose files belong to a normal user.
+
 - Update status checks no longer report binary files with unchanged contents as modified after timestamp-only changes.
 - Update status checks run Git as the checkout owner and preserve the index while reading local changes and fetching release tags, preventing privileged metadata writes from blocking the next Web update preview.
 - Update checks consider only stable release tags in the exact `vX.Y.Z` form and pass tag and commit values to helper commands as quoted data.

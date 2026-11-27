@@ -63,7 +63,7 @@ beforeEach(() => {
   });
   vi.mocked(axios.post).mockResolvedValue({ data: { job_id: 'new-job' } });
 });
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 const main = () => fireEvent.click(screen.getByRole('radio', { name: /Main \(hotfixes\)/ }));
 const stable = () => fireEvent.click(screen.getByRole('radio', { name: /Stable/ }));
 const proceed = () => screen.getByRole('button', { name: 'Proceed' });
@@ -75,6 +75,161 @@ const flush = async (work: () => void) => act(async () => { work(); });
 const jobReads = (id: string) => vi.mocked(axios.get).mock.calls.filter(([url]) => url === `/api/system/updates/jobs/${id}`);
 const tick = async () => act(async () => { await poll?.(); });
 const readFailure = (status: number) => Object.assign(new Error(`Synthetic HTTP ${status}`), { isAxiosError: true, response: { status, data: {} } });
+
+describe('ownership refusal recovery notice', () => {
+  const refusal = (kind: string) => `ERR: checkout owner UID 1000 differs from ${kind} owner UID 0 at /synthetic/install/.git/index; use host CLI recovery`;
+  const guide = 'https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_8.md#update-file-ownership';
+  const previewFailure = (message: string) => {
+    const error = readFailure(500);
+    error.response.data = {detail: `Failed to compute update plan.\n\nUpdater error:\n${message}\n\nRecovery (run these commands in a host SSH shell):\necho legacy-recovery\n\nUse --local-changes=overwrite only after preserving any local source edits.`};
+    return error;
+  };
+
+  it.each(['Git metadata', 'updater state'])('explains a %s preview refusal in the existing recovery card', async kind => {
+    loadPlan = async () => { throw previewFailure(refusal(kind)); };
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
+    const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
+    expect(within(notice).getByRole('heading', {name:'Update file permissions need attention'})).toBeInTheDocument();
+    expect(within(notice).getByRole('list').children).toHaveLength(3);
+    expect(within(notice).getByRole('link', {name:'Follow the update ownership recovery steps'})).toHaveAttribute('href', guide);
+    expect(screen.queryByRole('button', {name:'Copy recovery commands'})).not.toBeInTheDocument();
+    expect(screen.getByText('Technical details')).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+    expect(proceed()).toBeDisabled();
+  });
+
+  it.each(['Git metadata', 'updater state'])('recognises the %s refusal when it is present in selected failed-job output', async kind => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:{...failedJob, failure_reason:kind === 'Git metadata' ? refusal(kind) : 'Runner stopped'}, log_tail:kind === 'Git metadata' ? 'Synthetic runner output' : refusal(kind)}});
+    render(<UpdatesPage />);
+    const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
+    expect(within(notice).getByRole('link')).toHaveAttribute('href', guide);
+    expect(screen.getAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(1);
+    expect(screen.queryByRole('region', {name:'Update failure'})).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('recognises an ownership refusal revealed only by loading the full job log', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadFullLog = async () => ({data:{log:refusal('updater state')}});
+    render(<UpdatesPage />);
+    await screen.findByText('synthetic log old-job');
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', {name:'Load full log'}));
+    await screen.findByRole('note', {name:'Update file ownership recovery'});
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'ERR: checkout owner UID 1000 differs from tracked path owner UID 0 at /synthetic/file; use host CLI recovery',
+    'ERR: cannot inspect Git metadata ownership; use host CLI recovery',
+    'Git metadata owner differs',
+    'Permission denied',
+  ])('keeps unrelated preview errors on their existing recovery path: %s', async message => {
+    loadPlan = async () => { throw previewFailure(message); };
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
+    await screen.findByText('Update preview failed');
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(screen.getByRole('button', {name:'Copy recovery commands'})).toBeInTheDocument();
+  });
+
+  it('copies a qualified template instead of server-provided legacy commands', async () => {
+    vi.stubGlobal('isSecureContext', true);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText}});
+    loadPlan = async () => { throw previewFailure(refusal('Git metadata')); };
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
+    const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
+    fireEvent.click(within(notice).getByRole('button', {name:'Copy recovery command template'}));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = writeText.mock.calls[0][0] as string;
+    expect(copied).toContain('REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG');
+    expect(copied).toContain('/REPLACE_WITH_CONFIRMED_INSTALLATION_PATH');
+    expect(copied).toContain('scripts/update-recover.sh');
+    expect(copied).not.toContain('legacy-recovery');
+    expect(within(notice).getByText(/Replace both placeholders/)).toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('offers the same template in a manual-copy prompt when clipboard copying fails', async () => {
+    vi.stubGlobal('isSecureContext', false);
+    const prompt = vi.spyOn(window, 'prompt').mockReturnValue(null);
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:failedJob,log_tail:refusal('updater state')}});
+    render(<UpdatesPage />);
+    const notice = await screen.findByRole('note', {name:'Update file ownership recovery'});
+    fireEvent.click(within(notice).getByRole('button', {name:'Copy recovery command template'}));
+    await waitFor(() => expect(prompt).toHaveBeenCalledWith('Copy recovery command template:', expect.stringContaining('REPLACE_WITH_VERIFIED_8_X_RELEASE_OR_RC_TAG')));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it.each(['success', 'running', 'cancelled'])('does not turn a %s job historical refusal into a recovery notice', async status => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:{...failedJob,status},log_tail:refusal('Git metadata')}});
+    render(<UpdatesPage />);
+    await screen.findByText(refusal('Git metadata'));
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+  });
+
+  it.each(['starting', 'stale'])('does not invent an ownership diagnosis for a guard exit exposed only as %s with no durable output', async status => {
+    // The runner ownership guard precedes JOB_LOG_PATH and tee. A detached
+    // guard exit may leave only the API reservation, then its stale read view.
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:{job_id:'old-job',status,recorded_status:'starting',
+      ...(status === 'stale' ? {stale:true,failure_reason:'job heartbeat/log output stopped before completion'} : {})},log_tail:null}});
+    render(<UpdatesPage />);
+    await screen.findByText('No output yet.');
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps ordinary failed-build evidence and actions despite an earlier ownership log line', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:{...failedJob, failed_stage:'docker_failure', failure_reason:'An image build failed',
+      build_failure:{old_services_healthy:true,settings_match:true,target_on_disk:true},
+      build_retry:{available:true,binding:{source_job_id:'old-job'}}},log_tail:refusal('Git metadata')}});
+    render(<UpdatesPage />);
+    await screen.findByRole('region', {name:'Update failure'});
+    expect(screen.getByRole('button', {name:'Retry the build'})).toBeInTheDocument();
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('ignores an earlier ownership line when a failed job ends with another error', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:{...failedJob,failure_reason:'Another failure'},log_tail:refusal('Git metadata')+'\nERR: another failure'}});
+    render(<UpdatesPage />);
+    await screen.findByRole('region', {name:'Update failure'});
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+  });
+
+  it('clears the notice when a fresh preview succeeds', async () => {
+    loadPlan = async () => { throw previewFailure(refusal('Git metadata')); };
+    render(<UpdatesPage />);
+    fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
+    await screen.findByRole('note', {name:'Update file ownership recovery'});
+    loadPlan = async () => plan('v-fixture');
+    fireEvent.click(screen.getByRole('button', {name:'Refresh preview'}));
+    await screen.findByText('synthetic-v-fixture');
+    expect(screen.queryByRole('note', {name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('shows one notice when both preview and job report ownership refusals', async () => {
+    localStorage.setItem('aava_update_job_id', 'old-job');
+    loadJob = async () => ({data:{job:failedJob, log_tail:refusal('updater state')}});
+    loadPlan = async () => { throw previewFailure(refusal('Git metadata')); };
+    render(<UpdatesPage />);
+    await screen.findByRole('note', {name:'Update file ownership recovery'});
+    fireEvent.click(screen.getByRole('button', {name:'Check updates'}));
+    await screen.findByText('Technical details');
+    expect(screen.getAllByRole('note', {name:'Update file ownership recovery'})).toHaveLength(1);
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+});
 
 describe('update preview ownership', () => {
   it('ignores a late release preview after the main preview is ready', async () => {
