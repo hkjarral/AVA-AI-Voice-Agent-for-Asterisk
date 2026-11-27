@@ -13,14 +13,23 @@ from services.fs import atomic_write_text
 
 def effective_config() -> dict:
     """Do not silently replace an unreadable operator override with base defaults."""
-    from api.config import _read_merged_config_dict, _safe_load_no_duplicates
+    from api.config import _deep_merge_dicts, _safe_load_no_duplicates
+    documents = []
     for filename in (settings.CONFIG_PATH, settings.LOCAL_CONFIG_PATH):
         path = Path(filename)
-        if path.exists():
-            value = _safe_load_no_duplicates(path.read_text())
-            if value is not None and not isinstance(value, dict):
-                raise ValueError("Configuration must be a YAML mapping")
-    return _read_merged_config_dict() or {}
+        exists = path.exists()
+        value = _safe_load_no_duplicates(path.read_text()) if exists else None
+        if value is not None and not isinstance(value, dict):
+            raise ValueError("Configuration must be a YAML mapping")
+        documents.append((exists, value))
+
+    base_exists, base = documents[0]
+    _, local = documents[1]
+    # An orphan override must still be validated, but cannot replace a missing base.
+    if not base_exists:
+        return {}
+    base = base or {}
+    return base if local is None else _deep_merge_dicts(base, local)
 
 
 def state_path() -> Path:

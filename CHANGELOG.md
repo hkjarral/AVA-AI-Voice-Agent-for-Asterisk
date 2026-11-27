@@ -162,6 +162,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dashboard and setup status avoid redundant configuration reads and validation while preserving YAML errors, local override deletions, and immediate visibility of edits.
 - Dashboard keeps valid Agent slugs visible, resolves legacy pipeline role aliases through their configured base providers, and treats credential files outside Admin's view as unknown. Essential call history remains available when optional response-time measurements reach their separate deadline.
 - Live-status freshness follows the server's declared polling cadence; hidden tabs pause their clocks and fallback polling, and map geometry avoids rebuilding every second. Runtime maps recognize Ollama pipeline adapters, and pre-call enrichment preserves an already captured route until actual selection begins.
 - Dashboard restores connection and Docker recovery guidance and shows only required Local AI models. Plain labels distinguish unidentified routes and removed configuration, while recent calls show local times and unknown callers clearly.
