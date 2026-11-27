@@ -152,6 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Root CI tests now resolve their Admin service imports with the repository-only Python path, including greeting observations and the opt-in PBX fixture.
+
 - Answered inbound calls continue from session registration into media setup instead of being cleaned up by an obsolete answer-bookkeeping reference.
 
 - Home keeps the engine recovery warning visible when AVA cannot verify the installation. Recovery commands ignore the operator’s Compose orphan-removal and environment-file settings. Inspection guidance identifies which Docker daemon can be checked safely.

@@ -1,9 +1,14 @@
 """An interrupted greeting requires an ordered, PBX-owned file playback lifecycle."""
 import asyncio
 import json
+import sys
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+
+BACKEND_ROOT = Path(__file__).resolve().parents[1] / "admin_ui" / "backend"
+sys.path.insert(0, str(BACKEND_ROOT))
 
 from src.ari_client import ARIClient
 from src.core.models import PlaybackRef
