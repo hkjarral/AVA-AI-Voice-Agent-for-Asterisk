@@ -101,8 +101,11 @@ export function observationCopy(item: PreparationItem): string {
         return hasKnownCodes(item) ? reasonCopy[item.reason] : unknownReason;
     const count = item.counts?.active_calls;
     if (hasKnownCodes(item) && item.checked_at && Number.isFinite(Date.parse(item.checked_at))) {
+        const localTime = new Date(item.checked_at).toLocaleString(undefined, {
+            timeZoneName: 'short',
+        });
         if (item.reason === 'calls_idle' && item.state === 'pass' && count === 0)
-            return `No active calls were reported by the engine at ${item.checked_at}.`;
+            return `No active calls were reported by the engine at ${localTime}.`;
         if (
             item.reason === 'calls_active' &&
             item.state === 'attention' &&
@@ -111,7 +114,7 @@ export function observationCopy(item: PreparationItem): string {
             count > 0 &&
             count <= 10000
         )
-            return `${count} active calls were reported by the engine at ${item.checked_at}. Wait until they finish.`;
+            return `${count} active calls were reported by the engine at ${localTime}. Wait until they finish.`;
     }
     return reasonCopy.calls_unavailable;
 }

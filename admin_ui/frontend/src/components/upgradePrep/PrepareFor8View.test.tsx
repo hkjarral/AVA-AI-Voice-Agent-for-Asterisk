@@ -1,11 +1,17 @@
 // @vitest-environment jsdom
 
 import { cleanup, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { PrepareFor8View } from './PrepareFor8View';
 import type { PreparationReport } from './types';
 
 afterEach(cleanup);
+const localNoon = new Date('2026-11-27T12:00:00Z').toLocaleString(undefined, {
+    timeZoneName: 'short',
+});
+const localMidnight = new Date('2026-11-27T00:00:00Z').toLocaleString(undefined, {
+    timeZoneName: 'short',
+});
 const report: PreparationReport = {
     schema_version: 1,
     can_record: false,
@@ -88,7 +94,11 @@ describe('PrepareFor8View presentation boundary', () => {
     it('shows observed results but never turns release resolution into a record or unknown calls into zero', () => {
         render(<PrepareFor8View report={report} status="available" />);
         expect(screen.getByText('Pass')).toBeTruthy();
-        expect(screen.getByText(/Before upgrading, confirm on the phone system that no calls are active/)).toBeTruthy();
+        expect(
+            screen.getByText(
+                /Before upgrading, confirm on the phone system that no calls are active/
+            )
+        ).toBeTruthy();
         expect(screen.queryByText(/0 active calls/)).toBeNull();
         expect(
             (screen.getByRole('button', { name: 'Finish preparation' }) as HTMLButtonElement)
@@ -166,7 +176,7 @@ describe('PrepareFor8View presentation boundary', () => {
         expect(screen.getByText('Needs action')).toBeTruthy();
         expect(
             screen.getByText(
-                '3 active calls were reported by the engine at 2026-11-27T12:00:00Z. Wait until they finish.'
+                `3 active calls were reported by the engine at ${localNoon}. Wait until they finish.`
             )
         ).toBeTruthy();
         for (const button of screen.getAllByRole('button'))
@@ -228,13 +238,13 @@ it.each([
         state: 'pass' as const,
         reason: 'calls_idle',
         count: 0,
-        copy: 'No active calls were reported by the engine at 2026-11-27T12:00:00Z.',
+        copy: `No active calls were reported by the engine at ${localNoon}.`,
     },
     {
         state: 'attention' as const,
         reason: 'calls_active',
         count: 2,
-        copy: '2 active calls were reported by the engine at 2026-11-27T12:00:00Z. Wait until they finish.',
+        copy: `2 active calls were reported by the engine at ${localNoon}. Wait until they finish.`,
     },
     {
         state: 'not_observed' as const,
@@ -274,4 +284,34 @@ it('keeps the endpoint scope note visible before a check without inventing a cal
     render(<PrepareFor8View />);
     expect(screen.getByText(callsScope)).toBeTruthy();
     expect(screen.queryByText(/No active calls were reported/)).toBeNull();
+});
+
+// This exact serialized response is also compared with the actual backend GET.
+import partialReport from './fixtures/partial-report.json';
+it('renders the shared partial public report without enabling incomplete actions', () => {
+    render(<PrepareFor8View report={partialReport as PreparationReport} status="available" />);
+    expect(
+        screen.getByText(`No active calls were reported by the engine at ${localMidnight}.`)
+    ).toBeTruthy();
+    expect(screen.getAllByText('Not checked').length).toBeGreaterThanOrEqual(4);
+    for (const button of screen.getAllByRole('button'))
+        expect((button as HTMLButtonElement).disabled).toBe(true);
+});
+
+it('renders the call advisory with browser-local time and zone, retaining exact metadata', () => {
+    const local = vi
+        .spyOn(Date.prototype, 'toLocaleString')
+        .mockReturnValue('27 Nov 2026, 4:00 AM PST');
+    try {
+        render(<PrepareFor8View report={partialReport as PreparationReport} status="available" />);
+        expect(
+            screen.getByText(
+                'No active calls were reported by the engine at 27 Nov 2026, 4:00 AM PST.'
+            )
+        ).toBeTruthy();
+        expect(local).toHaveBeenCalledWith(undefined, { timeZoneName: 'short' });
+        expect(screen.getAllByText(/2026-11-27T00:00:00Z/).length).toBeGreaterThan(0);
+    } finally {
+        local.mockRestore();
+    }
 });

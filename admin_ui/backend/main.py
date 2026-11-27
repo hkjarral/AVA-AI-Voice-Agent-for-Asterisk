@@ -249,6 +249,8 @@ app.add_middleware(
 # Include routers
 # Public routes
 app.include_router(auth.router, prefix="/api/auth", tags=["auth"])
+from api import upgrade_prep as upgrade_prep_api
+app.include_router(upgrade_prep_api.router, prefix="/api/upgrade-prep", tags=["preparation"])
 app.include_router(speech.router)
 
 # Protected routes

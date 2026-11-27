@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Enabled legacy Web users can request a bounded, read-only preparation report. The partial report keeps unfinished checks unchecked, redacts private engine identity and cannot record preparation or authorize an upgrade. Call observation text uses browser-local time and zone while retaining the exact checked timestamp.
+
 - Internal preparation observations can read a bounded call-count advisory from a qualified local installed engine endpoint. The checklist preserves unknown results and asks operators to confirm calls on the phone system; this does not prove listener ownership, certify upgrade readiness, or expose a public preparation action.
 
 - Internal preparation checks now bind legacy account metadata to the same bounded source generation as settings and Agents, while keeping unavailable sections independent. The preparation checklist also explains the release-specific CLI prerequisite; these changes do not authorize an upgrade.
