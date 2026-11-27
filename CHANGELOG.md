@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The mounted access regression matrix now explicitly covers the approved configuration-read policies for the Dashboard Overview and topology read routes, including refusal of unrelated credentials.
+
 - Dashboard now shares Overview and Live Topology tabs with ordinary-call summaries, recent protected call links, and runtime-based Agent focus. The responsive map supports concurrent-call selection, scoped visibility preferences through shared controls, command-palette navigation, pause and fit controls, and explicit stale or unavailable observations while preserving existing recovery notices and restricted viewer behavior.
 
 - Dashboard read APIs provide ordinary-call outcomes for the last 24 hours, exact observed pipeline-turn latency, recent calls, and read-only Agent route issues. Call history and content retain their existing permission boundaries; configured topology catalogs expose names and kinds without private configuration.

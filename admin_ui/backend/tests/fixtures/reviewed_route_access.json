@@ -64,6 +64,8 @@
     "GET /api/config/providers/meta",
     "GET /api/home/agents",
     "GET /api/home/checklist",
+    "GET /api/home/overview",
+    "GET /api/home/topology",
     "GET /api/pbx/audio-confirmation",
     "GET /api/pbx/catalog/settings",
     "GET /api/pbx/detect",
