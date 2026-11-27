@@ -9,6 +9,7 @@ from pathlib import Path
 import re
 
 from services.viewer_projection import display_id, routing_id
+from src.core.models import canonical_agent_slug
 
 STATES={'ready','degraded','error','unreachable','stale','warning','disabled','unknown'}
 MODES={'full_agent','pipeline','hybrid','fully_local','unresolved'}
@@ -36,7 +37,7 @@ def agent_names():
                 return dict(_names_cache[2])
         rows=_roster()
         if len(rows)>10000: return {}
-        names={slug:_name(row.get('display_name')) for row in rows if (slug:=display_id(row.get('slug'),None))}
+        names={slug:_name(row.get('display_name')) for row in rows if (slug:=canonical_agent_slug(row.get('slug')))}
         after=tuple(_settings_file_identity(candidate) for candidate in (path,Path(str(path)+'-wal')))
         if after==key:
             with _names_lock: _names_cache=(key,time.monotonic(),names)
@@ -81,7 +82,7 @@ def session_details(data, *, include_calls, include_names=True, names=None):
             if not isinstance(row,dict) or type(row.get('count')) is not int or not 0<=row['count']<=2**31-1:
                 available=False
                 break
-            slug=display_id(row.get('agent_slug'),None)
+            slug=canonical_agent_slug(row.get('agent_slug'))
             totals[slug]=totals.get(slug,0)+row['count']
     number=sum(totals.values()) if available else None
     scope='ordinary_agent_calls' if available else 'unknown'
@@ -104,7 +105,7 @@ def session_details(data, *, include_calls, include_names=True, names=None):
                     or not re.fullmatch('[a-f0-9]{16}',row['reference']) or row.get('routing_method')=='system_phone'):
                 result['topology_sessions_truncated']=True
                 continue
-            slug=display_id(row.get('agent_slug'),None)
+            slug=canonical_agent_slug(row.get('agent_slug'))
             safe.append({'reference':row['reference'],'agent_slug':slug,'agent_name':names.get(slug,'Unmatched or removed agent'),
                          'effective_route':_route(row.get('effective_route')),
                          'routing_method':row.get('routing_method') if row.get('routing_method') in METHODS else None,
@@ -133,7 +134,8 @@ def _headers(row):
 def public_snapshot(snapshot, principal, *, names=None):
     snapshot=snapshot if isinstance(snapshot,dict) else {}
     components={}
-    for name,row in (snapshot.get('components') or {}).items():
+    source=snapshot.get('components')
+    for name,row in (source if isinstance(source,dict) else {}).items():
         if not isinstance(row,dict): continue
         if name not in {'ai_engine','local_ai_server','sessions','directories','platform','asterisk','metrics'}: continue
         if principal.is_admin and name!='sessions':
@@ -147,6 +149,9 @@ def public_snapshot(snapshot, principal, *, names=None):
         components[name]=projected
     summary=(snapshot.get('summary') or {}).get('state')
     result={'summary':{'state':summary if summary in STATES else 'unknown','component_count':len(components)},'components':components}
+    cadence=snapshot.get('observation_cadence_seconds')
+    if type(cadence) in (int,float) and math.isfinite(cadence) and cadence>0:
+        result['observation_cadence_seconds']=cadence
     if (stamp:=_stamp(snapshot.get('generated_at'))) is not None: result['generated_at']=stamp
     if principal.is_admin:
         for key in ('version','event_id'):
@@ -155,8 +160,16 @@ def public_snapshot(snapshot, principal, *, names=None):
 
 
 async def public_snapshot_for(snapshot, principal):
+    snapshot=snapshot if isinstance(snapshot,dict) else {}
+    components=snapshot.get('components')
+    components=components if isinstance(components,dict) else {}
+    session=components.get('sessions')
+    details=session.get('details') if isinstance(session,dict) else None
+    details=details if isinstance(details,dict) else {}
     names={}
-    if (principal.is_admin or principal.has('config.read')) and 'sessions' in (snapshot.get('components') or {}):
+    counts=details.get('topology_agent_counts')
+    if ((principal.is_admin or principal.has('config.read')) and details.get('topology_available') is not False
+            and isinstance(counts,list) and any(isinstance(row,dict) and canonical_agent_slug(row.get('agent_slug')) for row in counts)):
         from services.connection_check import _worker_read
         names=await _worker_read(agent_names)
     return public_snapshot(snapshot,principal,names=names)

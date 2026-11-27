@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional, Dict, Set, List
 import structlog
 
-from src.core.models import CallSession, PlaybackRef, ProviderSession, topology_identifier
+from src.core.models import CallSession, PlaybackRef, ProviderSession, canonical_agent_slug
 
 logger = structlog.get_logger(__name__)
 
@@ -898,7 +898,7 @@ class SessionStore:
                 if session.routing_method == "system_phone":
                     continue
                 ordinary_calls += 1
-                slug = topology_identifier(session.agent_slug)
+                slug = canonical_agent_slug(session.agent_slug)
                 agent_counts[slug] = agent_counts.get(slug, 0) + 1
                 if len(topology) < 256:
                     # Only immutable/scalar evidence is copied while locked. No

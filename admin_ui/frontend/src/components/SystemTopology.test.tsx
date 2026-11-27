@@ -4,7 +4,7 @@ import {act, fireEvent, render, screen, within} from '@testing-library/react';
 import {beforeEach, expect, it, vi} from 'vitest';
 import {MemoryRouter} from 'react-router-dom';
 import {SystemTopology} from './SystemTopology';
-import {catalog, call} from '../utils/topologyFixtures';
+import {catalog, call} from '../tests/fixtures/topology';
 import type {LiveStatusSnapshot} from '../hooks/useLiveStatus';
 vi.mock('axios',()=>({default:{get:vi.fn().mockRejectedValue(new Error('No child requests allowed'))}}));
 const snapshot = (calls=[call]): LiveStatusSnapshot => ({version:1,event_id:1,generated_at:new Date().toISOString(),summary:{state:'ready',component_count:1},components:{sessions:{state:'ready',freshness:'fresh',source:'engine',updated_at:new Date().toISOString(),summary:'Sessions',details:{reachable:true,topology_available:true,topology_sessions:calls,topology_agent_counts:[],topology_sessions_truncated:false},metrics:{},warnings:[],errors:[]}}});
@@ -23,14 +23,15 @@ it('offers distinct calls for a busy agent without reflowing the map, Escape ret
  const tile=screen.getByRole('button',{name:/Reception.*2 active/i}); fireEvent.click(tile);
  const picker=screen.getByRole('dialog',{name:'Calls for Reception'});
  expect(within(picker).getAllByRole('button',{name:/Follow/})).toHaveLength(2);
+ expect(within(picker).getByRole('button',{name:'Follow abcdef0123456789'})).toHaveFocus();
  fireEvent.keyDown(picker,{key:'Escape'}); expect(screen.queryByRole('dialog')).toBeNull(); expect(tile).toHaveFocus();
  fireEvent.click(tile); fireEvent.click(screen.getByRole('button',{name:/Follow abcdef/}));
  expect(screen.getByText(/Following: Reception/)).toBeVisible();
 });
 it('keeps active hidden groups visible outside focus and hides them only after a complete fresh end',()=>{
  mount(); fireEvent.click(screen.getByRole('button',{name:'Customize map'}));
- fireEvent.click(screen.getByRole('checkbox',{name:'cloud'}));
- expect(screen.getByRole('group',{name:'cloud'})).toBeVisible();
+ fireEvent.click(screen.getByRole('checkbox',{name:'Cloud'}));
+ expect(screen.getByRole('group',{name:'Cloud'})).toBeVisible();
  expect(screen.getByText(/temporarily shown/)).toBeVisible();
  expect(JSON.parse(localStorage.getItem('test-topology')!)).toContain('provider:cloud');
 });
@@ -60,17 +61,17 @@ it('clears focus for an ended call but not a partial or stale sample',()=>{
 });
 
 it('retains last-known active visibility when a newer session probe fails',()=>{
- const view=mount();fireEvent.click(screen.getByRole('button',{name:'Customize map'}));fireEvent.click(screen.getByRole('checkbox',{name:'cloud'}));
+ const view=mount();fireEvent.click(screen.getByRole('button',{name:'Customize map'}));fireEvent.click(screen.getByRole('checkbox',{name:'Cloud'}));
  const failed=snapshot([]);failed.components.sessions={...failed.components.sessions,state:'unreachable',details:{topology_available:false}};
  view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={failed} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);
- expect(screen.getByRole('group',{name:'cloud'})).toBeVisible();
+ expect(screen.getByRole('group',{name:'Cloud'})).toBeVisible();
  expect(screen.getByRole('button',{name:/Reception.*1 last-known/})).toBeVisible();
  expect(view.container.querySelector('[data-motion="paused"]')).toBeInTheDocument();
 });
 it('requires explicit availability before a legacy empty array means idle',()=>{
  const legacy=snapshot([]);delete legacy.components.sessions.details.topology_available;
  mount({snapshot:legacy});expect(screen.getByText(/Last-known activity/)).toBeVisible();
- expect(screen.getByRole('button',{name:/After-hours/})).toHaveTextContent('Unverified');
+ expect(screen.getByRole('button',{name:/After-hours/})).toHaveTextContent('Not checked');
 });
 it('keeps counts-only observations fresh without assigning an effective cloud route',()=>{
  const counts=snapshot([]);delete counts.components.sessions.details.topology_sessions;counts.components.sessions.details.topology_agent_counts=[{agent_slug:'desk',count:3}];
@@ -125,14 +126,14 @@ it('rejects a failed observation even when its empty DTO shape is otherwise vali
 
 it('keeps speech component rows on named pipelines without inventing full-agent stages',()=>{
  mount();
- expect(within(screen.getByRole('group',{name:'cloud'})).queryByText('STT')).toBeNull();
+ expect(within(screen.getByRole('group',{name:'Cloud'})).queryByText('STT')).toBeNull();
  expect(within(screen.getByRole('group',{name:'appointments'})).getByText('STT')).toBeVisible();
 });
 it('preserves provider issues outside the focused call route',()=>{
  const more={...catalog,providers:[...catalog.providers,{name:'problem',kind:'openai_realtime',enabled:true,full_agent:true}]};
  const data=snapshot();data.components.ai_engine={...data.components.sessions,details:{providers:{problem:{ready:false}}}};
  mount({catalog:more,snapshot:data});fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));
- const problem=screen.getByRole('group',{name:'problem'});
+ const problem=screen.getByRole('group',{name:'Problem'});
  expect(problem).toHaveAttribute('data-health','issue');
  expect(problem).not.toHaveClass('topology-not-selected');
  expect(within(problem).getByText('Needs attention')).toBeVisible();
@@ -151,7 +152,7 @@ it('keeps an observed pipeline with unresolved adapter locality free of inferred
  const view=mount({snapshot:snapshot([unresolved])});
  await act(async()=>{await new Promise(resolve=>setTimeout(resolve,30));});
  expect(screen.getByRole('group',{name:'appointments'})).toHaveClass('topology-on-route');
- expect(screen.getByRole('group',{name:'cloud'})).not.toHaveClass('topology-on-route');
+ expect(screen.getByRole('group',{name:'Cloud'})).not.toHaveClass('topology-on-route');
  expect(screen.getByRole('button',{name:/Local AI/})).not.toHaveClass('topology-on-route');
  expect(view.container.querySelector('[data-edge="engine:pipeline:appointments"]')).toHaveClass('topology-flow-active');
  expect(view.container.querySelector('[data-edge="runtime:pipeline:appointments"]')).toBeNull();
@@ -168,4 +169,72 @@ it('keeps other active agent counts unobstructed when a different route is focus
  expect(within(reception).getByText('2 active')).toBeVisible();
  expect(within(reception).queryByText('Outside selection')).toBeNull();
  expect(reception).toHaveAttribute('aria-pressed','false');
+});
+
+it('shows a visible ended-call notice and returns Show all focus to the map',()=>{
+ const view=mount();fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));
+ fireEvent.click(screen.getByRole('button',{name:'Show all'}));expect(screen.getByRole('region',{name:'Topology diagram'})).toHaveFocus();
+ fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);
+ expect(screen.getByText(/followed call ended/)).toBeVisible();expect(screen.getByText(/followed call ended/)).not.toHaveClass('sr-only');
+});
+it('dismisses a call picker on outside scroll and labels unresolved/runtime-only groups truthfully',()=>{
+ const runtime={...call,effective_route:{...call.effective_route,provider_instance:'retired_provider'}};
+ mount({snapshot:snapshot([runtime,{...runtime,reference:'fedcba9876543210'}])});
+ const group=screen.getByRole('group',{name:/Retired provider/i});expect(within(group).getByText('Not in current configuration')).toBeVisible();
+ fireEvent.click(screen.getByRole('button',{name:/Reception.*2 active/}));expect(screen.getByRole('dialog',{name:'Calls for Reception'})).toBeVisible();
+ fireEvent.scroll(window);expect(screen.queryByRole('dialog',{name:'Calls for Reception'})).toBeNull();
+});
+it('does not recreate its observer for clock-aged snapshots with identical layout',async()=>{
+ const observe=vi.fn(),disconnect=vi.fn();const observer=vi.fn(function(this:{observe:typeof observe;disconnect:typeof disconnect}){this.observe=observe;this.disconnect=disconnect;});vi.stubGlobal('ResizeObserver',observer);
+ const first=snapshot();const view=mount({snapshot:first});
+ await act(async()=>{await new Promise(resolve=>setTimeout(resolve,20));});
+ const count=observer.mock.calls.length;
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={{...first,components:{...first.components,sessions:{...first.components.sessions,age_seconds:1}}}} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);
+ expect(observer).toHaveBeenCalledTimes(count);view.unmount();vi.unstubAllGlobals();
+});
+
+it('keeps unused Local AI neutral and marks only needed model failures',()=>{
+ const remote={...catalog,agents:[catalog.agents[0]],pipelines:[]};const data=snapshot();
+ data.components.local_ai_server={...data.components.sessions,state:'unreachable',details:{runtime_mode:'minimal',models:{llm:{loaded:false}}}};
+ const view=mount({catalog:remote,snapshot:data});const runtime=screen.getByRole('button',{name:/Local AI/});
+ expect(runtime).toHaveTextContent('Not used by any agent');expect(runtime).not.toHaveClass('topology-issue');
+ const hybrid={...remote,pipelines:[{...catalog.pipelines[0],enabled:true,local_components:['stt','tts'] as ('stt'|'tts')[]}]};
+ data.components.local_ai_server={...data.components.local_ai_server,state:'degraded',details:{runtime_mode:'minimal',models:{stt:{loaded:false},tts:{loaded:true},llm:{loaded:false}}}};
+ view.rerender(<MemoryRouter><SystemTopology catalog={hybrid} snapshot={{...data}} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);
+ expect(screen.getByRole('button',{name:/Local AI/})).toHaveTextContent('Speech recognition unavailable');
+ expect(screen.getByRole('button',{name:/STT Model name unavailable/})).toHaveClass('topology-issue');
+ expect(screen.getByRole('button',{name:/LLM Model name unavailable/})).not.toHaveClass('topology-issue');
+});
+it('uses readable provider headings, call states and named detail destinations',()=>{
+ const named={...catalog,providers:[{name:'google_live',kind:'google_live',enabled:true,full_agent:true}],agents:[]};
+ const rows=[{...call,effective_route:{...call.effective_route,provider_instance:'google_live'}},{...call,reference:'fedcba9876543210',effective_route:{...call.effective_route,provider_instance:'google_live'}}];
+ mount({catalog:named,snapshot:snapshot(rows)});
+ expect(screen.getByRole('group',{name:'Google Live'})).toBeVisible();
+ fireEvent.click(screen.getByRole('button',{name:/Reception|Unmatched.*2 active/}));
+ expect(screen.getAllByText(/Listening/)).toHaveLength(2);expect(screen.queryByText('connected')).toBeNull();
+ fireEvent.keyDown(screen.getByRole('dialog'),{key:'Escape'});
+ fireEvent.click(screen.getByRole('button',{name:/Google Live.*Not checked/}));
+ expect(screen.getByRole('link',{name:'Open providers'})).toHaveAttribute('href','/providers');
+});
+
+it('updates route and focus strokes without rebuilding the observer or waiting for reflow',async()=>{
+ const observe=vi.fn(),disconnect=vi.fn();const observer=vi.fn(function(this:{observe:typeof observe;disconnect:typeof disconnect}){this.observe=observe;this.disconnect=disconnect;});vi.stubGlobal('ResizeObserver',observer);
+ const pipelineCall={...call,reference:'fedcba9876543210',agent_slug:'appointments',agent_name:'Appointments',effective_route:{kind:'pipeline' as const,provider_instance:null,provider_kind:null,pipeline_name:'appointments',components:{stt:'recognition',llm:'thinking',tts:'speech'},mode:'pipeline' as const,local_components:[]}};
+ const wait=()=>act(async()=>{await new Promise(resolve=>setTimeout(resolve,25));});
+ const view=mount();await wait();const count=observer.mock.calls.length;
+ expect(view.container.querySelector('[data-edge="provider:cloud"]')).toHaveClass('topology-flow-active');
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={snapshot([pipelineCall])} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);
+ expect(view.container.querySelector('[data-edge="engine:pipeline:appointments"]')).toHaveClass('topology-flow-active');
+ await wait();
+ expect(view.container.querySelector('[data-edge="provider:cloud"]')).not.toHaveClass('topology-flow-active');
+ expect(view.container.querySelector('[data-edge="engine:pipeline:appointments"]')).toHaveClass('topology-flow-active');
+ const both=snapshot([call,pipelineCall]);view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={both} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);await wait();
+ fireEvent.click(screen.getByRole('button',{name:/Reception.*1 active/}));await wait();expect(view.container.querySelector('[data-edge="engine:pipeline:appointments"]')).not.toHaveClass('topology-flow-active');
+ fireEvent.click(screen.getByRole('button',{name:'Show all'}));await wait();expect(view.container.querySelector('[data-edge="engine:pipeline:appointments"]')).toHaveClass('topology-flow-active');
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={both} isStale canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(view.container.querySelectorAll('.topology-flow-active')).toHaveLength(0);
+ view.rerender(<MemoryRouter><SystemTopology catalog={catalog} snapshot={both} isStale={false} canReadCalls storageKey="test-topology"/></MemoryRouter>);expect(view.container.querySelector('[data-edge="provider:cloud"]')).toHaveClass('topology-flow-active');
+ fireEvent.click(screen.getByRole('button',{name:'Pause motion'}));expect(view.container.querySelectorAll('.topology-flow-active')).toHaveLength(0);
+ fireEvent.click(screen.getByRole('button',{name:'Resume motion'}));expect(view.container.querySelector('[data-edge="provider:cloud"]')).toHaveClass('topology-flow-active');
+ expect(observer).toHaveBeenCalledTimes(count);view.unmount();vi.unstubAllGlobals();
 });

@@ -453,3 +453,35 @@ it.each(['history', 'agents', 'arrivals'])('keeps other cards usable when the %s
     expect(within(screen.getByRole('region', {name:'Call outcomes'})).getAllByText('Unavailable').length).toBeGreaterThan(0);
     expect(screen.getByText('Recent calls unavailable.')).toBeVisible();
 });
+
+it('shows recent-call loading while the first aggregate is still in flight',async()=>{
+ const original=vi.mocked(axios.get).getMockImplementation()!;
+ vi.mocked(axios.get).mockImplementation((url,options)=>url===paths[2]?new Promise(()=>{}):original(url,options));
+ page();await screen.findByText('Needs attention');expect(screen.getByText('Loading recent calls…')).toBeVisible();expect(screen.queryByText('Recent calls unavailable.')).toBeNull();
+});
+it('keeps all summary cards and recent calls while a different arrival window loads or fails',async()=>{
+ const original=vi.mocked(axios.get).getMockImplementation()!;
+ let reject!:(error:Error)=>void;
+ vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?minutes=30'?new Promise((_resolve,no)=>{reject=no;}):original(url,options));
+ page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('button',{name:'30m'}));
+ await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?minutes=30',{timeout:10_000}));
+ expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.getByText('••••0149')).toBeVisible();
+ expect(within(screen.getByRole('region',{name:'Agents'})).getAllByText('1')).toHaveLength(2);expect(screen.getByText('Loading call starts…')).toBeVisible();
+ await act(async()=>reject(new Error('arrival read failed')));
+ expect(screen.getByText('Not measured for this agent type')).toBeVisible();expect(screen.getByText('••••0149')).toBeVisible();expect(screen.getByText('Call starts unavailable.')).toBeVisible();
+});
+it('distinguishes forbidden call history from a failed read without hiding the agent roster',async()=>{
+ data[paths[2]]={...overview,history:{...overview.history,state:'forbidden',total:null,outcomes:null,recent_calls:[]},arrivals:{...overview.arrivals,state:'forbidden',buckets:[]}};
+ page();expect(await screen.findByText('You do not have access to recent calls.')).toBeVisible();expect(within(screen.getByRole('region',{name:'Call outcomes'})).getAllByText('No access').length).toBeGreaterThan(0);expect(within(screen.getByRole('region',{name:'Agents'})).getAllByText('1')).toHaveLength(2);
+});
+it('keeps the selected five-minute chart when a late thirty-minute read finishes',async()=>{
+ const original=vi.mocked(axios.get).getMockImplementation()!;
+ let finish!:(value:{data:unknown})=>void;
+ vi.mocked(axios.get).mockImplementation((url,options)=>url==='/api/home/overview?minutes=30'?new Promise(resolve=>{finish=resolve;}):original(url,options));
+ page();await screen.findByText('••••0149');fireEvent.click(screen.getByRole('button',{name:'30m'}));
+ await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?minutes=30',{timeout:10_000}));
+ fireEvent.click(screen.getByRole('button',{name:'5m'}));
+ await act(async()=>finish({data:{...overview,arrivals:{...overview.arrivals,minutes:30,buckets:[{since:'2026-01-01T23:59:00Z',calls:99}]}}}));
+ expect(screen.getByRole('button',{name:'5m'})).toHaveAttribute('aria-pressed','true');expect(screen.getByRole('img',{name:/^Call starts per minute:$/})).toBeVisible();expect(screen.queryByRole('img',{name:'Call starts per minute: 99'})).toBeNull();
+ expect(screen.getByText('••••0149')).toBeVisible();
+});

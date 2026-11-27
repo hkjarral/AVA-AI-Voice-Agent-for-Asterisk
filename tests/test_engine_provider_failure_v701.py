@@ -496,3 +496,26 @@ async def test_topology_route_records_actual_fallback_and_clears_failed_start():
     failed_session.effective_route = session.effective_route
     await failed_engine._start_provider_session(failed_session.call_id)
     assert failed_session.effective_route.kind == "unresolved"
+
+
+@pytest.mark.asyncio
+async def test_precall_enrichment_does_not_flicker_existing_route():
+    import asyncio
+    from src.core.models import EffectiveRoute
+    engine=_make_engine("leave_open")
+    engine.provider_factories={"local":_NoGreetingProvider}
+    session=await _register_session(engine)
+    previous=EffectiveRoute(kind="provider",provider_instance="local",provider_kind="local",mode="full_agent")
+    session.effective_route=previous
+    entered,release=asyncio.Event(),asyncio.Event()
+    async def enrich(*_):
+        entered.set()
+        await release.wait()
+    engine._execute_pre_call_tools=enrich
+    task=asyncio.create_task(engine._start_provider_session(session.call_id))
+    try:
+        await entered.wait()
+        assert session.effective_route==previous
+    finally:
+        release.set()
+        await task

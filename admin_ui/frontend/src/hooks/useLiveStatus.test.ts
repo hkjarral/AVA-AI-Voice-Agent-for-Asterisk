@@ -69,6 +69,81 @@ describe('useLiveStatus', () => {
     unmount();
   });
 
+  it('uses the server cadence before aging a healthy observation stale', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ok:true,json:async()=>({...snapshot(1),observation_cadence_seconds:15})})
+      .mockResolvedValueOnce({ok:true,body:new ReadableStream({cancel(){}})}));
+    const {result,unmount}=renderHook(()=>useLiveStatus());
+    await act(()=>vi.advanceTimersByTimeAsync(16_000));
+    expect(result.current.isStale).toBe(false);
+    expect(result.current.snapshot?.components.ai_engine.freshness).toBe('fresh');
+    await act(()=>vi.advanceTimersByTimeAsync(22_000));
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.snapshot?.components.ai_engine.freshness).toBe('stale');
+    unmount();
+  });
+
+  it('keeps the aged snapshot identity stable when neither data nor observation age changes', async () => {
+    vi.stubGlobal('fetch',vi.fn()
+      .mockResolvedValueOnce({ok:true,json:async()=>snapshot(1)})
+      .mockResolvedValueOnce({ok:true,body:new ReadableStream({cancel(){}})}));
+    const {result,rerender,unmount}=renderHook(()=>useLiveStatus());
+    await waitFor(()=>expect(result.current.snapshot?.event_id).toBe(1));
+    const first=result.current.snapshot;
+    rerender();
+    expect(result.current.snapshot).toBe(first);
+    unmount();
+  });
+
+  it('pauses the age clock and silent reconnect while hidden, then ages immediately on return', async () => {
+    vi.useFakeTimers();
+    let hidden=false;
+    vi.spyOn(document,'hidden','get').mockImplementation(()=>hidden);
+    const cancel=vi.fn();
+    const fetchMock=vi.fn()
+      .mockResolvedValueOnce({ok:true,json:async()=>snapshot(1)})
+      .mockResolvedValueOnce({ok:true,body:new ReadableStream({cancel})});
+    vi.stubGlobal('fetch',fetchMock);
+    const {result,unmount}=renderHook(()=>useLiveStatus());
+    await act(()=>vi.advanceTimersByTimeAsync(1));
+    const first=result.current.snapshot;
+    hidden=true;
+    act(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await act(()=>vi.advanceTimersByTimeAsync(60_000));
+    expect(result.current.snapshot).toBe(first);
+    expect(cancel).not.toHaveBeenCalled();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    hidden=false;
+    await act(async()=>document.dispatchEvent(new Event('visibilitychange')));
+    expect(result.current.isStale).toBe(true);
+    expect(cancel).toHaveBeenCalledTimes(1);
+    unmount();
+  });
+
+  it('pauses fallback polling in a hidden tab and resumes one read on return', async () => {
+    vi.useFakeTimers();
+    let hidden=false;
+    vi.spyOn(document,'hidden','get').mockImplementation(()=>hidden);
+    const fetchMock=vi.fn()
+      .mockResolvedValueOnce({ok:true,json:async()=>snapshot(1)})
+      .mockResolvedValueOnce({ok:false,status:503})
+      .mockResolvedValueOnce({ok:true,json:async()=>snapshot(2)})
+      .mockResolvedValueOnce({ok:true,body:new ReadableStream({cancel(){}})});
+    vi.stubGlobal('fetch',fetchMock);
+    const {result,unmount}=renderHook(()=>useLiveStatus());
+    await act(()=>vi.advanceTimersByTimeAsync(1));
+    hidden=true;
+    act(()=>document.dispatchEvent(new Event('visibilitychange')));
+    await act(()=>vi.advanceTimersByTimeAsync(20_000));
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    hidden=false;
+    await act(async()=>document.dispatchEvent(new Event('visibilitychange')));
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(result.current.snapshot?.event_id).toBe(2);
+    unmount();
+  });
+
   it('bounds an unresponsive initial read and exposes a retrying unavailable state', async () => {
     vi.useFakeTimers();
     vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));

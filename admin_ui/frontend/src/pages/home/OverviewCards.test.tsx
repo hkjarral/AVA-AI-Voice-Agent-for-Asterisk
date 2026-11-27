@@ -8,7 +8,7 @@ const fixture: Overview = { window:{since:'2026-01-01T00:00:00Z',until:'2026-01-
 it('uses all six recorded outcomes and honest pipeline coverage with independent duration samples',()=>{
  render(<OverviewCards data={fixture} activeCalls={0} observedAt={fixture.observed_at} minutes={5} setMinutes={()=>{}}/>);
  const outcomes=screen.getByRole('region',{name:'Call outcomes'});for(const label of ['Completed','Transferred','Abandoned','No response','Failed','Unknown']) expect(within(outcomes).getByText(label)).toBeVisible();
- expect(within(outcomes).getByText('21')).toBeVisible();expect(screen.getByText('0.26 s')).toBeVisible();expect(screen.getByText(/4 pipeline calls · 8 turns/)).toBeVisible();expect(screen.getByText(/20 duration samples/)).toBeVisible();expect(within(screen.getByRole('region',{name:'Calls'})).getByText('0')).toBeVisible();
+ expect(within(outcomes).getByText('21')).toBeVisible();expect(screen.getByText('0.26 s')).toBeVisible();expect(screen.getByText(/4 calls · 8 measured replies/)).toBeVisible();expect(screen.getByText(/20 measured calls/)).toBeVisible();expect(within(screen.getByRole('region',{name:'Calls'})).getByText('0')).toBeVisible();
 });
 it('shows unavailable rather than zero or retained active counts and separates failed history from roster',()=>{
  render(<OverviewCards data={{...fixture,history:{...fixture.history,state:'unavailable'}}} activeCalls={null} minutes={5} setMinutes={()=>{}}/>);

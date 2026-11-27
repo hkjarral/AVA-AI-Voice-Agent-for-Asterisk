@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../auth/AuthContext';
 
 export interface LiveStatusComponent {
@@ -17,6 +17,7 @@ export interface LiveStatusComponent {
 export interface LiveStatusSnapshot {
     version: number;
     event_id: number;
+    observation_cadence_seconds?: number;
     generated_at: string;
     summary: {
         state: 'ready' | 'degraded' | 'error' | 'unknown' | string;
@@ -41,11 +42,18 @@ export interface LiveStatusState {
     isStale: boolean;
 }
 
+function staleAfterMs(snapshot: LiveStatusSnapshot): number {
+    const cadence = snapshot.observation_cadence_seconds;
+    return typeof cadence === 'number' && Number.isFinite(cadence) && cadence > 0
+        ? Math.max(15_000, cadence * 2_500) : 15_000;
+}
+
 /** Age observations locally even when a connected stream sends no new frames. */
 export function ageLiveSnapshot(snapshot: LiveStatusSnapshot, elapsedMs: number): LiveStatusSnapshot {
+    const staleMs = staleAfterMs(snapshot);
     const components = Object.fromEntries(Object.entries(snapshot.components).map(([key, value]) => {
         const age = Math.max(0, Number.isFinite(value.age_seconds) ? value.age_seconds! : 0) + Math.max(0, elapsedMs) / 1000;
-        const freshness = age >= 45 ? 'expired' : age >= 15 && value.freshness === 'fresh' ? 'stale' : value.freshness;
+        const freshness = age * 1000 >= staleMs * 3 ? 'expired' : age * 1000 >= staleMs && value.freshness === 'fresh' ? 'stale' : value.freshness;
         return [key, {...value, age_seconds: age, freshness}];
     }));
     return {...snapshot, ...components, components};
@@ -133,6 +141,9 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         let stopped = false;
         let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
         let lastSnapshotAt = Date.now();
+        let expiresAfterMs = 45_000;
+        let requestInFlight = false;
+        let watchdog: ReturnType<typeof setInterval> | null = null;
         setSnapshot(null);
         setReceivedAt(null);
         setSnapshotToken(token);
@@ -141,17 +152,27 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         setConnected(false);
         setMode('idle');
         if (!token) return;
-        const watchdog = setInterval(() => {
+        const tick = () => {
+            if (document.hidden) return;
             const now = Date.now();
             setClock(now);
             // A silent stream must eventually reconnect; heartbeat comments do
             // not make an old session observation fresh.
-            if (streamReader && now - lastSnapshotAt >= 45_000) {
+            if (streamReader && now - lastSnapshotAt >= expiresAfterMs) {
                 const reader = streamReader;
                 streamReader = null;
                 void reader.cancel().catch(() => {});
             }
-        }, 1000);
+        };
+        const stopClock = () => {
+            if (watchdog !== null) clearInterval(watchdog);
+            watchdog = null;
+        };
+        const startClock = () => {
+            stopClock();
+            if (!document.hidden) watchdog = setInterval(tick, 1000);
+        };
+        startClock();
 
         const applySnapshot = (next: LiveStatusSnapshot) => {
             if (stopped || controller.signal.aborted) return;
@@ -161,6 +182,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                 throw new Error('Invalid live-status observation');
             }
             lastSnapshotAt = Date.now();
+            expiresAfterMs = staleAfterMs(next) * 3;
             setReceivedAt(lastSnapshotAt);
             setClock(lastSnapshotAt);
             setSnapshotToken(token);
@@ -179,7 +201,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
 
         const schedulePoll = () => {
             clearPollTimer();
-            if (stopped) return;
+            if (stopped || document.hidden) return;
             pollTimer = setTimeout(pollOnce, pollIntervalMs);
         };
 
@@ -237,7 +259,8 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         };
 
         const pollOnce = async () => {
-            if (stopped) return;
+            if (stopped || document.hidden || requestInFlight) return;
+            requestInFlight = true;
             setMode('poll');
             setConnected(false);
             try {
@@ -250,10 +273,13 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                 setConnected(false);
                 setMode('poll');
                 schedulePoll();
+            } finally {
+                requestInFlight = false;
             }
         };
 
         const start = async () => {
+            requestInFlight = true;
             try {
                 applySnapshot(await fetchSnapshot(controller.signal));
                 await openStream();
@@ -264,9 +290,21 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                 setConnected(false);
                 setMode('poll');
                 schedulePoll();
+            } finally {
+                requestInFlight = false;
             }
         };
-
+        const onVisibility = () => {
+            if (document.hidden) {
+                stopClock();
+                clearPollTimer();
+            } else {
+                tick();
+                startClock();
+                if (!streamReader && !requestInFlight) void pollOnce();
+            }
+        };
+        document.addEventListener('visibilitychange', onVisibility);
         start();
 
         return () => {
@@ -274,15 +312,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             controller.abort();
             streamReader?.cancel().catch(() => {});
             clearPollTimer();
-            clearInterval(watchdog);
+            stopClock();
+            document.removeEventListener('visibilitychange', onVisibility);
         };
     }, [fetchSnapshot, pollIntervalMs, token]);
 
     const current = snapshotToken === token ? snapshot : null;
     const elapsed = receivedAt === null ? Infinity : Math.max(0, clock - receivedAt);
-    return {
-        snapshot: current ? ageLiveSnapshot(current, elapsed) : null,
-        loading, connected, mode, error,
-        isStale: !current || elapsed >= 15_000 || readFailed,
-    };
+    const agedSnapshot = useMemo(() => current ? ageLiveSnapshot(current, elapsed) : null, [current, elapsed]);
+    const isStale = !current || elapsed >= staleAfterMs(current) || readFailed;
+    return useMemo(() => ({snapshot: agedSnapshot, loading, connected, mode, error, isStale}),
+        [agedSnapshot, loading, connected, mode, error, isStale]);
 };

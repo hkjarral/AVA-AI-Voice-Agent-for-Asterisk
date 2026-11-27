@@ -66,7 +66,7 @@ it.each([
     viewer.capabilities=grants;
     fixtures(resources);
     render(<MemoryRouter><ApplicationRoutes/></MemoryRouter>);
-    expect(await screen.findByRole('heading',{name:'Home'})).toBeTruthy();
+    expect(await screen.findByRole('heading',{name:'Dashboard'})).toBeTruthy();
     await screen.findByText('Fixture engine · ready');
     if (grants.includes('calls.read')) await screen.findByText('••••0149');
     else expect(screen.queryByText('Recent calls')).toBeNull();
@@ -81,8 +81,8 @@ it('preserves viewer topology through its dedicated Home link and Back to Home',
     expect(await screen.findByRole('heading',{name:'Live System Topology'})).toBeTruthy();
     await screen.findByText('ai_engine');
     expect(reads()).toEqual([...Object.keys(configReads),...Object.keys(callReads),...Object.keys(agentReads),'/api/system/live-status'].sort());
-    fireEvent.click(screen.getByRole('link',{name:'Back to Home'}));
-    await screen.findByRole('heading',{name:'Home'});
+    fireEvent.click(screen.getByRole('link',{name:'Back to Dashboard'}));
+    await screen.findByRole('heading',{name:'Dashboard'});
     expect(axios.post).not.toHaveBeenCalled();
 });
 it('opens a viewer Ask question from the header and keyboard palette without submitting it',async()=>{

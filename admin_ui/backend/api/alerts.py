@@ -63,6 +63,7 @@ async def home_agents(principal: Principal = Depends(get_principal), after: str 
 @router.get("/home/activity")
 @policy(cap("calls.read"))
 async def home_activity():
+    """Call activity uses the public ordinary-call DTO; system_phone is excluded."""
     from api.live_status import get_live_status
     end = datetime.now(timezone.utc).replace(microsecond=0)
     trend, snapshot = await asyncio.gather(asyncio.to_thread(home_health.trends,end), get_live_status(),

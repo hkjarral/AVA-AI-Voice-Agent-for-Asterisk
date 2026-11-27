@@ -76,6 +76,11 @@ def topology_identifier(value):
     return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value) else None
 
 
+def canonical_agent_slug(value):
+    """Agent-store identity grammar; words/digits in an identifier are not secrets."""
+    return value if isinstance(value,str) and re.fullmatch(r"[a-z0-9_]{1,64}",value) else None
+
+
 @dataclass(frozen=True)
 class EffectiveRoute:
     """Call-local routing evidence, independent of playback labels/config edits."""

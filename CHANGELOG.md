@@ -72,6 +72,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Dashboard live activity, including `/api/home/activity` with the new runtime DTO, counts ordinary Agent calls and excludes internal `system_phone` sessions. Legacy all-session observations retain their explicit compatibility scope instead of proving ordinary-call activity.
+
 - The 7.x upgrade guide explains how to find the installation, choose backup storage, confirm restoration and carry local commits forward. It includes the exact terminal prompts and the next step after common refusals.
 
 - The recovery tool prints the host command for recreating the restored engine, including the saved Compose project, ordered files and environment file. Older installations with custom networking can use it until they return to 8.0.
@@ -159,6 +161,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Added regression coverage for the exact columns written at call teardown on fresh, pre-upgrade and partially upgraded databases, including schemas with reporting triggers.
 
 ### Fixed
+
+- Dashboard keeps valid Agent slugs visible, resolves legacy pipeline role aliases through their configured base providers, and treats credential files outside Admin's view as unknown. Essential call history remains available when optional response-time measurements reach their separate deadline.
+- Live-status freshness follows the server's declared polling cadence; hidden tabs pause their clocks and fallback polling, and map geometry avoids rebuilding every second. Runtime maps recognize Ollama pipeline adapters, and pre-call enrichment preserves an already captured route until actual selection begins.
+- Dashboard restores connection and Docker recovery guidance and shows only required Local AI models. Plain labels distinguish unidentified routes and removed configuration, while recent calls show local times and unknown callers clearly.
+- Overview distinguishes loading, forbidden and failed reads and retains its cards while changing the arrivals window. Followed calls announce their end visibly, Show all returns focus to the map, and the call picker dismisses on scroll.
+- AVA Bot states now include setup and recovery guidance, link to AVA Bot, and direct approval responses to the linked chat. A numeric pending-approval count remains deferred because no agreed scoped count exists; no count is invented or exposed through a new API.
 
 - Dashboard background refreshes reuse pending requests, active-call counts become unavailable after failed refreshes, and malformed health observations report errors without losing other component updates.
 - Root CI tests now resolve their Admin service imports with the repository-only Python path, including greeting observations and the opt-in PBX fixture.

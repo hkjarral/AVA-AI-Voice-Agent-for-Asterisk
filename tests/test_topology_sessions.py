@@ -11,6 +11,7 @@ from src.core.session_store import SessionStore
 from src.engine import Engine
 from src.pipelines.local import LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter
 from src.pipelines.openai import OpenAILLMAdapter, OpenAISTTAdapter, OpenAITTSAdapter
+from src.pipelines.ollama import OllamaLLMAdapter
 from src.pipelines.orchestrator import PipelineResolution, PipelineOrchestratorError
 
 
@@ -61,6 +62,8 @@ async def test_safe_projection_keeps_internal_ids_and_has_stable_distinct_refere
     ((LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter), "fully_local"),
     ((LocalSTTAdapter, OpenAILLMAdapter, LocalTTSAdapter), "hybrid"),
     ((OpenAISTTAdapter, OpenAILLMAdapter, OpenAITTSAdapter), "pipeline"),
+    ((OpenAISTTAdapter, OllamaLLMAdapter, OpenAITTSAdapter), "pipeline"),
+    ((LocalSTTAdapter, OllamaLLMAdapter, LocalTTSAdapter), "hybrid"),
     ((object, object, object), "unresolved"),
 ])
 async def test_pipeline_snapshot_follows_actual_adapters_and_survives_config_edits(adapters, expected):

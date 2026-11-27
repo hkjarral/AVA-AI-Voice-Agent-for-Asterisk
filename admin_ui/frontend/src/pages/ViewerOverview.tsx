@@ -61,7 +61,7 @@ function Overview({ page }: { page: View }) {
         <section>
             {page === 'Dashboard' && (
                 <Link to="/" className="text-sm text-brand-text underline">
-                    Back to Home
+                    Back to Dashboard
                 </Link>
             )}
             <h1 className="mb-4 text-3xl font-bold">

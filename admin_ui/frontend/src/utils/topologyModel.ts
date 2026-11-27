@@ -15,7 +15,7 @@ export type CatalogAgent = {slug: string; name: string; enabled: boolean; route:
 export type TopologyCatalog = {
     state: 'ready' | 'unavailable'; observed_at: string;
     providers: {name: string; kind: string | null; enabled: boolean; full_agent: boolean}[];
-    pipelines: {name: string; components: Partial<Record<'stt' | 'llm' | 'tts', string | null>>; mode: Route['mode']}[];
+    pipelines: {name: string; components: Partial<Record<'stt' | 'llm' | 'tts', string | null>>; mode: Route['mode'];enabled?:boolean;local_components?:('stt'|'llm'|'tts')[];component_kinds?:Partial<Record<'stt'|'llm'|'tts',string|null>>}[];
     agents: CatalogAgent[];
 };
 export type AgentTile = {id: string; slug: string | null; name: string; enabled: boolean; calls: RuntimeCall[]; count: number};

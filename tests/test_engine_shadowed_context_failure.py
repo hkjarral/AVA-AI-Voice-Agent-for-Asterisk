@@ -217,14 +217,15 @@ async def test_validate_provider_only_when_selected_by_call_route(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("selector", ["AI_CONTEXT", "AI_AGENT"])
-async def test_canonical_topology_agent_comes_from_resolved_identity_not_selector(selector):
+@pytest.mark.parametrize("slug",["canonical_slug","password_reset_desk","secret_shopper","api_key_help","1st_floor","suite_1234567"])
+async def test_canonical_topology_agent_comes_from_resolved_identity_not_selector(selector,slug):
     engine = Engine.__new__(Engine)
     engine.config = SimpleNamespace(default_provider="local")
     engine.providers = {"local": object()}
     engine.transport_orchestrator = MagicMock()
     engine.transport_orchestrator.agent_store.default_slug.return_value = None
     engine.transport_orchestrator.yaml_context_shadowed_by_agent_db.return_value = False
-    context = SimpleNamespace(agent_slug="canonical-slug", tool_configs={"invalid": {}})
+    context = SimpleNamespace(agent_slug=slug, tool_configs={"invalid": {}})
     engine.transport_orchestrator.get_context_config.return_value = context
     # Stop after actual agent resolution through an existing fail-closed policy boundary.
     engine._tool_generation = SimpleNamespace(for_agent=MagicMock(side_effect=ToolConfigPolicyError("bad policy")))
@@ -237,6 +238,6 @@ async def test_canonical_topology_agent_comes_from_resolved_identity_not_selecto
     session = CallSession(call_id="call", caller_channel_id="call")
     await engine._resolve_audio_profile(session, "call")
     assert session.context_name == "Legacy display name"
-    assert session.agent_slug == "canonical-slug"
+    assert session.agent_slug == slug
     context.agent_slug = "renamed-after-resolution"
-    assert session.agent_slug == "canonical-slug"
+    assert session.agent_slug == slug

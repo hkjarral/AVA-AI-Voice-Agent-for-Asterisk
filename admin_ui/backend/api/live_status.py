@@ -382,7 +382,9 @@ def _poll_interval_seconds() -> float:
         or "10"
     ).strip()
     try:
-        return max(2.0, float(raw))
+        import math
+        value=float(raw)
+        return max(2.0,value) if math.isfinite(value) else 10.0
     except ValueError:
         return 10.0
 
@@ -400,6 +402,7 @@ def _initial_probe_timeout_seconds() -> float:
 
 
 def _ensure_probe_loop() -> None:
+    status_hub.configure_cadence(_poll_interval_seconds())
     state = _task_state()
     if state.poll and not state.poll.done():
         return
@@ -423,6 +426,7 @@ async def stop_probe_loop() -> None:
 
 async def _probe_loop() -> None:
     while True:
+        status_hub.configure_cadence(_poll_interval_seconds())
         try:
             await refresh_live_status()
         except asyncio.CancelledError:

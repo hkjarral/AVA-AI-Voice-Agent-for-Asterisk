@@ -62,8 +62,16 @@ export default function Home() {
             (value.item.steps === undefined || (Array.isArray(value.item.steps) &&
                 value.item.steps.length === 3 && value.item.steps.every((step: unknown) => typeof step === 'string' && step.length > 0)))
         ));
-    const overview = useHomeQuery<Overview>('overview/' + minutes, '/api/home/overview?minutes=' + minutes,
-        config, value => isOverview(value) && value.arrivals.minutes === minutes);
+    const overview = useHomeQuery<Overview>('overview/5', '/api/home/overview?minutes=5',
+        config, value => isOverview(value) && value.arrivals.minutes === 5);
+    const arrivals = useQuery<Overview['arrivals']>('home/arrivals/' + minutes, async () => {
+        const {data} = await axios.get<Overview>('/api/home/overview?minutes=' + minutes, {timeout:10_000});
+        if (!isOverview(data) || data.arrivals.minutes !== minutes) throw new Error('Unexpected Dashboard response');
+        return data.arrivals;
+    }, {enabled:config && minutes !== 5, staleMs:HOME_STALE_MS});
+    const arrivalData = minutes === 5 ? overview.data?.arrivals : arrivals.data;
+    const arrivalLoading = minutes === 5 ? overview.loading && !overview.data : arrivals.loading && !arrivals.data;
+    const arrivalFailed = minutes === 5 ? !!overview.error : !!arrivals.error;
     const health = useHomeQuery<Health>('system', '/api/v1/health', config,
         value => typeof value.state === 'string' && Array.isArray(value.components) &&
             value.components.every(component => typeof component?.name === 'string' && typeof component.state === 'string'));
@@ -104,6 +112,7 @@ export default function Home() {
     const reads = [
         ...(isAdmin ? [engineRecovery] : []),
         ...(config ? [overview] : []),
+        ...(config && minutes !== 5 ? [arrivals] : []),
         ...(config ? [alerts, checklist, health] : []),
 
     ];
@@ -117,7 +126,8 @@ export default function Home() {
     return (
         <div className="space-y-4">
             {config && <OverviewCards data={overview.error ? undefined : overview.data} loading={overview.loading && !overview.data} activeLoading={live.loading && !live.snapshot} activeCalls={active}
-                observedAt={session?.updated_at} minutes={minutes} setMinutes={setMinutes}/>}
+                observedAt={session?.updated_at} minutes={minutes} setMinutes={setMinutes}
+                arrivalData={arrivalFailed ? null : arrivalData ?? null} arrivalsLoading={arrivalLoading}/>}
 
             <OnboardingBanner />
             {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') && <Link className="inline-flex min-h-11 items-center text-sm text-brand-text underline" to="/ava-bot#phone-lines">Phone lines</Link>}
@@ -146,7 +156,7 @@ export default function Home() {
             {loading && <Skeleton lines={3} />}
             {failed.length > 0 && (
                 <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
-                    Some Home data could not be refreshed.{' '}
+                    Some Dashboard data could not be refreshed.{' '}
                     <Button
                         variant="secondary"
                         size="sm"
@@ -169,7 +179,8 @@ export default function Home() {
             </section>}
             <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_320px]">
                 <div className="min-w-0">{calls && <RecentCallsCard calls={overview.data?.history.state === 'ready' ? overview.data.history.recent_calls : []}
-                    unavailable={!!overview.error || overview.data?.history.state !== 'ready'} canContent={isAdmin || capabilities.includes('calls.content')}/>}</div>
+                    loading={overview.loading && !overview.data} forbidden={overview.data?.history.state === 'forbidden'}
+                    unavailable={!!overview.error || overview.data?.history.state === 'unavailable'} canContent={isAdmin || capabilities.includes('calls.content')}/>}</div>
                 <AvaBotSummary />
             </div>
             {config && <WhatsNewCard value={checklist.data?.whats_new} access={{isAdmin, capabilities}}

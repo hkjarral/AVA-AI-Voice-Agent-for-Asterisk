@@ -360,7 +360,7 @@ def test_vertex_implicit_adc_presence_is_unknown_without_probe(source,monkeypatc
     monkeypatch.delenv('GOOGLE_API_KEY',raising=False)
     monkeypatch.delenv('GOOGLE_APPLICATION_CREDENTIALS',raising=False)
     assert dashboard._credential_presence('google_live',{'use_vertex_ai':True}) is None
-    assert dashboard._credential_presence('google_live',{'use_vertex_ai':True,'credentials_path':'/not-present'}) is False
+    assert dashboard._credential_presence('google_live',{'use_vertex_ai':True,'credentials_path':'/not-present'}) is None
 
 
 @pytest.mark.parametrize('reference,expected',[

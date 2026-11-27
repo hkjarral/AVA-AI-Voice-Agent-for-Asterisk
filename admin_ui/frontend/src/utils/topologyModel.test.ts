@@ -1,6 +1,6 @@
 import {describe, expect, it} from 'vitest';
 import {buildTopology, visibleGroups, selectedStillPresent, callDuration} from './topologyModel';
-import {catalog, call} from './topologyFixtures';
+import {catalog, call} from '../tests/fixtures/topology';
 describe('runtime topology mapping',()=>{
  it('includes full-agent provider instances while modular components stay in named pipelines',()=>{
   const expanded={...catalog,providers:[...catalog.providers,{name:'speech-custom',kind:'deepgram',enabled:true,full_agent:false},{name:'remote_llm',kind:'openai',enabled:true,full_agent:false},{name:'voice-custom',kind:'local',enabled:true,full_agent:false}]};

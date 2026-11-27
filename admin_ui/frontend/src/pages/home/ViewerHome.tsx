@@ -124,7 +124,7 @@ export default function ViewerHome() {
         ? recoveryItem.host_command : recoveryItem?.inspection_command;
     return (
         <div className="mx-auto max-w-7xl space-y-4 p-4 sm:p-6">
-            <PageHeader title="Home" actions={config && (
+            <PageHeader title="Dashboard" actions={config && (
                 <div className="flex flex-wrap gap-2">
                 {isAdmin && user?.is_recovery === false && capabilities.includes('config.read') &&
                     <Link className={`rounded-lg border px-3 py-1.5 text-sm font-medium hover:bg-accent ${focusRing}`} to="/ava-bot#phone-lines">Phone lines</Link>}
@@ -187,7 +187,7 @@ export default function ViewerHome() {
             {loading && <Skeleton lines={3} />}
             {failed.length > 0 && (
                 <div role="alert" className="flex flex-wrap items-center gap-2 text-sm text-danger">
-                    Some Home data could not be refreshed.{' '}
+                    Some Dashboard data could not be refreshed.{' '}
                     <Button
                         variant="secondary"
                         size="sm"

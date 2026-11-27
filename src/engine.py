@@ -110,7 +110,7 @@ from .core.transport_orchestrator import (
     TransportOrchestrator, TransportProfile, agent_selector, apply_context_voice,
     effective_session_provider, selected_provider, use_default_pipeline,
 )
-from .core.models import CallSession, EffectiveRoute, topology_identifier
+from .core.models import CallSession, EffectiveRoute, canonical_agent_slug
 from .core.call_diagnostics import build_call_diagnostics_snapshot
 from .core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
 from .core.outbound_config import voicemail_drop_enabled
@@ -20423,7 +20423,7 @@ class Engine:
             )
             return
         # Capture the identity that actually resolved, not the dialplan alias.
-        session.agent_slug = topology_identifier(getattr(no_input_context, "agent_slug", None)) if no_input_context else None
+        session.agent_slug = canonical_agent_slug(getattr(no_input_context, "agent_slug", None)) if no_input_context else None
         await self._save_session(session)
         # Resolve agent-scoped tools from the generation captured when the call
         # entered Stasis. A reload racing with routing cannot move this call to
@@ -22108,6 +22108,7 @@ class Engine:
             adapters_module.GroqSTTAdapter, adapters_module.GroqTTSAdapter, adapters_module.ElevenLabsTTSAdapter,
             adapters_module.CambAiTTSAdapter, adapters_module.FishAudioTTSAdapter,
             adapters_module.MiniMaxLLMAdapter, adapters_module.TelnyxLLMAdapter,
+            adapters_module.OllamaLLMAdapter,
         )
         adapters = (resolution.stt_adapter, resolution.llm_adapter, resolution.tts_adapter)
         local = [isinstance(adapter, local_types) for adapter in adapters]
@@ -22492,10 +22493,6 @@ class Engine:
             # Idempotent fast-path.
             if getattr(session, "provider_session_active", False) and call_id in self._call_providers:
                 return
-            # A new start attempt cannot keep advertising a previous route while
-            # selection is pending or exits without a usable factory.
-            session.effective_route = EffectiveRoute()
-
             # Execute pre-call tools before provider starts (Milestone 24)
             # This runs CRM lookups etc. and injects results into session for prompt templating
             try:
@@ -22578,6 +22575,9 @@ class Engine:
 
             # Preserve any per-call override previously applied. Only assign a pipeline
             # here if one has already been selected (e.g., via AI_PROVIDER or active_pipeline)
+            # Enrichment does not invalidate an existing route. Clear it only
+            # when actual re-selection starts, preserving failure-closed exits.
+            session.effective_route = EffectiveRoute()
             pipeline_resolution = None
             if getattr(self.pipeline_orchestrator, "enabled", False):
                 if getattr(session, "pipeline_name", None):
