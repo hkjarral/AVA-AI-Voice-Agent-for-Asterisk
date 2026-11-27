@@ -6807,9 +6807,9 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 "dirty=0; "
                 "if git -c safe.directory=\"$PROJECT_ROOT\" diff-index --cached --no-ext-diff --no-textconv --quiet HEAD --; then :; "
                 "else code=$?; [ \"$code\" -eq 1 ] || exit \"$code\"; dirty=1; fi; "
-                # --quiet/--exit-code on diff-files considers stale stat data
-                # dirty. numstat compares contents, without refreshing the index.
-                "unstaged=$(git -c safe.directory=\"$PROJECT_ROOT\" diff-files --no-ext-diff --no-textconv --numstat --); "
+                # --quiet can flag stale stat data, and --numstat can list
+                # unchanged binary files. Patch output compares content/modes.
+                "unstaged=$(git -c safe.directory=\"$PROJECT_ROOT\" diff-files -p --no-ext-diff --no-textconv --); "
                 "[ -z \"$unstaged\" ] || dirty=1; "
                 "if [ \"$dirty\" -eq 1 ]; then printf '%s-dirty\\n' \"$description\"; "
                 "else printf '%s\\n' \"$description\"; fi; "
