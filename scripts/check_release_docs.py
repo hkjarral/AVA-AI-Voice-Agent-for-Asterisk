@@ -15,6 +15,47 @@ def read(relative: str) -> str:
     return (ROOT / relative).read_text(encoding="utf-8")
 
 
+
+def unreleased_has_content(changelog: str) -> bool:
+    """Ignore comments, headings and link definitions when detecting draft changes."""
+    visible = re.sub(r"<!--(?:.*?-->|.*\Z)", "", changelog, flags=re.DOTALL)
+    active = False
+    content = False
+    fence: tuple[str, int] | None = None
+    for line in visible.splitlines():
+        stripped = line.strip()
+        marker = re.match(r"^ {0,3}(`{3,}|~{3,})(.*)$", line)
+        if fence is not None:
+            if marker and marker[1][0] == fence[0] and len(marker[1]) >= fence[1] and not marker[2].strip():
+                fence = None
+            elif active and stripped:
+                content = True
+            continue
+        if marker:
+            fence = (marker[1][0], len(marker[1]))
+            continue
+        if line.startswith("## "):
+            if active:
+                break
+            active = bool(re.fullmatch(r"## \[Unreleased\][ \t]*", line))
+            continue
+        if (active and stripped and not re.match(r"^#{1,6}(?:\s|$)", stripped)
+                and not re.match(r"^\[[^]]+\]:", stripped)
+                and not re.fullmatch(r"(?:[-*_]\s*){3,}", stripped)):
+            content = True
+    return content
+
+
+def recovery_help_ref_ok(script: str, latest: str, has_unreleased: bool) -> bool:
+    """Require one actual help assignment, not a pin hidden in a source comment."""
+    help_blocks = re.findall(r"^usage\(\) \{\n[ \t]*cat <<'USAGE'\n(.*?)^USAGE[ \t]*$", script,
+                             flags=re.MULTILINE | re.DOTALL)
+    if len(help_blocks) != 1:
+        return False
+    refs = re.findall(r"^[ \t]*AAVA_RECOVERY_REF=([^\s]+)[ \t]*$", help_blocks[0], flags=re.MULTILINE)
+    return refs == [f"v{latest}"] or (has_unreleased and refs == ["REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG"])
+
+
 def main() -> int:
     changelog = read("CHANGELOG.md")
     releases = re.findall(
@@ -68,7 +109,6 @@ def main() -> int:
             "contributor release status",
         ),
         ("scripts/README.md", f"--ref v{latest}", "recovery-script example"),
-        ("scripts/update-recover.sh", f"AAVA_RECOVERY_REF=v{latest}", "recovery help example"),
         ("docs/CLI_TOOLS_GUIDE.md", f"agent update --ref v{latest}", "CLI release example"),
         (
             "docs/README.md",
@@ -91,6 +131,12 @@ def main() -> int:
         content = cache.setdefault(path, read(path))
         if expected not in content:
             failures.append(f"{path}: missing {label}: {expected!r}")
+
+    if not recovery_help_ref_ok(read("scripts/update-recover.sh"), latest, unreleased_has_content(changelog)):
+        failures.append(
+            "scripts/update-recover.sh: recovery help must pin the latest release; "
+            "the exact verified-tag placeholder is allowed only while [Unreleased] contains changes"
+        )
 
     migration_heading = next(
         (

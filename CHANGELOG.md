@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Recovery help directs upgrades to a corrected 7.7.6 or 8.x helper. Release checks allow the exact verified-tag placeholder only while unreleased changes remain, then require the actual release tag when finalizing the changelog.
+
 - Check updates runs Git metadata commands as the checkout owner without replacing the index, recognizes unchanged binary files, and accepts only complete stable release tags with quoted helper values.
 - Normal Web updates validate the foreground plan before reserving a job; permission failures, timeouts and cancelled previews cannot leave a new starting job or launch a runner.
 - The updater carries its matching CLI, runtime evidence and recovery modules while preserving the 7.x Compose layout. Host recovery refuses shared files and unsafe links before changing ownership; release-specific command templates distinguish the 7.7.6 first hop from an 8.x upgrade.

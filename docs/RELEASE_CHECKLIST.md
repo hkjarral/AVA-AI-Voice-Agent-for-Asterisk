@@ -208,6 +208,7 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 ## Documentation Checklist (current release)
 
 - [ ] `python3 scripts/check_release_docs.py` passes on the frozen release head
+- [ ] In the release commit that finalizes `CHANGELOG.md` and empties `[Unreleased]`, replace the recovery help's verified-tag placeholder with the exact release being cut. Run the release-doc checker before tagging; after publication, verify that tag's raw recovery-script URL serves those corrected bytes.
 - [ ] `docs/INSTALLATION.md` contains the target release, exact pinned recovery commands, Compose preflight, and partial-deployment recovery path
 - [ ] `docs/MIGRATION.md` marks the target release as shipped and describes its operator-visible migration/compatibility boundaries
 - [ ] `SECURITY.md` lists the two most recent minor release trains as supported
