@@ -54,7 +54,7 @@ it('retains every M2 name, URL and group except the three specified changes', ()
         expect(NAV.find(g => g.title === group)?.items).toContainEqual(
             expect.objectContaining({
                 path: entry.path,
-                label: entry.label === 'Dashboard' ? 'Home' : entry.label,
+                label: entry.label,
             })
         );
     }

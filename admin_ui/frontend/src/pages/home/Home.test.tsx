@@ -8,20 +8,14 @@ import Home from './Home';
 import { QueryContext, QueryStore } from '../../lib/query';
 
 vi.mock('axios');
+const live = vi.hoisted(()=>({snapshot:null as any,loading:false,connected:false,mode:'idle',error:null,isStale:true}));
+vi.mock('../../components/dashboard/DashboardHealth',()=>({useDashboardHealth:()=>live}));
 const access = vi.hoisted(() => ({ isAdmin: false, capabilities: ['calls.read', 'config.read'], user: null as null | {is_recovery: boolean} }));
 vi.mock('../../auth/AuthContext', () => ({ useAuth: () => access }));
 const ask = vi.hoisted(() => vi.fn());
 vi.mock('../../components/assistant/AskAvaDrawer', () => ({ openAskAva: ask }));
-const paths = [
-    '/api/alerts?limit=6',
-    '/api/home/checklist',
-    '/api/home/agents?limit=12',
-    '/api/v1/calls/stats?window_hours=24',
-    '/api/calls/latency?hours=24',
-    '/api/v1/calls?limit=5',
-    '/api/v1/health',
-    '/api/home/activity',
-];
+const paths = ['/api/alerts?limit=6','/api/home/checklist','/api/home/overview?minutes=5','/api/v1/health','/api/wizard/status'];
+const overview = {window:{since:'2026-01-01T00:00:00Z',until:'2026-01-02T00:00:00Z',hours:24,timezone:'UTC'},observed_at:'2026-01-02T00:00:00Z',history:{state:'ready',total:0,outcomes:{completed:0,transferred:0,abandoned:0,no_response:0,failed:0,unknown:0},duration:{average_seconds:null,sample_calls:0,denominator:'Recorded durations'},latency:{median_ms:null,sample_calls:0,sample_turns:0,coverage:'pipeline_calls_only',definition:'Processing start to first audio'},recent_calls:[{record_id:'fixture-call',start_time:'2026-01-01T12:00:00Z',duration_seconds:4,outcome:'completed',caller_label:'••••0149',agent_name:'Desk',agent_slug:'desk',agent_join_state:'matched'}]},arrivals:{state:'ready',minutes:5,bucket_seconds:60,buckets:[]},agents:{state:'ready',enabled:1,disabled:0,total:1,issues:0,rows:[]}};
 const episode = {
     id: 'fixture',
     kind: 'agent_failing',
@@ -52,42 +46,11 @@ function page() {
 }
 beforeEach(() => {
     vi.resetAllMocks();
+    live.snapshot = null; live.isStale = true; live.loading = false;
     access.isAdmin = false;
     access.user = null;
     access.capabilities = ['calls.read', 'config.read'];
-    data = Object.fromEntries(
-        paths.map((url, i) => [
-            url,
-            [
-                { attention: episode, alerts: [episode] },
-                {
-                    items: [
-                        item,
-                        { ...item, id: 'test_call', label: 'Make a test call', state: 'unknown' },
-                    ],
-                    dismissed: false,
-                },
-                {
-                    agents: [{ slug: 'desk', outcomes: [], calls: 0, failed: 0, unknown: 0 }],
-                    next_after: null,
-                },
-                { total: 0, completed: 0, transferred: 0, window_hours: 24 },
-                { stacks: [], window_hours: 24 },
-                {
-                    calls: [
-                        {
-                            call_id: 'fixture-call',
-                            start_time: '2026-01-01T12:00:00Z',
-                            outcome: 'completed',
-                            caller_number: '••••0149',
-                        },
-                    ],
-                },
-                { components: [{ name: 'asterisk', state: 'ready' }], state: 'ready' },
-                { active_calls: null, buckets: [] },
-            ][i],
-        ])
-    );
+    data = { [paths[0]]:{attention:episode,alerts:[episode]}, [paths[1]]:{items:[item,{...item,id:'test_call',label:'Make a test call',state:'unknown'}],dismissed:false}, [paths[2]]:structuredClone(overview), [paths[3]]:{components:[{name:'asterisk',state:'ready'}],state:'ready'},[paths[4]]:{stage:'complete'}};
     vi.mocked(axios.get).mockImplementation(async url => {
         if (!(String(url) in data)) throw Error('Unexpected path');
         return { data: data[String(url)] };
@@ -96,13 +59,7 @@ beforeEach(() => {
 it('loads only granted Home reads, with real empty states and masked calls; submits to Ask', async () => {
     page();
     expect(await screen.findByText('••••0149')).toBeInTheDocument();
-    expect(screen.getAllByText('No samples yet').length).toBeGreaterThan(1);
-    expect(screen.getByText('No calls yet')).toBeInTheDocument();
-    expect(screen.queryByText('Getting started')).not.toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /live system topology/i })).toHaveAttribute(
-        'href',
-        '/?view=topology'
-    );
+    expect(screen.getByText('Not measured for this agent type')).toBeVisible();
     expect(screen.getByText('Needs attention')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /acknowledge|dismiss/i })).not.toBeInTheDocument();
     expect(
@@ -144,31 +101,9 @@ it('restricts each HTTP request to its capability and hides a complete checklist
             .mocked(axios.get)
             .mock.calls.map(([url]) => url)
             .sort()
-    ).toEqual([paths[0], paths[1], paths[6]].sort());
+    ).toEqual([paths[0], paths[1], paths[2], paths[3], paths[4]].sort());
 });
 
-it('shows the dominant stack’s sampled median with its own sample count and the recorded success rate', async () => {
-    data[paths[3]] = { window_hours: 24, total: 5, completed: 3, transferred: 1 };
-    data[paths[4]] = {
-        window_hours: 24,
-        stacks: [
-            { stack: 'rare', samples: 1, median_ms: 1500 },
-            { stack: 'local', samples: 8, median_ms: 220 },
-        ],
-    };
-    data[paths[7]] = {
-        active_calls: 0,
-        buckets: [
-            { calls: 2, successful: 1 },
-            { calls: 3, successful: 3 },
-        ],
-    };
-    page();
-    expect(await screen.findByText('0.22 s')).toBeInTheDocument();
-    expect(screen.getByText('local · 8 turns · last 24 hours')).toBeInTheDocument();
-    expect(screen.getByText('80%')).toBeInTheDocument();
-    expect(screen.getByText('Latest session sample')).toBeInTheDocument();
-});
 it('reuses a warm Home cache across navigation and cleans up its interval on unmount', async () => {
     const store = new QueryStore();
     const mount = () =>
@@ -187,7 +122,7 @@ it('reuses a warm Home cache across navigation and cleans up its interval on unm
     clearTimer.mockRestore();
     mount();
     expect(screen.getByText('••••0149')).toBeInTheDocument();
-    expect(vi.mocked(axios.get).mock.calls).toHaveLength(paths.length);
+    expect(vi.mocked(axios.get).mock.calls).toHaveLength(paths.length + 1);
 });
 
 it('uses the shell main landmark for the Home page', async () => {
@@ -213,10 +148,6 @@ it.each([true, false])('keeps topology available with a rejected health request 
     vi.mocked(axios.get).mockImplementation((url, config) =>
         url === '/api/v1/health' ? Promise.reject(new Error('health unavailable')) : probe(url, config));
     page();
-    const heading = screen.getByRole('heading', {name:'Home'});
-    const link = screen.getByRole('link', {name:'Live System Topology'});
-    expect(heading.parentElement!.parentElement).toContainElement(link);
-    expect(link).toHaveAttribute('href','/?view=topology');
     expect(await screen.findByText('System health could not be refreshed.')).toBeVisible();
     expect(axios.post).not.toHaveBeenCalled();
     if (isAdmin) {
@@ -231,26 +162,11 @@ it.each([true, false])('keeps topology available with a rejected health request 
     }
 });
 
-it('keeps keyboard focus visible on the topology link while health is pending', async () => {
-    const get = vi.mocked(axios.get).getMockImplementation()!;
-    vi.mocked(axios.get).mockImplementation((url, options) =>
-        url === '/api/v1/health' ? new Promise(() => {}) : get(url, options));
-    page();
-    await screen.findByText('••••0149');
-    const link = screen.getByRole('link', {name: 'Live System Topology'});
-    link.focus();
-    expect(link).toHaveFocus();
-    expect(link).toHaveAttribute('href', '/?view=topology');
-    expect(link).toHaveClass('focus-visible:outline-2', 'focus-visible:outline-offset-2', 'focus-visible:outline-brand-text');
-    expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
-});
-
 it.each([true,false])('keeps topology and role-appropriate recovery when a health component is malformed (admin %s)', async isAdmin => {
     access.isAdmin = isAdmin;
     data['/api/v1/health'] = {state:'ready', components:[{name:'asterisk'}]};
     page();
     expect(await screen.findByText('System health could not be refreshed.')).toBeVisible();
-    expect(screen.getByRole('link',{name:'Live System Topology'})).toHaveAttribute('href','/?view=topology');
     expect(Boolean(screen.queryByRole('button',{name:'Reconnect ARI'}))).toBe(isAdmin);
     expect(Boolean(screen.queryByRole('button',{name:'Fix directories'}))).toBe(isAdmin);
     expect(screen.getByText('••••0149')).toBeVisible();
@@ -274,7 +190,6 @@ it('times out the stalled health read after ten seconds and restores the status 
         });
         page();
         await act(() => vi.advanceTimersByTimeAsync(9_999));
-        expect(screen.getByRole('link',{name:'Live System Topology'})).toBeVisible();
         expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
         expect(screen.getByText('••••0149')).toBeVisible();
         await act(() => vi.advanceTimersByTimeAsync(1));
@@ -282,11 +197,11 @@ it('times out the stalled health read after ten seconds and restores the status 
         expect(screen.getByRole('button',{name:'Reconnect ARI'})).toBeVisible();
         fireEvent.click(screen.getByRole('button',{name:'Retry'}));
         await act(() => vi.advanceTimersByTimeAsync(0));
-        expect(screen.getByText('asterisk · ready')).toBeVisible();
+        expect(screen.getByRole('region',{name:'Agents'})).toBeVisible();
         expect(screen.queryByText('System health could not be refreshed.')).toBeNull();
         expect(screen.queryByRole('button',{name:'Reconnect ARI'})).toBeNull();
         expect(attempts).toBe(2);
-        expect(vi.mocked(axios.get).mock.calls.filter(([url])=>url!=='/api/v1/health').every(([,opt])=>opt?.timeout===10_000)).toBe(true);
+        expect(vi.mocked(axios.get).mock.calls.filter(([url])=>!['/api/v1/health','/api/wizard/status'].includes(String(url))).every(([,opt])=>opt?.timeout===10_000)).toBe(true);
         expect(axios.post).not.toHaveBeenCalled();
     } finally {vi.useRealTimers();}
 });
@@ -294,7 +209,7 @@ it('times out the stalled health read after ten seconds and restores the status 
 it('lets only an administrator dismiss the optional chat card independently of onboarding', async () => {
     data[paths[1]] = {items:[], dismissed:true, show_chat_card:true};
     const viewer = page();
-    expect(await screen.findByText('Home')).toBeInTheDocument();
+    expect(await screen.findByRole('region',{name:'Calls'})).toBeInTheDocument();
     expect(screen.queryByRole('link',{name:'Set up AVA Bot'})).toBeNull();
     viewer.unmount();
     access.isAdmin = true;
@@ -378,7 +293,7 @@ it.each([[true,false,true],[true,true,false],[false,false,false]])('limits the P
     access.user = {is_recovery: recovery};
     try {
         page();
-        await screen.findByRole('heading',{name:'Home'});
+        await screen.findByRole('region',{name:'Calls'});
         const link=screen.queryByRole('link',{name:'Phone lines'});
         if (visible) expect(link).toHaveAttribute('href','/ava-bot#phone-lines');
         else expect(link).toBeNull();
@@ -468,77 +383,12 @@ it('shows a specific verification reason and only read-only inspection in number
     expect(axios.post).not.toHaveBeenCalled();
 });
 
-it('distinguishes loading metrics from failures while independent reads finish', async () => {
-    const get = vi.mocked(axios.get).getMockImplementation()!;
-    let finish!: (value: unknown) => void;
-    vi.mocked(axios.get).mockImplementation((url, options) =>
-        url === '/api/calls/latency?hours=24'
-            ? new Promise(resolve => { finish = resolve; })
-            : get(url, options));
-    page();
-    expect(within(screen.getByRole('region', {name: 'Call metrics'})).getAllByText('Loading…')).toHaveLength(4);
-    await screen.findByText('••••0149');
-    const latency = screen.getByText('Median turn latency').closest('div')!;
-    expect(within(latency).getByText('Loading…')).toBeVisible();
-    expect(within(latency).queryByText('Unavailable')).toBeNull();
-    await act(async () => finish({data: {stacks: [], window_hours: 24}}));
-    expect(within(latency).getByText('No samples yet')).toBeVisible();
-});
-
-it('bounds a stalled metrics request and lets Retry replace unavailable data', async () => {
-    vi.useFakeTimers();
-    try {
-        const get = vi.mocked(axios.get).getMockImplementation()!;
-        let attempts = 0;
-        vi.mocked(axios.get).mockImplementation((url, options) => {
-            if (url === '/api/v1/calls/stats?window_hours=24' && ++attempts === 1) {
-                return new Promise((_resolve, reject) => {
-                    if (options?.timeout) setTimeout(() => reject(Error('stats timeout')), options.timeout);
-                });
-            }
-            return get(url, options);
-        });
-        page();
-        await act(() => vi.advanceTimersByTimeAsync(9_999));
-        const total = screen.getByText('Recorded calls').closest('div')!;
-        expect(within(total).getByText('Loading…')).toBeVisible();
-        await act(() => vi.advanceTimersByTimeAsync(1));
-        expect(within(total).getByText('Unavailable')).toBeVisible();
-        fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
-        await act(() => vi.advanceTimersByTimeAsync(0));
-        expect(within(total).getByText('No samples yet')).toBeVisible();
-        expect(attempts).toBe(2);
-    } finally {vi.useRealTimers();}
-});
-
-it('hides failed live counts but retains 24-hour metrics with a stale warning until retry', async () => {
-    vi.useFakeTimers();
-    try {
-        data['/api/home/activity'] = {active_calls: 2, buckets: []};
-        data[paths[3]] = {total: 17, completed: 12, transferred: 2, window_hours: 24};
-        const get = vi.mocked(axios.get).getMockImplementation()!;
-        let fail = false;
-        vi.mocked(axios.get).mockImplementation((url, options) =>
-            ['/api/home/activity', paths[3]].includes(String(url)) && fail ? Promise.reject(Error('offline')) : get(url, options));
-        page();
-        await act(() => vi.advanceTimersByTimeAsync(0));
-        const active = screen.getByText('Active calls').closest('div')!;
-        expect(within(active).getByText('2')).toBeVisible();
-        fail = true;
-        await act(() => vi.advanceTimersByTimeAsync(60_000));
-        expect(within(active).queryByText('2')).toBeNull();
-        expect(within(active).getByText('Unavailable')).toBeVisible();
-        const recorded = screen.getByText('Recorded calls').closest('div')!;
-        expect(within(recorded).getByText('17')).toBeVisible();
-        expect(within(recorded).getByText(/Last received.*refresh failed/i)).toBeVisible();
-        expect(within(active).queryByText(/Current/)).toBeNull();
-        fail = false;
-        fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
-        await act(() => vi.advanceTimersByTimeAsync(0));
-        expect(within(active).getByText('2')).toBeVisible();
-        expect(within(active).queryByText('Unavailable')).toBeNull();
-        expect(within(recorded).queryByText(/refresh failed/i)).toBeNull();
-    } finally {vi.useRealTimers();}
+it('uses shared live health and never fetches a second session sample',async()=>{
+    live.snapshot={components:{sessions:{state:'ready',freshness:'fresh',details:{active_calls:3,count_scope:'ordinary_agent_calls'},updated_at:'2026-01-02T00:00:00Z'}}};live.isStale=false;
+    const p=page();await screen.findByText('••••0149');expect(within(screen.getByRole('region',{name:'Calls'})).getByText('3')).toBeVisible();
+    live.isStale=true;p.rerender(<QueryContext.Provider value={new QueryStore()}><MemoryRouter><Home/></MemoryRouter></QueryContext.Provider>);
+    expect(within(screen.getByRole('region',{name:'Calls'})).getByText('Unavailable')).toBeVisible();
+    expect(vi.mocked(axios.get).mock.calls.some(([url])=>String(url).includes('/home/activity'))).toBe(false);
 });
 
 it('coalesces five visible-tab returns and a timer tick while every endpoint is still in flight', async () => {
@@ -566,8 +416,40 @@ it('reuses fresh Home data on visibility return and refreshes stale data only on
         expect(axios.get).toHaveBeenCalledTimes(paths.length);
         await act(() => vi.advanceTimersByTimeAsync(15_001));
         await act(async () => document.dispatchEvent(new Event('visibilitychange')));
-        expect(axios.get).toHaveBeenCalledTimes(paths.length * 2);
+        expect(axios.get).toHaveBeenCalledTimes(paths.length * 2 - 1);
         await act(async () => document.dispatchEvent(new Event('visibilitychange')));
-        expect(axios.get).toHaveBeenCalledTimes(paths.length * 2);
+        expect(axios.get).toHaveBeenCalledTimes(paths.length * 2 - 1);
     } finally {vi.useRealTimers();}
+});
+
+it('renders independent notices while the Overview aggregate is stalled, then reads only the selected arrival window', async()=>{
+    const original=vi.mocked(axios.get).getMockImplementation()!;
+    let finish!:(value:{data:unknown})=>void;
+    vi.mocked(axios.get).mockImplementation((url,options)=>String(url)==='/api/home/overview?minutes=5' ? new Promise(resolve=>{finish=resolve;}) : original(url,options));
+    page();expect(await screen.findByText('Needs attention')).toBeVisible();
+    expect(within(screen.getByRole('region',{name:'Call outcomes'})).getAllByText('Loading…').length).toBeGreaterThan(0);
+    await act(async()=>finish({data:overview}));expect(await screen.findByText('••••0149')).toBeVisible();
+    data['/api/home/overview?minutes=30']={...overview,arrivals:{...overview.arrivals,minutes:30}};
+    fireEvent.click(screen.getByRole('button',{name:'30m'}));
+    await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/home/overview?minutes=30',{timeout:10_000}));
+    expect(screen.getByRole('button',{name:'30m'})).toHaveAttribute('aria-pressed','true');
+    expect(vi.mocked(axios.get).mock.calls.some(([url])=>String(url).includes('/home/activity'))).toBe(false);
+});
+it('shows actionable routing reasons while preserving unrelated historical cards',async()=>{
+    data[paths[2]]={...overview,agents:{...overview.agents,issues:1,rows:[{slug:'desk',name:'Desk',enabled:true,issues:[{code:'missing_pipeline',detail:'Pipeline is missing.',href:'/pipelines'},{code:'missing_voice',detail:'Voice is not configured.',href:'/providers'}]}]}};
+    page();expect(await screen.findByText('Pipeline is missing.')).toBeVisible();expect(screen.getByText('Voice is not configured.')).toBeVisible();
+    const links=within(screen.getByRole('region',{name:'Agent routing attention'})).getAllByRole('link',{name:'Review settings'});expect(links[0]).toHaveAttribute('href','/pipelines');expect(links[1]).toHaveAttribute('href','/providers');expect(screen.getByText('••••0149')).toBeVisible();
+});
+it('does not call legacy all-session counts ordinary calls',async()=>{
+    live.snapshot={components:{sessions:{state:'ready',freshness:'fresh',details:{active_calls:9,count_scope:'all_sessions_legacy'}}}};live.isStale=false;
+    page();await screen.findByText('••••0149');expect(within(screen.getByRole('region',{name:'Calls'})).getByText('Unavailable')).toBeVisible();
+});
+
+it.each(['history', 'agents', 'arrivals'])('keeps other cards usable when the %s aggregate shape is malformed', async section => {
+    data[paths[2]] = {...overview, [section]: {state:'ready'}};
+    page();
+    expect(await screen.findByRole('button', {name:'Retry'})).toBeVisible();
+    expect(screen.getByText('Needs attention')).toBeVisible();
+    expect(within(screen.getByRole('region', {name:'Call outcomes'})).getAllByText('Unavailable').length).toBeGreaterThan(0);
+    expect(screen.getByText('Recent calls unavailable.')).toBeVisible();
 });

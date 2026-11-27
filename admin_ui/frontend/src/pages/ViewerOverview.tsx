@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import axios from 'axios';
 import { Link, useSearchParams } from 'react-router-dom';
-import Home from './home/Home';
+import Home from './home/ViewerHome';
 
 type View = 'Dashboard' | 'Agents' | 'Providers';
 const endpoints: Record<View, string> = {

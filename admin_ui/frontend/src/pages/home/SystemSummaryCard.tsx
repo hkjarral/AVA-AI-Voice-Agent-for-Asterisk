@@ -7,12 +7,14 @@ interface Props {
     failed: boolean;
     isAdmin: boolean;
     onRecovered: () => void;
+    noticesOnly?: boolean;
 }
 
-export function SystemSummaryCard({ health, failed, isAdmin, onRecovered }: Props) {
+export function SystemSummaryCard({ health, failed, isAdmin, onRecovered, noticesOnly = false }: Props) {
     const recovery = useSystemRecovery({onReconnect: onRecovered, onDirectoriesFixed: onRecovered});
+    if (noticesOnly && !failed && !health?.checks?.some(check => check.id === 'knowledge_engine_image' && check.status === 'warn')) return null;
     return (
-        <Card title="System">
+        <Card title={noticesOnly ? "System notices" : "System"}>
             {failed && <div className="mb-2 space-y-2 text-sm">
                 <p>System health could not be refreshed.</p>
                 {isAdmin && <>
@@ -30,7 +32,7 @@ export function SystemSummaryCard({ health, failed, isAdmin, onRecovered }: Prop
                     <p>{check.fix}</p>
                 </section>
             ))}
-            <ul className="flex flex-wrap gap-2">
+            {!noticesOnly && <ul className="flex flex-wrap gap-2">
                 {health?.components.map(c => (
                     <li key={c.name}>
                         <Pill
@@ -46,8 +48,8 @@ export function SystemSummaryCard({ health, failed, isAdmin, onRecovered }: Prop
                         </Pill>
                     </li>
                 ))}
-            </ul>
-            {health?.components.length === 0 && (
+            </ul>}
+            {!noticesOnly && health?.components.length === 0 && (
                 <p className="text-sm text-muted-foreground">No health observations yet.</p>
             )}
         </Card>

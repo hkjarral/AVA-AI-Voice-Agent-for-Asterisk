@@ -1,0 +1,54 @@
+.topology-toolbar,.topology-legend,.topology-focus{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.topology-compact-header{gap:12px;align-items:center;flex-wrap:wrap;padding:10px 14px}.topology-compact-header>div:first-child{flex:1 1 580px}.topology-toolbar{justify-content:flex-start;gap:10px}.topology-map-title{font-size:13px;white-space:nowrap}.topology-follow-hint{font-size:11px;color:hsl(var(--muted-foreground))}
+.topology-control{border:1px solid hsl(var(--border));border-radius:6px;padding:6px 10px;font-size:12px;background:hsl(var(--card));white-space:nowrap}
+.topology-control:hover,.topology-agent:hover,.topology-group-heading:hover{background:hsl(var(--accent))}
+.topology-legend{justify-content:flex-start;font-size:11px;color:hsl(var(--muted-foreground));gap:14px}
+.topology-legend span:nth-child(1){color:#22a675}.topology-legend span:nth-child(2){color:#24b888}.topology-legend span:nth-child(3){color:#e16464}
+.topology-customize{display:flex;flex-wrap:wrap;gap:10px 20px;border:1px solid hsl(var(--border));border-radius:8px;padding:12px;margin-top:12px;font-size:12px}
+.topology-customize label{display:flex;gap:7px;align-items:center}.topology-customize legend{padding:0 5px}
+.topology-notice{font-size:12px;color:hsl(var(--muted-foreground));margin-top:12px}
+.topology-focus{margin-top:12px;border:1px solid #299d76;border-radius:7px;padding:10px 12px;font-size:13px;background:#20a87a0b}.topology-focus button{color:#14966a;font-weight:600}
+.topology-scroll{margin-top:10px;max-width:100%;isolation:isolate;container-type:inline-size}
+.topology-map{position:relative;display:grid;grid-template-columns:160px 140px minmax(0,1fr);column-gap:34px;row-gap:32px;min-width:860px;padding:28px 14px 14px}
+@container (min-width:1000px){.topology-map{grid-template-columns:190px 140px minmax(0,1fr)}}
+@container (min-width:1300px){.topology-map{grid-template-columns:210px 140px minmax(0,1fr)}}
+.topology-map[data-fit=false]{min-width:1440px}
+.topology-readable-fit-note{display:none;font-size:11px;color:hsl(var(--muted-foreground));padding-bottom:10px}
+@container (max-width:860px){.topology-readable-fit-note{display:block}}
+.topology-wires{position:absolute;inset:0;width:100%;height:100%;overflow:visible;pointer-events:none;z-index:-1}
+.topology-wires path{fill:none;stroke:hsl(var(--muted-foreground));stroke-opacity:.4;stroke-width:1.5;stroke-dasharray:4 4}
+.topology-wires .topology-flow-active,.topology-wires .topology-flow-selected{stroke:#24ba88;stroke-width:2;stroke-opacity:1}
+.topology-wires .topology-flow-active{animation:topology-flow .5s linear infinite}
+@keyframes topology-flow{to{stroke-dashoffset:-8}}
+.topology-node{position:relative;min-width:0;border:1px solid hsl(var(--border));border-radius:10px;background:hsl(var(--card));padding:12px;transition:border-color .15s,background-color .15s}
+.topology-main-node{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:9px;min-height:180px;width:100%;text-align:center}
+.topology-main-node>svg{color:hsl(var(--muted-foreground))}.topology-main-node strong{font-size:15px}.topology-main-node span{font-size:12px}.topology-main-node small{font-size:11px;color:hsl(var(--muted-foreground))}
+.topology-provider-zone,.topology-pipeline-zone,.topology-local-zone{position:relative;min-width:0}.topology-provider-zone{container-type:inline-size;container-name:providers}
+.topology-provider-zone>h3,.topology-pipeline-zone>h3{position:absolute;top:-25px;left:0;font-size:12px;font-weight:600;color:hsl(var(--muted-foreground))}
+.topology-provider-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px 16px;height:100%;align-content:start}
+.topology-provider-grid>.topology-node{min-height:0;padding:10px}.topology-pipeline-grid>.topology-node{padding:10px}
+@container providers (max-width:850px){.topology-provider-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@container providers (max-width:550px){.topology-provider-grid{grid-template-columns:minmax(0,1fr)}}
+.topology-group-heading{display:flex;align-items:flex-start;justify-content:space-between;gap:8px;width:100%;text-align:left;border-radius:5px;padding:2px 0 10px;font-size:12px}
+.topology-group-heading>span{display:flex;align-items:center;gap:6px;font-weight:600;min-width:0;overflow-wrap:anywhere}.topology-group-heading svg{flex:none;color:hsl(var(--muted-foreground))}
+.topology-group-heading small{font-size:10px;color:hsl(var(--muted-foreground));text-align:right;max-width:100px;overflow-wrap:anywhere}
+.topology-agents{display:flex;flex-wrap:wrap;gap:7px;align-content:start}
+.topology-agent{width:76px;min-width:76px;height:76px;border:1px solid hsl(var(--border));border-radius:7px;background:hsl(var(--muted)/.25);display:flex;flex-direction:column;justify-content:center;align-items:center;gap:5px;padding:5px;text-align:center;position:relative}
+.topology-agent-name{font-size:11px;line-height:1.25;font-weight:550;overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.topology-agent-count{font-size:10px;color:hsl(var(--muted-foreground))}
+.topology-pipeline-grid{display:grid;gap:10px}.topology-pipeline-components{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:6px;margin-top:10px;padding-top:10px;border-top:1px solid hsl(var(--border))}
+.topology-pipeline-components>div{display:flex;flex-direction:column;align-items:flex-start;gap:4px;min-width:0}.topology-pipeline-components small{font-size:9px;color:hsl(var(--muted-foreground));min-width:23px}.topology-pipeline-components span{font-size:10px;overflow-wrap:anywhere}
+.topology-local-zone>.topology-node{height:100%;min-height:200px;display:flex;flex-direction:column}.topology-local-zone .topology-agents{margin-bottom:14px}
+.topology-local-models{margin-top:auto;display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:9px;border-top:1px solid hsl(var(--border));padding-top:12px}
+.topology-model{display:flex;flex-direction:column;align-items:flex-start;gap:5px;text-align:left;min-width:0;border:1px solid hsl(var(--border));background:hsl(var(--muted)/.2);border-radius:7px;padding:10px}.topology-model strong{font-size:11px}.topology-model span,.topology-model small{font-size:10px;overflow-wrap:anywhere;color:hsl(var(--muted-foreground))}
+.topology-empty{font-size:11px;line-height:1.5;color:hsl(var(--muted-foreground));padding:12px 0}.topology-not-selected{border-style:dashed}.topology-not-selected>.topology-group-heading{color:hsl(var(--muted-foreground))}
+.topology-on-route{border-color:#249d78;background:color-mix(in srgb,hsl(var(--card)) 94%,#34d399 6%)}
+[data-motion=running] .topology-on-route{animation:topology-blink .5s ease-in-out infinite alternate}
+.topology-issue{border-color:#d87565!important}.topology-issue>.topology-group-heading small{color:#cb5e4f;font-weight:600}
+[data-motion=running] .topology-issue{animation:none}
+@keyframes topology-blink{to{border-color:#38d9a0;box-shadow:inset 0 0 0 1px #34d39936}}
+.topology-picker{position:fixed;z-index:65;width:270px;max-width:calc(100vw - 20px);max-height:calc(100vh - 20px);overflow:auto;background:hsl(var(--card));border:1px solid hsl(var(--border));box-shadow:0 10px 35px #0004;border-radius:9px;padding:12px;font-size:12px}
+.topology-picker>button{display:flex;justify-content:space-between;gap:12px;width:100%;border:1px solid hsl(var(--border));border-radius:6px;padding:10px 8px;margin-top:8px;text-align:left;font-size:11px}.topology-picker>button:hover{background:hsl(var(--accent))}
+.topology-detail-backdrop{position:fixed;inset:0;background:#0005;z-index:70;display:grid;place-items:center;padding:20px}.topology-detail{width:440px;max-width:100%;border:1px solid hsl(var(--border));background:hsl(var(--card));border-radius:12px;padding:20px;font-size:14px}.topology-detail h3{font-weight:600}.topology-detail p{margin:14px 0;line-height:1.65;color:hsl(var(--muted-foreground))}.topology-detail a{color:hsl(var(--brand-text));text-decoration:underline}
+.topology-map button:focus-visible,.topology-control:focus-visible,.topology-picker button:focus-visible{outline:2px solid hsl(var(--brand-text));outline-offset:3px}
+@media(prefers-reduced-motion:reduce){.topology-map *{animation:none!important;transition:none!important}}

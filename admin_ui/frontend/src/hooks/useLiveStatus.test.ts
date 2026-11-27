@@ -1,11 +1,10 @@
 // @vitest-environment jsdom
-import { renderHook, waitFor } from '@testing-library/react';
+import { act, renderHook, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { parseSseMessages, useLiveStatus, type LiveStatusSnapshot } from './useLiveStatus';
 
-vi.mock('../auth/AuthContext', () => ({
-  useAuth: () => ({ token: 'test-token' }),
-}));
+const auth = vi.hoisted(() => ({token: 'test-token' as string | null}));
+vi.mock('../auth/AuthContext', () => ({useAuth: () => auth}));
 
 const snapshot = (eventId: number, state = 'ready'): LiveStatusSnapshot => ({
   version: 1,
@@ -50,6 +49,158 @@ describe('useLiveStatus', () => {
   afterEach(() => {
     vi.useRealTimers();
     vi.restoreAllMocks();
+    auth.token = 'test-token';
+  });
+
+  it('ages a silent connected stream and stops presenting its observations as live', async () => {
+    vi.useFakeTimers();
+    const stream = new ReadableStream({ cancel() {} });
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(1)})
+      .mockResolvedValueOnce({ok: true, body: stream}));
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+    expect(result.current.connected).toBe(true);
+    expect(result.current.isStale).toBe(false);
+    await act(async () => { await vi.advanceTimersByTimeAsync(16_000); });
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.snapshot?.components.ai_engine.freshness).toBe('stale');
+    expect(result.current.snapshot?.components.ai_engine.summary).toBe('AI Engine connected');
+    unmount();
+  });
+
+  it('bounds an unresponsive initial read and exposes a retrying unavailable state', async () => {
+    vi.useFakeTimers();
+    vi.stubGlobal('fetch', vi.fn(() => new Promise(() => {})));
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(10_001); });
+    expect(result.current.loading).toBe(false);
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.error).toContain('timed out');
+    unmount();
+  });
+
+  it('falls back to polling when opening the event stream hangs', async () => {
+    vi.useFakeTimers();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(1)})
+      .mockImplementationOnce(() => new Promise(() => {}))
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(2)})
+      .mockResolvedValue({ok: false, status: 503});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(15_001); });
+    expect(result.current.snapshot?.event_id).toBe(2);
+    expect(result.current.isStale).toBe(false);
+    unmount();
+  });
+
+  it('removes the previous account snapshot immediately on logout', async () => {
+    const stream = new ReadableStream({cancel() {}});
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(1)})
+      .mockResolvedValueOnce({ok: true, body: stream});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, rerender, unmount} = renderHook(() => useLiveStatus());
+    await waitFor(() => expect(result.current.snapshot?.event_id).toBe(1));
+    auth.token = null;
+    rerender();
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.isStale).toBe(true);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    unmount();
+  });
+
+  it('treats malformed component entries as an unavailable observation', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ok: true, json: async () => ({...snapshot(1),components:{sessions:null}})}));
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+    expect(result.current.snapshot).toBeNull();
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.error).toContain('Invalid');
+    unmount();
+  });
+
+  it('retains but marks the last observation stale when an SSE snapshot is invalid JSON', async () => {
+    const encoder = new TextEncoder();
+    const stream = new ReadableStream({start(controller) {
+      controller.enqueue(encoder.encode('event: snapshot\ndata: {broken JSON}\n\n'));
+    }});
+    vi.stubGlobal('fetch', vi.fn()
+      .mockResolvedValueOnce({ok:true, json:async () => snapshot(1)})
+      .mockResolvedValueOnce({ok:true, body:stream}));
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await waitFor(() => expect(result.current.mode).toBe('poll'));
+    expect(result.current.snapshot?.event_id).toBe(1);
+    expect(result.current.isStale).toBe(true);
+    expect(result.current.connected).toBe(false);
+    unmount();
+  });
+
+  it('returns to polling immediately when a reconnected stream closes', async () => {
+    vi.useFakeTimers();
+    let connection!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({start(controller) { connection = controller; }});
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(1)})
+      .mockResolvedValueOnce({ok: false, status: 503})
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(2)})
+      .mockResolvedValueOnce({ok: true, body: stream});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_001); });
+    expect(result.current.connected).toBe(true);
+    await act(async () => { connection.close(); });
+    expect(result.current.connected).toBe(false);
+    expect(result.current.mode).toBe('poll');
+    expect(result.current.snapshot?.event_id).toBe(2);
+    expect(result.current.isStale).toBe(false);
+    unmount();
+  });
+
+  it('reconnects a silent stream after expiry and cleans up all retry work on unmount', async () => {
+    vi.useFakeTimers();
+    const cancel = vi.fn();
+    const firstStream = new ReadableStream({cancel});
+    const secondCancel = vi.fn();
+    const fetchMock = vi.fn()
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(1)})
+      .mockResolvedValueOnce({ok: true, body: firstStream})
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(2)})
+      .mockResolvedValueOnce({ok: true, body: new ReadableStream({cancel: secondCancel})});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, unmount} = renderHook(() => useLiveStatus());
+    await act(async () => { await vi.advanceTimersByTimeAsync(45_001); });
+    expect(cancel).toHaveBeenCalledTimes(1);
+    expect(result.current.snapshot?.components.ai_engine.freshness).toBe('expired');
+    expect(result.current.isStale).toBe(true);
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    expect(result.current.snapshot?.event_id).toBe(2);
+    expect(result.current.connected).toBe(true);
+    unmount();
+    await act(async () => { await vi.advanceTimersByTimeAsync(60_000); });
+    expect(secondCancel).toHaveBeenCalledTimes(1);
+    expect(fetchMock).toHaveBeenCalledTimes(4);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('ignores a late previous-account response after a token change', async () => {
+    let resolveOld!: (response: unknown) => void;
+    const fetchMock = vi.fn()
+      .mockImplementationOnce(() => new Promise(resolve => { resolveOld = resolve; }))
+      .mockResolvedValueOnce({ok: true, json: async () => snapshot(2)})
+      .mockResolvedValueOnce({ok: true, body: new ReadableStream({cancel() {}})});
+    vi.stubGlobal('fetch', fetchMock);
+    const {result, rerender, unmount} = renderHook(() => useLiveStatus());
+    auth.token = 'other-token';
+    rerender();
+    expect(result.current.snapshot).toBeNull();
+    await waitFor(() => expect(result.current.snapshot?.event_id).toBe(2));
+    await act(async () => { resolveOld({ok: true, json: async () => snapshot(1)}); });
+    expect(result.current.snapshot?.event_id).toBe(2);
+    expect(fetchMock).toHaveBeenCalledTimes(3);
+    expect(fetchMock.mock.calls[1][1].headers).toEqual({Authorization: 'Bearer other-token'});
+    unmount();
   });
 
   it('fetches the initial snapshot with the bearer token', async () => {
@@ -83,6 +234,7 @@ describe('useLiveStatus', () => {
     );
     expect(result.current.mode).toBe('poll');
     expect(result.current.connected).toBe(false);
+    expect(result.current.isStale).toBe(false); // A fresh HTTP observation survives an SSE-only failure.
 
     unmount();
   });

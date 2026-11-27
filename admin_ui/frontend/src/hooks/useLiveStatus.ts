@@ -38,6 +38,17 @@ export interface LiveStatusState {
     connected: boolean;
     mode: 'idle' | 'stream' | 'poll';
     error: string | null;
+    isStale: boolean;
+}
+
+/** Age observations locally even when a connected stream sends no new frames. */
+export function ageLiveSnapshot(snapshot: LiveStatusSnapshot, elapsedMs: number): LiveStatusSnapshot {
+    const components = Object.fromEntries(Object.entries(snapshot.components).map(([key, value]) => {
+        const age = Math.max(0, Number.isFinite(value.age_seconds) ? value.age_seconds! : 0) + Math.max(0, elapsedMs) / 1000;
+        const freshness = age >= 45 ? 'expired' : age >= 15 && value.freshness === 'fresh' ? 'stale' : value.freshness;
+        return [key, {...value, age_seconds: age, freshness}];
+    }));
+    return {...snapshot, ...components, components};
 }
 
 interface SseMessage {
@@ -83,16 +94,37 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
     const [connected, setConnected] = useState(false);
     const [mode, setMode] = useState<LiveStatusState['mode']>('idle');
     const [error, setError] = useState<string | null>(null);
+    const [receivedAt, setReceivedAt] = useState<number | null>(null);
+    const [snapshotToken, setSnapshotToken] = useState<string | null>(null);
+    const [clock, setClock] = useState(Date.now);
+    const [readFailed, setReadFailed] = useState(false);
 
     const fetchSnapshot = useCallback(async (signal: AbortSignal): Promise<LiveStatusSnapshot> => {
-        const response = await fetch(SNAPSHOT_URL, {
-            headers: authHeaders(token),
-            signal,
-        });
-        if (!response.ok) {
-            throw new Error(`live-status snapshot failed: HTTP ${response.status}`);
+        const request = new AbortController();
+        const abort = () => request.abort();
+        signal.addEventListener('abort', abort, {once: true});
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        try {
+            return await Promise.race([
+                (async () => {
+                    const response = await fetch(SNAPSHOT_URL, {headers: authHeaders(token), signal: request.signal});
+                    if (!response.ok) throw new Error(`live-status snapshot failed: HTTP ${response.status}`);
+                    return await response.json();
+                })(),
+                new Promise<never>((_, reject) => {
+                    timeout = setTimeout(() => {
+                        reject(new Error('Live status read timed out. Retrying.'));
+                        request.abort();
+                    }, 10_000);
+                }),
+            ]);
+        } catch (err) {
+            if (!signal.aborted) setReadFailed(true);
+            throw err;
+        } finally {
+            clearTimeout(timeout);
+            signal.removeEventListener('abort', abort);
         }
-        return response.json();
     }, [token]);
 
     useEffect(() => {
@@ -100,8 +132,39 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         let pollTimer: ReturnType<typeof setTimeout> | null = null;
         let stopped = false;
         let streamReader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+        let lastSnapshotAt = Date.now();
+        setSnapshot(null);
+        setReceivedAt(null);
+        setSnapshotToken(token);
+        setError(null);
+        setLoading(Boolean(token));
+        setConnected(false);
+        setMode('idle');
+        if (!token) return;
+        const watchdog = setInterval(() => {
+            const now = Date.now();
+            setClock(now);
+            // A silent stream must eventually reconnect; heartbeat comments do
+            // not make an old session observation fresh.
+            if (streamReader && now - lastSnapshotAt >= 45_000) {
+                const reader = streamReader;
+                streamReader = null;
+                void reader.cancel().catch(() => {});
+            }
+        }, 1000);
 
         const applySnapshot = (next: LiveStatusSnapshot) => {
+            if (stopped || controller.signal.aborted) return;
+            if (!next || typeof next.components !== 'object' || next.components === null || Array.isArray(next.components) ||
+                Object.values(next.components).some(value => !value || typeof value !== 'object' || Array.isArray(value))) {
+                setReadFailed(true);
+                throw new Error('Invalid live-status observation');
+            }
+            lastSnapshotAt = Date.now();
+            setReceivedAt(lastSnapshotAt);
+            setClock(lastSnapshotAt);
+            setSnapshotToken(token);
+            setReadFailed(false);
             setSnapshot(next);
             setError(null);
             setLoading(false);
@@ -121,33 +184,55 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
         };
 
         const openStream = async () => {
-            const stream = await fetch(STREAM_URL, {
-                headers: authHeaders(token),
-                signal: controller.signal,
-            });
-            if (!stream.ok || !stream.body) {
-                throw new Error(`live-status stream failed: HTTP ${stream.status}`);
-            }
-
-            setMode('stream');
-            setConnected(true);
-            const reader = stream.body.getReader();
-            streamReader = reader;
-            const decoder = new TextDecoder();
-            let buffer = '';
-
-            while (!stopped) {
-                const { value, done } = await reader.read();
-                if (done) {
-                    throw new Error('live-status stream closed');
+            if (stopped || controller.signal.aborted) return;
+            const connection = new AbortController();
+            const abort = () => connection.abort();
+            controller.signal.addEventListener('abort', abort, {once: true});
+            let timeout: ReturnType<typeof setTimeout> | undefined;
+            let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+            try {
+                const stream = await Promise.race([
+                    fetch(STREAM_URL, {headers: authHeaders(token), signal: connection.signal}),
+                    new Promise<never>((_, reject) => {
+                        timeout = setTimeout(() => {
+                            reject(new Error('Live status stream timed out. Retrying.'));
+                            connection.abort();
+                        }, 10_000);
+                    }),
+                ]);
+                clearTimeout(timeout);
+                if (stopped) return;
+                if (!stream.ok || !stream.body) throw new Error(`live-status stream failed: HTTP ${stream.status}`);
+                setMode('stream');
+                setConnected(true);
+                reader = stream.body.getReader();
+                streamReader = reader;
+                const decoder = new TextDecoder();
+                let buffer = '';
+                while (!stopped) {
+                    const {value, done} = await reader.read();
+                    if (done) throw new Error('live-status stream closed');
+                    buffer += decoder.decode(value, {stream: true});
+                    if (buffer.length > 2_000_000) throw new Error('Live status message is too large');
+                    const parsed = parseSseMessages(buffer);
+                    buffer = parsed.rest;
+                    for (const message of parsed.messages) {
+                        if (message.event === 'snapshot') {
+                            try {
+                                applySnapshot(JSON.parse(message.data));
+                            } catch {
+                                if (!stopped && !controller.signal.aborted) setReadFailed(true);
+                                throw new Error('Invalid live-status observation');
+                            }
+                        }
+                    }
                 }
-                buffer += decoder.decode(value, { stream: true });
-                const parsed = parseSseMessages(buffer);
-                buffer = parsed.rest;
-                for (const message of parsed.messages) {
-                    if (message.event !== 'snapshot') continue;
-                    applySnapshot(JSON.parse(message.data));
-                }
+            } finally {
+                clearTimeout(timeout);
+                connection.abort();
+                controller.signal.removeEventListener('abort', abort);
+                if (streamReader === reader) streamReader = null;
+                if (reader) void reader.cancel().catch(() => {});
             }
         };
 
@@ -160,10 +245,10 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
                 await openStream();
             } catch (err: any) {
                 if (controller.signal.aborted || stopped) return;
-                if (!controller.signal.aborted) {
-                    setError(err?.message || 'live-status snapshot failed');
-                    setLoading(false);
-                }
+                setError(err?.message || 'live-status snapshot failed');
+                setLoading(false);
+                setConnected(false);
+                setMode('poll');
                 schedulePoll();
             }
         };
@@ -175,6 +260,7 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             } catch (err: any) {
                 if (controller.signal.aborted || stopped) return;
                 setError(err?.message || 'live-status stream failed');
+                setLoading(false);
                 setConnected(false);
                 setMode('poll');
                 schedulePoll();
@@ -188,8 +274,15 @@ export const useLiveStatus = (pollIntervalMs = 5000): LiveStatusState => {
             controller.abort();
             streamReader?.cancel().catch(() => {});
             clearPollTimer();
+            clearInterval(watchdog);
         };
     }, [fetchSnapshot, pollIntervalMs, token]);
 
-    return { snapshot, loading, connected, mode, error };
+    const current = snapshotToken === token ? snapshot : null;
+    const elapsed = receivedAt === null ? Infinity : Math.max(0, clock - receivedAt);
+    return {
+        snapshot: current ? ageLiveSnapshot(current, elapsed) : null,
+        loading, connected, mode, error,
+        isStale: !current || elapsed >= 15_000 || readFailed,
+    };
 };
