@@ -88,7 +88,7 @@ describe('PrepareFor8View presentation boundary', () => {
     it('shows observed results but never turns release resolution into a record or unknown calls into zero', () => {
         render(<PrepareFor8View report={report} status="available" />);
         expect(screen.getByText('Pass')).toBeTruthy();
-        expect(screen.getByText(/cannot confirm that calls have finished/)).toBeTruthy();
+        expect(screen.getByText(/Before upgrading, confirm on the phone system that no calls are active/)).toBeTruthy();
         expect(screen.queryByText(/0 active calls/)).toBeNull();
         expect(
             (screen.getByRole('button', { name: 'Finish preparation' }) as HTMLButtonElement)
@@ -156,7 +156,7 @@ describe('PrepareFor8View presentation boundary', () => {
                             state: 'attention',
                             reason: 'calls_active',
                             actions: ['wait_for_calls'],
-                            checked_at: null,
+                            checked_at: '2026-11-27T12:00:00Z',
                             counts: { active_calls: 3 },
                         },
                     ],
@@ -164,7 +164,11 @@ describe('PrepareFor8View presentation boundary', () => {
             />
         );
         expect(screen.getByText('Needs action')).toBeTruthy();
-        expect(screen.getByText('3 active calls reported.')).toBeTruthy();
+        expect(
+            screen.getByText(
+                '3 active calls were reported by the engine at 2026-11-27T12:00:00Z. Wait until they finish.'
+            )
+        ).toBeTruthy();
         for (const button of screen.getAllByRole('button'))
             expect((button as HTMLButtonElement).disabled).toBe(true);
     });
@@ -215,4 +219,59 @@ describe('PrepareFor8View presentation boundary', () => {
             expect(screen.queryByText(/UNKNOWN_ACTION|toString/)).toBeNull();
         }
     );
+});
+
+const callsScope =
+    "This reads the count from the engine's own status endpoint. Before upgrading, confirm on the phone system that no calls are active; the upgrade asks you to confirm this again.";
+it.each([
+    {
+        state: 'pass' as const,
+        reason: 'calls_idle',
+        count: 0,
+        copy: 'No active calls were reported by the engine at 2026-11-27T12:00:00Z.',
+    },
+    {
+        state: 'attention' as const,
+        reason: 'calls_active',
+        count: 2,
+        copy: '2 active calls were reported by the engine at 2026-11-27T12:00:00Z. Wait until they finish.',
+    },
+    {
+        state: 'not_observed' as const,
+        reason: 'calls_unavailable',
+        count: undefined,
+        copy: "AVA could not read the engine's call count. Check on the phone system that no calls are active before you start.",
+    },
+])('renders the scoped Active calls contract for $reason', value => {
+    render(
+        <PrepareFor8View
+            status="available"
+            report={{
+                ...report,
+                items: [
+                    {
+                        id: 'active_calls',
+                        state: value.state,
+                        reason: value.reason,
+                        actions: [],
+                        checked_at: '2026-11-27T12:00:00Z',
+                        ...(value.count === undefined
+                            ? {}
+                            : { counts: { active_calls: value.count } }),
+                    },
+                ],
+            }}
+        />
+    );
+    expect(screen.getByRole('heading', { name: '5. Active calls' })).toBeTruthy();
+    expect(screen.getByText(value.copy)).toBeTruthy();
+    expect(screen.getByText(callsScope)).toBeTruthy();
+    expect(screen.queryByText(/safe to upgrade/i)).toBeNull();
+    for (const button of screen.getAllByRole('button'))
+        expect((button as HTMLButtonElement).disabled).toBe(true);
+});
+it('keeps the endpoint scope note visible before a check without inventing a call count', () => {
+    render(<PrepareFor8View />);
+    expect(screen.getByText(callsScope)).toBeTruthy();
+    expect(screen.queryByText(/No active calls were reported/)).toBeNull();
 });

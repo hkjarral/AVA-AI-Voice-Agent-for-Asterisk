@@ -87,9 +87,9 @@ class _Sources:
             size += len(chunk);chunks.append(chunk)
         raise _TooLarge
 
-    def read(self, relative, limit):
+    def read(self, relative, limit, *, selected=False):
         parts = tuple(Path(relative).parts)
-        allowed = (parts in (('.env',),('config','ai-agent.yaml'),('config','ai-agent.local.yaml'),('config','users.json'))
+        allowed = (selected or parts in (('.env',),('config','ai-agent.yaml'),('config','ai-agent.local.yaml'),('config','users.json'))
                    or len(parts)==3 and parts[:2]==('config','contexts') and not parts[-1].startswith('.') and parts[-1].endswith(('.yaml','.yml'))
                    or len(parts)>=2 and parts[0]=='secrets')
         if (not allowed or any(part in ('','..','.') or '\x00' in part for part in parts)
@@ -241,13 +241,17 @@ def _account_observation(sources, configured_source, canonical, checked_at):
         return unavailable
 
 
-def _collect_observations(root, database, request_facts, *, checked_at, configured_source=None):
+def _collect_observations(root, database, request_facts, *, checked_at, configured_source=None, engine_profile=None, request_health=None):
     """Child-only: one transaction and one bracket for all selected sources."""
     canonical = _canonical()
     result = canonical._observation('config_inputs_unavailable',checked_at)
     accounts = canonical._observation('accounts_unavailable',checked_at,item='accounts')
     sources = connection = family = None
     handles = []
+    engine = None
+    identity = {'schema_version':1,'source_state':'unavailable'}
+    calls = {'state':'not_observed','reason':'calls_unavailable','checked_at':checked_at,'reachable':False}
+    engine_changed = False
     try:
         sources = _Sources(root)
         accounts = _account_observation(sources,configured_source,canonical,checked_at)
@@ -287,23 +291,54 @@ def _collect_observations(root, database, request_facts, *, checked_at, configur
     except (OSError,ValueError,TypeError,KeyError,StopIteration,UnicodeError,sqlite3.Error,_Unavailable,canonical._UnavailableInput):
         pass
     finally:
+        if engine_profile is not None and sources is not None:
+            from services import upgrade_prep_engine as engine_module
+            try:
+                engine = engine_module.Observer(sources,engine_profile)
+                identity = engine.identity
+                calls = engine.calls(request_health(),checked_at)
+            except (engine_module.Changed,_Changed):
+                engine_changed = True
+            except (engine_module.TooLarge,_TooLarge):
+                identity = {'schema_version':1,'source_state':'too_large'}
+            except (engine_module.Unavailable,OSError,ValueError,TypeError,KeyError,RecursionError,UnicodeError):
+                pass
+            if engine is not None:
+                try:engine.check()
+                except engine_module.Changed:engine_changed = True
+                except (engine_module.Unavailable,engine_module.TooLarge,OSError,ValueError,TypeError,KeyError):
+                    identity = {'schema_version':1,'source_state':'unavailable'}
+                    calls = engine_module.unavailable(checked_at)
         try:
+            if engine_changed:raise _Changed
             if sources is not None:sources.check()
             if family is not None:canonical._check_family(database,family,handles)
         except (_Changed,canonical._ChangedInput,OSError):
             result = canonical._unchecked('input_changed')
             accounts = canonical._unchecked('input_changed')
+            calls = canonical._unchecked('input_changed')
+            identity = {'schema_version':1,'source_state':'changed'}
         except (_TooLarge,canonical._OversizedInput):
             result = canonical._unchecked('input_too_large')
             accounts = canonical._unchecked('input_too_large')
+            calls = canonical._unchecked('input_too_large')
+            identity = {'schema_version':1,'source_state':'too_large'}
         except canonical._UnavailableInput:
             result = canonical._observation('config_inputs_unavailable',checked_at)
             accounts = canonical._observation('accounts_unavailable',checked_at,item='accounts')
+            # The previously witnessed shared DB family could not be rechecked.
+            # No earlier call count or selected identity survives that bracket.
+            calls = canonical._observation('calls_unavailable',checked_at,item='active_calls')
+            identity = {'schema_version':1,'source_state':'unavailable'}
         finally:
             if connection is not None:connection.close()
             for fd in handles:os.close(fd)
             if sources is not None:sources.close()
-    return {'accounts':accounts,'config_agents':result}
+    observations = {'accounts':accounts,'config_agents':result}
+    if engine_profile is not None:
+        observations['active_calls'] = calls
+        return {'observations':observations,'engine_identity':identity}
+    return observations
 
 
 def collect_configuration_observation(root, database, request_facts, *, checked_at):
@@ -318,7 +353,8 @@ def collect_preparation_observations(root, database, configured_source, request_
 def _collection_main(argv):
     """Fixed immutable Admin observer; not a route or operator command."""
     import sys
-    if len(argv) not in (3,4) or _canonical()._timestamp(argv[2]) is None:
+    installed = len(argv)==5 and argv[4]=='--engine-advisory-v1'
+    if (len(argv) not in (3,4) and not installed) or _canonical()._timestamp(argv[2]) is None:
         return 2
     signal.signal(signal.SIGALRM,signal.SIG_DFL)
     signal.setitimer(signal.ITIMER_REAL,2.0)
@@ -333,7 +369,23 @@ def _collection_main(argv):
                 or value['kind']!='environment_facts'):
             raise _Unavailable
         return value['values']
-    if len(argv)==4:
+    if installed:
+        line = sys.stdin.buffer.readline(8193)
+        if len(line)>8192 or not line.endswith(b'\n'):return 2
+        profile = json.loads(line)
+        def health():
+            print(json.dumps({'schema_version':1,'kind':'health_process_request'}),flush=True)
+            line = sys.stdin.buffer.readline(16385)
+            if len(line)>16384 or not line.endswith(b'\n'):raise _Unavailable
+            value = json.loads(line)
+            if (not isinstance(value,dict) or set(value)!={'schema_version','kind','health_api_token'}
+                    or type(value['schema_version']) is not int or value['schema_version']!=1
+                    or value['kind']!='health_process_input'):raise _Unavailable
+            return value['health_api_token']
+        result = _collect_observations(argv[0],argv[1],request,checked_at=argv[2],
+                    configured_source=argv[3],engine_profile=profile,request_health=health)
+        value = {'schema_version':3,'kind':'observations',**result}
+    elif len(argv)==4:
         observations = collect_preparation_observations(argv[0],argv[1],argv[3],request,checked_at=argv[2])
         value = {'schema_version':2,'kind':'observations','observations':observations}
     else:

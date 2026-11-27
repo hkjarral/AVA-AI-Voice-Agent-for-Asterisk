@@ -7,9 +7,11 @@ import json
 import os
 from pathlib import Path
 import signal
+import socket
 import re
 import sys
 import threading
+import time
 
 READ_BUDGET_SECONDS = 2.0
 MAX_METADATA_BYTES = 256 * 1024
@@ -149,47 +151,61 @@ def _sample_environment(names):
 
 
 def _validate_collected_observation(name,observation,stamp):
-    if (not isinstance(observation,dict) or set(observation)-{'state','reason','checked_at','counts'}
+    if (not isinstance(observation,dict) or set(observation)-({'state','reason','checked_at','counts','reachable'} if name=='active_calls' else {'state','reason','checked_at','counts'})
             or observation.get('checked_at') not in (stamp,None)
             or 'counts' in observation and (not isinstance(observation['counts'],dict)
                 or set(observation['counts'])-set(_canonical().COUNT_FIELDS[name]))):
         raise ValueError
+    if name=='active_calls' and 'reachable' in observation and type(observation['reachable']) is not bool:raise ValueError
     result = _canonical()._item(name,observation)
     if result['reason']=='invalid_observation':
         raise ValueError
     result.pop('id')
+    if name=='active_calls' and 'reachable' in observation:result['reachable']=observation['reachable']
     return result
 
 
-def _validate_collection_message(value,stamp,aggregate=False):
-    field,version,kind = ('observations',2,'observations') if aggregate else ('observation',1,'observation')
-    if (not isinstance(value,dict) or set(value)!={'schema_version','kind',field}
+def _validate_collection_message(value,stamp,aggregate=False,installed=False):
+    field,version,kind = ('observations',3 if installed else 2,'observations') if aggregate else ('observation',1,'observation')
+    fields = {'schema_version','kind',field}|({'engine_identity'} if installed else set())
+    if (not isinstance(value,dict) or set(value)!=fields
             or type(value['schema_version']) is not int or value['schema_version']!=version
             or value['kind']!=kind):
         raise ValueError
     if not aggregate:
         return _validate_collected_observation('config_agents',value[field],stamp)
-    if not isinstance(value[field],dict) or set(value[field])!={'accounts','config_agents'}:
+    if not isinstance(value[field],dict) or set(value[field])!=({'accounts','config_agents','active_calls'} if installed else {'accounts','config_agents'}):
         raise ValueError
-    return {name:_validate_collected_observation(name,observation,stamp)
+    observations = {name:_validate_collected_observation(name,observation,stamp)
             for name,observation in value[field].items()}
+    if installed:
+        from services.upgrade_prep_engine import validate_identity
+        return {'observations':observations,'engine_identity':validate_identity(value['engine_identity'])}
+    return observations
 
 
-async def _read_collection(project_root,database,stamp,configured_source=None,aggregate=False):
+async def _read_collection(project_root,database,stamp,configured_source=None,aggregate=False,engine_profile=None,installed=False,deadline_ns=None):
     process = None
     complete = False
     before = None
     try:
         backend = str(Path(__file__).resolve().parents[1])
         arguments = [os.fspath(project_root),os.fspath(database),stamp]
+        process_before = {name:os.environ.get(name) for name in ('HEALTH_API_TOKEN','DOCKER_HOST','DOCKER_CONTEXT','AI_ENGINE_HEALTH_URL')} if installed else None
         if aggregate:
             arguments.append(os.fspath(configured_source))
+        if installed:arguments.append('--engine-advisory-v1')
         process = await asyncio.create_subprocess_exec(
             sys.executable,'-I','-B','-c',_COLLECTION_BOOTSTRAP,backend,
             *arguments,
             stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.DEVNULL,close_fds=True,start_new_session=True,
             env={'PATH':os.defpath,'LC_ALL':'C'},limit=128*1024)
+        if installed:
+            profile = {**engine_profile,'deadline_monotonic_ns':deadline_ns}
+            encoded = json.dumps(profile,allow_nan=False).encode()+b'\n'
+            if len(encoded)>8192:raise ValueError
+            process.stdin.write(encoded);await process.stdin.drain()
         line = await process.stdout.readline()
         if len(line)>65536 or not line.endswith(b'\n'):
             raise ValueError
@@ -207,19 +223,31 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
                 raise ValueError
             process.stdin.write(reply)
             await process.stdin.drain()
-            process.stdin.close()
+            if not installed:process.stdin.close()
             line = await process.stdout.readline()
             if len(line)>16384 or not line.endswith(b'\n'):
                 raise ValueError
             value = json.loads(line)
+        if installed and isinstance(value,dict) and value.get('kind')=='health_process_request':
+            if value!={'schema_version':1,'kind':'health_process_request'} or type(value['schema_version']) is not int:raise ValueError
+            token = process_before['HEALTH_API_TOKEN']
+            if token is not None and len(token.encode('utf-8'))>4096:raise ValueError
+            reply = json.dumps({'schema_version':1,'kind':'health_process_input','health_api_token':token},allow_nan=False).encode()+b'\n'
+            if len(reply)>16384:raise ValueError
+            process.stdin.write(reply);await process.stdin.drain();process.stdin.close()
+            line = await process.stdout.readline()
+            if len(line)>16384 or not line.endswith(b'\n'):raise ValueError
+            value = json.loads(line)
         if len(line)>16384:
             raise ValueError
-        result = _validate_collection_message(value,stamp,aggregate)
+        result = _validate_collection_message(value,stamp,aggregate,installed)
         if await process.stdout.read(1) or await process.wait()!=0:
             raise ValueError
         if before is not None and before!={name:os.environ.get(name) for name in before}:
-            result = ({name:_canonical()._unchecked('input_changed') for name in result}
-                      if aggregate else _canonical()._unchecked('input_changed'))
+            result = ({'observations':{name:_canonical()._unchecked('input_changed') for name in result['observations']},'engine_identity':{'schema_version':1,'source_state':'changed'}} if installed else
+                      {name:_canonical()._unchecked('input_changed') for name in result} if aggregate else _canonical()._unchecked('input_changed'))
+        if installed and process_before!={name:os.environ.get(name) for name in process_before}:
+            result = {'observations':{name:_canonical()._unchecked('input_changed') for name in result['observations']},'engine_identity':{'schema_version':1,'source_state':'changed'}}
         complete = True
         return result
     finally:
@@ -231,7 +259,7 @@ async def _read_collection(project_root,database,stamp,configured_source=None,ag
             await _finish(asyncio.create_task(process.wait()))
 
 
-async def _read_admitted_observations(project_root,database,checked_at,configured_source=None,aggregate=False):
+async def _read_admitted_observations(project_root,database,checked_at,configured_source=None,aggregate=False,engine_profile=None,installed=False):
     """Fixed internal collection; no API, arbitrary worker or action dispatch.
 
     One shared preparation read slot and deadline include both finite protocol
@@ -244,13 +272,20 @@ async def _read_admitted_observations(project_root,database,checked_at,configure
     if aggregate:
         unavailable = {'accounts':canonical._observation('accounts_unavailable',stamp,item='accounts'),
                        'config_agents':unavailable}
-    if (stamp is None or aggregate and not isinstance(configured_source,(str,os.PathLike))
+    if installed:
+        unavailable['active_calls']={'state':'not_observed','reason':'calls_unavailable','checked_at':stamp,'reachable':False}
+        unavailable={'observations':unavailable,'engine_identity':{'schema_version':1,'source_state':'unavailable'}}
+    if (stamp is None or installed and not isinstance(engine_profile,dict) or aggregate and not isinstance(configured_source,(str,os.PathLike))
             or not _READ_SLOT.acquire(blocking=False)):
         return unavailable
     work = None
     deadline = asyncio.get_running_loop().time()+READ_BUDGET_SECONDS
     try:
-        work = asyncio.create_task(_read_collection(project_root,database,stamp,configured_source,aggregate))
+        if installed:
+            work=asyncio.create_task(_read_collection(project_root,database,stamp,configured_source,True,engine_profile,True,
+                time.monotonic_ns()+max(1,int((deadline-asyncio.get_running_loop().time())*1e9))))
+        else:
+            work = asyncio.create_task(_read_collection(project_root,database,stamp,configured_source,aggregate))
         return await asyncio.wait_for(asyncio.shield(work),max(.001,deadline-asyncio.get_running_loop().time()))
     except asyncio.CancelledError:
         if work is not None:
@@ -272,3 +307,26 @@ async def read_configuration_observation(project_root,database,*,checked_at=None
 async def read_preparation_observations(project_root,database,configured_source,*,checked_at=None):
     """Internal bound legacy-source/config pair; never infer a users path."""
     return await _read_admitted_observations(project_root,database,checked_at,configured_source,True)
+
+
+async def read_installed_preparation_observations(project_root,database,configured_source,*,engine_profile,checked_at=None):
+    """Trusted internal profile only; not a public fact/URL/credential endpoint."""
+    return await _read_admitted_observations(project_root,database,checked_at,configured_source,True,engine_profile,True)
+
+
+
+def installed_engine_profile():
+    """Pure default Admin caller derivation; never accept endpoint facts from HTTP."""
+    if not sys.platform.startswith('linux') or any(os.environ.get(name) for name in
+            ('DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH')):
+        return None
+    endpoint=(os.environ.get('DOCKER_HOST') or 'unix:///var/run/docker.sock').strip()
+    hint=socket.gethostname()
+    if (not endpoint.startswith('unix:///') or '?' in endpoint or '#' in endpoint
+            or '\x00' in endpoint or '\n' in endpoint or '\r' in endpoint
+            or os.path.normpath(endpoint[7:])!=endpoint[7:]
+            or re.fullmatch(r'(?:[a-f0-9]{12}|[a-f0-9]{64})',hint) is None):
+        return None
+    return {'schema_version':1,'kind':'engine_profile','profile':'admin_container_hostnet_v1',
+            'docker_endpoint':endpoint,'self_container_hint':hint,
+            'custom_health_url_configured':bool((os.environ.get('AI_ENGINE_HEALTH_URL') or '').strip())}

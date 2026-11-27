@@ -25,7 +25,8 @@ export const reasonCopy: Record<string, string> = {
     config_invalid: 'Settings are invalid and need correction before continuing.',
     calls_idle: 'The engine reported no active calls at the checked time.',
     calls_active: 'The engine reported active calls. Let them finish before stopping AVA.',
-    calls_unavailable: 'The engine could not confirm the current call state.',
+    calls_unavailable:
+        "AVA could not read the engine's call count. Check on the phone system that no calls are active before you start.",
     backup_verified:
         'The server reported a verified backup observation. A current bound preparation record is still required.',
     backup_unavailable: 'No verified backup observation is available.',
@@ -63,8 +64,54 @@ export function checkedAge(stamp: string, now: number): string {
 
 /** Unknown vocabulary is not a displayable current observation, even with a pass state. */
 export function hasKnownCodes(item: PreparationItem): boolean {
+    if (item.id === 'active_calls' && ['calls_idle', 'calls_active'].includes(item.reason)) {
+        const count = item.counts?.active_calls;
+        if (
+            !item.checked_at ||
+            !Number.isFinite(Date.parse(item.checked_at)) ||
+            typeof count !== 'number' ||
+            !Number.isInteger(count) ||
+            count < 0 ||
+            count > 10000
+        )
+            return false;
+        if (
+            item.reason === 'calls_idle'
+                ? item.state !== 'pass' || count !== 0
+                : item.state !== 'attention' || count <= 0
+        )
+            return false;
+    }
+    if (
+        item.id === 'active_calls' &&
+        item.reason === 'calls_unavailable' &&
+        item.state !== 'not_observed'
+    )
+        return false;
     return (
         Object.prototype.hasOwnProperty.call(reasonCopy, item.reason) &&
         item.actions.every(action => Object.prototype.hasOwnProperty.call(actionCopy, action))
     );
+}
+
+export const callsScopeNote =
+    "This reads the count from the engine's own status endpoint. Before upgrading, confirm on the phone system that no calls are active; the upgrade asks you to confirm this again.";
+export function observationCopy(item: PreparationItem): string {
+    if (item.id !== 'active_calls')
+        return hasKnownCodes(item) ? reasonCopy[item.reason] : unknownReason;
+    const count = item.counts?.active_calls;
+    if (hasKnownCodes(item) && item.checked_at && Number.isFinite(Date.parse(item.checked_at))) {
+        if (item.reason === 'calls_idle' && item.state === 'pass' && count === 0)
+            return `No active calls were reported by the engine at ${item.checked_at}.`;
+        if (
+            item.reason === 'calls_active' &&
+            item.state === 'attention' &&
+            typeof count === 'number' &&
+            Number.isInteger(count) &&
+            count > 0 &&
+            count <= 10000
+        )
+            return `${count} active calls were reported by the engine at ${item.checked_at}. Wait until they finish.`;
+    }
+    return reasonCopy.calls_unavailable;
 }

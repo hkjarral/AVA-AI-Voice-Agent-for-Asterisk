@@ -1,0 +1,448 @@
+"""Selected local engine and bounded advisory reads, without application startup."""
+import json
+
+import pytest
+
+from tests.test_upgrade_prep_collection import STAMP
+
+
+def test_stats_zero_is_only_a_scoped_observation():
+    from services.upgrade_prep_engine import parse_stats
+    result = parse_stats(200, json.dumps({'active_calls': 0, 'active_playbacks': 0,
+                                         'provider_sessions': 0, 'sessions': []}).encode(), STAMP)
+    assert result == {'state': 'pass', 'reason': 'calls_idle', 'checked_at': STAMP,
+                      'reachable': True, 'counts': {'active_calls': 0}}
+
+
+@pytest.mark.parametrize('status,count', [(403, 0), (500, 0), (200, True), (200, -1)])
+def test_stats_never_turns_error_or_wrong_count_types_into_idle(status, count):
+    from services.upgrade_prep_engine import parse_stats
+    result = parse_stats(status, json.dumps({'active_calls': count, 'active_playbacks': 0,
+                                           'provider_sessions': 0, 'sessions': []}).encode(), STAMP)
+    assert result['reason'] == 'calls_unavailable' and 'counts' not in result
+
+
+@pytest.mark.asyncio
+async def test_installed_observation_entrypoint_is_explicit_and_preserves_old_callers(tmp_path):
+    from services import upgrade_prep
+    result = await upgrade_prep.read_installed_preparation_observations(
+        tmp_path, tmp_path/'agents.db', tmp_path/'config/users.json',
+        engine_profile=None, checked_at=STAMP)
+    assert set(result) == {'observations', 'engine_identity'}
+    assert result['observations']['active_calls']['reason'] == 'calls_unavailable'
+
+import asyncio
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+import socketserver
+import tempfile
+import threading
+from urllib.parse import urlsplit
+
+from tests.test_upgrade_prep_collection import project
+from tests.test_upgrade_prep_account_generation import users_source
+
+
+@pytest.fixture
+def installed(tmp_path):
+    database=project(tmp_path);source=users_source(tmp_path)
+    (tmp_path/'.env').write_text('HEALTH_API_TOKEN=example-health-token\n')
+    (tmp_path/'docker-compose.yml').write_text('services: {}\n')
+    state={'count':0,'status':200,'body':None,'requests':[],'docker_gets':[],
+           'mutate':None,'hold':None,'metadata_hook':None}
+    class Health(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_GET(self):
+            state['requests'].append((self.path,self.headers.get('Authorization')))
+            if state['hold'] is not None:state['hold'].wait(3)
+            if state['mutate'] is not None:state['mutate']()
+            body=state['body']
+            if body is None:
+                body=json.dumps({'active_calls':state['count'],'active_playbacks':0,'provider_sessions':0,
+                                 'sessions':[{'call_id':'example-private-call'}]*state['count']}).encode()
+            self.send_response(state['status'])
+            if state['status']==302:self.send_header('Location','http://example.invalid/private')
+            self.end_headers()
+            try:self.wfile.write(body)
+            except (BrokenPipeError,ConnectionResetError):pass
+    health=ThreadingHTTPServer(('127.0.0.1',0),Health);health.daemon_threads=True
+    thread=threading.Thread(target=lambda:health.serve_forever(poll_interval=.01),daemon=True);thread.start()
+    prefix='com.docker.compose.';host='/installed/project';admin='a'*64;engine='b'*64
+    labels={prefix+'project':'example',prefix+'project.working_dir':host,
+            prefix+'project.config_files':host+'/docker-compose.yml'}
+    def row(cid,service):
+        return {'Id':cid,'Image':'sha256:'+'c'*64,'State':{'Running':True,'Pid':10,'StartedAt':'2026-11-27T00:00:00Z'},
+                'RestartCount':0,'HostConfig':{'NetworkMode':'host'},
+                'Config':{'Hostname':cid[:12],'Labels':{**labels,prefix+'service':service},
+                          'Env':['HEALTH_BIND_HOST=0.0.0.0','HEALTH_BIND_PORT='+str(health.server_port)]},
+                'Mounts':[{'Type':'bind','Source':host,'Destination':str(tmp_path),'RW':True}] if service=='admin_ui' else
+                         [{'Type':'bind','Source':host+'/config','Destination':'/app/config','RW':True}]}
+    state['admin']=row(admin,'admin_ui');state['engine']=row(engine,'ai_engine')
+    class Docker(BaseHTTPRequestHandler):
+        def log_message(self,*args):pass
+        def do_GET(self):
+            state['docker_gets'].append(self.path)
+            if state.get('metadata_status'):
+                self.send_response(state['metadata_status']);self.end_headers();self.wfile.write(b'{}');return
+            if state['metadata_hook'] is not None:state['metadata_hook'](self.path)
+            path=urlsplit(self.path).path
+            if path=='/info':value={'ID':'example-daemon','OSType':'linux','OperatingSystem':'Debian'}
+            elif path=='/containers/json':value=[{'Id':state[x]['Id'],'Labels':state[x]['Config']['Labels']} for x in ('admin','engine')]
+            elif path=='/containers/'+admin[:12]+'/json':value=state['admin']
+            elif path=='/containers/'+engine+'/json':value=state['engine']
+            else:self.send_error(404);return
+            self.send_response(200);self.end_headers();self.wfile.write(json.dumps(value).encode())
+    class Unix(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):daemon_threads=True
+    with tempfile.TemporaryDirectory(prefix='t3e-',dir='/private/tmp') as socketdir:
+        sock=Path(socketdir)/'docker.sock';docker=Unix(str(sock),Docker)
+        docker_thread=threading.Thread(target=lambda:docker.serve_forever(poll_interval=.01),daemon=True);docker_thread.start()
+        state.update({'root':tmp_path,'database':database,'source':source,'profile':{
+            'schema_version':1,'kind':'engine_profile','profile':'admin_container_hostnet_v1',
+            'docker_endpoint':'unix://'+str(sock),'self_container_hint':admin[:12],
+            'custom_health_url_configured':False}})
+        try:yield state
+        finally:
+            if state['hold'] is not None:state['hold'].set()
+            docker.shutdown();docker.server_close();docker_thread.join(1)
+            health.shutdown();health.server_close();thread.join(1)
+
+
+async def installed_read(state):
+    from services import upgrade_prep
+    return await upgrade_prep.read_installed_preparation_observations(
+        state['root'],state['database'],state['source'],engine_profile=state['profile'],checked_at=STAMP)
+
+
+@pytest.mark.asyncio
+async def test_real_unix_selection_loopback_single_get_and_canonical_projection(installed):
+    from services import upgrade_prep
+    result=await installed_read(installed)
+    assert result['engine_identity']['source_state']=='observed'
+    assert result['observations']['active_calls']['reason']=='calls_idle'
+    assert installed['requests']==[('/sessions/stats','Bearer example-health-token')]
+    report=upgrade_prep._canonical().build_report(result['observations'])
+    calls=next(row for row in report['items'] if row['id']=='active_calls')
+    assert calls['state']=='pass' and calls['counts']=={'active_calls':0}
+    assert not report['can_record'] and not report['can_upgrade']
+    assert next(row for row in report['items'] if row['id']=='server')['state']=='not_checked'
+    assert 'example-health-token' not in json.dumps(result)
+    assert 'example-private-call' not in json.dumps(result)
+    assert set(row['id'] for row in report['items'])==set(upgrade_prep._canonical().ITEM_IDS)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind',['stopped','network','remote','custom_url','mismatch','duplicate_engine'])
+async def test_unqualified_profile_never_sends_token_or_health_get(installed,kind):
+    prefix='com.docker.compose.'
+    if kind=='stopped':installed['engine']['State']['Running']=False
+    elif kind=='network':installed['engine']['HostConfig']['NetworkMode']='bridge'
+    elif kind=='remote':installed['profile']['docker_endpoint']='tcp://example.invalid:2375'
+    elif kind=='custom_url':installed['profile']['custom_health_url_configured']=True
+    elif kind=='mismatch':installed['engine']['Config']['Labels'][prefix+'project']='foreign'
+    else:installed['admin']['Config']['Labels'][prefix+'service']='ai_engine'
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_unavailable'
+    assert not installed['requests']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('count',[0,2])
+async def test_positive_calls_count_never_exposes_private_sessions(installed,count):
+    installed['count']=count
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['counts']=={'active_calls':count}
+    assert result['observations']['active_calls']['reason']==('calls_idle' if count==0 else 'calls_active')
+    assert 'example-private-call' not in json.dumps(result)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind',['forbidden','server_error','redirect','truncated','oversized','boolean','missing','error_zero'])
+async def test_real_http_failures_do_not_blank_other_qualified_sections(installed,kind):
+    if kind in ('forbidden','server_error','redirect'):installed['status']={'forbidden':403,'server_error':500,'redirect':302}[kind]
+    elif kind=='truncated':installed['body']=b'{'
+    elif kind=='oversized':installed['body']=b' '*65537
+    else:
+        body={'active_calls':False if kind=='boolean' else 0,'active_playbacks':0,'provider_sessions':0,'sessions':[]}
+        if kind=='missing':body.pop('active_calls')
+        if kind=='error_zero':body['error']='example-private-error'
+        installed['body']=json.dumps(body).encode()
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_unavailable'
+    assert 'counts' not in result['observations']['active_calls']
+    assert result['observations']['accounts']['reason']=='accounts_readable'
+    assert result['observations']['config_agents']['reason']=='config_agents_compatible'
+    assert len(installed['requests'])==1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind',['source','container','token'])
+async def test_real_request_generation_change_invalidates_common_observations(installed,monkeypatch,kind):
+    def mutate():
+        if kind=='source':installed['source'].write_text('{}')
+        elif kind=='container':installed['engine']['RestartCount']+=1
+        else:monkeypatch.setenv('HEALTH_API_TOKEN','example-changed-token')
+    installed['mutate']=mutate
+    result=await installed_read(installed)
+    assert all(row['reason']=='input_changed' for row in result['observations'].values())
+    assert result['engine_identity']['source_state']=='changed'
+
+
+@pytest.mark.asyncio
+async def test_private_process_token_is_separate_and_never_child_environment(installed,monkeypatch):
+    from services import upgrade_prep
+    monkeypatch.setenv('HEALTH_API_TOKEN','example-process-token')
+    spawn=asyncio.create_subprocess_exec;children=[]
+    async def track(*args,**kwargs):
+        assert 'example-process-token' not in repr(args)+repr(kwargs.get('env'))
+        child=await spawn(*args,**kwargs);children.append(child);return child
+    monkeypatch.setattr(upgrade_prep.asyncio,'create_subprocess_exec',track)
+    result=await installed_read(installed)
+    assert installed['requests']==[('/sessions/stats','Bearer example-process-token')]
+    assert 'example-process-token' not in json.dumps(result)
+    assert children[0].returncode==0
+
+
+@pytest.mark.asyncio
+async def test_blocked_health_cancellation_reaps_child_and_releases_shared_slot(installed,monkeypatch):
+    from services import upgrade_prep
+    installed['hold']=threading.Event();children=[];spawn=asyncio.create_subprocess_exec
+    async def track(*args,**kwargs):
+        child=await spawn(*args,**kwargs);children.append(child);return child
+    monkeypatch.setattr(upgrade_prep.asyncio,'create_subprocess_exec',track)
+    task=asyncio.create_task(installed_read(installed))
+    for _ in range(100):
+        if installed['requests']:break
+        await asyncio.sleep(.01)
+    assert installed['requests']
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):await task
+    assert children[0].returncode is not None
+    assert upgrade_prep._READ_SLOT.acquire(blocking=False)
+    upgrade_prep._READ_SLOT.release()
+
+import ast
+from functools import lru_cache
+from types import SimpleNamespace
+import yaml
+
+
+@lru_cache(maxsize=1)
+def actual_health_code():
+    root=Path(__file__).resolve().parents[1]
+    tree=ast.parse((root/'src/engine.py').read_text())
+    node=next(n for n in ast.walk(tree) if isinstance(n,ast.AsyncFunctionDef) and n.name=='_start_health_server')
+    return compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'actual_engine_health','exec')
+
+
+@lru_cache(maxsize=1)
+def actual_merge():
+    root=Path(__file__).resolve().parents[1]
+    node=next(n for n in ast.parse((root/'src/config/loaders.py').read_text()).body
+              if isinstance(n,ast.FunctionDef) and n.name=='deep_merge_dicts')
+    namespace={};exec(compile(ast.fix_missing_locations(ast.Module(body=[node],type_ignores=[])),'actual_native_merge','exec'),namespace)
+    return namespace['deep_merge_dicts']
+
+
+async def actual_engine_listener(health):
+    captured=[]
+    class Router:
+        def add_get(self,*args):pass
+        def add_post(self,*args):pass
+    class Runner:
+        def __init__(self,*args):pass
+        async def setup(self):pass
+    class Site:
+        def __init__(self,runner,host,port):captured.append((host,port))
+        async def start(self):pass
+    class Engine:
+        config=SimpleNamespace(health=SimpleNamespace(**health))
+        def __getattr__(self,name):return lambda *args:None
+    import os
+    namespace={'os':os,'web':SimpleNamespace(Application=lambda:SimpleNamespace(router=Router()),AppRunner=Runner,TCPSite=Site),
+               'logger':SimpleNamespace(info=lambda *args,**kw:None,error=lambda *args,**kw:None)}
+    exec(actual_health_code(),namespace);await namespace['_start_health_server'](Engine())
+    return captured[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('base,local,env,expected',[
+    ({},{},{},15000),
+    ({'health':{'port':18000,'host':'0.0.0.0'}},{},{},18000),
+    ({'health':{'port':18000}},{'health':{'port':19000}},{},19000),
+    ({'health':{'port':18000}},{'health':{'port':None}},{},15000),
+    ({'health':{'port':18000}},{'health':None},{},15000),
+    ({'health':{'port':18000}},{},{'HEALTH_BIND_PORT':' 20000 ','HEALTH_BIND_HOST':'127.0.0.1'},20000),
+    ({'health':{'port':18000}},{},{'HEALTH_BIND_PORT':'','HEALTH_BIND_HOST':'0.0.0.0'},None),
+    ({},{},{'HEALTH_BIND_PORT':'abc','HEALTH_BIND_HOST':'0.0.0.0'},None),
+    ({},{},{'HEALTH_BIND_PORT':'0','HEALTH_BIND_HOST':'0.0.0.0'},None),
+    ({},{},{'HEALTH_BIND_HOST':''},None),
+])
+async def test_actual_engine_method_and_native_yaml_merge_listener_parity(tmp_path,monkeypatch,base,local,env,expected):
+    from services.upgrade_prep_collection import _Sources
+    from services.upgrade_prep_engine import listener,Unavailable
+    (tmp_path/'config').mkdir();(tmp_path/'config/ai-agent.yaml').write_text(yaml.safe_dump(base))
+    (tmp_path/'config/ai-agent.local.yaml').write_text(yaml.safe_dump(local))
+    for key in ('HEALTH_BIND_HOST','HEALTH_BIND_PORT'):monkeypatch.delenv(key,raising=False)
+    for key,value in env.items():monkeypatch.setenv(key,value)
+    merged=actual_merge()(base,local)
+    actual_host,actual_port=await actual_engine_listener(merged.get('health',{}))
+    sources=_Sources(tmp_path)
+    try:
+        if expected is None:
+            with pytest.raises(Unavailable):listener(sources,[key+'='+value for key,value in env.items()])
+        else:
+            assert listener(sources,[key+'='+value for key,value in env.items()])==actual_port==expected
+            assert actual_host in ('127.0.0.1','0.0.0.0')
+        sources.check()
+    finally:sources.close()
+
+
+@pytest.mark.asyncio
+async def test_explicit_runtime_listener_override_does_not_fake_valid_configuration(installed):
+    (installed['root']/'config/ai-agent.yaml').write_text('providers: [')
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_idle'
+    assert result['observations']['config_agents']['reason']!='config_agents_compatible'
+
+
+@pytest.mark.asyncio
+async def test_unproved_yaml_expansion_is_unknown_when_runtime_port_is_absent(installed):
+    installed['engine']['Config']['Env']=['HEALTH_BIND_HOST=0.0.0.0']
+    (installed['root']/'config/ai-agent.yaml').write_text('providers: {fixture: {type: local}}\nother: "${UNPROVED}"\n')
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_unavailable' and not installed['requests']
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind',['root_mode','parent_mode','environment_type'])
+async def test_unqualified_source_permissions_and_runtime_env_shape_never_send_token(installed,kind):
+    if kind=='root_mode':installed['root'].chmod(0o777)
+    elif kind=='parent_mode':
+        directory=installed['root']/'operator';directory.mkdir();directory.chmod(0o777)
+        (directory/'compose.yml').write_text('services: {}\n')
+        for service in ('admin','engine'):
+            installed[service]['Config']['Labels']['com.docker.compose.project.config_files']='/installed/project/operator/compose.yml'
+    else:installed['engine']['Config']['Env'].append(True)
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_unavailable'
+    assert not installed['requests']
+
+@pytest.mark.parametrize('field,value',[
+    ('DOCKER_HOST','tcp://example.invalid:2375'),('DOCKER_CONTEXT','remote'),
+    ('DOCKER_TLS_VERIFY','1'),('DOCKER_CERT_PATH','/example'),
+])
+def test_trusted_profile_derivation_never_interprets_remote_or_tls_selectors(monkeypatch,field,value):
+    from services import upgrade_prep
+    monkeypatch.setattr(upgrade_prep.sys,'platform','linux')
+    monkeypatch.setattr(upgrade_prep.socket,'gethostname',lambda:'a'*12)
+    for name in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH'):monkeypatch.delenv(name,raising=False)
+    monkeypatch.setenv(field,value)
+    assert upgrade_prep.installed_engine_profile() is None
+
+
+def test_trusted_profile_uses_kernel_hint_not_overridable_hostname(monkeypatch):
+    from services import upgrade_prep
+    monkeypatch.setattr(upgrade_prep.sys,'platform','linux')
+    monkeypatch.setattr(upgrade_prep.socket,'gethostname',lambda:'a'*12)
+    for name in ('DOCKER_HOST','DOCKER_CONTEXT','DOCKER_TLS_VERIFY','DOCKER_CERT_PATH','AI_ENGINE_HEALTH_URL'):monkeypatch.delenv(name,raising=False)
+    monkeypatch.setenv('HOSTNAME','untrusted-global-name')
+    profile=upgrade_prep.installed_engine_profile()
+    assert profile['self_container_hint']=='a'*12
+    assert profile['docker_endpoint']=='unix:///var/run/docker.sock'
+    assert not profile['custom_health_url_configured']
+
+
+@pytest.mark.asyncio
+async def test_lost_final_metadata_read_is_unknown_not_a_claimed_source_change(installed):
+    installed['mutate']=lambda:installed.update(metadata_status=503)
+    result=await installed_read(installed)
+    assert result['observations']['active_calls']['reason']=='calls_unavailable'
+    assert 'counts' not in result['observations']['active_calls']
+    assert result['observations']['accounts']['reason']=='accounts_readable'
+    assert result['observations']['config_agents']['reason']=='config_agents_compatible'
+
+
+@pytest.mark.parametrize('patch', [
+    {'active_playbacks': True}, {'provider_sessions': 0.0},
+    {'sessions': {}}, {'sessions': [{}]}, {'active_calls': 0.0},
+])
+def test_stats_rejects_contradictory_or_non_integer_companion_values(patch):
+    from services.upgrade_prep_engine import parse_stats
+    value = {'active_calls': 0, 'active_playbacks': 0, 'provider_sessions': 0, 'sessions': []}
+    value.update(patch)
+    result = parse_stats(200, json.dumps(value).encode(), STAMP)
+    assert result['reason'] == 'calls_unavailable' and 'counts' not in result
+
+
+@pytest.mark.asyncio
+async def test_blocked_health_read_expires_whole_budget_and_releases_admission(installed):
+    from services import upgrade_prep
+    import time
+    installed['hold'] = threading.Event()
+    started = time.monotonic()
+    result = await upgrade_prep.read_installed_preparation_observations(
+        installed['root'], installed['database'], installed['source'],
+        engine_profile=installed['profile'], checked_at=STAMP)
+    assert time.monotonic() - started < 2.8
+    assert result['observations']['active_calls']['reason'] == 'calls_unavailable'
+    assert 'counts' not in result['observations']['active_calls']
+    installed['hold'].set()
+    installed['hold'] = None
+    following = await upgrade_prep.read_installed_preparation_observations(
+        installed['root'], installed['database'], installed['source'],
+        engine_profile=installed['profile'], checked_at=STAMP)
+    assert following['observations']['active_calls']['reason'] == 'calls_idle'
+
+
+@pytest.mark.parametrize('process,file_value,expected', [
+    (None, 'example-file-token', 'example-file-token'),
+    ('', 'example-file-token', 'example-file-token'),
+    ('   ', 'example-file-token', ''),
+    ('example-process-token', 'example-file-token', 'example-process-token'),
+    (None, '', ''),
+])
+def test_private_token_source_precedence_and_trim(tmp_path, process, file_value, expected):
+    from services.upgrade_prep_collection import _Sources
+    from services.upgrade_prep_engine import _token
+    (tmp_path/'.env').write_text('HEALTH_API_TOKEN='+file_value+'\n')
+    sources = _Sources(tmp_path)
+    try:
+        assert _token(sources, process) == expected
+    finally:
+        sources.close()
+
+
+@pytest.mark.parametrize('token', ['example\r\nprivate', 'é', 'x'*4097])
+def test_unqualified_private_token_never_enters_http(tmp_path, token):
+    from services.upgrade_prep_collection import _Sources
+    from services.upgrade_prep_engine import _token, Unavailable
+    sources = _Sources(tmp_path)
+    try:
+        with pytest.raises(Unavailable):
+            _token(sources, token)
+    finally:
+        sources.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('replacement', ['missing', 'directory'])
+async def test_final_previously_witnessed_database_unavailable_discards_call_count(installed, replacement):
+    # A normal data subdirectory is not a configuration source directory.
+    # This reaches the DB family bracket independently of root-directory drift.
+    data = installed['root']/'data'
+    data.mkdir()
+    database = data/'agents.db'
+    installed['database'].rename(database)
+    installed['database'] = database
+    def mutate():
+        installed['database'].unlink()
+        if replacement == 'directory':
+            installed['database'].mkdir()
+    installed['mutate'] = mutate
+    result = await installed_read(installed)
+    assert result['observations']['active_calls']['reason'] == 'calls_unavailable'
+    assert 'counts' not in result['observations']['active_calls']
+    assert result['engine_identity'] == {'schema_version': 1, 'source_state': 'unavailable'}
+    assert result['observations']['accounts']['reason'] == 'accounts_unavailable'
+    assert result['observations']['config_agents']['reason'] == 'config_inputs_unavailable'
+    assert len(installed['requests']) == 1

@@ -1,5 +1,13 @@
 import { ConfigCard } from '../ui/ConfigCard';
-import { actionCopy, checkedAge, hasKnownCodes, reasonCopy, unknownReason } from './presentation';
+import {
+    actionCopy,
+    callsScopeNote,
+    checkedAge,
+    hasKnownCodes,
+    observationCopy,
+    reasonCopy,
+    unknownReason,
+} from './presentation';
 import { FormSwitch } from '../ui/FormComponents';
 import type { PreparationItemId, PreparationReport } from './types';
 
@@ -44,7 +52,7 @@ const checks: {
     },
     {
         id: 'active_calls',
-        title: 'Calls and upgrade timing',
+        title: 'Active calls',
         initial: 'Current calls have not been checked.',
         next: 'Block new calls in your PBX, let current calls finish, then check again immediately before stopping AVA.',
     },
@@ -158,8 +166,10 @@ export function PrepareFor8View({
                                     {!current || !item || item.state === 'not_checked'
                                         ? check.initial
                                         : hasKnownCodes(item)
-                                          ? reasonCopy[item.reason]
-                                          : unknownReason}
+                                          ? observationCopy(item)
+                                          : check.id === 'active_calls'
+                                            ? reasonCopy.calls_unavailable
+                                            : unknownReason}
                                 </p>
                                 {item?.checked_at && (
                                     <p className="text-xs text-muted-foreground">
@@ -170,6 +180,11 @@ export function PrepareFor8View({
                                     </p>
                                 )}
                                 <p className="text-sm text-muted-foreground">{check.next}</p>
+                                {check.id === 'active_calls' && (
+                                    <p className="text-sm text-muted-foreground">
+                                        {callsScopeNote}
+                                    </p>
+                                )}
                                 {current && item && item.actions.length > 0 && (
                                     <ul className="list-disc space-y-1 pl-5 text-sm">
                                         {Array.from(
@@ -207,17 +222,6 @@ export function PrepareFor8View({
                                             not update the server’s CLI.
                                         </p>
                                     </>
-                                )}
-                                {check.id === 'active_calls' && (
-                                    <p>
-                                        {current &&
-                                        item &&
-                                        hasKnownCodes(item) &&
-                                        (item.state === 'pass' || item.state === 'attention') &&
-                                        item.counts?.active_calls !== undefined
-                                            ? `${item.counts.active_calls} active calls reported.`
-                                            : 'If AVA cannot see the engine, it cannot confirm that calls have finished.'}
-                                    </p>
                                 )}
                                 {check.id === 'backup' && (
                                     <>
