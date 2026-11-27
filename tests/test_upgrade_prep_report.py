@@ -127,7 +127,7 @@ def test_observed_result_requires_a_valid_checked_time(stamp):
 def test_partial_or_even_complete_internal_observations_do_not_write_or_offer_a_record():
     result = report.build_report({
         'server':observed('server_available'), 'ownership':observed('ownership_matches'),
-        'accounts':observed('accounts_readable'),
+        'accounts':observed('accounts_readable',counts={'accounts':1,'disabled_accounts':0,'password_change_required':0}),
         'config_agents':observed('agents_readable',counts={'agents':1,'active_agents':1,'default_agents':1}),
         'active_calls':observed('calls_idle',reachable=True,counts={'active_calls':0}),
         'backup':observed('backup_verified'), 'target':observed('target_resolved'),
@@ -446,3 +446,153 @@ def test_admin_copy_and_go_embedding_use_the_one_canonical_report_source():
     embedding=(root/'cli/internal/prepare8/script.go').read_text()
     assert '//go:embed report.py' in embedding and 'var Script string' in embedding
     assert not (root/'admin_ui/backend/upgrade_prep_report.py').exists()
+
+
+def actual_auth_context():
+    import importlib
+    import sys
+    backend=Path(__file__).resolve().parents[1]/'admin_ui/backend'
+    sys.path.insert(0,str(backend))
+    try:
+        auth=importlib.import_module('auth')
+        assert Path(auth.__file__).resolve()==backend/'auth.py'
+        return auth.pwd_context
+    finally:sys.path.pop(0)
+
+
+# Generate the fixture with the real current7.x policy, not a hand-authored
+# format assumption. No credential verification, reset or account creation.
+ACCOUNT_HASH = actual_auth_context().hash('synthetic-fixture-password')
+
+
+def account_record(**changes):
+    return {'username':'fixture','hashed_password':ACCOUNT_HASH,'disabled':False,
+            'must_change_password':False,**changes}
+
+
+@pytest.mark.parametrize('source,reason,state,expected',[
+    ({'fixture':account_record()},'accounts_readable','pass',{'accounts':1,'disabled_accounts':0,'password_change_required':0}),
+    ({},'accounts_need_review','attention',{'accounts':0,'disabled_accounts':0,'password_change_required':0}),
+    ({'fixture':account_record(disabled=True)},'accounts_need_review','attention',{'accounts':1,'disabled_accounts':1,'password_change_required':0}),
+    ({'fixture':account_record(must_change_password=True)},'accounts_need_review','attention',{'accounts':1,'disabled_accounts':0,'password_change_required':1}),
+    ({'fixture':account_record(hashed_password='synthetic-private-invalid')},'accounts_need_review','attention',None),
+    ({'fixture':account_record(username='other-private-name')},'accounts_need_review','attention',None),
+    ({'fixture':account_record(disabled='false')},'accounts_need_review','attention',None),
+    ([], 'accounts_unavailable','not_observed',None),
+])
+def test_account_metadata_is_readability_only_and_never_converts_or_echoes_logins(source,reason,state,expected):
+    result=report.assess_accounts(source,checked_at=STAMP)
+    projected=item(report.build_report({'accounts':result}),'accounts')
+    assert projected['reason']==reason and projected['state']==state
+    assert projected.get('counts')==expected
+    assert ACCOUNT_HASH not in json.dumps(projected) and 'private' not in json.dumps(projected) and 'fixture' not in json.dumps(projected)
+    assert report.build_report({'accounts':result})['can_upgrade'] is False
+
+
+@pytest.mark.parametrize('kind',['valid','malformed','missing','symlink','oversized'])
+def test_account_reader_isolated_bounded_and_has_no_bootstrap_side_effects(tmp_path,kind,monkeypatch):
+    path=tmp_path/'users.json'
+    if kind!='missing':path.write_text(json.dumps({'fixture':account_record()}))
+    if kind=='malformed':path.write_text('{synthetic-private-input')
+    if kind=='symlink':
+        saved=tmp_path/'saved.json';path.rename(saved);path.symlink_to(saved)
+    if kind=='oversized':path.write_bytes(b'x'*(256*1024+1))
+    before={p.name:(p.lstat(),p.read_bytes() if p.is_file() else None) for p in tmp_path.iterdir()}
+    result=report.observe_accounts(path,checked_at=STAMP)
+    projected=item(report.build_report({'accounts':result}),'accounts')
+    if kind=='valid':assert projected['reason']=='accounts_readable' and projected['counts']['accounts']==1
+    elif kind=='oversized':assert projected['reason']=='input_too_large' and projected['checked_at'] is None
+    else:assert projected['reason']=='accounts_unavailable' and projected['state']=='not_observed'
+    assert {p.name:(p.lstat(),p.read_bytes() if p.is_file() else None) for p in tmp_path.iterdir()}==before
+    assert 'private' not in json.dumps(projected)
+
+
+def test_account_input_change_does_not_become_a_checked_pass(tmp_path,monkeypatch):
+    path=tmp_path/'users.json';path.write_text(json.dumps({'fixture':account_record()}))
+    loads=report.json.loads
+    def changed(raw,*args,**kwargs):
+        value=loads(raw,*args,**kwargs);path.write_text('{}');return value
+    monkeypatch.setattr(report.json,'loads',changed)
+    result=report._observe_accounts(path,STAMP)
+    assert result['state']=='not_checked' and result['reason']=='input_changed' and result['checked_at'] is None
+
+
+def test_intentionally_disabled_account_does_not_invalidate_an_enabled_existing_login():
+    source={'fixture':account_record(),'disabled':account_record(username='disabled',disabled=True)}
+    result=report.assess_accounts(source,checked_at=STAMP)
+    assert result['reason']=='accounts_readable' and result['state']=='pass'
+    assert result['counts']=={'accounts':2,'disabled_accounts':1,'password_change_required':0}
+
+
+def test_account_reader_consumes_short_regular_file_reads_without_truncating_metadata(tmp_path,monkeypatch):
+    path=tmp_path/'users.json';path.write_text(json.dumps({'fixture':account_record()}))
+    read=report.os.read
+    monkeypatch.setattr(report.os,'read',lambda fd,size:read(fd,min(size,7)))
+    assert report._observe_accounts(path,STAMP)['reason']=='accounts_readable'
+
+
+@pytest.mark.parametrize('counts',[
+    {'accounts':0,'disabled_accounts':0,'password_change_required':0},
+    {'accounts':1,'disabled_accounts':2,'password_change_required':0},
+    {'accounts':1,'disabled_accounts':0,'password_change_required':1},
+])
+def test_inconsistent_account_pass_observation_cannot_be_projected_as_ready(counts):
+    value=report.build_report({'accounts':observed('accounts_readable',counts=counts)})
+    assert item(value,'accounts')['state']=='not_observed'
+
+
+@pytest.mark.parametrize('kind,fields,environment,expected',[
+    ('local',{}, {},'not_required'), ('ollama',{}, {},'not_required'),
+    ('unsupported',{'api_key':{'literal_present':True}}, {},'unknown'),
+    ('openai',{}, {'OPENAI_API_KEY':True},'present'),
+    ('openai',{}, {'OPENAI_API_KEY':False},'missing'),
+    ('openai',{}, {},'unknown'),
+    ('openai',{'api_key':{'literal_present':True}}, {},'present'),
+    ('openai',{'api_key_env':{'value':'FIXTURE_KEY'},'api_key':{'literal_present':True}}, {'FIXTURE_KEY':False},'missing'),
+    ('openai',{'api_key':{'environment':'FIXTURE_KEY','default_present':True}}, {},'present'),
+    ('openai',{'api_key_file':{'file_state':'unknown'}}, {'OPENAI_API_KEY':False},'unknown'),
+    ('openai',{'api_key_file':{'file_state':'present'},'api_key_env':{'value':'FIXTURE_KEY'}}, {'FIXTURE_KEY':False},'present'),
+    ('google_live',{'use_vertex_ai':{'value':True}}, {'GOOGLE_API_KEY':False},'unknown'),
+    ('google_live',{'use_vertex_ai':{'value':True},'credentials_path':{'file_state':'missing'}}, {'GOOGLE_API_KEY':False},'missing'),
+    ('google_live',{'credentials_path':{'file_state':'present'}}, {'GOOGLE_API_KEY':False},'present'),
+    ('elevenlabs_agent',{'api_key':{'literal_present':True}}, {'ELEVENLABS_AGENT_ID':False},'missing'),
+    ('elevenlabs_agent',{'api_key':{'literal_present':True}}, {},'unknown'),
+    ('elevenlabs_agent',{'api_key':{'literal_present':True},'agent_id':{'literal_present':True}}, {},'present'),
+    ('openai',{'api_key':'synthetic-private-value'}, {'OPENAI_API_KEY':True},'unknown'),
+    ('openai',{}, {'OPENAI_API_KEY':1},'unknown'),
+])
+def test_canonical_credential_presence_rules_are_three_state_without_values(kind,fields,environment,expected):
+    before=json.dumps([fields,environment],sort_keys=True)
+    result=report.credential_presence(kind,fields,environment)
+    assert result==expected
+    assert json.dumps([fields,environment],sort_keys=True)==before
+    assert result in ('not_required','present','missing','unknown')
+
+
+@pytest.mark.parametrize('kind',[None,[],{}])
+def test_malformed_provider_kind_cannot_escape_fixed_credential_unknown(kind):
+    assert report.credential_presence(kind,{}, {})=='unknown'
+
+
+def test_deleted_google_file_reference_does_not_prove_adc_absent():
+    assert report.credential_presence('google_live',{'use_vertex_ai':{'value':True},'credentials_path':None},{'GOOGLE_API_KEY':False})=='unknown'
+
+
+def test_malformed_file_presence_cannot_escape_fixed_credential_unknown():
+    assert report.credential_presence('openai',{'api_key_file':{'file_state':[]}},{'OPENAI_API_KEY':False})=='unknown'
+
+
+@pytest.mark.parametrize('rounds,salt_size',[(1,0),(29000,16),(1000,32)])
+def test_account_format_metadata_accepts_hashes_generated_by_actual_legacy_auth(rounds,salt_size):
+    context=actual_auth_context()
+    assert context.schemes()==('pbkdf2_sha256',)
+    generated=context.handler().using(rounds=rounds,salt_size=salt_size).hash('synthetic-fixture-password')
+    result=report.assess_accounts({'fixture':account_record(hashed_password=generated)},checked_at=STAMP)
+    assert result['reason']=='accounts_readable'
+    assert generated not in json.dumps(result)
+
+
+def test_account_format_metadata_does_not_accept_an_unsupported_algorithm():
+    generated='$2b$12$'+'X'*53
+    result=report.assess_accounts({'fixture':account_record(hashed_password=generated)},checked_at=STAMP)
+    assert result['reason']=='accounts_need_review'
