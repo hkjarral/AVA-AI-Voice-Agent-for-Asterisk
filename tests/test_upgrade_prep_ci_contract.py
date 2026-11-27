@@ -1,4 +1,4 @@
-"""Paired YAML qualification is explicit in both actual CLI CI test jobs."""
+"""Paired native-parser qualification is explicit in both CLI CI test jobs."""
 from pathlib import Path
 import pytest
 import yaml
@@ -8,7 +8,7 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize('filename',['ci.yml','regression-hardening.yml'])
-def test_go_test_job_installs_only_pinned_yaml_and_sets_the_qualified_interpreter(filename):
+def test_go_test_job_installs_only_pinned_parsers_and_sets_the_qualified_interpreter(filename):
     workflow=yaml.safe_load((ROOT/'.github/workflows'/filename).read_text())
     jobs=[job for job in workflow['jobs'].values() if any('go test ./...' in step.get('run','') and step.get('working-directory')=='cli' for step in job.get('steps',[]))]
     assert len(jobs)==1
@@ -19,4 +19,4 @@ def test_go_test_job_installs_only_pinned_yaml_and_sets_the_qualified_interprete
     assert len(python)==len(dependencies)==len(tests)==1
     assert python[0]<dependencies[0]<tests[0]
     install=steps[dependencies[0]]['run']
-    assert '--no-deps' in install and 'requirements.txt' not in install
+    assert '--no-deps PyYAML==6.0.3 python-dotenv==1.2.4' in install and 'requirements.txt' not in install

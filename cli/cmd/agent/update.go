@@ -23,6 +23,7 @@ import (
 
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/check"
 	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/configmerge"
+	"github.com/hkjarral/ava-ai-voice-agent-for-asterisk/cli/internal/envsource"
 	"github.com/spf13/cobra"
 )
 
@@ -2467,25 +2468,7 @@ func dotenvValue(path, key string) (string, bool) {
 	if err != nil {
 		return "", false
 	}
-	for _, line := range strings.Split(string(data), "\n") {
-		line = strings.TrimSpace(line)
-		if line == "" || strings.HasPrefix(line, "#") {
-			continue
-		}
-		line = strings.TrimPrefix(line, "export ")
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 || strings.TrimSpace(parts[0]) != key {
-			continue
-		}
-		value := strings.TrimSpace(parts[1])
-		if len(value) >= 2 {
-			if (value[0] == '"' && value[len(value)-1] == '"') || (value[0] == '\'' && value[len(value)-1] == '\'') {
-				value = value[1 : len(value)-1]
-			}
-		}
-		return value, true
-	}
-	return "", false
+	return envsource.LookupFirst(data, key)
 }
 
 func queryActiveCalls() (int, bool, error) {
