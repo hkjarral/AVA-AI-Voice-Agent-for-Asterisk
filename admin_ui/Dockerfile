@@ -59,6 +59,9 @@ COPY admin_ui/backend/ .
 # policy into its import root from the same repository source file.
 COPY src/config_apply.py ./config_apply.py
 
+# The CLI embeds these same bytes; preparation has one set of report rules.
+COPY cli/internal/prepare8/report.py ./upgrade_prep_report.py
+
 # Copy built frontend assets to backend's static directory
 COPY --from=frontend-builder /app/frontend/dist ./static
 
