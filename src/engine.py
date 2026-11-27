@@ -7135,8 +7135,6 @@ class Engine:
                     exc_info=True,
                 )
             await self._save_session(session, new=True)
-            if pending_answers is not None:
-                pending_answers.discard(caller_channel_id)
 
             # Read called_number: cache (from ChannelVarSet events) > GET request > "unknown"
             # The cache is populated from DIALED_NUMBER and __FROM_DID ChannelVarSet events

@@ -43,6 +43,9 @@ jobs:
           "$RUNNER_TEMP/ava-bot-tests/bin/python" -m pip install -r ava_bot/requirements.txt
           "$RUNNER_TEMP/ava-bot-tests/bin/python" -m pytest -q ava_bot/tests tests/test_bot_license_boundary.py tests/test_optional_bot_packaging.py
 
+      - name: Check Python undefined names
+        run: python scripts/check_undefined_names.py
+
       - name: Compile sources
         run: |
           python -m compileall -q .

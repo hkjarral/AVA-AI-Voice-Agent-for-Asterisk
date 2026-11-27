@@ -152,6 +152,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Answered inbound calls continue from session registration into media setup instead of being cleaned up by an obsolete answer-bookkeeping reference.
+
 - Home keeps the engine recovery warning visible when AVA cannot verify the installation. Recovery commands ignore the operator’s Compose orphan-removal and environment-file settings. Inspection guidance identifies which Docker daemon can be checked safely.
 
 - Backup resume and restore back-out protect Docker children from repeated terminal signals even when those programs reset their signal handlers. Cleanup timeouts stop the isolated child group; ordinary commands remain interruptible, and cancelling a restored-state check is reported accurately.

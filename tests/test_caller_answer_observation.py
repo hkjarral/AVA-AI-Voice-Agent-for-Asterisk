@@ -82,3 +82,57 @@ async def test_registering_transfers_the_answer_to_the_session_exactly_once():
     await store.upsert_call(session)
     assert session.stage_events.to_dict()["events"]["caller_answered"]["source"] == "asterisk"
     assert not await store.take_pre_registration_answer(session.call_id)
+
+
+@pytest.mark.asyncio
+async def test_answered_inbound_stasis_start_registers_and_continues_to_media(monkeypatch):
+    """Exercise the handler past real registration, not just answer bookkeeping."""
+    from structlog.testing import capture_logs
+    from src import engine as engine_module
+    from src.core.session_store import SessionStore
+
+    channel_id = 'fixture-answered-inbound'
+    engine = engine_module.Engine.__new__(engine_module.Engine)
+    engine.config = SimpleNamespace(default_provider='fixture-provider', audio_transport='audiosocket')
+    engine.session_store = SessionStore()
+    engine.conversation_coordinator = None
+    engine.ari_client = SimpleNamespace(
+        send_command=AsyncMock(return_value={}),
+        answer_channel=AsyncMock(return_value=True),
+        create_bridge=AsyncMock(return_value='fixture-bridge'),
+        add_channel_to_bridge=AsyncMock(return_value=True),
+    )
+    engine.bridges = {}
+    engine._seen_caller_stasis_channels = {channel_id}
+    engine._called_number_cache = {channel_id: 'synthetic-destination'}
+    engine._get_provider_kind = lambda provider: provider
+    engine._resolve_session_tool_runtime = lambda session: None
+    engine._should_use_local_vad = lambda provider: False
+    engine.vad_manager = None
+    # Stop at the selected media boundary; no provider, socket or PBX is started.
+    engine.call_media_lifecycle = object()
+    engine._setup_selected_call_media = AsyncMock()
+    engine._select_stasis_destination = AsyncMock(return_value=True)
+    for operation in ('_export_config_metrics', '_hydrate_transport_from_dialplan',
+                      '_detect_caller_codec', '_hydrate_vicidial_session', '_resolve_audio_profile'):
+        setattr(engine, operation, AsyncMock())
+    engine._cleanup_call = AsyncMock()
+    monkeypatch.setattr(engine_module, '_call_start_times', {})
+
+    with capture_logs() as events:
+        await engine._handle_caller_stasis_start_hybrid(channel_id, {'state': 'Ringing'})
+
+    session = await engine.session_store.get_by_call_id(channel_id)
+    assert session is not None
+    assert session.status == 'connected'
+    assert not session.is_outbound
+    stages = session.stage_events.to_dict()['events']
+    assert stages['caller_answered']['source'] == 'asterisk'
+    assert stages['session_registered']['source'] == 'engine'
+    assert not await engine.session_store.take_pre_registration_answer(channel_id)
+    errors = [event.get('error') for event in events if event.get('log_level') == 'error']
+    assert not errors, errors
+    assert session.called_number == 'synthetic-destination'
+    engine.ari_client.answer_channel.assert_awaited_once_with(channel_id)
+    engine._setup_selected_call_media.assert_awaited_once_with(session)
+    engine._cleanup_call.assert_not_awaited()
