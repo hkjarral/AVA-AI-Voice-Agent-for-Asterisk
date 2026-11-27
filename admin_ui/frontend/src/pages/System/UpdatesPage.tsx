@@ -104,6 +104,12 @@ const isUncertainSubmission = (error: unknown) => {
   const { status } = describeApiError(error);
   return status === undefined || status === 409 || status >= 500;
 };
+// A captured guard refusal is definitive even when the API uses HTTP 500.
+// Network failures and unrelated server errors still need receipt recovery.
+const isOwnershipRefusalResponse = (error: unknown) => {
+  const info = describeApiError(error);
+  return info.kind === 'http' && ownershipRefusal(info.detail);
+};
 const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'cancelled']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
@@ -181,6 +187,7 @@ const UpdatesPage = () => {
   const [runError, setRunError] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submissionOwnershipRefusal, setSubmissionOwnershipRefusal] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [localChangesPolicy, setLocalChangesPolicy] = useState<'retain' | 'overwrite' | 'abort' | ''>('');
   const [updaterImageStatus, setUpdaterImageStatus] = useState<UpdaterImageStatus | null>(null);
@@ -556,6 +563,7 @@ const UpdatesPage = () => {
       setRunError(null);
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/rollback', { from_job_id: fromJobId, force_active_calls: force });
       followJob(response.data.job_id);
@@ -631,6 +639,7 @@ const UpdatesPage = () => {
       if (!accepted || !stillOwned()) return;
       submitted = true;
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
       setRecoveryNotice(null);
       const result = await axios.post('/api/system/updates/run', {
         ref: sourceJob.ref, include_ui: Boolean(sourceJob.include_ui), checkout: false,
@@ -638,11 +647,14 @@ const UpdatesPage = () => {
       });
       followJob(result.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse = isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
         const message = apiErrorMessage(error, 'Retry refused. Review the current build and connection before trying again.');
-        if (submitted) setSubmissionError(message);
-        else if (stillOwned()) setRunError(message);
+        if (submitted || (ownershipResponse && stillOwned())) {
+          setSubmissionError(message);
+          setSubmissionOwnershipRefusal(ownershipResponse);
+        } else if (stillOwned()) setRunError(message);
       }
     } finally {
       request.finish();
@@ -699,14 +711,18 @@ const UpdatesPage = () => {
       if (!accepted || !stillOwned()) return;
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/run', payload);
       followJob(response.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse = isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
         if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
-          setSubmissionError(`Update to ${payload.ref} failed: ${apiErrorMessage(error, 'Failed to start update')}`);
+          const message = apiErrorMessage(error, 'Failed to start update');
+          setSubmissionError(ownershipResponse ? message : `Update to ${payload.ref} failed: ${message}`);
+          setSubmissionOwnershipRefusal(ownershipResponse);
         }
       } else if (stillOwned()) {
         setRunError(apiErrorMessage(error, 'Failed to confirm update'));
@@ -1220,7 +1236,15 @@ const UpdatesPage = () => {
         </div>
 
         <div className="space-y-3">
-          {submissionError && <div role="alert" className="text-sm text-destructive">{submissionError}</div>}
+          {submissionError && <div role="alert" className="text-sm text-destructive">
+            {submissionOwnershipRefusal ? <div className="space-y-2">
+              {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
+              <details>
+                <summary className="cursor-pointer text-xs">Technical details</summary>
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{submissionError}</pre>
+              </details>
+            </div> : submissionError}
+          </div>}
           {runError && <div className="text-sm text-destructive">{runError}</div>}
           {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
           {renderUpdaterImageStatus('run')}
@@ -1269,7 +1293,7 @@ const UpdatesPage = () => {
             </div>
           )}
 
-          {jobOwnershipRefusal && !planOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+          {jobOwnershipRefusal && !planOwnershipRefusal && !submissionOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
             <OwnershipRecoveryNotice />
           </div>}
           {job?.failure_reason && !jobOwnershipRefusal && (

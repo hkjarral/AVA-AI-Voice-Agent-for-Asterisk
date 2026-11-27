@@ -1010,3 +1010,108 @@ it('shows the Web Docker minimum and a fixed official upgrade guide beside previ
   expect(screen.getByText(/Web updates and rollback require Docker 23 or later/)).toBeVisible();
   expect(screen.getByRole('link', { name: 'Docker installation guide' })).toHaveAttribute('href', 'https://docs.docker.com/engine/install/');
 });
+
+describe('confirmed ownership refusal on submission', () => {
+  const refusal = (kind: string) => `ERR: checkout owner UID 1000 differs from ${kind} owner UID 0 at /synthetic/install/.git/index; use host CLI recovery`;
+  const rejectWithDetail = (status: number, detail: string) => {
+    const error = readFailure(status);
+    error.response.data = {detail};
+    return error;
+  };
+  const prepare = async (action: string) => {
+    loadHistory = async () => ({data:{jobs:[retryJob]}});
+    loadPlan = async config => config?.params.retry_job_id ? {data:{plan:retryPlan()}} : plan(config?.params.ref || 'v-fixture');
+    render(<UpdatesPage />);
+    await check();
+    // An unrelated active job must not become the purported result of a
+    // confirmed pre-reservation refusal, even if it is the only history row.
+    loadHistory = async () => ({data:{jobs:[{job_id:'unrelated-active',status:'running'}]}});
+    loadJob = async id => ({data:{job:{job_id:id,status:'running'},log_tail:'unrelated active progress'}});
+    fireEvent.click(action === 'normal' ? proceed() : screen.getByRole('button', {name:'Retry the build'}));
+  };
+
+  it.each([
+    ['normal','Git metadata',500], ['normal','updater state',500],
+    ['retry','Git metadata',409], ['retry','updater state',409],
+  ])('shows the %s %s refusal without following another job', async (action,kind,status) => {
+    const detail = `Failed to compute update plan.\n\nUpdater error:\n${refusal(String(kind))}\n`;
+    vi.mocked(axios.post).mockRejectedValueOnce(rejectWithDetail(Number(status),detail));
+    await prepare(String(action));
+    const alert = await screen.findByRole('alert');
+    await within(alert).findByRole('note', {name:'Update file ownership recovery'});
+    expect(within(alert).getByRole('button', {name:'Copy recovery command template'})).toBeInTheDocument();
+    expect(alert).toHaveTextContent('Technical details');
+    expect(alert.textContent).toContain(detail);
+    expect(axios.get).not.toHaveBeenCalledWith('/api/system/updates/history',expect.objectContaining({params:{limit:25}}));
+    expect(localStorage.getItem('aava_update_job_id')).toBeNull();
+    expect(screen.queryByText('unrelated active progress')).not.toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['Git metadata','updater state'])('shows a confirmed %s refusal in the fresh retry preview without submitting', async kind => {
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob = async () => ({data:{job:failedJob,log_tail:'existing failed job log'}});
+    loadHistory = async () => ({data:{jobs:[retryJob]}});
+    loadPlan = async config => {
+      if (config?.params.retry_job_id) throw rejectWithDetail(409,refusal(kind));
+      return plan(config?.params.ref || 'v-fixture');
+    };
+    render(<UpdatesPage />); await check();
+    fireEvent.click(screen.getByRole('button',{name:'Retry the build'}));
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+    expect(screen.getByText('existing failed job log')).toBeInTheDocument();
+    expect(axios.get).not.toHaveBeenCalledWith('/api/system/updates/history',expect.objectContaining({params:{limit:25}}));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('keeps a generic retry409 rejection visible while following confirmed server state', async () => {
+    vi.mocked(axios.post).mockRejectedValueOnce(rejectWithDetail(409,'Retry preview no longer matches the failed build.'));
+    await prepare('retry');
+    await screen.findByText('unrelated active progress');
+    expect(screen.getByRole('alert')).toHaveTextContent('Retry preview no longer matches the failed build.');
+    expect(localStorage.getItem('aava_update_job_id')).toBe('unrelated-active');
+    expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps an existing failed job selected and only follows a later explicitly accepted job', async () => {
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob = async id => ({data:{job:{...failedJob,job_id:id},log_tail:`actual ${id} log`}});
+    vi.mocked(axios.post).mockRejectedValueOnce(rejectWithDetail(500,refusal('Git metadata')));
+    render(<UpdatesPage />); await check();
+    await screen.findByText('actual old-job log');
+    fireEvent.click(proceed());
+    await screen.findByRole('note',{name:'Update file ownership recovery'});
+    expect(localStorage.getItem('aava_update_job_id')).toBe('old-job');
+    expect(screen.getByText('actual old-job log')).toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+    vi.mocked(axios.post).mockResolvedValueOnce({data:{job_id:'actual-new-job'}});
+    fireEvent.click(proceed());
+    await waitFor(() => expect(localStorage.getItem('aava_update_job_id')).toBe('actual-new-job'));
+    expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(2);
+  });
+
+  it.each(['generic HTTP500','foreground timeout','network timeout'])('preserves uncertain-start reconciliation for %s', async scenario => {
+    const detail = scenario === 'foreground timeout' ? 'Updater preview timed out; no update job was created.' : 'Synthetic server failure';
+    const error = scenario === 'network timeout'
+      ? Object.assign(new Error('Synthetic network timeout'),{isAxiosError:true,code:'ECONNABORTED'})
+      : rejectWithDetail(500,detail);
+    vi.mocked(axios.post).mockRejectedValueOnce(error);
+    await prepare('normal');
+    await screen.findByText('unrelated active progress');
+    expect(localStorage.getItem('aava_update_job_id')).toBe('unrelated-active');
+    expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not classify a network exception message as a confirmed ownership response', async () => {
+    vi.mocked(axios.post).mockRejectedValueOnce(Object.assign(new Error(refusal('Git metadata')),{isAxiosError:true}));
+    await prepare('normal');
+    await screen.findByText('unrelated active progress');
+    expect(localStorage.getItem('aava_update_job_id')).toBe('unrelated-active');
+    expect(screen.queryByRole('note',{name:'Update file ownership recovery'})).not.toBeInTheDocument();
+    expect(axios.post).toHaveBeenCalledTimes(1);
+  });
+});

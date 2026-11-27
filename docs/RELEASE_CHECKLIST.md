@@ -209,6 +209,7 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 
 - [ ] `python3 scripts/check_release_docs.py` passes on the frozen release head
 - [ ] `docs/INSTALLATION.md` contains the target release, exact pinned recovery commands, Compose preflight, and partial-deployment recovery path
+- [ ] After publishing the corrected 8.0 release or RC tag, state that exact tag in the [ownership recovery section](UPGRADE_8.md#update-file-ownership) and the Updates ownership notice and copy template. Verify `https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/<TAG>/scripts/update-recover.sh` serves the corrected script from that tag before recommending it.
 - [ ] `docs/MIGRATION.md` marks the target release as shipped and describes its operator-visible migration/compatibility boundaries
 - [ ] `SECURITY.md` lists the two most recent minor release trains as supported
 - [ ] `docs/ROADMAP.md` and `docs/contributing/README.md` identify the target as latest stable

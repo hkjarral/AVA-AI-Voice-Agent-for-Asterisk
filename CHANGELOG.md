@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Update submissions show confirmed ownership refusals directly instead of treating them as an uncertain runner launch, preserving the recovery notice and unrelated in-progress jobs. Failed-build retries retain only the exact ownership diagnostic; unrelated retry errors keep their existing guidance.
+
 - Update recovery refuses shared files and unsafe ownership links before changing that repair phase. Updates and the upgrade guide explain host recovery for older rootful Docker installations whose files belong to a normal user.
 
 - Update status checks no longer report binary files with unchanged contents as modified after timestamp-only changes.
