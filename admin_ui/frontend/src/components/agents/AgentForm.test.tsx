@@ -185,3 +185,32 @@ it('keeps all five opaque legacy settings on a normal save and reopening the for
     expect(screen.getByLabelText('Display Name')).toHaveValue('Renamed agent');
     for (const column of columns) expect(row[column]).toBe(opaque);
 });
+
+it.each([false,true])('saves completion with knowledge/opaque policy and explicit prompt mode (builtin=%s)', async builtin=>{
+    const originalGet=vi.mocked(axios.get).getMockImplementation()!;
+    vi.mocked(axios.get).mockImplementation((url,config)=>String(url).endsWith('/yaml')
+        ? Promise.resolve({data:{content:'providers:\n  managed:\n    type: elevenlabs_agent\n    enabled: true\ntools:\n  hangup_call:\n    enabled: true\n    completion:\n      destination_keys: [menu, survey]\n  transfer:\n    enabled: true\n    destinations:\n      menu:\n        type: dialplan\n        target: s\n        dialplan_context: menu\n      survey:\n        type: dialplan\n        target: s\n        dialplan_context: survey\n        requires_opt_in: true\n'}})
+        : String(url).endsWith('/knowledge/tree') ? Promise.resolve({data:{folders:['Desk']}}) : originalGet(url,config));
+    const policies={search_knowledge:{folders:['Desk']},future_tool:{deny:['private']},transfer:{destination_policy:'selected',destination_keys:['menu','survey']}};
+    const combined={...agent,tool_configs_json:JSON.stringify(policies)};
+    vi.mocked(axios.patch).mockImplementation(async(_url,payload)=>({data:{...combined,...payload as object}}));
+    const view=render(<AgentForm isOpen agent={combined} initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()}/>);
+    await screen.findByRole('option',{name:'Desk'});
+    await userEvent.selectOptions(screen.getByLabelText('Agent completion destinations'),'selected');
+    await userEvent.click(screen.getByRole('checkbox',{name:'survey · caller opt-in required'}));
+    expect(screen.queryByRole('option',{name:'Hand off to survey'})).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button',{name:'Conversation'}));
+    await userEvent.clear(screen.getByLabelText('Prompt'));
+    if(builtin) await userEvent.click(screen.getByLabelText('Use the built-in prompt'));
+    await userEvent.click(screen.getByRole('button',{name:'Save Changes'}));
+    await waitFor(()=>expect(axios.patch).toHaveBeenCalledOnce());
+    const payload=vi.mocked(axios.patch).mock.calls[0][1] as Record<string,unknown>;
+    expect(payload.text_modes).toEqual({prompt:builtin?'builtin':'inherit'});
+    expect(JSON.parse(payload.tool_configs_json as string)).toEqual({...policies,hangup_call:{destination_keys:['survey']}});
+    expect(payload.tools_json).toBeUndefined();
+    expect(payload.extra_json).toBeUndefined();
+    view.unmount();
+    render(<AgentForm isOpen agent={{...combined,...payload} as Agent} initialSection="tools" onClose={vi.fn()} onSaved={vi.fn()}/>);
+    expect(await screen.findByRole('checkbox',{name:'survey · caller opt-in required'})).toBeChecked();
+    expect(screen.getByLabelText('Knowledge folders')).toHaveValue(['Desk']);
+});

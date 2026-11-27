@@ -473,3 +473,40 @@ describe('ToolForm Google Calendar future slot defaults', () => {
         expect(screen.getByLabelText('Max slots returned')).toHaveValue(0);
     });
 });
+
+describe('ToolForm — live agent destination admission', () => {
+    it('excludes dialplan destinations from the advanced live agent selector', async () => {
+
+        render(<ToolForm config={{ transfer: { enabled: true, destinations: {
+            survey: { type: 'dialplan', target: 's', dialplan_context: 'survey' },
+            desk: { type: 'extension', target: '6000' },
+            support: { type: 'ringgroup', target: '600' },
+        } } }} onChange={vi.fn()} />);
+
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
+        const select = screen.getByRole('combobox', { name: 'Live Agent Destination Key (Advanced)' }) as HTMLSelectElement;
+        expect(Array.from(select.options).map(option => option.value)).toEqual(['', 'desk', 'support']);
+    });
+});
+
+it('saves an opt-in dialplan destination with positive priority and excludes attended/live-agent modes', async()=>{
+    const onChange=vi.fn();
+    render(<ToolForm section="transfer" config={{transfer:{enabled:true,destinations:{}}}} onChange={onChange}/>);
+    fireEvent.click(screen.getByRole('button',{name:'Add Destination'}));
+    fireEvent.change(screen.getByLabelText('Key (Name)'),{target:{value:'survey'}});
+    fireEvent.change(screen.getByLabelText('Type'),{target:{value:'dialplan'}});
+    expect(screen.queryByLabelText('Allow Attended Transfer')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('Use As Live Agent Destination')).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Target Number'),{target:{value:'s'}});
+    fireEvent.change(screen.getByLabelText('Dialplan Context'),{target:{value:'survey-entry'}});
+    fireEvent.change(screen.getByLabelText('Dialplan priority'),{target:{value:'0'}});
+    fireEvent.click(screen.getByRole('button',{name:'Save'}));
+    expect(onChange).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Dialplan priority'),{target:{value:'2'}});
+    fireEvent.click(screen.getByLabelText('Require caller opt-in'));
+    fireEvent.click(screen.getByRole('button',{name:'Save'}));
+    expect(onChange).toHaveBeenCalledOnce();
+    const saved=onChange.mock.calls[0][0].transfer.destinations.survey;
+    expect(saved).toMatchObject({type:'dialplan',target:'s',dialplan_context:'survey-entry',priority:2,requires_opt_in:true,attended_allowed:false});
+    expect(saved.live_agent).not.toBe(true);
+});

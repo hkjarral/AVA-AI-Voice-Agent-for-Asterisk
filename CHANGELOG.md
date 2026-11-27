@@ -162,6 +162,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Conversation completion and dialplan transfers retain attempt-scoped call stages and owner-fenced history. Delayed hangup evidence updates its original conversation row without changing a later conversation on the same PBX channel.
+
 - Dashboard loads call summaries independently from Agent configuration checks, so a slow or failed Agent check no longer hides available history. Configuration reads use compiled safe YAML parsing when available and reuse validated data until either file changes, while preserving strict errors and independent caller copies.
 
 - Dashboard and setup status avoid redundant configuration reads and validation while preserving YAML errors, local override deletions, and immediate visibility of edits.
@@ -692,6 +694,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Report a completed call as ended by AVA only when its own action is confirmed. Preserve Asterisk’s final cause and existing call-history labels.
 - Change History uses the same credential rules as the configuration editors and scrubs sensitive values from older revisions and saved checkpoints.
 - Reporting exports mask private business metadata and refresh previously delivered records when the saved export policy included that data.
+- Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
 
 ## [7.7.5] - 2026-11-25
 

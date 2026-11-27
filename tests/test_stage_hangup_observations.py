@@ -210,7 +210,7 @@ async def test_reactive_stasis_cleanup_success_cannot_claim_a_terminal_action():
     client = ARIClient.__new__(ARIClient)
     client.engine = engine
     client.send_command = AsyncMock(return_value={"status": 204})
-    async def cleanup(channel_id, *, stasis_end_channel=None):
+    async def cleanup(channel_id, *, stasis_end_channel=None, stasis_end_timestamp=None):
         assert stasis_end_channel == {"id": "call"}
         await client.hangup_channel(channel_id)
 

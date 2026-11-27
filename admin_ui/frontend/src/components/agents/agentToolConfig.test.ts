@@ -317,3 +317,11 @@ it('retains opaque resource restrictions across partial form changes', () => {
     form.googleCalendarKeys = ['example'];
     expect(serializeAgentConfig(form).tool_configs_json).toBe(stored);
 });
+
+
+it('preserves unedited completion extensions beside knowledge and future tool policy', () => {
+    const policies = {hangup_call:{default_next_step:'menu',destination_keys:['menu'],future_policy:{deny:['secret']}},search_knowledge:{folders:['Desk']},future_tool:{opaque:true}};
+    const state=parseAgentConfig({tool_configs_json:JSON.stringify(policies)});
+    state.backgroundMusic='lobby';
+    expect(JSON.parse(serializeAgentConfig(state).tool_configs_json!)).toEqual(policies);
+});

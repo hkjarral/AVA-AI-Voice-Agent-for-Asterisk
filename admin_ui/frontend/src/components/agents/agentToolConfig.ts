@@ -22,6 +22,9 @@ export interface AgentToolState {
     backgroundMusic: string;          // extra.background_music
     connectionAudio: string;          // extra.connection_audio (Asterisk media URI)
     noInput: Record<string, unknown>; // extra.no_input per-agent policy overrides
+    completionDefault?: string;
+    completionDestinationKeys?: string[];
+    completionSelected?: boolean;
     hangupMarkerStrategy: 'inherit' | 'extend' | 'replace';
     hangupEndCallMarkers: string[];
     knowledgeFolders?: string[];
@@ -182,6 +185,9 @@ export function parseAgentConfig(agent: AgentLike | null | undefined): AgentTool
         backgroundMusic: asString(extra['background_music']),
         connectionAudio: asString(extra['connection_audio']),
         noInput: asObject(extra['no_input']),
+        completionDefault: asString(asObject(toolConfigs['hangup_call'])['default_next_step']),
+        completionSelected: Object.prototype.hasOwnProperty.call(asObject(toolConfigs['hangup_call']), 'destination_keys'),
+        completionDestinationKeys: asStrArray(asObject(toolConfigs['hangup_call'])['destination_keys']),
         hangupMarkerStrategy,
         hangupEndCallMarkers: hangupMarkerStrategy === 'inherit'
             ? [] : asStrArray(hangupPolicy['end_call']),
@@ -239,6 +245,20 @@ export function serializeAgentConfig(state: AgentToolState): SerializedAgentConf
     const toolConfigs: Record<string, unknown> = {...state.uneditedToolConfigs};
     if (state.knowledgeEdited) {
         toolConfigs.search_knowledge = {folders:state.knowledgeFolders??[]};
+    }
+    const savedCompletion = asObject(toolConfigs.hangup_call);
+    const completionChanged = (state.completionDefault || '') !== asString(savedCompletion.default_next_step)
+        || !!state.completionSelected !== Object.prototype.hasOwnProperty.call(savedCompletion, 'destination_keys')
+        || JSON.stringify(state.completionDestinationKeys || []) !== JSON.stringify(asStrArray(savedCompletion.destination_keys));
+    if (completionChanged) {
+        // Edit only the completion fields we own; unrelated future restrictions
+        // survive. Returning both controls to inherit removes the old override.
+        delete savedCompletion.default_next_step;
+        delete savedCompletion.destination_keys;
+        if (state.completionDefault) savedCompletion.default_next_step = state.completionDefault;
+        if (state.completionSelected) savedCompletion.destination_keys = [...new Set(state.completionDestinationKeys || [])];
+        if (Object.keys(savedCompletion).length) toolConfigs.hangup_call = savedCompletion;
+        else delete toolConfigs.hangup_call;
     }
     if (state.calendlyPolicy && state.calendlyPolicy !== 'inherit') {
         toolConfigs.calendly_calendar = {

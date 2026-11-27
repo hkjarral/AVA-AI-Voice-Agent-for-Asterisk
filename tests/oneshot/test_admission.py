@@ -437,6 +437,7 @@ def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_sco
 ):
     from src.core.models import CallSession
     from src.tools.runtime_config import resolve_agent_tool_config
+    from src.tools.registry import ToolRegistry
 
     e, _, _, _ = fixture
     global_config = {
@@ -458,7 +459,7 @@ def test_later_agent_or_global_tool_inventory_cannot_broaden_frozen_resource_sco
     e._tool_generation = SimpleNamespace(
         generation_id=1,
         config_hash="snapshot",
-        registry=SimpleNamespace(),
+        registry=ToolRegistry.isolated(),
         for_agent=lambda policy: resolve_agent_tool_config(global_config, policy),
     )
     session = CallSession(
