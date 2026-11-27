@@ -49,3 +49,21 @@ def test_syntax_error_also_fails_closed(tmp_path):
     result = run_check(tmp_path, "def broken(:\n")
     assert result.returncode == 1
     assert "SyntaxError" in result.stdout
+
+
+def test_dependency_directories_are_skipped_but_product_names_are_checked(tmp_path):
+    root = tmp_path / "source"
+    root.mkdir()
+    for name in (".venv", "venv", "node_modules"):
+        vendor = root / name
+        vendor.mkdir()
+        (vendor / "dependency.py").write_text("print(missing_dependency_name)\n")
+    product = root / "product.py"
+    product.write_text("print(missing_product_name)\n")
+    result = subprocess.run([sys.executable, str(CHECKER), str(root)], capture_output=True, text=True)
+    assert result.returncode == 1
+    assert "missing_product_name" in result.stdout
+    assert "missing_dependency_name" not in result.stdout
+    product.write_text("print('defined')\n")
+    result = subprocess.run([sys.executable, str(CHECKER), str(root)], capture_output=True, text=True)
+    assert result.returncode == 0, result.stdout

@@ -74,13 +74,11 @@ export function MetricTiles({
             />
             <StatTile
                 label="Active calls"
-                value={activity ? activity.active_calls ?? 'Unavailable' : missing(activityFailed)}
-                hint={received(
-                    !activity && !activityFailed ? 'Loading session sample'
-                        : activity?.active_calls == null ? 'No fresh session sample'
-                        : 'Latest session sample',
-                    !!activity && activityFailed)
-                }
+                value={activityFailed ? 'Unavailable' : activity ? activity.active_calls ?? 'Unavailable' : missing(false)}
+                hint={activityFailed ? 'Session sample could not be refreshed'
+                    : !activity ? 'Loading session sample'
+                    : activity.active_calls == null ? 'No fresh session sample'
+                    : 'Latest session sample'}
             />
         </section>
     );

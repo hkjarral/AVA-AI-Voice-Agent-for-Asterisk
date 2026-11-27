@@ -74,3 +74,42 @@ async def test_sessions_resolve_large_settings_off_event_loop(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: client(transport=httpx.MockTransport(lambda req: httpx.Response(200,json={"active_calls":0})), **kw))
     assert await system._fetch_ai_engine_sessions_stats() == {"active_calls":0}
     assert observed and all(ident != current for ident in observed)
+
+
+def test_transient_yaml_read_failure_is_not_cached_as_default_port(monkeypatch, tmp_path):
+    import builtins
+    local, main = tmp_path/'local.yaml', tmp_path/'main.yaml'
+    main.write_text('health:\n  port: 17333\n')
+    monkeypatch.setattr(settings,'LOCAL_CONFIG_PATH',str(local))
+    monkeypatch.setattr(settings,'CONFIG_PATH',str(main))
+    monkeypatch.delenv('HEALTH_BIND_PORT',raising=False)
+    monkeypatch.setattr(system,'_dotenv_value',lambda key: None)
+    actual_open = builtins.open
+    reads = []
+    def transient(path,*args,**kwargs):
+        if str(path) == str(main):
+            reads.append(True)
+            if len(reads) == 1:
+                raise PermissionError('synthetic temporary denial')
+        return actual_open(path,*args,**kwargs)
+    monkeypatch.setattr(builtins,'open',transient)
+    assert system._configured_ai_engine_health_port() == 15000
+    assert system._configured_ai_engine_health_port() == 17333
+    assert len(reads) == 2
+
+
+def test_transient_dotenv_read_failure_is_not_cached(monkeypatch, tmp_path):
+    import dotenv
+    path = tmp_path/'.env'
+    path.write_text('HEALTH_BIND_PORT=17444\n')
+    monkeypatch.setattr(settings,'ENV_PATH',str(path))
+    reads=[]
+    actual=dotenv.dotenv_values
+    def transient(*a,**k):
+        reads.append(True)
+        if len(reads)==1: raise PermissionError('synthetic temporary denial')
+        return actual(*a,**k)
+    monkeypatch.setattr(dotenv,'dotenv_values',transient)
+    assert system._dotenv_value('HEALTH_BIND_PORT') is None
+    assert system._dotenv_value('HEALTH_BIND_PORT') == '17444'
+    assert len(reads)==2

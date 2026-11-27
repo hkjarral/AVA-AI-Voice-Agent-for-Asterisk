@@ -219,7 +219,8 @@ async def test_home_checks_return_immediately_and_coalesce_cold_and_expired_refr
     monkeypatch.setattr(svc, "_cache_clock", lambda: now[0])
     async def pair():
         return await asyncio.wait_for(asyncio.gather(svc.cached_checks(), svc.cached_checks()), .2)
-    assert await pair() == [[], []]
+    pending = await pair()
+    assert all(rows and rows[0].status == "unknown" and "running" in rows[0].detail.lower() for rows in pending)
     assert runs == [0]
     gates[0].set()
     await asyncio.sleep(0)
@@ -230,7 +231,8 @@ async def test_home_checks_return_immediately_and_coalesce_cold_and_expired_refr
     now[0] = 74.99
     assert await pair() == [last, last]
     now[0] = 75.01
-    assert await pair() == [[], []]
+    pending = await pair()
+    assert all(rows and rows[0].status == "unknown" and "running" in rows[0].detail.lower() for rows in pending)
     assert runs == [0, 1]
     gates[1].set()
     await asyncio.sleep(0)
@@ -337,4 +339,88 @@ async def test_timed_out_worker_is_not_relaunched_by_subsequent_checks(monkeypat
         assert len(started) == 1
     finally:
         release.set()
+        await svc.stop_cached_checks()
+
+
+@pytest.mark.asyncio
+async def test_connection_check_route_shares_one_inflight_report(monkeypatch):
+    from api import system
+    from services import connection_check as svc
+    for name in ('_host','_ari','_engine','_setup','_ports','_local_listener','_call_history','_hosted_knowledge'):
+        monkeypatch.setattr(svc, name, AsyncMock(return_value={}))
+    async def slow_engine():
+        await asyncio.sleep(.02)
+        return {}
+    svc._engine.side_effect = slow_engine
+    try:
+        reports = await asyncio.gather(*(system.connection_check_response(None) for _ in range(5)))
+        assert svc._engine.await_count == 1
+        assert all(isinstance(result, svc.Report) for result in reports)
+        await system.connection_check_response(None)
+        assert svc._engine.await_count == 2  # Explicit retry observes a fresh report.
+    finally:
+        await svc.stop_cached_checks()
+
+
+@pytest.mark.asyncio
+async def test_cold_and_failed_cached_checks_report_pending_or_error_not_empty(monkeypatch):
+    from services import connection_check as svc
+    gate = asyncio.Event()
+    async def failed():
+        await gate.wait()
+        raise OSError('synthetic private failure')
+    monkeypatch.setattr(svc, 'run_checks', failed)
+    try:
+        pending = await svc.cached_checks()
+        assert pending and pending[0].status == 'unknown'
+        assert 'running' in pending[0].detail.lower()
+        gate.set()
+        await asyncio.sleep(0)
+        failed_sample = await svc.cached_checks()
+        assert failed_sample and failed_sample[0].status == 'unknown'
+        assert 'unavailable' in failed_sample[0].detail.lower()
+        assert 'synthetic private' not in failed_sample[0].detail
+    finally:
+        gate.set()
+        await svc.stop_cached_checks()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage', ['proof','endpoint','recent'])
+async def test_five_slow_dialplan_reports_do_not_accumulate_workers(monkeypatch, stage):
+    import threading
+    import time
+    from types import SimpleNamespace
+    from services import connection_check as svc, pbx_setup, pbx_detect
+    gate = threading.Event()
+    started = []
+    proof = {'endpoint':b'endpoint'.hex(),'routes':'routes','at':0,'body':'body'}
+    def read(value, selected):
+        def invoke():
+            if selected == stage:
+                started.append(True)
+                gate.wait(2)
+            return value
+        return invoke
+    monkeypatch.setattr(pbx_setup.journal, 'verified_dialplan', read(proof,'proof'))
+    monkeypatch.setattr(pbx_detect, '_target_digest', read(b'endpoint','endpoint'))
+    monkeypatch.setattr(pbx_detect, 'recent_dialplan_block', read(None,'recent'))
+    monkeypatch.setattr(pbx_setup, '_runtime', lambda _: SimpleNamespace(agents=AsyncMock(return_value=[]),app=AsyncMock(return_value='fixture')))
+    monkeypatch.setattr(pbx_setup, '_route_digest', lambda *a: 'routes')
+    monkeypatch.setattr(svc, '_timeout', .02)
+    for name in ('_host','_ari','_engine','_ports','_local_listener','_call_history','_hosted_knowledge'):
+        monkeypatch.setattr(svc, name, AsyncMock(return_value={}))
+    async def setup():
+        return await pbx_setup.last_verified_dialplan()
+    monkeypatch.setattr(svc, '_setup', setup)
+    elapsed = []
+    try:
+        for _ in range(5):
+            begin = time.monotonic()
+            assert isinstance(await svc.report(), svc.Report)
+            elapsed.append(time.monotonic()-begin)
+        assert len(started) == 1
+        assert max(elapsed) < .15
+    finally:
+        gate.set()
         await svc.stop_cached_checks()

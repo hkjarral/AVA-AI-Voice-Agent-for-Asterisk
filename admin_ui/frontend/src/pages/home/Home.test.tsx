@@ -511,34 +511,63 @@ it('bounds a stalled metrics request and lets Retry replace unavailable data', a
     } finally {vi.useRealTimers();}
 });
 
-it('marks retained metrics as stale on failed refresh and clears the warning after retry', async () => {
+it('hides failed live counts but retains 24-hour metrics with a stale warning until retry', async () => {
     vi.useFakeTimers();
     try {
         data['/api/home/activity'] = {active_calls: 2, buckets: []};
+        data[paths[3]] = {total: 17, completed: 12, transferred: 2, window_hours: 24};
         const get = vi.mocked(axios.get).getMockImplementation()!;
         let fail = false;
         vi.mocked(axios.get).mockImplementation((url, options) =>
-            url === '/api/home/activity' && fail ? Promise.reject(Error('offline')) : get(url, options));
+            ['/api/home/activity', paths[3]].includes(String(url)) && fail ? Promise.reject(Error('offline')) : get(url, options));
         page();
         await act(() => vi.advanceTimersByTimeAsync(0));
         const active = screen.getByText('Active calls').closest('div')!;
         expect(within(active).getByText('2')).toBeVisible();
         fail = true;
         await act(() => vi.advanceTimersByTimeAsync(60_000));
-        expect(within(active).getByText('2')).toBeVisible();
-        expect(within(active).getByText(/Last received.*refresh failed/i)).toBeVisible();
+        expect(within(active).queryByText('2')).toBeNull();
+        expect(within(active).getByText('Unavailable')).toBeVisible();
+        const recorded = screen.getByText('Recorded calls').closest('div')!;
+        expect(within(recorded).getByText('17')).toBeVisible();
+        expect(within(recorded).getByText(/Last received.*refresh failed/i)).toBeVisible();
         expect(within(active).queryByText(/Current/)).toBeNull();
         fail = false;
         fireEvent.click(screen.getByRole('button', {name: 'Retry'}));
         await act(() => vi.advanceTimersByTimeAsync(0));
-        expect(within(active).queryByText(/refresh failed/i)).toBeNull();
+        expect(within(active).getByText('2')).toBeVisible();
+        expect(within(active).queryByText('Unavailable')).toBeNull();
+        expect(within(recorded).queryByText(/refresh failed/i)).toBeNull();
     } finally {vi.useRealTimers();}
 });
 
-it('refreshes Home immediately when returning to a visible tab', async () => {
-    page();
-    await screen.findByText('••••0149');
-    const count = vi.mocked(axios.get).mock.calls.length;
-    await act(async () => document.dispatchEvent(new Event('visibilitychange')));
-    await waitFor(() => expect(vi.mocked(axios.get).mock.calls.length).toBeGreaterThan(count));
+it('coalesces five visible-tab returns and a timer tick while every endpoint is still in flight', async () => {
+    vi.useFakeTimers();
+    try {
+        vi.mocked(axios.get).mockImplementation(() => new Promise(() => {}));
+        page();
+        await act(async () => {});
+        for (let i = 0; i < 5; i++) {
+            await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+        }
+        await act(() => vi.advanceTimersByTimeAsync(60_000));
+        for (const path of paths) {
+            expect(vi.mocked(axios.get).mock.calls.filter(([url]) => url === path)).toHaveLength(1);
+        }
+    } finally {vi.useRealTimers();}
+});
+
+it('reuses fresh Home data on visibility return and refreshes stale data only once', async () => {
+    vi.useFakeTimers();
+    try {
+        page();
+        await act(() => vi.advanceTimersByTimeAsync(0));
+        await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+        expect(axios.get).toHaveBeenCalledTimes(paths.length);
+        await act(() => vi.advanceTimersByTimeAsync(15_001));
+        await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+        expect(axios.get).toHaveBeenCalledTimes(paths.length * 2);
+        await act(async () => document.dispatchEvent(new Event('visibilitychange')));
+        expect(axios.get).toHaveBeenCalledTimes(paths.length * 2);
+    } finally {vi.useRealTimers();}
 });

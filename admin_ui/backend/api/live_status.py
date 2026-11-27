@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from services.route_policy import AUTHENTICATED, cap, credential, policy
 import asyncio
+from dataclasses import dataclass, field
+from weakref import WeakKeyDictionary
 import hmac
 import json
 import logging
@@ -27,9 +29,35 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 publish_router = APIRouter()
 status_hub = StatusHub()
-_probe_task: asyncio.Task | None = None
-_refresh_task: asyncio.Task | None = None
-_component_tasks: dict[str, asyncio.Task] = {}
+@dataclass
+class _ProbeTasks:
+    poll: asyncio.Task | None = None
+    refresh: asyncio.Task | None = None
+    components: dict[str, asyncio.Task] = field(default_factory=dict)
+
+
+_loop_tasks = WeakKeyDictionary()
+
+
+def _task_state() -> _ProbeTasks:
+    return _loop_tasks.setdefault(asyncio.get_running_loop(), _ProbeTasks())
+
+
+def _track_task(state, slot, task, *, component_name=None):
+    loop = asyncio.get_running_loop()
+    def finished(done):
+        if component_name is not None:
+            if state.components.get(component_name) is done:
+                state.components.pop(component_name, None)
+        elif getattr(state, slot) is done:
+            setattr(state, slot, None)
+        if not done.cancelled():
+            done.exception()  # Observe failures after all shielded readers leave.
+        if state.poll is None and state.refresh is None and not state.components:
+            if _loop_tasks.get(loop) is state:
+                _loop_tasks.pop(loop, None)
+    task.add_done_callback(finished)
+    return task
 _PUSH_COMPONENTS = {"ai_engine", "local_ai_server", "sessions"}
 _PROBE_COMPONENTS = {"directories", "platform", "asterisk", "metrics"}
 
@@ -58,11 +86,6 @@ def _push_token() -> str:
         or os.getenv("HEALTH_API_TOKEN")
         or ""
     ).strip()
-
-
-def _has_probe_components(snapshot: dict) -> bool:
-    components = snapshot.get("components") or {}
-    return _PROBE_COMPONENTS.issubset(components.keys())
 
 
 def _require_push_auth(authorization: str | None) -> None:
@@ -303,23 +326,27 @@ async def probe_live_status() -> Dict[str, Any]:
     }
 
     async def observe(name, probe):
+        names = {"ai_engine", "local_ai_server"} if name == "health" else {name}
         try:
             result = await probe()
+            # Missing siblings are pending; never replace their observations.
+            normalized = normalize_probe_results({name: result})
         except Exception as exc:
             result = exc
-        # Normalize only this observation. Missing siblings are still pending,
-        # and must not replace already observed/pushed components with unknown.
-        normalized = normalize_probe_results({name: result})
-        names = {"ai_engine", "local_ai_server"} if name == "health" else {name}
+            # Malformed responses fail as observations too, rather than leaking
+            # a task exception and leaving the component apparently pending.
+            normalized = {key: _exception_component(key, exc) for key in names}
         await status_hub.upsert_components({key: value for key, value in normalized.items() if key in names})
         return name, result
 
+    state = _task_state()
     tasks = []
     for name, probe in probes.items():
-        task = _component_tasks.get(name)
+        task = state.components.get(name)
         if task is None or task.done():
             task = asyncio.create_task(observe(name, probe), name="live-status-" + name)
-            _component_tasks[name] = task
+            state.components[name] = task
+            _track_task(state, "components", task, component_name=name)
         tasks.append(task)
     # An optional slow component must neither stall the next sessions sample nor
     # spawn duplicate thread work each poll. Retain its task until it truly ends.
@@ -328,15 +355,15 @@ async def probe_live_status() -> Dict[str, Any]:
 
 
 def _start_refresh() -> asyncio.Task:
-    global _refresh_task
-    if _refresh_task is None or _refresh_task.done():
+    state = _task_state()
+    if state.refresh is None or state.refresh.done():
         async def refresh():
             await probe_live_status()
             # Each observation is published when it arrives; batch completion
             # must not reset the freshness of a previously observed component.
             return await status_hub.snapshot()
-        _refresh_task = asyncio.create_task(refresh(), name="live-status-refresh")
-    return _refresh_task
+        state.refresh = _track_task(state, "refresh", asyncio.create_task(refresh(), name="live-status-refresh"))
+    return state.refresh
 
 
 async def refresh_live_status() -> dict:
@@ -348,12 +375,12 @@ def _poll_interval_seconds() -> float:
     raw = (
         system_api._dotenv_value("LIVE_STATUS_POLL_INTERVAL_SECONDS")
         or os.getenv("LIVE_STATUS_POLL_INTERVAL_SECONDS")
-        or "30"
+        or "10"
     ).strip()
     try:
         return max(2.0, float(raw))
     except ValueError:
-        return 30.0
+        return 10.0
 
 
 def _initial_probe_timeout_seconds() -> float:
@@ -369,17 +396,21 @@ def _initial_probe_timeout_seconds() -> float:
 
 
 def _ensure_probe_loop() -> None:
-    global _probe_task
-    if _probe_task and not _probe_task.done():
+    state = _task_state()
+    if state.poll and not state.poll.done():
         return
-    _probe_task = asyncio.create_task(_probe_loop(), name="live-status-probe-loop")
+    state.poll = _track_task(state, "poll", asyncio.create_task(_probe_loop(), name="live-status-probe-loop"))
 
 
 async def stop_probe_loop() -> None:
-    global _probe_task, _refresh_task
-    tasks = [task for task in (_probe_task, _refresh_task, *_component_tasks.values()) if task is not None]
-    _probe_task = _refresh_task = None
-    _component_tasks.clear()
+    # An app lifespan can stop only producers owned by its running event loop.
+    # Never cancel, await or adopt tasks from a foreign or already closed loop.
+    state = _loop_tasks.pop(asyncio.get_running_loop(), None)
+    if state is None:
+        return
+    tasks = [task for task in (state.poll, state.refresh, *state.components.values()) if task is not None]
+    state.poll = state.refresh = None
+    state.components.clear()
     for task in tasks:
         task.cancel()
     if tasks:

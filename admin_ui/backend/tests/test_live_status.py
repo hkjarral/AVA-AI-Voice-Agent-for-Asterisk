@@ -448,7 +448,7 @@ def test_poll_interval_uses_default_when_both_absent(monkeypatch):
     monkeypatch.delenv("LIVE_STATUS_POLL_INTERVAL_SECONDS", raising=False)
     monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda key: None)
 
-    assert live_status._poll_interval_seconds() == 30.0
+    assert live_status._poll_interval_seconds() == 10.0
 
 
 def test_initial_probe_timeout_prefers_dotenv_over_process_env(monkeypatch):
@@ -595,7 +595,86 @@ async def test_stale_sessions_refresh_on_demand_without_waiting_for_optional_pro
         assert len(reads) == 1
         assert all(result["components"]["sessions"]["freshness"] == "fresh" for result in results)
         assert all(result["components"]["sessions"]["details"]["active_calls"] == 2 for result in results)
-        assert not live_status._component_tasks["health"].done()
+        assert not live_status._task_state().components["health"].done()
     finally:
         release.set()
         await live_status.stop_probe_loop()
+
+
+def test_default_poll_and_collection_budget_fit_within_session_freshness(monkeypatch):
+    monkeypatch.setattr(live_status.system_api, "_dotenv_value", lambda _: None)
+    monkeypatch.delenv("LIVE_STATUS_POLL_INTERVAL_SECONDS", raising=False)
+    monkeypatch.delenv("LIVE_STATUS_INITIAL_PROBE_TIMEOUT_SECONDS", raising=False)
+    assert (live_status._poll_interval_seconds() + live_status._initial_probe_timeout_seconds()
+            <= live_status.status_hub.stale_after_seconds)
+
+
+@pytest.mark.asyncio
+async def test_malformed_health_observation_publishes_error_without_losing_other_probes(monkeypatch):
+    hub = StatusHub()
+    monkeypatch.setattr(live_status, "status_hub", hub)
+    monkeypatch.setattr(live_status, "_initial_probe_timeout_seconds", lambda: .1)
+    async def malformed():
+        return {"ai_engine": {"details": {"providers": ["not-a-provider-map"]}}}
+    async def sessions():
+        return {"active_calls": 2, "reachable": True, "sessions": []}
+    async def quick():
+        return {}
+    monkeypatch.setattr(live_status.system_api, "get_system_health", malformed)
+    monkeypatch.setattr(live_status.system_api, "get_active_sessions", sessions)
+    for name in ("get_directory_health", "get_platform", "asterisk_status", "get_system_metrics"):
+        monkeypatch.setattr(live_status.system_api, name, quick)
+    try:
+        # Malformed data is an observation failure, not an unhandled producer exception.
+        await live_status.refresh_live_status()
+        snapshot = await hub.snapshot()
+        assert snapshot["components"]["ai_engine"]["state"] == "error"
+        assert snapshot["components"]["local_ai_server"]["state"] == "error"
+        assert snapshot["components"]["sessions"]["state"] == "ready"
+        assert snapshot["components"]["sessions"]["details"]["active_calls"] == 2
+        assert all(task.exception() is None for task in live_status._task_state().components.values() if task.done())
+    finally:
+        await live_status.stop_probe_loop()
+
+
+def test_probe_lifecycle_is_owned_and_stopped_by_its_event_loop(monkeypatch):
+    """Independent app lifespans cannot reuse/cancel another loop's producers."""
+    # Probes deliberately stay pending: this verifies producer task ownership,
+    # not concurrent cross-loop use of the process-global StatusHub/queues.
+    async def pending():
+        await asyncio.Event().wait()
+    for name in ('get_system_health','get_active_sessions','get_directory_health',
+                 'get_platform','asterisk_status','get_system_metrics'):
+        monkeypatch.setattr(live_status.system_api, name, pending)
+    loops = [asyncio.new_event_loop(), asyncio.new_event_loop()]
+    owned = []
+    async def start():
+        live_status._ensure_probe_loop()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        return {task for task in asyncio.all_tasks() if task is not asyncio.current_task()}
+    try:
+        for loop in loops:
+            tasks = loop.run_until_complete(start())
+            owned.append(tasks)
+            assert any(task.get_name() == 'live-status-probe-loop' for task in tasks)
+            assert any(task.get_name() == 'live-status-sessions' for task in tasks)
+        loops[1].run_until_complete(live_status.stop_probe_loop())
+        assert all(task.done() for task in owned[1])
+        assert loops[1] not in live_status._loop_tasks
+        assert all(task.cancelling() == 0 for task in owned[0])
+        loops[0].run_until_complete(asyncio.sleep(0))
+        assert all(not task.done() for task in owned[0])
+        loops[0].run_until_complete(live_status.stop_probe_loop())
+        assert all(task.done() for task in owned[0])
+        assert loops[0] not in live_status._loop_tasks
+    finally:
+        # Each loop cleans only its own tasks, even on a pre-fix assertion error.
+        for loop in loops:
+            tasks = asyncio.all_tasks(loop)
+            for task in tasks:
+                task.cancel()
+            async def drain(tasks=tasks):
+                await asyncio.gather(*tasks, return_exceptions=True)
+            loop.run_until_complete(drain())
+            loop.close()

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import axios, { type AxiosRequestConfig } from 'axios';
+import axios from 'axios';
 import { Link } from 'react-router-dom';
 import { topologyPage } from '../../components/layout/nav';
 import { Search } from 'lucide-react';
@@ -18,15 +18,17 @@ import { RecentCallsCard } from './RecentCallsCard';
 import { SystemSummaryCard } from './SystemSummaryCard';
 import type { Alert, Agent, Activity, Checklist, Call, Health, Latency, Stats, EngineRecovery } from './types';
 
-function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean, options?: AxiosRequestConfig) {
+const HOME_STALE_MS = 15_000;
+
+function useHomeQuery<T>(key: string, url: string, allowed: boolean, usable: (value: T) => boolean) {
     return useQuery<T>('home/' + key, async () => {
-        const {data} = await axios.get<T>(url, {timeout: 10_000, ...options});
+        const {data} = await axios.get<T>(url, {timeout: 10_000});
         if (!data || typeof data !== 'object' || !usable(data)) {
             throw new Error('Unexpected Home response');
         }
         return data;
     }, {
-        staleMs: 15_000,
+        staleMs: HOME_STALE_MS,
         enabled: allowed,
     });
 }
@@ -72,16 +74,15 @@ export default function Home() {
         value => Array.isArray(value.calls));
     const health = useHomeQuery<Health>('system', '/api/v1/health', config,
         value => typeof value.state === 'string' && Array.isArray(value.components) &&
-            value.components.every(component => typeof component?.name === 'string' && typeof component.state === 'string'),
-        {timeout: 10_000});
+            value.components.every(component => typeof component?.name === 'string' && typeof component.state === 'string'));
     const activity = useHomeQuery<Activity>('activity', '/api/home/activity', calls,
         value => value.buckets === null || Array.isArray(value.buckets));
     useEffect(() => {
         const timer = window.setInterval(() => {
-            if (!document.hidden) store.invalidate(['home']);
+            if (!document.hidden) store.refreshStale(['home'], HOME_STALE_MS);
         }, 60_000);
         const onVisible = () => {
-            if (!document.hidden) store.invalidate(['home']);
+            if (!document.hidden) store.refreshStale(['home'], HOME_STALE_MS);
         };
         document.addEventListener('visibilitychange', onVisible);
         return () => {

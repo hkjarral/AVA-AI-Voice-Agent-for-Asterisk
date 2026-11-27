@@ -6,6 +6,7 @@ Bare annotation expressions remain checked, including with future annotations.
 No per-file/name ignores or baseline allowlist are applied.
 """
 import ast
+import os
 import sys
 from pathlib import Path
 
@@ -42,7 +43,11 @@ def main(paths):
     failures = 0
     for path in map(Path, paths or DEFAULT_PATHS):
         if path.is_dir():
-            files = sorted(path.rglob("*.py"))
+            files = []
+            for directory, children, names in os.walk(path):
+                children[:] = [name for name in children if name not in {".venv", "venv", "node_modules"}]
+                files.extend(Path(directory) / name for name in names if name.endswith(".py"))
+            files.sort()
         elif path.is_file():
             files = [path]
         else:

@@ -237,7 +237,8 @@ async def test_home_lifespan_tears_down_shared_probe_and_alert_timers(monkeypatc
     monkeypatch.setattr(chat_alert_evaluator,"initialize",lambda:None)
     monkeypatch.setattr(chat_alert_evaluator,"periodic",forever)
     probe=asyncio.create_task(forever())
-    monkeypatch.setattr(live_status,"_probe_task",probe)
+    state = live_status._task_state()
+    state.poll = probe
     try:
         before=asyncio.all_tasks()
         async with alerts.background():
@@ -246,7 +247,7 @@ async def test_home_lifespan_tears_down_shared_probe_and_alert_timers(monkeypatc
                 "home-alert-evaluator", "pbx-alert-evaluator", "pbx-registration-monitor",
             }
         assert all(job.done() for job in background)
-        assert probe.cancelled() and live_status._probe_task is None
+        assert probe.cancelled() and state.poll is None
     finally:
         probe.cancel()
         await asyncio.gather(probe, return_exceptions=True)

@@ -63,6 +63,16 @@ export class QueryStore {
         return request;
     }
 
+    /** Background revalidation preserves freshness and joins in-flight reads.
+     * Mutation invalidation below deliberately keeps its stronger semantics.
+     */
+    refreshStale(prefixes: readonly string[], staleMs: number) {
+        for (const [key, entry] of this.entries) {
+            if (!prefixes.some(prefix => prefix === key || key.startsWith(prefix + '/'))) continue;
+            if (entry.listeners.size && entry.fetcher) void this.fetch(key, entry.fetcher, staleMs);
+        }
+    }
+
     invalidate(prefixes: readonly string[]) {
         for (const [key, entry] of this.entries) {
             if (!prefixes.some(prefix => prefix === key || key.startsWith(prefix + '/'))) continue;

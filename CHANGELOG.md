@@ -152,8 +152,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Dashboard background refreshes reuse pending requests, active-call counts become unavailable after failed refreshes, and malformed health observations report errors without losing other component updates.
+
 - Answered inbound calls continue from session registration into media setup instead of being cleaned up by an obsolete answer-bookkeeping reference.
-- Home shows independent loading, timeout and last-received metric states, with retry and refresh when returning to the page. Status readers share in-flight probes, publish completed components promptly and refresh stale session samples. Repeated health checks reuse unchanged configuration reads and move parsing off the request loop.
+- Home shows independent loading, timeout and last-received metric states, with retry and refresh when returning to the page. Status readers share in-flight probes, publish completed components promptly and refresh stale session samples; each application event loop owns and shuts down its own probe tasks. Repeated health checks reuse unchanged configuration reads and move parsing off the request loop.
 
 - Home keeps the engine recovery warning visible when AVA cannot verify the installation. Recovery commands ignore the operator’s Compose orphan-removal and environment-file settings. Inspection guidance identifies which Docker daemon can be checked safely.
 

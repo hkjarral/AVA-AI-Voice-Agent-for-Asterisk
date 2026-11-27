@@ -345,7 +345,7 @@ async def _hosted_knowledge():
     return await _worker_read(hosted_knowledge_counts)
 
 
-async def report() -> Report:
+async def _build_report() -> Report:
     from src.core.call_history_mount import compare
     host, ari, engine, setup, port_values, local, history, knowledge = await asyncio.gather(*(
         _bounded(probe) for probe in (_host, _ari, _engine, _setup, _ports, _local_listener, _call_history, _hosted_knowledge)
@@ -442,6 +442,24 @@ async def report() -> Report:
     return Report(checks=checks, ports=ports)
 
 
+# Manual Connection Check and Home join the same complete report while it is
+# running. Completed manual reports are not cached: an explicit retry is fresh.
+_report_tasks = WeakKeyDictionary()
+
+
+async def report() -> Report:
+    loop = asyncio.get_running_loop()
+    task = _report_tasks.get(loop)
+    if task is None or task.done():
+        task = loop.create_task(_build_report(), name="connection-check-report")
+        _report_tasks[loop] = task
+        def finished(done):
+            if not done.cancelled():
+                done.exception()
+        task.add_done_callback(finished)
+    return await asyncio.shield(task)
+
+
 async def run_checks() -> list[Check]:
     return (await report()).checks
 
@@ -470,7 +488,13 @@ async def cached_checks():
                 state["refresh_at"] = _cache_clock() + _HOME_REFRESH_SECONDS
                 state["task"] = None
         state["task"] = loop.create_task(refresh())
-    return state["checks"] if now < state["discard_at"] else []
+    if state["checks"] and now < state["discard_at"]:
+        return state["checks"]
+    running = state["task"] is not None
+    return [Check(id="connection_check", title="Connection check", status="unknown",
+                  detail=("Connection check is running. Results are not yet available." if running
+                          else "Connection check is unavailable. Open Connection Check to retry."),
+                  fix="", source="Admin diagnostic refresh")]
 
 
 async def stop_cached_checks():
@@ -480,6 +504,10 @@ async def stop_cached_checks():
         task = state["task"]
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)
+    report_task = _report_tasks.pop(loop, None)
+    if report_task is not None:
+        report_task.cancel()
+        await asyncio.gather(report_task, return_exceptions=True)
     # Stop the producer first; callbacks can remove entries as cancellation runs,
     # so retain an immutable task list before awaiting worker cleanup.
     tasks = list(_worker_reads.pop(loop, {}).values())

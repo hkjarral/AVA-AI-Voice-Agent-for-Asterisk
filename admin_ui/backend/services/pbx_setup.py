@@ -176,17 +176,18 @@ def _route_digest(agents, app):
 
 async def last_verified_dialplan():
     from services import pbx_detect
+    from services.connection_check import _worker_read
 
-    proof = await asyncio.to_thread(journal.verified_dialplan)
+    proof = await _worker_read(journal.verified_dialplan)
     if not isinstance(proof, dict):
         return {}
-    endpoint = await asyncio.to_thread(pbx_detect._target_digest)
+    endpoint = await _worker_read(pbx_detect._target_digest)
     if endpoint is None or proof.get("endpoint") != endpoint.hex():
         return {}
     runtime = _runtime(None)
     agents, app = await asyncio.gather(runtime.agents(), runtime.app())
     current = proof["routes"] == _route_digest(agents, app)
-    recent = await asyncio.to_thread(pbx_detect.recent_dialplan_block)
+    recent = await _worker_read(pbx_detect.recent_dialplan_block)
     if recent and recent.observed_at >= proof["at"]:
         current = current and recent.present and recent.body_sha256 == proof["body"]
     return {"dialplan_loaded": True, "dialplan_current": current}

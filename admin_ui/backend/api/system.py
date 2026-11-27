@@ -1534,18 +1534,17 @@ def _parse_health_port(raw) -> Optional[int]:
 
 @lru_cache(maxsize=8)
 def _yaml_health_port(identities) -> int:
-    try:
-        for identity in identities:
-            if identity[1] is None:
-                continue
-            with open(identity[0], "r", encoding="utf-8") as fh:
-                cfg = yaml.safe_load(fh) or {}
-            if isinstance(cfg, dict):
-                port = _parse_health_port((cfg.get("health") or {}).get("port"))
-                if port:
-                    return port
-    except Exception:
-        pass
+    # Exceptions must escape the memoized function: a transient read failure is
+    # not a successfully observed default port and must be retried next poll.
+    for identity in identities:
+        if identity[1] is None:
+            continue
+        with open(identity[0], "r", encoding="utf-8") as fh:
+            cfg = yaml.safe_load(fh) or {}
+        if isinstance(cfg, dict):
+            port = _parse_health_port((cfg.get("health") or {}).get("port"))
+            if port:
+                return port
     return 15000
 
 
