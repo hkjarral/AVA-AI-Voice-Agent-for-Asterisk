@@ -13,6 +13,11 @@ MAX_INPUT_BYTES = 1024 * 1024
 MAX_METADATA_BYTES = 256 * 1024
 MAX_ENTRIES = 1000
 _LEGACY = {'yes', 'no', 'on', 'off', 'y', 'n'}
+_RETIRED_DEMO_NAME = 'demo_project_expert'
+_RETIRED_DEMO_DESCRIPTION = 'AI agent that answers questions about the Asterisk AI Voice Agent project'
+MAX_EXTERNAL_FILES = 128
+MAX_DIRECTORY_ENTRIES = 512
+MAX_EXTERNAL_BYTES = 4 * 1024 * 1024
 _FIELDS = {
     'providers': {'type':'identifier','enabled':'boolean','use_vertex_ai':'boolean',
                   'api_key':'credential','agent_id':'credential','api_key_env':'environment',
@@ -142,6 +147,23 @@ def _selected_fields(loader, declaration, fields, file_presence):
     return selected
 
 
+def _retired_demo_metadata(name,node,loader):
+    if name.strip() != _RETIRED_DEMO_NAME:
+        return {}
+    # Native flattening puts inherited values before explicit overrides. Use
+    # the final description exactly as SafeLoader does, not the first pair.
+    fields = {field.value:value for field,value in _mapping(loader,node) if isinstance(field,ScalarNode)}
+    value = fields.get('description')
+    if value is None:
+        return {}
+    if isinstance(value,ScalarNode) and value.tag == 'tag:yaml.org,2002:str':
+        token = ({'typing':'ambiguous'} if '$' in value.value else
+                 {'value':value.value.strip() == _RETIRED_DEMO_DESCRIPTION})
+    else:
+        token = {'value':False}
+    return {'_retired_demo':token}
+
+
 def parse_metadata(text, *, file_presence=None):
     result = {'schema_version':1, 'source_state':'invalid'}
     loader = None
@@ -192,6 +214,8 @@ def parse_metadata(text, *, file_presence=None):
                     entry['fields'] = {'provider_shorthand':_atom(declaration,'identifier')}
                 else:
                     entry['fields'] = _selected_fields(loader,declaration,fields,file_presence)
+                    if section == 'contexts':
+                        entry['fields'].update(_retired_demo_metadata(key.value,declaration,loader))
                 entries.append(entry)
             result[section] = sorted(entries,key=lambda entry:json.dumps(entry,sort_keys=True,separators=(',',':'),ensure_ascii=False))
         if len(json.dumps(result,allow_nan=False).encode()) > MAX_METADATA_BYTES:
@@ -206,12 +230,53 @@ def parse_metadata(text, *, file_presence=None):
             loader.dispose()
 
 
+def parse_external_context_metadata(text):
+    """Actual strict syntax, only a name/routing/retirement metadata projection."""
+    loader = None
+    unavailable = {'schema_version':1,'source_state':'unavailable'}
+    try:
+        if not isinstance(text,str):
+            return unavailable
+        if len(text)>MAX_INPUT_BYTES or len(text.encode())>MAX_INPUT_BYTES:
+            raise _TooLarge
+        loader_type = getattr(yaml,'CSafeLoader',yaml.SafeLoader) if getattr(yaml,'__with_libyaml__',False) else yaml.SafeLoader
+        loader = loader_type(text)
+        node = loader.get_single_node()
+        if node is not None:
+            _node_budget(node)
+        from services.yaml_syntax import _safe_load_no_duplicates
+        _safe_load_no_duplicates(text)
+        if node is None or isinstance(node,ScalarNode) and node.tag == 'tag:yaml.org,2002:null':
+            return {'schema_version':1,'source_state':'observed','context':None}
+        if not isinstance(node,MappingNode):
+            return unavailable
+        fields = {field.value:value for field,value in _mapping(loader,node) if isinstance(field,ScalarNode)}
+        name = fields.get('name')
+        if not isinstance(name,ScalarNode):
+            return unavailable
+        trimmed = ScalarNode(name.tag,name.value.strip(),style=name.style)
+        selected_name = _atom(trimmed,'context_name')
+        if not isinstance(selected_name,dict) or set(selected_name) != {'value'} or not selected_name['value']:
+            return unavailable
+        selected = _selected_fields(loader,node,_FIELDS['contexts'],None)
+        selected.update(_retired_demo_metadata(selected_name['value'],node,loader))
+        return {'schema_version':1,'source_state':'observed',
+                'context':{'name':selected_name,'fields':selected}}
+    except _TooLarge:
+        return {'schema_version':1,'source_state':'too_large'}
+    except Exception:
+        return {'schema_version':1,'source_state':'invalid'}
+    finally:
+        if loader is not None:
+            loader.dispose()
+
+
 def _file_identity(metadata):
     return (metadata.st_dev,metadata.st_ino,metadata.st_mode,metadata.st_uid,
             metadata.st_gid,metadata.st_size,metadata.st_mtime_ns,metadata.st_ctime_ns)
 
 
-def _read_config_document(path):
+def _read_config_document(path, parser=None):
     import os
     import stat
     fd = None
@@ -244,7 +309,7 @@ def _read_config_document(path):
         except UnicodeDecodeError:
             result = {'schema_version':1,'source_state':'invalid'}
         else:
-            result = parse_metadata(text)
+            result = (parser or parse_metadata)(text)
     except FileNotFoundError:
         result = {'schema_version':1,'source_state':'changed' if metadata is not None else 'missing'}
     except _ChangedDocument:
@@ -262,6 +327,85 @@ def _read_config_document(path):
                 result = {'schema_version':1,'source_state':'changed'}
             os.close(fd)
     return result
+
+
+def _external_paths(directory):
+    import os
+    import stat
+    selected = {}
+    count = 0
+    with os.scandir(directory) as entries:
+        for entry in entries:
+            count += 1
+            if count>MAX_DIRECTORY_ENTRIES:
+                raise _TooLarge
+            if entry.name.startswith('.') or not entry.name.endswith(('.yaml','.yml')):
+                continue
+            metadata = entry.stat(follow_symlinks=False)
+            if not stat.S_ISREG(metadata.st_mode):
+                raise ValueError
+            selected[entry.name] = _file_identity(metadata)
+            if len(selected)>MAX_EXTERNAL_FILES:
+                raise _TooLarge
+    return selected
+
+
+def collect_external_contexts(project_root):
+    """Worker-only fixed direct discovery; no recursive or arbitrary paths."""
+    import os
+    import stat
+    from pathlib import Path
+    config = Path(project_root)/'config'
+    directory = config/'contexts'
+    witnessed = False
+    try:
+        parent_before = os.lstat(config)
+        if not stat.S_ISDIR(parent_before.st_mode):
+            raise ValueError
+        try:
+            before = os.lstat(directory)
+        except FileNotFoundError:
+            # Recheck absence and parent identity so an arriving directory is
+            # changed input rather than an observed empty set.
+            if os.path.lexists(directory) or _file_identity(parent_before) != _file_identity(os.lstat(config)):
+                raise _ChangedDocument
+            return {'schema_version':1,'source_state':'observed','contexts':[]}
+        if not stat.S_ISDIR(before.st_mode):
+            raise ValueError
+        paths = _external_paths(directory)
+        witnessed = True
+        if sum(identity[5] for identity in paths.values())>MAX_EXTERNAL_BYTES:
+            raise _TooLarge
+        contexts = []
+        names = set()
+        state = 'observed'
+        for name in sorted(paths):
+            result = _read_config_document(directory/name,parse_external_context_metadata)
+            if result['source_state'] in ('missing','changed'):
+                state = 'changed';break
+            if result['source_state'] != 'observed':
+                state = result['source_state'];break
+            context = result['context']
+            if context is not None:
+                key = context['name']['value']
+                if key in names:
+                    state = 'unavailable';break
+                names.add(key);contexts.append(context)
+        if (_file_identity(parent_before) != _file_identity(os.lstat(config)) or
+                _file_identity(before) != _file_identity(os.lstat(directory)) or paths != _external_paths(directory)):
+            raise _ChangedDocument
+        if state != 'observed':
+            return {'schema_version':1,'source_state':state}
+        result = {'schema_version':1,'source_state':'observed','contexts':contexts}
+        if len(json.dumps(result,allow_nan=False).encode())>MAX_METADATA_BYTES:
+            raise _TooLarge
+        return result
+    except _ChangedDocument:
+        return {'schema_version':1,'source_state':'changed'}
+    except _TooLarge:
+        return {'schema_version':1,'source_state':'too_large'}
+    except (OSError,ValueError,TypeError):
+        return {'schema_version':1,'source_state':'changed' if witnessed else 'unavailable'}
 
 
 def collect_config_documents(project_root):
@@ -306,4 +450,19 @@ def _parser_main(arguments):
     signal.setitimer(signal.ITIMER_REAL,2.0)
     result = collect_config_documents(arguments[0])
     print(json.dumps(result,allow_nan=False,separators=(',',':')))
+    return 0
+
+
+def _context_main(arguments):
+    """Fixed internal Context worker entry, not a public route or command."""
+    import signal
+    if len(arguments) != 1:
+        return 2
+    signal.signal(signal.SIGALRM,signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_REAL,2.0)
+    result = collect_external_contexts(arguments[0])
+    encoded = json.dumps(result,allow_nan=False,separators=(',',':'))
+    if len(encoded.encode())>MAX_METADATA_BYTES:
+        encoded = json.dumps({'schema_version':1,'source_state':'too_large'})
+    print(encoded)
     return 0

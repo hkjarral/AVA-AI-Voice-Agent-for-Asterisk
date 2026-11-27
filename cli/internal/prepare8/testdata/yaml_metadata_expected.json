@@ -473,5 +473,113 @@
   {
     "schema_version": 1,
     "source_state": "invalid"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "value": true
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "value": false
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "Other"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "value": false
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "contexts": [
+      {
+        "fields": {
+          "_retired_demo": {
+            "typing": "ambiguous"
+          },
+          "provider": {
+            "value": "local"
+          }
+        },
+        "name": {
+          "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
   }
 ]

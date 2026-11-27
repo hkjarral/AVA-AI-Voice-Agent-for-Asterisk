@@ -32,5 +32,11 @@
   "providers: {value: {type: local}, fixture: {type: local, enabled: false}}",
   "default_provider: local\n---\ndefault_provider: openai",
   "default_provider: local\n---",
-  "---\n---\ndefault_provider: local"
+  "---\n---\ndefault_provider: local",
+  "contexts: {demo_project_expert: {description: \"AI agent that answers questions about the Asterisk AI Voice Agent project\", provider: local}}",
+  "contexts: {demo_project_expert: {provider: local}}",
+  "contexts: {demo_project_expert: {description: operator description, provider: local}}",
+  "contexts: {Other: {description: synthetic-private-description, provider: local, _retired_demo: true}}",
+  "defaults: &retired {description: \"AI agent that answers questions about the Asterisk AI Voice Agent project\"}\ncontexts: {demo_project_expert: {<<: *retired, description: operator description, provider: local}}",
+  "contexts: {demo_project_expert: {description: \"${DEMO_DESCRIPTION}\", provider: local}}"
 ]

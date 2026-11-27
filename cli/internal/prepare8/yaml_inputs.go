@@ -249,44 +249,77 @@ func projectMetadataFields(node *yaml.Node, fields map[string]string) (map[strin
 // ParseYAMLMetadata uses the existing runtime parser and emits only fixed,
 // bounded metadata. No prompts, credential text, URLs or source errors escape.
 // Required-route, merge, credential-presence and readiness rules stay in Python.
-func ParseYAMLMetadata(text []byte) map[string]any {
-	invalid := map[string]any{"schema_version": 1, "source_state": "invalid"}
+func nativeMetadataNode(text []byte) (*yaml.Node, error) {
 	if len(text) > 1024*1024 {
-		return map[string]any{"schema_version": 1, "source_state": "too_large"}
-	}
-	if len(strings.TrimSpace(string(text))) == 0 {
-		return map[string]any{"schema_version": 1, "source_state": "observed"}
+		return nil, errMetadataTooLarge
 	}
 	var document yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(text))
 	if err := decoder.Decode(&document); err == io.EOF {
-		return map[string]any{"schema_version": 1, "source_state": "observed"}
+		return nil, nil
 	} else if err != nil {
-		return invalid
+		return nil, err
 	}
-	// Decode owns document boundaries. document.Content is the root content of
-	// one document, so its length cannot detect a second (even empty) document.
 	var extra yaml.Node
 	if err := decoder.Decode(&extra); err != io.EOF {
-		return invalid
+		return nil, errors.New("multiple metadata documents")
 	}
 	if len(document.Content) == 0 {
-		return map[string]any{"schema_version": 1, "source_state": "observed"}
+		return nil, nil
 	}
 	if len(document.Content) != 1 {
-		return invalid
+		return nil, errors.New("invalid metadata document")
 	}
-	tagBudget := 10000
-	if err := safeRuntimeTags(document.Content[0], map[*yaml.Node]bool{}, &tagBudget, 0); err != nil {
+	node := document.Content[0]
+	budget := 10000
+	if err := safeRuntimeTags(node, map[*yaml.Node]bool{}, &budget, 0); err != nil {
+		return nil, err
+	}
+	if node.Kind == yaml.MappingNode {
+		if _, err := configmerge.ParseYAML(text); err != nil {
+			return nil, err
+		}
+	}
+	return node, nil
+}
+
+func retiredDemoMetadata(name string, node *yaml.Node) (map[string]any, error) {
+	if strings.TrimSpace(name) != "demo_project_expert" {
+		return nil, nil
+	}
+	fields, err := nativeMapping(node)
+	if err != nil {
+		return nil, err
+	}
+	description, ok := fields["description"]
+	if !ok {
+		return nil, nil
+	}
+	value := dereference(&description)
+	var token any = map[string]any{"value": false}
+	if value.Kind == yaml.ScalarNode && value.ShortTag() == "!!str" {
+		if strings.Contains(value.Value, "$") {
+			token = ambiguous()
+		} else {
+			token = map[string]any{"value": strings.TrimSpace(value.Value) == "AI agent that answers questions about the Asterisk AI Voice Agent project"}
+		}
+	}
+	return map[string]any{"_retired_demo": token}, nil
+}
+
+func ParseYAMLMetadata(text []byte) map[string]any {
+	invalid := map[string]any{"schema_version": 1, "source_state": "invalid"}
+	node, err := nativeMetadataNode(text)
+	if err != nil {
 		return metadataFailure(err)
 	}
-	if document.Content[0].ShortTag() == "!!null" {
+	if node == nil {
+		return map[string]any{"schema_version": 1, "source_state": "observed"}
+	}
+	if node.ShortTag() == "!!null" {
 		return map[string]any{"schema_version": 1, "source_state": "observed", "document_null": true}
 	}
-	if _, err := configmerge.ParseYAML(text); err != nil {
-		return invalid
-	}
-	root, err := nativeMapping(document.Content[0])
+	root, err := nativeMapping(node)
 	if err != nil {
 		return metadataFailure(err)
 	}
@@ -340,6 +373,15 @@ func ParseYAMLMetadata(text []byte) map[string]any {
 				if err != nil {
 					return metadataFailure(err)
 				}
+				if key == "contexts" {
+					marker, err := retiredDemoMetadata(name, &declaration)
+					if err != nil {
+						return metadataFailure(err)
+					}
+					for field, value := range marker {
+						selected[field] = value
+					}
+				}
 				entry["fields"] = selected
 			}
 			entries = append(entries, entry)
@@ -359,4 +401,50 @@ func ParseYAMLMetadata(text []byte) map[string]any {
 		return map[string]any{"schema_version": 1, "source_state": "too_large"}
 	}
 	return result
+}
+
+// ParseExternalContextMetadata selects only native name/routing facts. Required
+// route/merge/readiness decisions remain exclusively in canonical report.py.
+func ParseExternalContextMetadata(text []byte) map[string]any {
+	unavailable := map[string]any{"schema_version": 1, "source_state": "unavailable"}
+	node, err := nativeMetadataNode(text)
+	if err != nil {
+		return metadataFailure(err)
+	}
+	if node == nil || node.ShortTag() == "!!null" {
+		return map[string]any{"schema_version": 1, "source_state": "observed", "context": nil}
+	}
+	if node.Kind != yaml.MappingNode {
+		return unavailable
+	}
+	fields, err := nativeMapping(node)
+	if err != nil {
+		return metadataFailure(err)
+	}
+	name, ok := fields["name"]
+	if !ok {
+		return unavailable
+	}
+	name = *dereference(&name)
+	name.Value = strings.TrimSpace(name.Value)
+	selectedName, ok := metadataAtom(&name, "context_name").(map[string]any)
+	if !ok || len(selectedName) != 1 {
+		return unavailable
+	}
+	value, ok := selectedName["value"].(string)
+	if !ok || value == "" {
+		return unavailable
+	}
+	selected, err := projectMetadataFields(node, metadataFields["contexts"])
+	if err != nil {
+		return metadataFailure(err)
+	}
+	marker, err := retiredDemoMetadata(value, node)
+	if err != nil {
+		return metadataFailure(err)
+	}
+	for field, fact := range marker {
+		selected[field] = fact
+	}
+	return map[string]any{"schema_version": 1, "source_state": "observed", "context": map[string]any{"name": selectedName, "fields": selected}}
 }

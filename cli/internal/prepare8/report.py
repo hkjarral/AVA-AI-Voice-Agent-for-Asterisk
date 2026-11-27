@@ -596,7 +596,7 @@ _CONFIG_METADATA_FIELDS = {
     'pipelines': {'provider':'identifier', 'provider_shorthand':'identifier',
                   'enabled':'boolean', 'stt':'identifier', 'llm':'identifier',
                   'tts':'identifier', 'options':'options'},
-    'contexts': {'provider':'identifier', 'pipeline':'identifier'},
+    'contexts': {'provider':'identifier', 'pipeline':'identifier','_retired_demo':'boolean'},
 }
 
 
@@ -987,6 +987,16 @@ def assess_configuration(inputs, agents, *, checked_at):
         if not isinstance(contexts,dict) or contexts == {'typing':'ambiguous'}:
             raise _UnavailableInput
         contexts = {**external,**contexts}
+        contexts = dict(contexts)
+        for name,fields in list(contexts.items()):
+            if isinstance(fields,dict) and '_retired_demo' in fields:
+                if name.strip() != 'demo_project_expert':
+                    raise _UnavailableInput
+                retired = _scalar(fields['_retired_demo'])
+                if type(retired) is not bool:
+                    raise _UnavailableInput
+                if retired:
+                    contexts.pop(name)
         if len(contexts) > 1000:
             raise _OversizedInput
         rows = sorted(_configuration_agents(agents),key=lambda row:row['slug'])
