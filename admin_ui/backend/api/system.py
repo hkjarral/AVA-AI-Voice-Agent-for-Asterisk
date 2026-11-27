@@ -6243,6 +6243,38 @@ def _pin_retry_runner_image(tag: str) -> str:
             close()
 
 
+def _checkout_owner_command(command: str) -> str:
+    """Run trusted Git commands as the observed owner, never repair the checkout.
+
+    Custom ephemeral commands bypass run.sh. Mirror its owner drop using tools
+    already in deployed helpers; only the container's HOME/ancestors are prepared.
+    """
+    body = shlex.quote("set -euo pipefail; " + command)
+    return (
+        "set -euo pipefail; "
+        "case \"${PROJECT_ROOT:-}\" in /*) ;; *) echo 'ERR: unverified project path' >&2; exit 2;; esac; "
+        "if [ ! -d \"$PROJECT_ROOT\" ] || [ -L \"$PROJECT_ROOT\" ]; then "
+        "echo 'ERR: unverified project directory' >&2; exit 2; fi; "
+        "owner=$(stat -c '%u:%g' -- \"$PROJECT_ROOT\" 2>/dev/null "
+        "|| stat -f '%u:%g' -- \"$PROJECT_ROOT\"); "
+        "[[ \"$owner\" =~ ^[0-9]+:[0-9]+$ ]] || { echo 'ERR: unverified project owner' >&2; exit 2; }; "
+        "current=$(id -u):$(id -g); "
+        "umask 0022; "
+        "if [ \"$current\" = \"$owner\" ]; then "
+        f"exec env GIT_OPTIONAL_LOCKS=0 bash --noprofile --norc -c {body}; fi; "
+        "if [ \"${current%%:*}\" != 0 ]; then "
+        "echo 'ERR: helper user differs from project owner' >&2; exit 2; fi; "
+        "command -v gosu >/dev/null; "
+        "home=$(mktemp -d /tmp/aava-git-home.XXXXXXXXXX); "
+        "chmod 0700 \"$home\"; chown \"$owner\" \"$home\"; "
+        "parent=$(dirname \"$PROJECT_ROOT\"); while [ \"$parent\" != / ]; do "
+        "if [ -L \"$parent\" ]; then echo 'ERR: unverified project ancestor' >&2; exit 2; fi; "
+        "if ! gosu \"$owner\" test -x \"$parent\"; then chmod a+x \"$parent\"; fi; "
+        "parent=$(dirname \"$parent\"); done; "
+        f"exec gosu \"$owner\" env HOME=\"$home\" GIT_OPTIONAL_LOCKS=0 bash --noprofile --norc -c {body}"
+    )
+
+
 def _run_updater_ephemeral(
     host_project_root: str,
     *,
@@ -6362,17 +6394,16 @@ def _run_updater_ephemeral(
             pass
 
 
+_STABLE_RELEASE_TAG = re.compile(r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)")
+
+
 def _parse_semver_tag(tag: str) -> Optional[tuple[int, int, int]]:
-    tag = (tag or "").strip()
-    if not tag.startswith("v"):
+    # The whole refname must be a stable release: selected tags are later used
+    # in helper commands, and Git refnames may contain shell metacharacters.
+    match = _STABLE_RELEASE_TAG.fullmatch(tag or "")
+    if not match:
         return None
-    parts = tag[1:].split(".")
-    if len(parts) < 3:
-        return None
-    try:
-        return int(parts[0]), int(parts[1]), int(parts[2])
-    except Exception:
-        return None
+    return int(match.group(1)), int(match.group(2)), int(match.group(3))
 
 
 def _select_latest_v_tag(ls_remote_text: str) -> Optional[dict]:
@@ -6764,12 +6795,24 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" rev-parse --abbrev-ref HEAD; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" rev-parse HEAD; "
-                "git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --always --dirty; "
+                # describe --dirty refreshes/replaces the index, even with
+                # optional locks disabled. Preserve the index itself as well as
+                # running commands with the checkout owner's identity.
+                "description=$(git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --always); "
+                "dirty=0; "
+                "if git -c safe.directory=\"$PROJECT_ROOT\" diff-index --cached --no-ext-diff --no-textconv --quiet HEAD --; then :; "
+                "else code=$?; [ \"$code\" -eq 1 ] || exit \"$code\"; dirty=1; fi; "
+                # --quiet/--exit-code on diff-files considers stale stat data
+                # dirty. numstat compares contents, without refreshing the index.
+                "unstaged=$(git -c safe.directory=\"$PROJECT_ROOT\" diff-files --no-ext-diff --no-textconv --numstat --); "
+                "[ -z \"$unstaged\" ] || dirty=1; "
+                "if [ \"$dirty\" -eq 1 ]; then printf '%s-dirty\\n' \"$description\"; "
+                "else printf '%s\\n' \"$description\"; fi; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true"
             ),
             timeout_sec=30,
@@ -6844,7 +6887,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --tags origin 'refs/tags/v*'"
@@ -6899,10 +6942,12 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
     tag = latest["tag"]
     tag_sha = latest["sha"]
 
+    # Values are data, even after strict tag selection.
+    tag_refspec = shlex.quote(f"refs/tags/{tag}:refs/tags/{tag}")
     rel_cmd = (
         "cd \"$PROJECT_ROOT\"; "
-        f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin refs/tags/{tag}:refs/tags/{tag} >/dev/null 2>&1 || true; "
-        f"head='{head_sha.strip()}'; target='{tag_sha.strip()}'; "
+        f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
+        f"head={shlex.quote(head_sha.strip())}; target={shlex.quote(str(tag_sha or '').strip())}; "
         "git -c safe.directory=\"$PROJECT_ROOT\" cat-file -e \"$target^{commit}\" >/dev/null 2>&1 || { echo unknown; exit 0; }; "
         "if [ \"$head\" = \"$target\" ]; then echo equal; exit 0; fi; "
         "git -c safe.directory=\"$PROJECT_ROOT\" merge-base --is-ancestor \"$head\" \"$target\" >/dev/null 2>&1 && { echo behind; exit 0; }; "
@@ -6915,7 +6960,7 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=rel_cmd,
+            command=_checkout_owner_command(rel_cmd),
             timeout_sec=20,
             prefer_pull_ref="latest",
             allow_build=bool(build_updater),
@@ -6946,11 +6991,11 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin refs/tags/{tag}:refs/tags/{tag} >/dev/null 2>&1 || true; "
-                f"git -c safe.directory=\"$PROJECT_ROOT\" show {tag}:CHANGELOG.md 2>/dev/null || true"
+                f"git -c safe.directory=\"$PROJECT_ROOT\" fetch -q origin {tag_refspec} >/dev/null 2>&1 || true; "
+                f"git -c safe.directory=\"$PROJECT_ROOT\" show {shlex.quote(tag + ':CHANGELOG.md')} 2>/dev/null || true"
             ),
             timeout_sec=20,
             prefer_pull_ref="latest",
@@ -7001,7 +7046,7 @@ async def updates_branches(build_updater: bool = False):
             _run_updater_ephemeral,
             host_root,
             env={"PROJECT_ROOT": host_root},
-            command=(
+            command=_checkout_owner_command(
                 "set -euo pipefail; "
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" ls-remote --heads origin"

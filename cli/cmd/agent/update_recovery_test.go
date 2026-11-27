@@ -155,6 +155,54 @@ func TestUpdateRebuildAllAtSameCommit(t *testing.T) {
 	}
 }
 
+func TestManualRecoveryRetainsOldPendingIntentForNewTarget(t *testing.T) {
+	root, base, manualTarget := initRecoveryUpdateRepo(t)
+	runLocalGit(t, "checkout", "--detach", manualTarget)
+	if err := os.MkdirAll("admin_ui", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile("admin_ui/change", []byte("new target\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	runLocalGit(t, "add", "admin_ui/change")
+	runLocalGit(t, "commit", "-m", "later UI change")
+	newTarget, _ := gitRevParse("HEAD")
+	runLocalGit(t, "checkout", "--detach", manualTarget)
+	// A manual recovery can complete the old target without consuming the CLI
+	// journal. A later preview must not silently erase that recovery evidence.
+	pending := recoveryContext(root, base, manualTarget)
+	pending.composeChanged, pending.pairingTransition = true, true
+	pending.runningBeforeUpdate = map[string]bool{}
+	for _, service := range []string{"ai_engine", "admin_ui", "local_ai_server"} {
+		pending.servicesToRebuild[service] = true
+		pending.runningBeforeUpdate[service] = true
+	}
+	if err := os.MkdirAll(filepath.Dir(pendingDockerPath(root)), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := savePendingDockerActions(pending); err != nil {
+		t.Fatal(err)
+	}
+	before, _ := os.ReadFile(pendingDockerPath(root))
+	preview := recoveryContext(root, manualTarget, newTarget)
+	preview.changedFiles = []string{"admin_ui/change"}
+	if err := planDockerActions(preview); err != nil {
+		t.Fatal(err)
+	}
+	if !preview.pendingDocker || !preview.composeChanged || !preview.pairingTransition {
+		t.Fatalf("lost historical pending intent: %#v", preview)
+	}
+	for _, service := range []string{"ai_engine", "admin_ui", "local_ai_server"} {
+		if !preview.servicesToRebuild[service] || !preview.runningBeforeUpdate[service] {
+			t.Fatalf("lost pending service %s", service)
+		}
+	}
+	after, _ := os.ReadFile(pendingDockerPath(root))
+	if string(before) != string(after) {
+		t.Fatal("preview consumed the old manual-recovery journal")
+	}
+}
+
 func TestPendingSameCommitStillGuardsActiveCalls(t *testing.T) {
 	root, _, target := initRecoveryUpdateRepo(t)
 	runLocalGit(t, "reset", "--hard", target)
