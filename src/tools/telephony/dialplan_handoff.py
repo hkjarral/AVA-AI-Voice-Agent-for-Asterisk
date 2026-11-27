@@ -51,9 +51,9 @@ async def continue_to_dialplan(*, context: ToolExecutionContext, target: str,
 
     if target_exists is False or (require_valid_target and target_exists is not True):
         current = await context.get_session()
-        if current is session and session is not None and not session.cleanup_in_progress and not session.cleanup_completed:
+        if target_exists is False and current is session and session is not None and not session.cleanup_in_progress and not session.cleanup_completed:
             record_stage("requested", "dialplan handoff requested")
-            record_stage("failed", "dialplan target absent" if target_exists is False else "dialplan target unverified", source="asterisk")
+            record_stage("failed", "dialplan target absent", source="asterisk")
         logger.error(
             "Transfer dialplan target does not exist",
             call_id=context.call_id,

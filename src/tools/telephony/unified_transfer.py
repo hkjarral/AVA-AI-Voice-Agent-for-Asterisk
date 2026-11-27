@@ -699,6 +699,7 @@ class UnifiedTransferTool(Tool):
                 transfer_state={"dialplan": "blind_transferred", "extension": "transferring",
                                 "queue": "in_queue", "ringgroup": "in_ringgroup"}[transfer_type],
                 require_valid_target=transfer_type == "dialplan",
+                attempt_id=action.get("id"),
                 expected_deferred_id=None if action.get("_immediate") else action.get("id"),
             )
 

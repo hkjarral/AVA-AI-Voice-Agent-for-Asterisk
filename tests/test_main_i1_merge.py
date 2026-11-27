@@ -106,6 +106,8 @@ async def test_scoped_dialplan_handoff_keeps_one_correlated_stage_attempt(accept
     assert transfer["kind"] == "dialplan"
     assert transfer["attempt"] == 1
     assert session.transfer_destination == ("Menu" if accepted is True else None)
+    assert session.transfer_active is (accepted is not False)
+    assert session.transfer_state == (None if accepted is False else "blind_transferred")
     assert result["status"] == ("success" if accepted is True else "failed")
 
 
@@ -242,3 +244,84 @@ async def test_system_phone_history_stays_owned_by_the_minimal_gate(monkeypatch)
     session.routing_method = 'system_phone'
     await Engine.__new__(Engine)._persist_call_history(session, session.call_id)
     getter.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('validation', [None, False])
+async def test_unverified_target_is_not_a_failed_transfer_attempt(validation):
+    from types import SimpleNamespace
+    from src.tools.context import ToolExecutionContext
+    from src.tools.telephony.dialplan_handoff import continue_to_dialplan
+    store = SessionStore()
+    session = CallSession('validate-owner', 'validate-owner')
+    await store.upsert_call(session)
+    ari = SimpleNamespace(dialplan_target_exists=AsyncMock(return_value=validation),
+                          continue_in_dialplan=AsyncMock())
+    context = ToolExecutionContext(call_id=session.call_id, caller_channel_id=session.caller_channel_id,
+                                   expected_session=session, session_store=store, ari_client=ari)
+    result = await continue_to_dialplan(context=context, target='s', description='Menu',
+        transfer_type='dialplan', dialplan_context='ava-menu', transfer_state='blind_transferred', require_valid_target=True)
+    assert result['status'] == 'failed'
+    ari.continue_in_dialplan.assert_not_awaited()
+    assert not getattr(session, 'transfer_active', False)
+    transfer = session.stage_events.to_dict().get('transfer')
+    if validation is None:
+        assert transfer is None
+    else:
+        assert transfer['state'] == 'failed'
+
+
+@pytest.mark.asyncio
+async def test_immediate_transfer_preserves_its_action_correlation():
+    from types import SimpleNamespace
+    from src.tools.context import ToolExecutionContext
+    from src.tools.telephony.unified_transfer import UnifiedTransferTool
+    store = SessionStore()
+    session = CallSession('immediate-owner', 'immediate-owner')
+    await store.upsert_call(session)
+    ari = SimpleNamespace(dialplan_target_exists=AsyncMock(return_value=True),
+                          continue_in_dialplan=AsyncMock(return_value=True))
+    context = ToolExecutionContext(call_id=session.call_id, caller_channel_id=session.caller_channel_id,
+        expected_session=session, session_store=store, ari_client=ari, tool_call_id='provider-operation')
+    action = {'id': 'immediate-action', '_immediate': True, 'transfer_type': 'extension',
+              'target': '6001', 'description': 'Desk', 'dialplan_context': 'from-internal'}
+    result = await UnifiedTransferTool().commit_deferred_action(action, context)
+    assert result['status'] == 'success'
+    assert session.stage_events.transfer('extension', 'answered', evidence='correlated PBX answer', attempt_id=action['id'])
+    assert session.stage_events.to_dict()['transfer']['attempt'] == 1
+    ari.continue_in_dialplan.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_continue_in_dialplan_disables_http_redirects():
+    from src.ari_client import ARIClient
+    client = ARIClient.__new__(ARIClient)
+    client.send_command = AsyncMock(return_value={'status': 204})
+    assert await client.continue_in_dialplan('owner', context='ava-menu', extension='s', priority=2) is True
+    client.send_command.assert_awaited_once_with('POST', 'channels/owner/continue',
+        params={'context': 'ava-menu', 'extension': 's', 'priority': '2'}, allow_redirects=False)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('refusal', ['retired', 'raised'])
+async def test_deferred_store_refusal_precedes_requested_stage(monkeypatch, refusal):
+    from src.tools.context import ToolExecutionContext
+    from src.tools.telephony.deferred_transfer import build_deferred_transfer_action, store_pending_deferred_transfer
+    store = SessionStore()
+    session = CallSession('deferred-owner', 'deferred-owner')
+    replacement = CallSession(session.call_id, session.caller_channel_id)
+    await store.upsert_call(session)
+    context = ToolExecutionContext(call_id=session.call_id, expected_session=session, session_store=store, config={})
+    if refusal == 'retired':
+        await store.remove_call(session.call_id)
+        await store.upsert_call(replacement)
+    else:
+        monkeypatch.setattr(store, 'store_deferred_transfer', AsyncMock(side_effect=RuntimeError('synthetic store refusal')))
+    action = build_deferred_transfer_action(source_tool='blind_transfer', commit_tool='blind_transfer',
+        transfer_type='extension', target='6001', description='Desk')
+    with pytest.raises(RuntimeError):
+        await store_pending_deferred_transfer(context, action, session=session)
+    assert session.stage_events.to_dict().get('transfer') is None
+    assert replacement.stage_events.to_dict().get('transfer') is None
+    assert session.pending_deferred_transfer is None
+    assert replacement.pending_deferred_transfer is None
