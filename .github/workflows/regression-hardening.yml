@@ -40,6 +40,18 @@ jobs:
         run: |
           python -m compileall -q .
 
+      - name: Setup Go for offline CLI fixture tests
+        uses: actions/setup-go@v7
+        with:
+          go-version: '1.22'
+          cache-dependency-path: cli/go.sum
+
+      - name: Prepare declared Go modules for offline tests
+        working-directory: cli
+        run: |
+          go mod download
+          git diff --exit-code -- go.mod go.sum
+
       - name: Run tests with coverage
         env:
           PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/admin_ui/backend

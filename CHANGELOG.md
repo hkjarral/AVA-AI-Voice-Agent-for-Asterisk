@@ -27,6 +27,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Cold CI runners prepare the declared Go modules before offline CLI checks. Rollback source tests supply an explicit strict CLI protocol fixture while keeping the separate packaged-image test lane unchanged.
+
 - ROOT CI tests resolve the complete canonical cross-stack test dependencies and explicitly include backend imports, so preparation-report tests collect without relying on unrelated import order. Upgrade rehearsal tests include their referenced synthetic fixtures, and local Unix-socket tests use a portable short temporary path.
 
 - Recovery help directs upgrades to a corrected 7.7.6 or 8.x helper. Release checks allow the exact verified-tag placeholder only while unreleased changes remain, then require the actual release tag when finalizing the changelog.
