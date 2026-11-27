@@ -27,6 +27,10 @@ class _TooLarge(Exception):
     pass
 
 
+class _ChangedDocument(Exception):
+    pass
+
+
 def _atom(node, kind):
     if not isinstance(node, ScalarNode):
         return {'typing':'ambiguous'}
@@ -153,7 +157,7 @@ def parse_metadata(text, *, file_presence=None):
         node = loader.get_single_node()
         if node is not None:
             _node_budget(node)
-        from api.config import _safe_load_no_duplicates
+        from services.yaml_syntax import _safe_load_no_duplicates
         value = _safe_load_no_duplicates(text)
         if isinstance(node,ScalarNode) and node.tag == 'tag:yaml.org,2002:null':
             return {'schema_version':1,'source_state':'observed','document_null':True}
@@ -200,3 +204,106 @@ def parse_metadata(text, *, file_presence=None):
     finally:
         if loader is not None:
             loader.dispose()
+
+
+def _file_identity(metadata):
+    return (metadata.st_dev,metadata.st_ino,metadata.st_mode,metadata.st_uid,
+            metadata.st_gid,metadata.st_size,metadata.st_mtime_ns,metadata.st_ctime_ns)
+
+
+def _read_config_document(path):
+    import os
+    import stat
+    fd = None
+    before = None
+    metadata = None
+    result = {'schema_version':1,'source_state':'unavailable'}
+    try:
+        metadata = os.lstat(path)
+        if not stat.S_ISREG(metadata.st_mode):
+            return result
+        if metadata.st_size > MAX_INPUT_BYTES:
+            raise _TooLarge
+        fd = os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_NONBLOCK)
+        before = os.fstat(fd)
+        if _file_identity(before) != _file_identity(metadata):
+            raise _ChangedDocument
+        chunks = []
+        length = 0
+        while length <= MAX_INPUT_BYTES:
+            chunk = os.read(fd,min(65536,MAX_INPUT_BYTES+1-length))
+            if not chunk:
+                break
+            chunks.append(chunk);length += len(chunk)
+        if length > MAX_INPUT_BYTES:
+            raise _TooLarge
+        if length != before.st_size:
+            raise _ChangedDocument
+        try:
+            text = b''.join(chunks).decode('utf-8')
+        except UnicodeDecodeError:
+            result = {'schema_version':1,'source_state':'invalid'}
+        else:
+            result = parse_metadata(text)
+    except FileNotFoundError:
+        result = {'schema_version':1,'source_state':'changed' if metadata is not None else 'missing'}
+    except _ChangedDocument:
+        result = {'schema_version':1,'source_state':'changed'}
+    except _TooLarge:
+        result = {'schema_version':1,'source_state':'too_large'}
+    except (OSError,ValueError):
+        pass
+    finally:
+        if fd is not None:
+            try:
+                if before is not None and (_file_identity(before) != _file_identity(os.fstat(fd)) or _file_identity(before) != _file_identity(os.lstat(path))):
+                    result = {'schema_version':1,'source_state':'changed'}
+            except OSError:
+                result = {'schema_version':1,'source_state':'changed'}
+            os.close(fd)
+    return result
+
+
+def collect_config_documents(project_root):
+    """Child-only main/local snapshot; external collection remains unchecked."""
+    import os
+    import stat
+    from pathlib import Path
+    result = {'schema_version':1,'main':{'schema_version':1,'source_state':'unavailable'},
+              'local':{'schema_version':1,'source_state':'unavailable'},'external_state':'not_checked'}
+    directory = Path(project_root)/'config'
+    def witness(path):
+        try:
+            return _file_identity(os.lstat(path))
+        except FileNotFoundError:
+            return None
+    try:
+        before = os.lstat(directory)
+        if not stat.S_ISDIR(before.st_mode):
+            return result
+        paths = {'main':directory/'ai-agent.yaml','local':directory/'ai-agent.local.yaml'}
+        files_before = {role:witness(path) for role,path in paths.items()}
+        result['main'] = _read_config_document(directory/'ai-agent.yaml')
+        result['local'] = _read_config_document(directory/'ai-agent.local.yaml')
+        if (_file_identity(before) != _file_identity(os.lstat(directory)) or
+                files_before != {role:witness(path) for role,path in paths.items()}):
+            result['main'] = result['local'] = {'schema_version':1,'source_state':'changed'}
+        if len(json.dumps(result,allow_nan=False).encode()) > MAX_METADATA_BYTES:
+            result['main'] = result['local'] = {'schema_version':1,'source_state':'too_large'}
+    except (OSError,ValueError,TypeError):
+        return {'schema_version':1,'main':{'schema_version':1,'source_state':'unavailable'},
+                'local':{'schema_version':1,'source_state':'unavailable'},'external_state':'not_checked'}
+    return result
+
+
+def _parser_main(arguments):
+    """Fixed worker entry, called only inside the owned isolated process."""
+    import signal
+    if len(arguments) != 1:
+        return 2
+    # Also bound orphan lifetime if the serving Admin exits during observation.
+    signal.signal(signal.SIGALRM,signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_REAL,2.0)
+    result = collect_config_documents(arguments[0])
+    print(json.dumps(result,allow_nan=False,separators=(',',':')))
+    return 0

@@ -313,6 +313,21 @@ jobs:
             echo "OK: $target"
           done
 
+      - name: Setup paired parser Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: '3.11'
+
+      - name: Install paired parser dependency
+        run: |
+          python -m pip install --no-deps PyYAML==6.0.3
+          python - <<'PYTHON'
+          import os
+          import sys
+          with open(os.environ['GITHUB_ENV'], 'a') as environment:
+              environment.write(f'AAVA_PREP_TEST_PYTHON={sys.executable}\n')
+          PYTHON
+
       - name: Run CLI tests
         working-directory: cli
         run: go test ./...
