@@ -3,6 +3,7 @@ import {Link} from 'react-router-dom';
 import {createPortal} from 'react-dom';
 import {Phone, Cpu, Server, Zap, Layers, Mic, MessageSquare, Volume2, X} from 'lucide-react';
 import {FullscreenPanel} from './ui/FullscreenPanel';
+import {Toggle} from './ui/Toggle';
 import type {LiveStatusSnapshot} from '../hooks/useLiveStatus';
 import {buildTopology, visibleGroups, selectedStillPresent, callDuration, type TopologyCatalog, type RuntimeCall, type TopologyGroup, type AgentTile} from '../utils/topologyModel';
 import './SystemTopology.css';
@@ -167,7 +168,7 @@ export function SystemTopology({catalog, snapshot, isStale, canReadCalls, storag
         {!selected&&<span className="topology-follow-hint">Select an agent to follow an observed call route.</span>}
     </div>;
     return <FullscreenPanel titleNode={toolbar} headerRight={controls} headerClassName="topology-compact-header">
-        {customizing&&<fieldset className="topology-customize"><legend>Visible groups</legend>{groups.filter(g=>g.configured).map(g=><label key={g.id}><input type="checkbox" checked={!hidden.includes(g.id)} onChange={()=>changeHidden(g.id)}/>{g.name}</label>)}</fieldset>}
+        {customizing&&<fieldset className="topology-customize"><legend>Visible groups</legend>{groups.filter(g=>g.configured).map(g=><label key={g.id}><Toggle role="checkbox" checked={!hidden.includes(g.id)} onChange={()=>changeHidden(g.id)}/>{g.name}</label>)}</fieldset>}
         {(hiddenCount>0||forced.length>0)&&<p className="topology-notice">{hiddenCount>0?`${hiddenCount} groups hidden. `:''}{forced.length>0?`${forced.length} temporarily shown for active calls or required local components. `:''}<button className="underline" onClick={()=>{setHidden([]);try{localStorage.removeItem(storageKey);}catch{ /* optional */ }}}>Restore all</button></p>}
         {!fresh&&<p className="topology-notice">Last-known activity · current calls and routes are unverified; motion stopped.</p>}
         {selected&&!currentSelected&&<p className="topology-notice">Selected call is outside the current partial sample. Showing its last-known route.</p>}

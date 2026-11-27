@@ -22,8 +22,8 @@ it.each([
     render(<MemoryRouter initialEntries={['/help']}><CommandPalette /><Location /></MemoryRouter>);
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true });
     const input = screen.getByRole('textbox', { name: 'Search or ask AVA' });
-    fireEvent.change(input, { target: { value: 'Live System Topology' } });
-    const hit = screen.queryByRole('button', { name: /^Live System Topology/i });
+    fireEvent.change(input, { target: { value: 'Live Topology' } });
+    const hit = screen.queryByRole('button', { name: /^Live Topology/i });
     if (allowed) {
         expect(hit).toBeTruthy();
         fireEvent.keyDown(input, { key: 'Enter' });
