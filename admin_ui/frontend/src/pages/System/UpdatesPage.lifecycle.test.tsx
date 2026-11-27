@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import axios, { type AxiosError, type AxiosRequestConfig } from 'axios';
@@ -133,6 +133,26 @@ describe('verified stopped-job acknowledgement', () => {
     loadJob=async()=>({data:{job:pending(state,false)}});
     render(<UpdatesPage />);
     await screen.findByText('Synthetic current observation');
+    expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
+  });
+
+  it('keeps routine job reads cheap and requests reconciliation only on the explicit check',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{...failedJob,status:'running',recorded_status:'running',heartbeat_at:'2026-11-27T12:00:00Z'}}});
+    render(<UpdatesPage />);
+    fireEvent.click(await screen.findByRole('button',{name:'Check update state again'}));
+    await waitFor(()=>expect(axios.get).toHaveBeenCalledWith('/api/system/updates/jobs/old-job',expect.objectContaining({params:{reconcile:true}})));
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('links fixed metadata-only host checks when the saved record cannot be read',async()=>{
+    localStorage.setItem('aava_update_job_id','old-job');
+    loadJob=async()=>({data:{job:{job_id:'old-job',status:'unknown',recorded_status:'unknown',record_unavailable:true,
+      runner_reconciliation:{state:'unknown',can_cancel:false,detail:'Saved record unavailable'}}}});
+    render(<UpdatesPage />);
+    const link=await screen.findByRole('link',{name:'Check the unreadable record on the server'});
+    expect(link).toHaveAttribute('href',expect.stringContaining('UPGRADE_7_7_6.md#unreadable-update-record'));
+    expect(screen.getByText(/cannot automatically mark this record as stopped/)).toBeInTheDocument();
     expect(screen.queryByRole('button',{name:'Mark this update as stopped'})).not.toBeInTheDocument();
   });
 
@@ -787,5 +807,40 @@ describe('uncertain submission recovery', () => {
     expect(screen.getByRole('button', { name: 'Rollback' })).toBeEnabled();
     expect(screen.queryByText('Synthetic full browser cache')).not.toBeInTheDocument();
     expect(proceed()).toBeEnabled();
+  });
+});
+
+
+describe('cancelled jobs retain terminal recovery actions', () => {
+  it('offers and submits rollback for a cancelled job with a valid saved backup', async () => {
+    mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false);
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, status: 'cancelled' }] } });
+    render(<UpdatesPage />);
+    await check();
+    const rollback = await screen.findByRole('button', { name: 'Rollback' });
+    fireEvent.click(rollback);
+    await waitFor(() => expect(axios.post).toHaveBeenCalledWith('/api/system/updates/rollback', {
+      from_job_id: 'old-job', force_active_calls: false,
+    }));
+    expect(mocks.confirm).toHaveBeenCalled();
+  });
+
+  it.each(['pre_update_branch', 'backup_dir_rel'])('does not offer rollback when a cancelled job lacks %s', async missing => {
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, status: 'cancelled', [missing]: '' }] } });
+    render(<UpdatesPage />);
+    await check();
+    await screen.findByText('cancelled');
+    expect(screen.queryByRole('button', { name: 'Rollback' })).not.toBeInTheDocument();
+    expect(axios.post).not.toHaveBeenCalled();
+  });
+
+  it('renders a cancelled history entry as terminal rather than spinning', async () => {
+    loadHistory = async () => ({ data: { jobs: [{ ...failedJob, status: 'cancelled' }] } });
+    render(<UpdatesPage />);
+    await check();
+    const label = await screen.findByText('cancelled');
+    const row = label.closest('tr')!;
+    expect(row.querySelector('.animate-spin')).toBeNull();
+    expect(within(row).queryByRole('button', { name: 'Follow job' })).not.toBeInTheDocument();
   });
 });

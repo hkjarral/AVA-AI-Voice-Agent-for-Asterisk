@@ -78,6 +78,20 @@ def test_reconciliation_attributes_running_only_to_exact_job_evidence(setup, mat
     assert json.loads(path.read_text()) == job
 
 
+def test_positive_observation_filters_job_names_but_absence_still_checks_all_runners(setup):
+    root, _, job, client=setup
+    calls=[];admin=client.containers.get('admin_ui')
+    def listing(**kwargs):
+        calls.append(kwargs)
+        return [admin]
+    client.containers.list=listing
+    result=control.reconcile_job(root,str(root),JOB,control.state_hash(job),client=client)
+    assert result['state']=='stopped'
+    assert calls[0]['filters']=={'name':'^/?aava-(update|rollback)-'+JOB[:12]+'$'}
+    assert len(calls)==3
+    assert all('filters' not in call for call in calls[1:])
+
+
 def test_reconciliation_terminal_fast_path_does_not_claim_a_current_runner_probe(setup):
     result = cancel(setup)
     root, path, job, client = setup
@@ -213,6 +227,92 @@ def test_job_read_returns_the_concurrent_terminal_record_instead_of_stale_starti
     observed = response.json()['job']
     assert observed['status'] == 'cancelled'
     assert observed['control_version'] == control.state_hash(json.loads(path.read_text()))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('status,age,explicit,expected', [
+    ('running',5,False,False),('running',31,False,True),
+    ('running',5,True,True),('starting',5,False,True),
+])
+async def test_job_poll_only_reconciles_starting_stale_or_explicit_checks(setup, monkeypatch, status, age, explicit, expected):
+    from datetime import datetime,timezone
+    from unittest.mock import AsyncMock
+    from api import system
+    root,path,job,_=setup
+    job.update(status=status,heartbeat_at=datetime.fromtimestamp(time.time()-age,timezone.utc).isoformat())
+    path.write_text(json.dumps(job))
+    monkeypatch.setenv('PROJECT_ROOT',str(root))
+    probe=AsyncMock(return_value={'state':'unknown','can_cancel':False,'detail':'Synthetic observation'})
+    monkeypatch.setattr(system,'_reconcile_update_job',probe)
+    if explicit:
+        result=await system.updates_job(JOB,reconcile=True)
+    else:
+        result=await system.updates_job(JOB)
+    assert probe.call_count==int(expected)
+    assert ('runner_reconciliation' in result.job)==expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('kind', ['malformed','oversized','unreadable','not_mapping','empty','no_status','nonfinite','surrogate'])
+async def test_unreadable_job_has_fixed_host_guidance_without_mutation_or_daemon_probe(setup, monkeypatch, kind):
+    from api import system
+    from unittest.mock import Mock
+    import builtins
+    root,path,_,_=setup
+    if kind=='malformed':
+        path.write_text('{synthetic-private-sentinel')
+    elif kind=='oversized':
+        path.write_bytes(b'x'*(1024*1024+1))
+    elif kind=='not_mapping':
+        path.write_text('["synthetic-private-sentinel"]')
+    elif kind=='empty':
+        path.write_text('{}')
+    elif kind=='no_status':
+        path.write_text(json.dumps({'job_id':JOB}))
+    elif kind=='nonfinite':
+        path.write_text('{"job_id":"'+JOB+'","status":"running","value":NaN}')
+    elif kind=='surrogate':
+        path.write_bytes(b'{"status":"running","value":"\\ud800"}')
+    before=path.read_bytes();metadata=path.stat()
+    if kind=='unreadable':
+        original=builtins.open
+        def denied(target,*args,**kwargs):
+            if str(target)==str(path):
+                raise PermissionError('synthetic-private-sentinel')
+            return original(target,*args,**kwargs)
+        monkeypatch.setattr(builtins,'open',denied)
+    monkeypatch.setenv('PROJECT_ROOT',str(root))
+    probe=Mock(side_effect=AssertionError('unreadable identity must not be reconstructed from Docker'))
+    monkeypatch.setattr(system.docker,'from_env',probe)
+    lease=root/'.agent/updates/control.lock'
+    with lease.open('a+b') as held:
+        fcntl.flock(held,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        lease_before=lease.stat()
+        result=await system.updates_job(JOB)
+        assert result.job['record_unavailable'] is True
+        assert result.job['runner_reconciliation']['state']=='unknown'
+        assert result.job['runner_reconciliation']['can_cancel'] is False
+        assert result.job['recovery_guide']=='UPGRADE_7_7_6.md#unreadable-update-record'
+        assert 'synthetic-private-sentinel' not in json.dumps(result.job)
+        assert lease.stat()==lease_before
+    assert path.read_bytes()==before
+    assert (path.stat().st_ino,path.stat().st_mode,path.stat().st_uid,path.stat().st_gid)==(metadata.st_ino,metadata.st_mode,metadata.st_uid,metadata.st_gid)
+    probe.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_routine_poll_does_not_reuse_a_saved_runner_observation(setup, monkeypatch):
+    from api import system
+    from datetime import datetime,timezone
+    root,path,job,_=setup
+    job.update(heartbeat_at=datetime.now(timezone.utc).isoformat(),
+               runner_reconciliation={'state':'stopped','can_cancel':True})
+    path.write_text(json.dumps(job))
+    monkeypatch.setenv('PROJECT_ROOT',str(root))
+    result=await system.updates_job(JOB)
+    assert 'runner_reconciliation' not in result.job
+    assert result.job['control_version']==control.state_hash(job)
+    assert json.loads(path.read_text())==job
 
 
 def test_reconciliation_unavailable_daemon_is_unknown_not_stopped(setup):
@@ -608,6 +708,67 @@ async def test_cancelled_daemon_probe_finishes_before_releasing_lease_and_closes
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['update','rollback'])
+async def test_launch_daemon_must_match_the_short_probe_before_any_runner_request(tmp_path, monkeypatch, adequate_capacity, action):
+    from unittest.mock import Mock
+    from fastapi import HTTPException
+    system,run,source=runner_probe_setup(tmp_path,monkeypatch)
+    probe_close,launch_close=Mock(),Mock()
+    probe=SimpleNamespace(info=lambda:{'ID':DAEMON},close=probe_close)
+    launch=SimpleNamespace(info=lambda:{'ID':'different-daemon'},close=launch_close,containers=SimpleNamespace(run=run))
+    clients=iter([probe,launch])
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:next(clients))
+    with pytest.raises(HTTPException) as error:
+        if action=='update':
+            await system.updates_run(system.UpdateRunRequest(ref='main'))
+        else:
+            await system.updates_rollback(system.UpdateRollbackRequest(from_job_id=source))
+    assert error.value.status_code==500 and 'no runner was requested' in error.value.detail
+    run.assert_not_called();probe_close.assert_called_once();launch_close.assert_called_once()
+    saved=[json.loads(p.read_text()) for p in (tmp_path/'.agent/updates/jobs').glob('*.json') if p.stem!=source]
+    assert len(saved)==1 and saved[0]['status']=='failed'
+    assert 'runner_daemon_id' not in saved[0]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('stage',['construction','info'])
+async def test_cancelled_launch_client_preparation_drains_without_late_launch(tmp_path, monkeypatch, adequate_capacity, stage):
+    import asyncio
+    import threading
+    from unittest.mock import Mock
+    system,run,_=runner_probe_setup(tmp_path,monkeypatch)
+    entered=asyncio.Event();release=threading.Event();loop=asyncio.get_running_loop()
+    probe_close,launch_close=Mock(),Mock()
+    def held():
+        loop.call_soon_threadsafe(entered.set)
+        assert release.wait(2)
+    def launch_info():
+        if stage=='info': held()
+        return {'ID':DAEMON}
+    probe=SimpleNamespace(info=lambda:{'ID':DAEMON},close=probe_close)
+    launch=SimpleNamespace(info=launch_info,close=launch_close,containers=SimpleNamespace(run=run))
+    def construct(**kwargs):
+        if kwargs.get('timeout')==2: return probe
+        if stage=='construction': held()
+        return launch
+    monkeypatch.setattr(system.docker,'from_env',construct)
+    request=asyncio.create_task(system.updates_run(system.UpdateRunRequest(ref='main')))
+    try:
+        await asyncio.wait_for(entered.wait(),1)
+        request.cancel();await asyncio.sleep(0)
+        assert not request.done()
+        with pytest.raises(control.Blocked):
+            with control.file_lock(tmp_path/'.agent/updates/control.lock','held'): pass
+        release.set()
+        with pytest.raises(asyncio.CancelledError): await request
+        run.assert_not_called();probe_close.assert_called_once();launch_close.assert_called_once()
+        saved=system._find_active_update_job()
+        assert saved['recorded_status']=='starting' and 'runner_daemon_id' not in saved
+    finally:
+        release.set();await asyncio.gather(request,return_exceptions=True)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize('action', ['cancel','reconcile'])
 async def test_recovery_client_construction_does_not_block_unrelated_reads(setup, monkeypatch, action):
     import asyncio
@@ -641,6 +802,151 @@ async def test_recovery_client_construction_does_not_block_unrelated_reads(setup
     finally:
         release.set()
         await asyncio.gather(tick,return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['update','rollback'])
+async def test_separate_launch_sdk_client_allows_a_real_three_second_create(tmp_path, monkeypatch, adequate_capacity, action):
+    import http.server
+    import threading
+    from unittest.mock import Mock
+    import docker
+    from docker.constants import DEFAULT_TIMEOUT_SECONDS
+    system, _, source = runner_probe_setup(tmp_path, monkeypatch)
+    # The real SDK must not consult the operator's Docker credentials/context.
+    config = tmp_path/'docker-config'
+    config.mkdir()
+    (config/'config.json').write_text('{"auths":{}}')
+    monkeypatch.setenv('DOCKER_CONFIG',str(config))
+    paths, threads, timeouts = [], [], []
+    container_id = 'f'*64
+    class Daemon(http.server.BaseHTTPRequestHandler):
+        def log_message(self,*args):
+            pass
+        def reply(self,status,payload=None):
+            data=b'' if payload is None else json.dumps(payload).encode()
+            self.send_response(status);self.send_header('Content-Length',str(len(data)))
+            self.send_header('Content-Type','application/json');self.end_headers()
+            try:
+                self.wfile.write(data)
+            except (BrokenPipeError,ConnectionResetError):
+                pass
+        def do_GET(self):
+            paths.append(self.path)
+            if self.path.endswith('/info'):
+                self.reply(200,{'ID':DAEMON})
+            elif '/containers/' in self.path and self.path.endswith('/json'):
+                self.reply(200,{'Id':container_id,'Name':'/synthetic-runner','Config':{'Image':'synthetic-updater'},'State':{'Status':'running'}})
+            else:
+                self.reply(404,{'message':'unexpected synthetic path'})
+        def do_POST(self):
+            threads.append(threading.current_thread())
+            paths.append(self.path)
+            length=int(self.headers.get('Content-Length','0'))
+            assert length < 65536
+            self.rfile.read(length)
+            if '/containers/create' in self.path:
+                time.sleep(3)
+                self.reply(201,{'Id':container_id,'Warnings':[]})
+            elif self.path.endswith('/start'):
+                self.reply(204)
+            else:
+                self.reply(404,{'message':'unexpected synthetic path'})
+    server=http.server.ThreadingHTTPServer(('127.0.0.1',0),Daemon)
+    serving=threading.Thread(target=server.serve_forever,daemon=True)
+    serving.start()
+    def factory(**kwargs):
+        timeout=kwargs.get('timeout',DEFAULT_TIMEOUT_SECONDS)
+        timeouts.append(timeout)
+        return docker.DockerClient(base_url='http://127.0.0.1:'+str(server.server_port),version='1.45',timeout=timeout)
+    monkeypatch.setattr(system.docker,'from_env',factory)
+    try:
+        started=time.monotonic()
+        if action == 'update':
+            result=await system.updates_run(system.UpdateRunRequest(ref='main'))
+        else:
+            result=await system.updates_rollback(system.UpdateRollbackRequest(from_job_id=source))
+        assert time.monotonic()-started >= 3
+        assert result.job_id
+        assert timeouts == [2,DEFAULT_TIMEOUT_SECONDS]
+        assert sum('/containers/create' in path for path in paths) == 1
+        assert sum(path.endswith('/start') for path in paths) == 1
+        assert sum(path.endswith('/info') for path in paths) == 2
+    finally:
+        server.shutdown();server.server_close();serving.join(2)
+        for thread in threads:
+            thread.join(4)
+        assert not serving.is_alive() and all(not thread.is_alive() for thread in threads)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('action', ['update','rollback'])
+@pytest.mark.parametrize('write_number', [1,2])
+async def test_reservation_and_daemon_fsync_do_not_block_other_reads(tmp_path, monkeypatch, adequate_capacity, action, write_number):
+    import asyncio
+    import threading
+    system, run, source = runner_probe_setup(tmp_path, monkeypatch)
+    client=SimpleNamespace(info=lambda:{'ID':DAEMON},containers=SimpleNamespace(run=run),close=lambda:None)
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:client)
+    entered, release=threading.Event(),threading.Event()
+    writes, progressed=[],[]
+    original=system._write_update_job_marker
+    def write(job_id,value):
+        writes.append(value['status'])
+        if len(writes)==write_number:
+            entered.set();progressed.append(release.wait(0.5))
+        original(job_id,value)
+    monkeypatch.setattr(system,'_write_update_job_marker',write)
+    async def read():
+        while not entered.is_set():
+            await asyncio.sleep(0)
+        assert isinstance((await system.updates_history()).jobs,list)
+        release.set()
+    task=asyncio.create_task(read())
+    try:
+        if action=='update':
+            await system.updates_run(system.UpdateRunRequest(ref='main'))
+        else:
+            await system.updates_rollback(system.UpdateRollbackRequest(from_job_id=source))
+        await asyncio.wait_for(task,1)
+        assert progressed==[True]
+        run.assert_called_once()
+    finally:
+        release.set();await asyncio.gather(task,return_exceptions=True)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize('write_number', [1,2])
+async def test_cancellation_during_fsync_drains_the_write_under_lease_without_late_launch(tmp_path, monkeypatch, adequate_capacity, write_number):
+    import asyncio
+    import threading
+    system, run, _=runner_probe_setup(tmp_path, monkeypatch)
+    client=SimpleNamespace(info=lambda:{'ID':DAEMON},containers=SimpleNamespace(run=run),close=lambda:None)
+    monkeypatch.setattr(system.docker,'from_env',lambda **kwargs:client)
+    entered=asyncio.Event();release=threading.Event();loop=asyncio.get_running_loop()
+    writes=[];original=system._write_update_job_marker
+    def write(job_id,value):
+        writes.append(value['status'])
+        if len(writes)==write_number:
+            loop.call_soon_threadsafe(entered.set)
+            assert release.wait(2)
+        original(job_id,value)
+    monkeypatch.setattr(system,'_write_update_job_marker',write)
+    request=asyncio.create_task(system.updates_run(system.UpdateRunRequest(ref='main')))
+    try:
+        await asyncio.wait_for(entered.wait(),1)
+        request.cancel();await asyncio.sleep(0)
+        assert not request.done()
+        with pytest.raises(control.Blocked):
+            with control.file_lock(tmp_path/'.agent/updates/control.lock','held'):
+                pass
+        release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        run.assert_not_called()
+        assert system._find_active_update_job()['recorded_status']=='starting'
+    finally:
+        release.set();await asyncio.gather(request,return_exceptions=True)
 
 
 @pytest.mark.asyncio

@@ -141,7 +141,8 @@ def _matching_running(attrs, job_id: str, host_root: str) -> bool:
 def _observe_matching_runner(client, root: Path, host_root: str, job: dict, deadline: float) -> bool:
     daemon = _prove_installation(client, root, host_root, deadline, recorded_daemon=job.get('runner_daemon_id'))
     try:
-        rows = client.containers.list(all=True, limit=1001, sparse=True)
+        rows = client.containers.list(all=True, limit=1001, sparse=True,
+            filters={'name': '^/?aava-(update|rollback)-' + job['job_id'][:12] + '$'})
         _within_budget(deadline)
         if len(rows) > 1000:
             raise Blocked('Docker returned too many containers to verify this job safely.')

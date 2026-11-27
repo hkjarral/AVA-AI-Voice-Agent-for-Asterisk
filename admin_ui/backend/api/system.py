@@ -3991,14 +3991,30 @@ def _read_update_job(job_id: str) -> tuple[dict, str, str]:
     job: dict
     if os.path.exists(state_path):
         try:
-            with open(state_path, "r", encoding="utf-8") as f:
-                job = json.load(f) or {}
+            import stat
+            metadata = os.lstat(state_path)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_size > 1024 * 1024:
+                raise ValueError("Unsupported update record")
+            with open(state_path, "rb") as f:
+                raw = f.read(1024 * 1024 + 1)
+            if len(raw) > 1024 * 1024:
+                raise ValueError("Oversized update record")
+            job = json.loads(raw)
+            if (not isinstance(job, dict) or job.get("job_id", job_id) != job_id
+                    or not isinstance(job.get("status"), str) or not job["status"]):
+                raise ValueError("Unrecognized update record")
+            # Reject non-JSON numbers and invalid Unicode before either hashing
+            # or serializing the public projection.
+            json.dumps(job, ensure_ascii=False, allow_nan=False).encode("utf-8")
         except Exception:
-            job = {"job_id": job_id, "status": "unknown"}
+            job = {"job_id": job_id, "status": "unknown", "record_unavailable": True,
+                   "recovery_guide": "UPGRADE_7_7_6.md#unreadable-update-record"}
     else:
         job = {"job_id": job_id, "status": "running"}
     job.setdefault("job_id", job_id)
     job["control_version"] = update_job_control.state_hash(job)
+    # Runner evidence is a current server observation, never saved authority.
+    job.pop("runner_reconciliation", None)
     job["recorded_status"] = job.get("status")
 
     if _is_update_job_stale(job, state_path=state_path, log_path=log_path):
@@ -4009,6 +4025,22 @@ def _read_update_job(job_id: str) -> tuple[dict, str, str]:
             "failure_reason": "job heartbeat/log output stopped before completion",
         }
     return job, state_path, log_path
+
+
+def _needs_update_reconciliation(job: dict, explicit: bool) -> bool:
+    status = str(job.get("recorded_status") or job.get("status") or "unknown").lower()
+    if job.get("record_unavailable") or status in _UPDATE_TERMINAL_STATUSES:
+        return False
+    if explicit or status == "starting":
+        return True
+    if status == "running":
+        heartbeat = _parse_update_dt(job.get("heartbeat_at"))
+        try:
+            age = time.time() - heartbeat.timestamp()
+            return heartbeat.tzinfo is None or not 0 <= age <= 30
+        except (AttributeError, ValueError, OverflowError, OSError):
+            return True
+    return False
 
 
 def _find_active_update_job() -> Optional[dict]:
@@ -5740,14 +5772,37 @@ def _record_runner_daemon(job_id: str, daemon_id: str) -> None:
 
 
 async def _prepare_update_runner_client(job_id: str):
-    client = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
+    probe = await _update_docker_io(docker.from_env, timeout=2, discard=_close_update_client)
     try:
-        observed = await _update_docker_io(client.info)
-        _record_runner_daemon(job_id, observed.get("ID"))
+        observed = await _update_docker_io(probe.info)
+        daemon_id = observed.get("ID")
+        if not isinstance(daemon_id, str) or not daemon_id:
+            raise RuntimeError("Cannot verify runner daemon identity")
+    finally:
+        await _update_docker_io(_close_update_client, probe)
+    # A short readiness-probe timeout must not govern create/start. Those SDK
+    # requests use their ordinary timeout, including after an image build.
+    client = await _update_docker_io(docker.from_env, discard=_close_update_client)
+    try:
+        launch_daemon = await _update_docker_io(client.info)
+        if launch_daemon.get("ID") != daemon_id:
+            raise RuntimeError("Runner Docker daemon changed before launch")
+        await _update_docker_io(_record_runner_daemon, job_id, daemon_id)
         return client
     except BaseException:
         await _update_docker_io(_close_update_client, client)
         raise
+
+
+def _reserve_update_job(job_id=None, payload=None):
+    """Keep the local lock and durable spool I/O together in one worker."""
+    with _update_job_lock():
+        active_job = _find_active_update_job()
+        if active_job:
+            raise HTTPException(409,
+                f"Another update job is already running: {active_job.get('job_id') or 'unknown'}")
+        if payload is not None:
+            _write_update_job_marker(job_id, payload)
 
 
 
@@ -5787,50 +5842,39 @@ async def updates_run(body: UpdateRunRequest):
     ref = _validate_git_ref(body.ref or "main")
     local_changes = _validate_update_local_changes(body.local_changes)
     cli_path = _validate_cli_install_path(body.cli_install_path)
-    with _update_job_lock():
-        active_job = _find_active_update_job()
-        if active_job:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Another update job is already running: {active_job.get('job_id') or 'unknown'}",
-            )
+    await _update_docker_io(_reserve_update_job)
     await updates_plan(
         ref=ref, include_ui=body.include_ui, checkout=body.checkout,
         local_changes=local_changes,
     )
     job_id = uuid.uuid4().hex
 
-    with _update_job_lock():
-        active_job = _find_active_update_job()
-        if active_job:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Another update job is already running: {active_job.get('job_id') or 'unknown'}",
-            )
-        try:
-            from datetime import datetime, timezone
+    try:
+        from datetime import datetime, timezone
 
-            log_path = os.path.join(_updates_jobs_dir(), f"{job_id}.log")
-            payload = {
-                "job_id": job_id,
-                "status": "starting",
-                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "finished_at": None,
-                "include_ui": bool(body.include_ui),
-                "exit_code": None,
-                "log_path": log_path,
-                "ref": ref,
-                "checkout": bool(body.checkout),
-                "local_changes": local_changes,
-                "update_cli_host": bool(body.update_cli_host),
-                "cli_install_path": cli_path,
-                "repo_root": host_root,
-                "force_active_calls": bool(body.force_active_calls),
-            }
-            _write_update_job_marker(job_id, payload)
-        except Exception as e:
-            logger.exception("Failed to reserve update job: %s", e)
-            raise HTTPException(status_code=500, detail="Failed to reserve update job")
+        log_path = os.path.join(_updates_jobs_dir(), f"{job_id}.log")
+        payload = {
+            "job_id": job_id,
+            "status": "starting",
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "finished_at": None,
+            "include_ui": bool(body.include_ui),
+            "exit_code": None,
+            "log_path": log_path,
+            "ref": ref,
+            "checkout": bool(body.checkout),
+            "local_changes": local_changes,
+            "update_cli_host": bool(body.update_cli_host),
+            "cli_install_path": cli_path,
+            "repo_root": host_root,
+            "force_active_calls": bool(body.force_active_calls),
+        }
+        await _update_docker_io(_reserve_update_job, job_id, payload)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Failed to reserve update job: %s", e)
+        raise HTTPException(status_code=500, detail="Failed to reserve update job")
     # Stable releases can use published updater images; branch/main/custom targets build
     # the updater from local source so branch-specific updater changes are exercised.
     prefer_pull = _updater_prefer_pull_ref_for_update_target(ref)
@@ -5844,11 +5888,11 @@ async def updates_run(body: UpdateRunRequest):
             source_ref=None if prefer_pull else ref,
         )
     except HTTPException as e:
-        _mark_update_job_failed(job_id, str(e.detail))
+        await _update_docker_io(_mark_update_job_failed, job_id, str(e.detail))
         raise
     except Exception as e:
         logger.exception("Failed to prepare updater image: %s", e)
-        _mark_update_job_failed(job_id, "Failed to prepare updater image")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to prepare updater image")
         raise HTTPException(status_code=500, detail="Failed to prepare updater image") from e
 
     name = f"aava-update-{job_id[:12]}"
@@ -5878,11 +5922,11 @@ async def updates_run(body: UpdateRunRequest):
     try:
         client = await _prepare_update_runner_client(job_id)
     except Exception:
-        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to verify runner daemon before launch")
         raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
 
     try:
-        client.containers.run(
+        await _update_docker_io(client.containers.run,
             tag,
             environment=env,
             volumes=volumes,
@@ -5957,48 +6001,43 @@ async def updates_rollback(body: UpdateRollbackRequest):
 
     job_id = uuid.uuid4().hex
 
-    with _update_job_lock():
-        active_job = _find_active_update_job()
-        if active_job:
-            raise HTTPException(
-                status_code=409,
-                detail=f"Another update job is already running: {active_job.get('job_id') or 'unknown'}",
-            )
-        try:
-            log_path = os.path.join(jobs_dir, f"{job_id}.log")
-            payload = {
-                "job_id": job_id,
-                "type": "rollback",
-                "rollback_from_job_id": from_job_id,
-                "status": "starting",
-                "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "finished_at": None,
-                "include_ui": include_ui,
-                "update_cli_host": update_cli_host,
-                "cli_install_path": cli_install_path,
-                "exit_code": None,
-                "log_path": log_path,
-                "repo_root": host_root,
-                "force_active_calls": force_active_calls,
-            }
-            if pre_update_branch:
-                payload["ref"] = pre_update_branch
-                payload["pre_update_branch"] = pre_update_branch
-            if backup_dir_rel:
-                payload["backup_dir_rel"] = backup_dir_rel
-            _write_update_job_marker(job_id, payload)
-        except Exception as e:
-            logger.exception("Failed to reserve rollback job: %s", e)
-            raise HTTPException(status_code=500, detail="Failed to reserve rollback job")
+    try:
+        log_path = os.path.join(jobs_dir, f"{job_id}.log")
+        payload = {
+            "job_id": job_id,
+            "type": "rollback",
+            "rollback_from_job_id": from_job_id,
+            "status": "starting",
+            "started_at": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "finished_at": None,
+            "include_ui": include_ui,
+            "update_cli_host": update_cli_host,
+            "cli_install_path": cli_install_path,
+            "exit_code": None,
+            "log_path": log_path,
+            "repo_root": host_root,
+            "force_active_calls": force_active_calls,
+        }
+        if pre_update_branch:
+            payload["ref"] = pre_update_branch
+            payload["pre_update_branch"] = pre_update_branch
+        if backup_dir_rel:
+            payload["backup_dir_rel"] = backup_dir_rel
+        await _update_docker_io(_reserve_update_job, job_id, payload)
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.exception("Failed to reserve rollback job: %s", e)
+        raise HTTPException(status_code=500, detail="Failed to reserve rollback job")
 
     try:
         tag = await asyncio.to_thread(_ensure_updater_image_for_ref, host_root, tag, prefer_pull_ref=None, allow_build=True)
     except HTTPException as e:
-        _mark_update_job_failed(job_id, str(e.detail))
+        await _update_docker_io(_mark_update_job_failed, job_id, str(e.detail))
         raise
     except Exception as e:
         logger.exception("Failed to prepare updater image for rollback: %s", e)
-        _mark_update_job_failed(job_id, "Failed to prepare updater image")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to prepare updater image")
         raise HTTPException(status_code=500, detail="Failed to prepare updater image") from e
 
     name = f"aava-rollback-{job_id[:12]}"
@@ -6025,11 +6064,11 @@ async def updates_rollback(body: UpdateRollbackRequest):
     try:
         client = await _prepare_update_runner_client(job_id)
     except Exception:
-        _mark_update_job_failed(job_id, "Failed to verify runner daemon before launch")
+        await _update_docker_io(_mark_update_job_failed, job_id, "Failed to verify runner daemon before launch")
         raise HTTPException(status_code=500, detail="Failed to verify runner daemon before launch; no runner was requested") from None
 
     try:
-        client.containers.run(
+        await _update_docker_io(client.containers.run,
             tag,
             environment=env,
             volumes=volumes,
@@ -6223,7 +6262,7 @@ async def updates_history(limit: int = 10):
 
 
 @router.get("/updates/jobs/{job_id}", response_model=UpdateJobResponse)
-async def updates_job(job_id: str):
+async def updates_job(job_id: str, reconcile: bool = False):
     job_id_raw = (job_id or "").strip()
     if not job_id_raw:
         raise HTTPException(status_code=400, detail="Invalid job_id format")
@@ -6239,7 +6278,10 @@ async def updates_job(job_id: str):
         raise HTTPException(status_code=404, detail="Update job not found")
 
     job, _state_path, log_path = _read_update_job(job_id)
-    if str(job.get("recorded_status") or job.get("status") or "unknown").lower() not in _UPDATE_TERMINAL_STATUSES:
+    if job.get("record_unavailable"):
+        job["runner_reconciliation"] = {"state": "unknown", "can_cancel": False,
+            "detail": "This saved update record cannot be read. Keep it and its locks unchanged; follow the host recovery checks."}
+    elif _needs_update_reconciliation(job, reconcile):
         observation = await _reconcile_update_job(job)
         if observation.get("state") == "terminal":
             refreshed, _state_path, log_path = _read_update_job(job_id)

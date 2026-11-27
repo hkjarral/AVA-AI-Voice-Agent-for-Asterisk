@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { FormSelect } from './FormComponents';
 import { copyTextToClipboard } from '../../utils/clipboard';
 import {
     ownershipRecoveryStage,
@@ -43,23 +44,20 @@ export function UpdateOwnershipNotice({ targetRef }: { targetRef?: string }) {
                 Use 7.7.6 for the first hop, or 8.x for the major upgrade. If none is available,
                 stop and get upgrade help; do not use the v7.7.5 script or substitute main.
             </p>
-            <label className="block">
-                Recovery target
-                <select
-                    aria-label="Recovery target"
-                    value={stage ?? ''}
-                    onChange={event => {
-                        const value = event.target.value;
-                        setStage(value === '7.7.6' || value === '8' ? value : null);
-                        setCopied(false);
-                    }}
-                    className="ml-2 rounded border border-border bg-background p-2"
-                >
-                    <option value="">Choose the release you were updating to</option>
-                    <option value="7.7.6">7.7.6 first hop</option>
-                    <option value="8">8.x major upgrade</option>
-                </select>
-            </label>
+            <FormSelect
+                label="Recovery target"
+                value={stage ?? ''}
+                options={[
+                    { value: '', label: 'Choose the release you were updating to' },
+                    { value: '7.7.6', label: '7.7.6 first hop' },
+                    { value: '8', label: '8.x major upgrade' },
+                ]}
+                onChange={event => {
+                    const value = event.target.value;
+                    setStage(value === '7.7.6' || value === '8' ? value : null);
+                    setCopied(false);
+                }}
+            />
             {template && (
                 <>
                     <p>

@@ -107,12 +107,16 @@ const isOwnershipRefusalResponse = (error: unknown) => {
   const info = describeApiError(error);
   return info.kind === 'http' && ownershipRefusal(info.detail);
 };
-const InterruptedUpdateGuidance = () => <p>
+const InterruptedUpdateGuidance = ({unreadable=false}:{unreadable?:boolean}) => unreadable ? <p>
+  AVA cannot automatically mark this record as stopped. Keep its JSON, logs, locks and backups unchanged. On the original server, follow the metadata-only checks with the same Docker user and context.{' '}
+  <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_7_7_6.md#unreadable-update-record"
+    target="_blank" rel="noreferrer" className="text-primary underline">Check the unreadable record on the server</a>.
+</p> : <p>
   Do not repeat this update while its state is unconfirmed. Check Docker access and follow the same job in Recent Runs. If it stays unconfirmed,{' '}
   <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_7_7_6.md#follow-an-interrupted-update"
     target="_blank" rel="noreferrer" className="text-primary underline">Follow interrupted update recovery</a>.
 </p>;
-const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale']);
+const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'stale', 'cancelled']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
   Boolean(job?.pre_update_branch) &&
@@ -447,7 +451,7 @@ const UpdatesPage = () => {
     const request=startRead('job');
     if (!request) return null;
     try {
-      const response=await axios.get<UpdateJobResponse>(`/api/system/updates/jobs/${owner.id}`,{signal:request.signal,timeout:15000});
+      const response=await axios.get<UpdateJobResponse>(`/api/system/updates/jobs/${owner.id}`,{params:{reconcile:true},signal:request.signal,timeout:15000});
       if (!request.isCurrent()||activeJobView.current!==owner) return null;
       setJob(response.data.job);setLogTail(response.data.log_tail||'');
       return response.data.job;
@@ -1158,12 +1162,12 @@ const UpdatesPage = () => {
             </div>
           )}
 
-          {unfinishedJob && job?.runner_reconciliation && <section role="status" className="space-y-2 rounded-md border border-border p-3 text-sm">
-            <h3 className="font-medium">{job.runner_reconciliation.state==='running'?'Update still in progress':job.runner_reconciliation.state==='stopped'?'Update status unconfirmed':'Cannot confirm update state'}</h3>
-            <p>{job.runner_reconciliation.detail}</p>
-            {unconfirmedJob&&<InterruptedUpdateGuidance/>}
+          {unfinishedJob && <section role="status" className="space-y-2 rounded-md border border-border p-3 text-sm">
+            <h3 className="font-medium">{!job?.runner_reconciliation?'Latest updater report':job.runner_reconciliation.state==='running'?'Update still in progress':job.runner_reconciliation.state==='stopped'?'Update status unconfirmed':'Cannot confirm update state'}</h3>
+            <p>{job?.runner_reconciliation?.detail||'Follow this saved job. Use the check below if you need a fresh runner observation.'}</p>
+            {unconfirmedJob&&<InterruptedUpdateGuidance unreadable={job?.record_unavailable===true}/>}
             <button type="button" onClick={()=>{void refreshObservedJob();}} disabled={actionPending} className="rounded-md border border-border px-3 py-2 hover:bg-accent">Check update state again</button>
-            {job.runner_reconciliation.state==='stopped'&&job.runner_reconciliation.can_cancel===true&&job.control_version&&
+            {job?.runner_reconciliation?.state==='stopped'&&job.runner_reconciliation.can_cancel===true&&job.control_version&&
               <button type="button" onClick={markUpdateStopped} disabled={actionPending} className="ml-2 rounded-md border border-border px-3 py-2 hover:bg-accent">Mark this update as stopped</button>}
             {cancelError&&<p role="alert" className="text-destructive">{cancelError}</p>}
           </section>}
@@ -1252,7 +1256,7 @@ const UpdatesPage = () => {
                           <span className="inline-flex items-center gap-1 text-primary">
                             <CheckCircle2 className="w-4 h-4" /> success
                           </span>
-                        ) : ['failed', 'validation_failed', 'stale'].includes(st) ? (
+                        ) : ['failed', 'validation_failed', 'stale', 'cancelled'].includes(st) ? (
                           <span className="inline-flex items-center gap-1 text-destructive">
                             <XCircle className="w-4 h-4" /> {st.replace(/_/g, ' ')}
                           </span>
