@@ -94,7 +94,7 @@ def test_inconsistent_agent_census_cannot_be_presented_as_readable_and_ready(cou
 
 
 def test_reports_do_not_share_mutable_actions_or_count_values():
-    source={'config_agents':observed('agents_readable',counts={'agents':1,'active_agents':1,'default_agents':1})}
+    source={'config_agents':observed('config_agents_compatible',counts={'agents':1,'active_agents':1,'default_agents':1})}
     result=report.build_report(source)
     item(result,'server')['actions'].append('private-sentinel')
     item(result,'config_agents')['counts']['agents']=100
@@ -106,7 +106,7 @@ def test_reports_do_not_share_mutable_actions_or_count_values():
 def test_fixed_reason_and_action_codes_never_echo_arbitrary_source_fields():
     sentinel = 'synthetic-private-value-' + 'x'*20000
     result = report.build_report({'server':observed(sentinel, detail=sentinel, path=sentinel),
-        'config_agents':observed('agents_readable',counts={'agents':2,'active_agents':2,'default_agents':1},
+        'config_agents':observed('config_agents_compatible',counts={'agents':2,'active_agents':2,'default_agents':1},
             prompt=sentinel, raw_rows=[sentinel], password=sentinel, provider_url=sentinel)})
     encoded = json.dumps(result,allow_nan=False)
     assert sentinel not in encoded and len(encoded.encode()) < 16384
@@ -128,7 +128,7 @@ def test_partial_or_even_complete_internal_observations_do_not_write_or_offer_a_
     result = report.build_report({
         'server':observed('server_available'), 'ownership':observed('ownership_matches'),
         'accounts':observed('accounts_readable',counts={'accounts':1,'disabled_accounts':0,'password_change_required':0}),
-        'config_agents':observed('agents_readable',counts={'agents':1,'active_agents':1,'default_agents':1}),
+        'config_agents':observed('config_agents_compatible',counts={'agents':1,'active_agents':1,'default_agents':1}),
         'active_calls':observed('calls_idle',reachable=True,counts={'active_calls':0}),
         'backup':observed('backup_verified'), 'target':observed('target_resolved'),
     })
@@ -176,7 +176,8 @@ def family(path, *, content=True):
 
 def census(path, *, worker=False):
     observation=report._observe_agents(path,STAMP) if worker else report.observe_agents(path,checked_at=STAMP)
-    return item(report.build_report({'config_agents':observation}),'config_agents')
+    # This helper tests the partial census protocol, not the final report item.
+    return observation
 
 
 def test_real_committed_wal_rows_are_current_and_only_fixed_census_columns_are_queried(tmp_path,monkeypatch):
@@ -497,13 +498,19 @@ def test_account_reader_isolated_bounded_and_has_no_bootstrap_side_effects(tmp_p
     if kind=='symlink':
         saved=tmp_path/'saved.json';path.rename(saved);path.symlink_to(saved)
     if kind=='oversized':path.write_bytes(b'x'*(256*1024+1))
-    before={p.name:(p.lstat(),p.read_bytes() if p.is_file() else None) for p in tmp_path.iterdir()}
+    def inventory():
+        # Logical reads may update access time, including this fixture's own
+        # read_bytes. Bind every business/file identity field and exact bytes.
+        fields=('st_dev','st_ino','st_mode','st_uid','st_gid','st_nlink','st_size','st_mtime_ns','st_ctime_ns')
+        return {p.name:(tuple(getattr(p.lstat(),field) for field in fields),p.read_bytes() if p.is_file() else None)
+                for p in tmp_path.iterdir()}
+    before=inventory()
     result=report.observe_accounts(path,checked_at=STAMP)
     projected=item(report.build_report({'accounts':result}),'accounts')
     if kind=='valid':assert projected['reason']=='accounts_readable' and projected['counts']['accounts']==1
     elif kind=='oversized':assert projected['reason']=='input_too_large' and projected['checked_at'] is None
     else:assert projected['reason']=='accounts_unavailable' and projected['state']=='not_observed'
-    assert {p.name:(p.lstat(),p.read_bytes() if p.is_file() else None) for p in tmp_path.iterdir()}==before
+    assert inventory()==before
     assert 'private' not in json.dumps(projected)
 
 

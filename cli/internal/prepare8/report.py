@@ -26,6 +26,12 @@ REASONS = {
                  'accounts_need_review': ('attention', ('review_accounts',)),
                  'accounts_unavailable': ('not_observed', ('review_accounts',))},
     'config_agents': {'agents_readable': ('pass', ()),
+                      'config_agents_compatible': ('pass', ()),
+                      'config_inputs_unavailable': ('not_observed', ('review_settings',)),
+                      'config_metadata_ambiguous': ('not_observed', ('review_settings',)),
+                      'config_route_unresolved': ('attention', ('review_settings',)),
+                      'config_credentials_missing': ('attention', ('review_settings',)),
+                      'config_credentials_unavailable': ('not_observed', ('review_settings',)),
                       'agents_missing': ('attention', ('review_agents',)),
                       'agents_older_schema': ('attention', ('review_agents',)),
                       'legacy_import_pending': ('attention', ('review_agents',)),
@@ -65,7 +71,7 @@ def _unavailable(name, stamp=None):
             'checked_at': stamp}
 
 
-def _item(name, value):
+def _item(name, value, *, census_component=False):
     if not isinstance(value, dict):
         return _unavailable(name)
     if value.get('state') == 'not_checked' and value.get('reason') in (
@@ -76,6 +82,11 @@ def _item(name, value):
     rule = REASONS[name].get(value.get('reason')) if isinstance(value.get('reason'), str) else None
     if not rule or value.get('state') != rule[0] or stamp is None:
         return _unavailable(name, stamp)
+    # A readable census is only one component of configuration compatibility.
+    # Never present its success as the final configuration/Agents Pass.
+    if name == 'config_agents' and value['reason'] == 'agents_readable' and not census_component:
+        return {'id':name,'state':'not_observed','reason':'config_inputs_unavailable',
+                'actions':['review_settings'],'checked_at':stamp}
     counts = value.get('counts', {})
     if not isinstance(counts, dict):
         return _unavailable(name, stamp)
@@ -92,7 +103,7 @@ def _item(name, value):
             return _unavailable(name, stamp)
         if (value['reason'] == 'calls_idle') != (number == 0):
             return _unavailable(name, stamp)
-    if name == 'config_agents' and value['reason'] == 'agents_readable':
+    if name == 'config_agents' and value['reason'] in ('agents_readable','config_agents_compatible'):
         total, active, default = (selected.get(key) for key in
                                   ('agents', 'active_agents', 'default_agents'))
         if total is None or active is None or default != 1 or not 1 <= active <= total:
@@ -228,7 +239,7 @@ def _check_family(path, before, handles):
             raise _ChangedInput
 
 
-def _agent_rows(connection, total_deadline):
+def _agent_query(connection, total_deadline):
     deadline = [0.0]
     def expired():
         return time.monotonic() >= deadline[0]
@@ -243,6 +254,11 @@ def _agent_rows(connection, total_deadline):
         if len(rows) > limit:
             raise _OversizedInput
         return rows
+    return query
+
+
+def _agent_rows(connection, total_deadline):
+    query = _agent_query(connection,total_deadline)
     query('PRAGMA query_only=ON', 0)
     query('BEGIN', 0)
     tables = query("SELECT type FROM sqlite_schema WHERE name='agents' LIMIT 2", 1)
@@ -308,30 +324,49 @@ def _observe_agents(path, checked_at):
     return result
 
 
-def _collect_process(argv):
+def _collect_process(argv, payload=None):
     """One bounded child, no inherited credentials/FDs, no stderr projection."""
-    process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+    if payload is not None and (not isinstance(payload,bytes) or len(payload) > 256 * 1024):
+        raise _OversizedInput
+    process = subprocess.Popen(argv, stdin=subprocess.PIPE if payload is not None else subprocess.DEVNULL, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, close_fds=True, start_new_session=True,
         env={'PATH': os.defpath, 'LC_ALL': 'C'})
     selector = None
     output = bytearray()
     deadline = time.monotonic() + PROCESS_SECONDS
     completed = False
+    sent = 0
     try:
         selector = selectors.DefaultSelector()
-        selector.register(process.stdout, selectors.EVENT_READ)
+        selector.register(process.stdout, selectors.EVENT_READ,'output')
+        if payload:
+            os.set_blocking(process.stdin.fileno(),False)
+            selector.register(process.stdin,selectors.EVENT_WRITE,'input')
+        elif payload is not None:
+            process.stdin.close()
         while selector.get_map():
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise _UnavailableInput
-            if not selector.select(remaining):
+            events = selector.select(remaining)
+            if not events:
                 raise _UnavailableInput
-            data = os.read(process.stdout.fileno(), min(4096, MAX_OUTPUT_BYTES + 1 - len(output)))
-            output.extend(data)
-            if len(output) > MAX_OUTPUT_BYTES:
-                raise _UnavailableInput
-            if not data:
-                selector.unregister(process.stdout)
+            for key,_ in events:
+                if key.data == 'input':
+                    try:
+                        sent += os.write(process.stdin.fileno(),payload[sent:sent+4096])
+                    except BlockingIOError:
+                        continue
+                    if sent == len(payload):
+                        selector.unregister(process.stdin)
+                        process.stdin.close()
+                    continue
+                data = os.read(process.stdout.fileno(), min(4096, MAX_OUTPUT_BYTES + 1 - len(output)))
+                output.extend(data)
+                if len(output) > MAX_OUTPUT_BYTES:
+                    raise _UnavailableInput
+                if not data:
+                    selector.unregister(process.stdout)
         if process.wait(timeout=max(0.001, deadline - time.monotonic())) != 0:
             raise _UnavailableInput
         completed = True
@@ -339,6 +374,8 @@ def _collect_process(argv):
     finally:
         if selector is not None:
             selector.close()
+        if process.stdin is not None and not process.stdin.closed:
+            process.stdin.close()
         # A signal/timeout must reap the owned child; no background census remains.
         if not completed:
             try:
@@ -360,7 +397,7 @@ def _collect_observation(mode, name, path, checked_at):
         value = json.loads(raw)
         if not isinstance(value, dict) or set(value) != {'schema_version', 'observation'} or value['schema_version'] != 1:
             raise _UnavailableInput
-        selected = _item(name, value['observation'])
+        selected = _item(name, value['observation'],census_component=(mode == '--agents'))
         selected.pop('id')
         return selected
     except (OSError, ValueError, TypeError, subprocess.SubprocessError, _UnavailableInput):
@@ -683,12 +720,426 @@ def combine_config_metadata(main, local):
         return {'source_state':'unavailable'}
 
 
+# These are the same finite implementation identities accepted by the existing
+# runtime. No arbitrary suffix prefix becomes a recognized implementation.
+_FULL_AGENT_KINDS = frozenset(('local','deepgram','openai_realtime','google_live','elevenlabs_agent','grok'))
+_MODULAR_ROLE_KINDS = {
+    'stt':frozenset(('local','openai','google','deepgram','groq','azure')),
+    'llm':frozenset(('local','ollama','openai','google','telnyx','telenyx','minimax')),
+    'tts':frozenset(('local','openai','google','deepgram','groq','azure','elevenlabs','cambai','fishaudio')),
+}
+
+
+class _AmbiguousMetadata(Exception):
+    pass
+
+
+def _scalar(token, *, default=None):
+    if token == {'typing':'ambiguous'}:
+        raise _AmbiguousMetadata
+    if token is None:
+        return default
+    if not isinstance(token,dict) or set(token) != {'value'}:
+        raise _UnavailableInput
+    return token['value']
+
+
+def _configuration_sources(inputs):
+    if (not isinstance(inputs,dict) or set(inputs) != {'schema_version','main','local','external','environment'}
+            or type(inputs['schema_version']) is not int or inputs['schema_version'] != 1):
+        raise _UnavailableInput
+    for role in ('main','local'):
+        value = inputs[role]
+        if (not isinstance(value,dict) or type(value.get('schema_version')) is not int or value['schema_version'] != 1):
+            raise _UnavailableInput
+        if value.get('source_state') == 'observed':
+            _config_metadata_model(value)
+        elif set(value) != {'schema_version','source_state'} or value.get('source_state') not in ('changed','too_large','missing','unavailable','invalid'):
+            raise _UnavailableInput
+        elif value['source_state'] == 'changed':
+            raise _ChangedInput
+        elif value['source_state'] == 'too_large':
+            raise _OversizedInput
+    for role in ('external','environment'):
+        value = inputs[role]
+        if (not isinstance(value,dict) or type(value.get('schema_version')) is not int or value['schema_version'] != 1):
+            raise _UnavailableInput
+        if value.get('source_state') in ('changed','too_large') and set(value) == {'schema_version','source_state'}:
+            raise _ChangedInput if value['source_state'] == 'changed' else _OversizedInput
+        if value.get('source_state') != 'observed':
+            raise _UnavailableInput
+    external,environment = inputs['external'],inputs['environment']
+    if set(external) != {'schema_version','source_state','contexts'} or set(environment) != {'schema_version','source_state','values'}:
+        raise _UnavailableInput
+    external_model = _config_metadata_model({'schema_version':1,'source_state':'observed','contexts':external['contexts']})
+    if not isinstance(external_model.get('contexts'),dict) or external_model['contexts'] == {'typing':'ambiguous'}:
+        raise _UnavailableInput
+    values = environment['values']
+    if (not isinstance(values,dict) or len(values) > 256
+            or any(not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None
+                   or type(value) not in (bool,type(None)) for name,value in values.items())):
+        raise _UnavailableInput
+    return external_model['contexts'],values
+
+
+def _configuration_agents(agents):
+    if (not isinstance(agents,dict) or set(agents) != {'source_state','migration_complete','rows'}
+            or agents['source_state'] != 'observed' or type(agents['migration_complete']) is not bool
+            or not isinstance(agents['rows'],list)):
+        raise _UnavailableInput
+    if len(agents['rows']) > MAX_COUNT:
+        raise _OversizedInput
+    rows = agents['rows']
+    for row in rows:
+        if (not isinstance(row,dict) or set(row) != {'slug','active','default','provider','pipeline'}
+                or not isinstance(row['slug'],str) or re.fullmatch(r'[a-z0-9_]{1,64}',row['slug']) is None
+                or type(row['active']) is not bool or type(row['default']) is not bool):
+            raise _UnavailableInput
+        for field in ('provider','pipeline'):
+            value = row[field]
+            if value is not None and (not isinstance(value,str) or value and re.fullmatch(r'[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}',value) is None):
+                raise _UnavailableInput
+    return rows
+
+
+def _required_provider(model, name, environment, *, role=None, options=None):
+    providers = model.get('providers')
+    if not isinstance(providers,dict) or providers == {'typing':'ambiguous'}:
+        return 'config_metadata_ambiguous'
+    provider = providers.get(name)
+    if not isinstance(provider,dict):
+        return 'config_route_unresolved'
+    enabled = _scalar(provider.get('enabled'),default=True)
+    if type(enabled) is not bool:
+        return 'config_metadata_ambiguous'
+    if not enabled:
+        return 'config_route_unresolved'
+    kind = _scalar(provider.get('type'))
+    if role is None:
+        if any(name.endswith('_'+slot) for slot in ('stt','llm','tts')):
+            return 'config_route_unresolved'
+        if kind in (None,'full') and name in _FULL_AGENT_KINDS:
+            kind = name
+        if kind not in _FULL_AGENT_KINDS:
+            return 'config_metadata_ambiguous'
+    else:
+        if not name.endswith('_'+role) or not name[:-len(role)-1]:
+            return 'config_metadata_ambiguous'
+        if isinstance(kind,str):
+            kind = kind.lower()
+        if kind in (None,'full','modular','stt','llm','tts'):
+            suffix = '_'+role
+            kind = name[:-len(suffix)] if name.endswith(suffix) else None
+        if kind == 'deepgram_flux':
+            kind = 'deepgram'
+        if kind not in _MODULAR_ROLE_KINDS[role]:
+            return 'config_metadata_ambiguous'
+        capabilities = provider.get('capabilities')
+        if capabilities is not None:
+            if not isinstance(capabilities,list) or role not in [_scalar(token) for token in capabilities]:
+                return 'config_metadata_ambiguous'
+    selected = provider
+    # Canonical OpenAI roles inherit the existing enabled shared block. Custom
+    # instances do not borrow another instance's credentials or configuration.
+    if role is not None and kind == 'openai' and name in ('openai_stt','openai_llm','openai_tts'):
+        base = providers.get('openai')
+        if isinstance(base,dict) and _scalar(base.get('enabled'),default=True) is True:
+            selected = _merge_config_metadata(base,selected)
+    # Registration consumes provider/base settings only. Pipeline options do
+    # not rescue a factory the runtime has already refused to register.
+    presence = _provider_credential_presence(kind,selected,environment,role=role,name=name)
+    if role is None and presence == 'missing' and any(selected.get(field) == {'endpoint_configured':True} for field in ('base_url','ws_url')):
+        presence = 'unknown'
+    failure = _credential_failure(presence)
+    if failure:
+        return failure
+    if role is not None and kind == 'fishaudio':
+        # Actual hydration additionally requires reference_id. This metadata
+        # protocol has no qualified witness for it, so cannot certify admission.
+        return 'config_metadata_ambiguous'
+    if role is not None and options and 'api_key' in options and kind not in ('local','ollama'):
+        if kind != 'openai':
+            # Other adapters have distinct option composition rules, not a
+            # generic provider secret-resolution fallback. Do not guess them.
+            return 'config_metadata_ambiguous'
+        return _credential_failure(_option_key_presence(options['api_key'],environment))
+    return None
+
+
+def _credential_failure(presence):
+    return {'present':None,'not_required':None,'missing':'config_credentials_missing',
+            'unknown':'config_credentials_unavailable'}[presence]
+
+
+def _provider_credential_presence(kind,selected,environment,*,role,name):
+    effective_environment = environment
+    source = selected.get('api_key')
+    explicit_environment = (selected.get('api_key_env') is not None or
+        isinstance(source,dict) and set(source) == {'environment','default_present'})
+    if role == 'llm' and kind in ('openai','google','telnyx','telenyx','minimax') and not explicit_environment:
+        # Match configured-LLM registration's actual legacy_env_names. A custom
+        # OpenAI instance uses its prefix, not an unrelated OPENAI_API_KEY.
+        # Keep explicit selectors/references in the original environment map;
+        # the instance fact replaces only the legacy-fallback lookup.
+        instance_env = name.rsplit('_',1)[0].upper()+'_API_KEY'
+        candidates = [environment.get(instance_env)]
+        if kind != 'openai':
+            candidates.append(environment.get(_CREDENTIAL_ENV[kind]))
+        fact = True if True in candidates else False if all(value is False for value in candidates) else None
+        effective_environment = {**environment,_CREDENTIAL_ENV[kind]:fact}
+    presence = credential_presence(kind,selected,effective_environment)
+    if presence == 'missing' and kind in ('google','google_live') and environment.get('GOOGLE_APPLICATION_CREDENTIALS') is not False:
+        presence = 'unknown'
+    return presence
+
+
+def _option_key_presence(token,environment):
+    # Actual OpenAI STT/LLM/TTS .get composition preserves an explicit empty
+    # option. It does not retry provider file/env/default secret resolution.
+    if token is None:
+        return 'missing'
+    if isinstance(token,dict) and set(token) == {'literal_present'} and type(token['literal_present']) is bool:
+        return 'present' if token['literal_present'] else 'missing'
+    if isinstance(token,dict) and set(token) == {'environment','default_present'}:
+        fact = environment.get(token['environment'])
+        if fact is True or token['default_present'] is True:
+            return 'present'
+        return 'missing' if fact is False else 'unknown'
+    return 'unknown'
+
+
+def _required_route(model,row,environment):
+    pipeline = row['pipeline']
+    target = row['provider'] or _scalar(model.get('default_provider'))
+    pipelines = model.get('pipelines')
+    if not pipeline:
+        providers = model.get('providers')
+        provider = providers.get(target) if isinstance(providers,dict) else None
+        if isinstance(provider,dict):
+            kind = _scalar(provider.get('type'),default=target)
+            if kind == 'full' and target in _FULL_AGENT_KINDS:
+                kind = target
+            if kind in _FULL_AGENT_KINDS and not any(target.endswith('_'+slot) for slot in ('stt','llm','tts')):
+                enabled = _scalar(provider.get('enabled'),default=True)
+                if type(enabled) is not bool:
+                    return 'config_metadata_ambiguous'
+                if enabled:
+                    # Engine assignment bypasses the automatic pipeline only
+                    # for a selected monolithic provider in its registry.
+                    return _required_provider(model,target,environment)
+        active = _scalar(model.get('active_pipeline'))
+        if active:
+            pipeline = active
+        elif pipelines:
+            # Runtime chooses the first valid declaration. Metadata is sorted
+            # and has no qualified order/validity proof, so never guess it.
+            return 'config_metadata_ambiguous'
+        elif target in _MODULAR_ROLE_KINDS['llm'] | _MODULAR_ROLE_KINDS['stt'] | _MODULAR_ROLE_KINDS['tts']:
+            # Runtime may generate a default modular pipeline. This protocol
+            # does not observe that normalization/admission result yet.
+            return 'config_metadata_ambiguous'
+        elif target:
+            return _required_provider(model,target,environment)
+        else:
+            return 'config_route_unresolved'
+    if not isinstance(pipelines,dict) or pipelines == {'typing':'ambiguous'}:
+        return 'config_metadata_ambiguous'
+    entry = pipelines.get(pipeline)
+    if entry is not None and not isinstance(entry,dict) or pipeline not in pipelines:
+        return 'config_route_unresolved'
+    entry = entry or {}
+    if _scalar(entry.get('enabled'),default=True) is not True:
+        return 'config_metadata_ambiguous'
+    hint = _scalar(entry.get('provider_shorthand')) or _scalar(entry.get('provider')) or _scalar(model.get('default_provider'))
+    options = entry.get('options') or {}
+    if not isinstance(options,dict):
+        return 'config_metadata_ambiguous'
+    for role in ('stt','llm','tts'):
+        component = _scalar(entry.get(role),default=hint+'_'+role if hint else None)
+        if not isinstance(component,str):
+            return 'config_metadata_ambiguous'
+        failure = _required_provider(model,component,environment,role=role,options=options.get(role))
+        if failure:
+            return failure
+    return None
+
+
+def assess_configuration(inputs, agents, *, checked_at):
+    """Canonical complete metadata aggregate; never a migration or provider call.
+
+    Agent routing facts are internal to the owned report child. Only counts and
+    fixed codes leave this function; a readable census alone is insufficient.
+    """
+    try:
+        external,environment = _configuration_sources(inputs)
+        combined = combine_config_metadata(inputs['main'],inputs['local'])
+        state = combined['source_state']
+        if state == 'changed':
+            raise _ChangedInput
+        if state == 'too_large':
+            raise _OversizedInput
+        if state == 'invalid':
+            return _observation('config_invalid',checked_at)
+        if state != 'observed':
+            raise _UnavailableInput
+        model = combined['model']
+        contexts = model.get('contexts') or {}
+        if not isinstance(contexts,dict) or contexts == {'typing':'ambiguous'}:
+            raise _UnavailableInput
+        contexts = {**external,**contexts}
+        if len(contexts) > 1000:
+            raise _OversizedInput
+        rows = sorted(_configuration_agents(agents),key=lambda row:row['slug'])
+        counts = {'agents':len(rows),'active_agents':sum(row['active'] for row in rows),
+                  'default_agents':sum(row['default'] for row in rows),'legacy_contexts':len(contexts),
+                  'slug_collisions':len(rows)-len({row['slug'] for row in rows})}
+        if not rows and not agents['migration_complete'] and contexts:
+            # Match the actual runtime's slug normalization without moving its
+            # store constructor or importing any migration/write path.
+            slugs = [re.sub(r'_+','_',re.sub(r'[^a-z0-9_]+','_',name.strip().lower().replace('-','_')).strip('_')[:64]) for name in contexts]
+            counts['slug_collisions'] = len(slugs)-len(set(slugs))
+            reason = 'agent_slug_collisions' if counts['slug_collisions'] else 'legacy_import_pending'
+            return _observation(reason,checked_at,counts)
+        if not rows:
+            return _observation('agents_missing',checked_at,counts)
+        if counts['slug_collisions']:
+            return _observation('agent_slug_collisions',checked_at,counts)
+        if counts['default_agents'] != 1 or not any(row['active'] and row['default'] for row in rows):
+            return _observation('config_invalid',checked_at,counts)
+        for row in rows:
+            if row['active']:
+                failure = _required_route(model,row,environment)
+                if failure:
+                    return _observation(failure,checked_at,counts)
+        return _observation('config_agents_compatible',checked_at,counts)
+    except _ChangedInput:
+        return _unchecked('input_changed')
+    except _OversizedInput:
+        return _unchecked('input_too_large')
+    except _AmbiguousMetadata:
+        return _observation('config_metadata_ambiguous',checked_at)
+    except (TypeError,ValueError,KeyError,RecursionError,_UnavailableInput):
+        return _observation('config_inputs_unavailable',checked_at)
+
+
+def _agent_configuration(connection,deadline):
+    query = _agent_query(connection,deadline)
+    marker = query("SELECT type FROM sqlite_schema WHERE name='schema_migrations' LIMIT 2",1)
+    if marker != [('table',)]:
+        raise _UnavailableInput
+    migrated = query("SELECT typeof(version) FROM schema_migrations WHERE version=1 LIMIT 2",1)
+    if migrated not in ([],[('integer',)]):
+        raise _UnavailableInput
+    # SQLite extracts only bounded route metadata. Never transport extra_json,
+    # prompts, names, tools, policies or arbitrary JSON into Python/output.
+    safe_extra = """CASE WHEN is_active=1 AND typeof(extra_json)='text'
+        AND length(CAST(extra_json AS BLOB))<=8192 AND extra_json!=''
+        THEN CASE WHEN json_valid(extra_json) THEN CASE WHEN json_type(extra_json)='object'
+        THEN extra_json END END END"""
+    sql = """SELECT slug,is_active,is_default,
+        CASE WHEN is_active=0 THEN '' WHEN typeof(provider)='text' AND length(CAST(provider AS BLOB))<=128 THEN provider END,
+        CASE WHEN is_active=0 OR extra_json IS NULL OR extra_json='' THEN 'empty'
+             WHEN typeof(extra_json)!='text' THEN 'invalid'
+             WHEN length(CAST(extra_json AS BLOB))>8192 THEN 'oversized'
+             WHEN json_valid(extra_json)=0 THEN 'invalid'
+             WHEN json_type(extra_json)!='object' THEN 'invalid' ELSE 'object' END,
+        json_type("""+safe_extra+""",'$.pipeline'),
+        CASE WHEN json_type("""+safe_extra+""",'$.pipeline')='text'
+             AND length(CAST(json_extract("""+safe_extra+""",'$.pipeline') AS BLOB))<=128
+             THEN json_extract("""+safe_extra+""",'$.pipeline') END
+        FROM agents LIMIT """+str(MAX_COUNT+1)
+    rows = []
+    for slug,active,default,provider,state,pipeline_type,pipeline in query(sql,MAX_COUNT):
+        if state == 'oversized':
+            raise _OversizedInput
+        if (state == 'invalid' or provider is None or pipeline_type not in (None,'null','text')
+                or pipeline_type == 'text' and pipeline is None):
+            raise _UnavailableInput
+        rows.append({'slug':slug,'active':bool(active),'default':bool(default),
+                     'provider':provider,'pipeline':pipeline})
+    return {'source_state':'observed','migration_complete':bool(migrated),'rows':rows}
+
+
+def _observe_configuration(path,checked_at,inputs):
+    handles = []
+    before = None
+    connection = None
+    result = _observation('config_inputs_unavailable',checked_at)
+    try:
+        deadline = time.monotonic()+COLLECTION_SECONDS
+        before = _family_witness(path,handles)
+        connection = sqlite3.connect(Path(path).absolute().as_uri()+'?mode=ro',
+            uri=True,timeout=.25,isolation_level=None)
+        reason,counts = _agent_rows(connection,deadline)
+        if reason not in ('agents_readable','agents_missing'):
+            result = _observation(reason,checked_at,counts)
+        else:
+            facts = _agent_configuration(connection,deadline)
+            result = assess_configuration(inputs,facts,checked_at=checked_at)
+        if time.monotonic() >= deadline:
+            raise _UnavailableInput
+    except _OversizedInput:
+        result = _unchecked('input_too_large')
+    except _ChangedInput:
+        result = _unchecked('input_changed')
+    except (sqlite3.Error,OSError,TypeError,ValueError,_UnavailableInput):
+        result = _observation('config_inputs_unavailable',checked_at)
+    finally:
+        if connection is not None:
+            connection.close()
+        if before is not None:
+            try:
+                _check_family(path,before,handles)
+            except _OversizedInput:
+                result = _unchecked('input_too_large')
+            except (_ChangedInput,_UnavailableInput,OSError):
+                result = _unchecked('input_changed')
+        for fd in handles:
+            os.close(fd)
+    return result
+
+
+def observe_configuration(path,inputs,*,checked_at=None):
+    """Internal serving-safe configuration aggregate; always owns a child."""
+    stamp = _timestamp(checked_at) if checked_at is not None else datetime.datetime.now(datetime.timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    try:
+        if stamp is None:
+            raise _UnavailableInput
+        # Validate the whitelist before stdin: source text/unknown fields never
+        # enter even this owned child. No HTTP body supplies these inputs.
+        _configuration_sources(inputs)
+        payload = json.dumps(inputs,allow_nan=False,separators=(',',':')).encode()
+        raw = _collect_process([sys.executable,'-I','-B',str(Path(__file__).resolve()),
+            '--configuration',os.fspath(path),'--checked-at',stamp],payload)
+        value = json.loads(raw)
+        if not isinstance(value,dict) or set(value) != {'schema_version','observation'} or type(value['schema_version']) is not int or value['schema_version'] != 1:
+            raise _UnavailableInput
+        selected = _item('config_agents',value['observation']);selected.pop('id')
+        return selected
+    except _ChangedInput:
+        return _unchecked('input_changed')
+    except _OversizedInput:
+        return _unchecked('input_too_large')
+    except (OSError,TypeError,ValueError,RecursionError,subprocess.SubprocessError,_UnavailableInput):
+        return _observation('config_inputs_unavailable',stamp)
+
+
 def _main():
     # A fixed internal protocol, not a shell command or a source-data exporter.
-    readers = {'--agents': _observe_agents, '--accounts': _observe_accounts}
+    readers = {'--agents': _observe_agents, '--accounts': _observe_accounts,'--configuration':_observe_configuration}
     if len(sys.argv) != 5 or sys.argv[1] not in readers or sys.argv[3] != '--checked-at' or _timestamp(sys.argv[4]) is None:
         return 2
-    result = readers[sys.argv[1]](sys.argv[2], sys.argv[4])
+    if sys.argv[1] == '--configuration':
+        raw = sys.stdin.buffer.read(256 * 1024+1)
+        if len(raw)>256 * 1024:
+            return 2
+        try:
+            inputs = json.loads(raw)
+        except (ValueError,RecursionError):
+            return 2
+        result = _observe_configuration(sys.argv[2],sys.argv[4],inputs)
+    else:
+        result = readers[sys.argv[1]](sys.argv[2], sys.argv[4])
     encoded = json.dumps({'schema_version': 1, 'observation': result}, allow_nan=False, separators=(',', ':'))
     if len(encoded.encode()) > MAX_OUTPUT_BYTES:
         return 2

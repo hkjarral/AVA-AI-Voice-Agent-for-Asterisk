@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Shared preparation-report projection and bounded, isolated read-only Agent census; this partial component does not certify upgrade readiness or create preparation records.
 - Added preparation metadata adapters for existing native YAML parsers, with preserved override uncertainty and value-free legacy account-format/credential-presence reporting. Upgrade readiness remains separate.
 - Preparation configuration reads share the existing strict YAML parser in a bounded, cancellable child, with combined-source change detection and explicit paired-parser CI coverage. This internal component does not expose a preparation action or certify readiness.
+- Internal preparation aggregation now distinguishes an Agent census from combined configuration compatibility, checks observed migration/routing/credential metadata in an isolated reader, and keeps unknown facts separate from failures. Full collectors and the preparation API/command remain separate.
 - Preparation status presentation with plain reasons, next steps and checked times; live page integration, backup actions and owner acceptance remain separate.
 - Conversation completion destinations for `hangup_call.next_step`, global/Agent Admin controls, opt-in survey guidance, and custom dialplan destinations for mid-call blind transfers (#904). Existing calls retain farewell-and-hangup defaults; uncertain redirects preserve caller ownership.
 
