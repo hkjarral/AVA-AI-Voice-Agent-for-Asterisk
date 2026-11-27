@@ -21,6 +21,34 @@ def zip_bytes(members):
     return stream.getvalue()
 
 
+def namespaced_docx():
+    """A synthetic Word table with OPC content types and document relationships."""
+    word = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    package = "http://schemas.openxmlformats.org/package/2006/relationships"
+    types = "http://schemas.openxmlformats.org/package/2006/content-types"
+    declaration = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+    document = declaration + f'''<w:document xmlns:w="{word}" xmlns:r="{office}"><w:body>
+        <w:p><w:r><w:t>Fixture document</w:t></w:r></w:p>
+        <w:tbl><w:tblPr><w:tblW w:w="0" w:type="auto"/></w:tblPr>
+        <w:tblGrid><w:gridCol w:w="2400"/></w:tblGrid><w:tr><w:tc>
+        <w:tcPr><w:tcW w:w="2400" w:type="dxa"/></w:tcPr>
+        <w:p><w:r><w:t>Value</w:t></w:r></w:p></w:tc></w:tr></w:tbl>
+        <w:sectPr><w:pgSz w:w="12240" w:h="15840"/>
+        <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>
+        </w:sectPr></w:body></w:document>'''
+    return zip_bytes({
+        "[Content_Types].xml": declaration + f'''<Types xmlns="{types}">
+            <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+            <Default Extension="xml" ContentType="application/xml"/>
+            <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+            </Types>''',
+        "_rels/.rels": declaration + f'<Relationships xmlns="{package}"><Relationship Id="rId1" Type="{office}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/document.xml": document,
+        "word/_rels/document.xml.rels": declaration + f'<Relationships xmlns="{package}"/>',
+    })
+
+
 def pdf(lines, grid=False):
     commands = [f"BT /F1 12 Tf {x} {y} Td ({s}) Tj ET" for x, y, s in lines]
     if grid:
@@ -117,6 +145,14 @@ class PackagedConversionTests(UploadFixture, unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result.status, "ok", result.refusal)
         self.assertIn("Value", result.markdown)
         self.assertTrue(any("table" in w.lower() for w in result.warnings))
+
+    async def test_docx_namespace_with_complete_opc_package(self):
+        doc = namespaced_docx()
+        result = await self.preview(doc)
+        self.assertEqual((result.kind, result.status), ("docx", "ok"), result.refusal)
+        self.assertIn("Fixture document", result.markdown)
+        self.assertIn("Value", result.markdown)
+        self.assertTrue(any("table" in warning.lower() for warning in result.warnings))
 
     async def test_xlsx_saved_values_and_source_rows(self):
         from openpyxl import Workbook

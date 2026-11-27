@@ -166,6 +166,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- CI test environments now combine the complete declared root and Admin requirements with explicit root pin precedence. DOCX preview pins the compatible XML parser and tests a complete Word package. Recovery help requires a corrected release helper; release checks allow its verified-tag placeholder only with unreleased changes and require the actual tag when cutting a release.
+
 - Optional bot compatibility tests retain real scheduler and Core delivery coverage through an offline JSON process boundary, with the required component license headers.
 
 - Conversation completion and dialplan transfers retain attempt-scoped call stages and owner-fenced history. Unverified targets remain unattempted, and immediate transfers preserve their original action correlation. Delayed hangup evidence updates its original conversation row without changing a later conversation on the same PBX channel.

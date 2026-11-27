@@ -41,8 +41,11 @@ usage() {
 Usage:
   sudo bash scripts/update-recover.sh [options]
 
-Recommended for a stuck release upgrade (only after v7.7.5 is published):
-  AAVA_RECOVERY_REF=v7.7.5
+For a stuck upgrade, use a verified corrected 7.7.6 or 8.x release or RC tag
+from the upgrade guide. Choose 7.7.6 for the first hop or 8.x for the major hop.
+Do not use the v7.7.5 script or substitute main. If no corrected tag is
+available, stop and get upgrade help. Replace the placeholder before running:
+  AAVA_RECOVERY_REF=REPLACE_WITH_VERIFIED_RELEASE_OR_RC_TAG
   AAVA_RECOVERY_STATUS=0
   AAVA_RECOVERY_SCRIPT="$(mktemp)" &&
     curl -fsSL "https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/${AAVA_RECOVERY_REF}/scripts/update-recover.sh" -o "${AAVA_RECOVERY_SCRIPT}" &&
@@ -50,11 +53,6 @@ Recommended for a stuck release upgrade (only after v7.7.5 is published):
   AAVA_RECOVERY_STATUS=$?
   rm -f "${AAVA_RECOVERY_SCRIPT:-}"
   ( exit "${AAVA_RECOVERY_STATUS}" )
-
-Before publication, use the latest published release guide for stable recovery.
-Authorized pre-release evaluation may set AAVA_RECOVERY_REF=main after the target
-backup prerequisite (#775) merges and main passes CI. This is development code;
-never silently substitute main for an unavailable release tag.
 
 Options:
   --repo PATH                  AAVA checkout path (default: current Git checkout, then /opt/Asterisk-AI-Voice-Agent)

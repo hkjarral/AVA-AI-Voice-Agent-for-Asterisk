@@ -208,6 +208,7 @@ remains visible in the validation matrix rather than being rewritten as a pass.
 ## Documentation Checklist (current release)
 
 - [ ] `python3 scripts/check_release_docs.py` passes on the frozen release head
+- [ ] In the release commit that finalizes `CHANGELOG.md` and empties `[Unreleased]`, replace the recovery help's verified-tag placeholder with the exact release being cut. Run the release-doc checker before tagging; after publication, verify that tag's raw recovery-script URL serves those corrected bytes.
 - [ ] `docs/INSTALLATION.md` contains the target release, exact pinned recovery commands, Compose preflight, and partial-deployment recovery path
 - [ ] After publishing the corrected 8.0 release or RC tag, state that exact tag in the [ownership recovery section](UPGRADE_8.md#update-file-ownership) and the Updates ownership notice and copy template. Verify `https://raw.githubusercontent.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/<TAG>/scripts/update-recover.sh` serves the corrected script from that tag before recommending it.
 - [ ] `docs/MIGRATION.md` marks the target release as shipped and describes its operator-visible migration/compatibility boundaries
