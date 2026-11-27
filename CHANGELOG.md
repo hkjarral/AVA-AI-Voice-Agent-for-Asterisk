@@ -165,6 +165,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Dashboard loads call summaries independently from Agent configuration checks, so a slow or failed Agent check no longer hides available history. Configuration reads use compiled safe YAML parsing when available and reuse validated data until either file changes, while preserving strict errors and independent caller copies.
 
 - Dashboard and setup status avoid redundant configuration reads and validation while preserving YAML errors, local override deletions, and immediate visibility of edits.
+- Update submissions show confirmed ownership refusals directly instead of treating them as an uncertain runner launch, preserving the recovery notice and unrelated in-progress jobs. Failed-build retries retain only the exact ownership diagnostic; unrelated retry errors keep their existing guidance.
+
+- Update recovery refuses shared files and unsafe ownership links before changing that repair phase. Updates and the upgrade guide explain host recovery for older rootful Docker installations whose files belong to a normal user.
+
 - Update status checks no longer report binary files with unchanged contents as modified after timestamp-only changes.
 - Update status checks run Git as the checkout owner and preserve the index while reading local changes and fetching release tags, preventing privileged metadata writes from blocking the next Web update preview.
 - Update checks consider only stable release tags in the exact `vX.Y.Z` form and pass tag and commit values to helper commands as quoted data.

@@ -6452,6 +6452,19 @@ def _select_latest_v_tag(ls_remote_text: str) -> Optional[dict]:
     return None
 
 
+def _update_ownership_refusal_line(output: Optional[str]) -> Optional[str]:
+    """Return only an exact runner ownership diagnostic, never surrounding output."""
+    if not isinstance(output, str):
+        return None
+    match = re.search(
+        r"(?:^|\r?\n)(ERR: checkout owner UID [0-9]+ differs from "
+        r"(?:Git metadata|updater state) owner UID (?:[0-9]+|unknown) "
+        r"at [^\r\n]+; use host CLI recovery)(?:\r?\n|$)",
+        output,
+    )
+    return match.group(1) if match else None
+
+
 def _update_plan_failure_detail(
     *,
     host_root: str,
@@ -7138,10 +7151,13 @@ async def updates_plan(
     if retry_binding is not None:
         import json
         env["AAVA_UPDATE_RETRY_BINDING"] = json.dumps(retry_binding.model_dump(), separators=(",", ":"))
-        check_code, _ = await asyncio.to_thread(_run_updater_ephemeral, host_root,
+        check_code, check_output = await asyncio.to_thread(_run_updater_ephemeral, host_root,
             env=env, command='cd "$PROJECT_ROOT" && exec /usr/local/bin/agent update-retry-check', timeout_sec=30,
             prepared_image=retry_image, require_local_image=True)
         if check_code != 0:
+            ownership_refusal = _update_ownership_refusal_line(check_output)
+            if ownership_refusal:
+                raise HTTPException(409, ownership_refusal)
             raise HTTPException(409, "The prepared runner cannot verify this exact failed-build retry. Use host recovery or a new normal update preview.")
     # Capture stdout only so JSON output isn't polluted by installer/self-update hints on stderr.
     code, out = await asyncio.to_thread(
@@ -7156,6 +7172,9 @@ async def updates_plan(
         require_local_image=retry_binding is not None,
     )
     if code != 0 and retry_binding is not None:
+        ownership_refusal = _update_ownership_refusal_line(out)
+        if ownership_refusal:
+            raise HTTPException(409, ownership_refusal)
         raise HTTPException(409, "Retry preview no longer matches the failed build. No checkout or application build was started; use a new normal update preview.")
     if code != 0:
         raise HTTPException(

@@ -8,6 +8,7 @@ import { useConfirmDialog } from '../../hooks/useConfirmDialog';
 import { ConfigSection } from '../../components/ui/ConfigSection';
 import { ConfigCard } from '../../components/ui/ConfigCard';
 import { copyTextToClipboard, extractUpdateRecoveryCommands } from '../../utils/clipboard';
+import { ownershipRefusal, OWNERSHIP_RECOVERY_TEMPLATE } from '../../utils/updateOwnershipRecovery';
 
 type UpdateAvailable = boolean | null;
 interface PlanQuery {
@@ -103,6 +104,12 @@ const isUncertainSubmission = (error: unknown) => {
   const { status } = describeApiError(error);
   return status === undefined || status === 409 || status >= 500;
 };
+// A captured guard refusal is definitive even when the API uses HTTP 500.
+// Network failures and unrelated server errors still need receipt recovery.
+const isOwnershipRefusalResponse = (error: unknown) => {
+  const info = describeApiError(error);
+  return info.kind === 'http' && ownershipRefusal(info.detail);
+};
 const ROLLBACK_ELIGIBLE_STATUSES = new Set(['failed', 'validation_failed', 'cancelled']);
 const canRollbackJob = (job: any, st?: string) =>
   ROLLBACK_ELIGIBLE_STATUSES.has((st || String(job?.status || '')).toLowerCase()) &&
@@ -111,6 +118,38 @@ const canRollbackJob = (job: any, st?: string) =>
 
 const canRetryBuild = (source: any) => source?.status === 'failed' && source?.build_retry?.available === true &&
   source?.build_retry?.binding?.source_job_id === source?.job_id;
+
+const OwnershipRecoveryNotice = () => {
+  const [copied, setCopied] = useState(false);
+  const copyTemplate = async () => {
+    if (!await copyTextToClipboard(OWNERSHIP_RECOVERY_TEMPLATE)) {
+      window.prompt('Copy recovery command template:', OWNERSHIP_RECOVERY_TEMPLATE);
+      return;
+    }
+    setCopied(true);
+  };
+  return <section role="note" aria-label="Update file ownership recovery" className="space-y-2 text-sm">
+    <h3 className="font-medium">Update file permissions need attention</h3>
+    <p>Some update files belong to a different Linux account than this installation.</p>
+    <ol className="list-decimal space-y-1 pl-5">
+      <li>Keep new calls paused and confirm that the previous update has stopped.</li>
+      <li>Follow the guide and run its recovery steps in an SSH terminal on the AVA server.</li>
+      <li>Keep the recovery directory and check the result before trying another update.</li>
+    </ol>
+    <p>Replace both placeholders with the verified corrected 8.x release or RC tag and your confirmed installation path. This template stops until you replace them. Use the corrected published 8.x or RC tag specified by the guide. If none is available, stop and get upgrade help; do not use the v7.7.5 script or substitute main.</p>
+    <details>
+      <summary className="cursor-pointer">Recovery command template</summary>
+      <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{OWNERSHIP_RECOVERY_TEMPLATE}</pre>
+    </details>
+    <button type="button" onClick={copyTemplate} className="rounded-md border border-border px-3 py-2 hover:bg-accent">
+      {copied ? 'Template copied' : 'Copy recovery command template'}
+    </button>
+    <a href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/UPGRADE_8.md#update-file-ownership"
+      target="_blank" rel="noreferrer" className="block text-primary underline">
+      Follow the update ownership recovery steps
+    </a>
+  </section>;
+};
 
 const UpdatesPage = () => {
   const { confirm } = useConfirmDialog();
@@ -148,6 +187,7 @@ const UpdatesPage = () => {
   const [runError, setRunError] = useState<string | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [submissionError, setSubmissionError] = useState<string | null>(null);
+  const [submissionOwnershipRefusal, setSubmissionOwnershipRefusal] = useState(false);
   const [recoveryNotice, setRecoveryNotice] = useState<string | null>(null);
   const [localChangesPolicy, setLocalChangesPolicy] = useState<'retain' | 'overwrite' | 'abort' | ''>('');
   const [updaterImageStatus, setUpdaterImageStatus] = useState<UpdaterImageStatus | null>(null);
@@ -241,6 +281,12 @@ const UpdatesPage = () => {
     updaterImageStatus.status !== 'idle' &&
     (statusLoading || planLoading || running || updaterImageStatus.status === 'error');
   const planRecoveryCommands = useMemo(() => extractUpdateRecoveryCommands(planError || ''), [planError]);
+  const planOwnershipRefusal = ownershipRefusal(planError);
+  const hasOtherFailureEvidence = Boolean(job?.build_failure || job?.runtime_failure ||
+    ['resource_preflight', 'docker_failure', 'runtime_uncertain', 'started_unhealthy'].includes(job?.failed_stage));
+  const lastJobLogLine = logTail.trim().split(/\r?\n/).pop();
+  const jobOwnershipRefusal = Boolean(job) && ['failed', 'validation_failed'].includes(String(job.status).toLowerCase()) &&
+    !hasOtherFailureEvidence && (ownershipRefusal(job.failure_reason) || ownershipRefusal(lastJobLogLine));
 
   const loadBranches = async (opts?: { force?: boolean; localBranch?: string }) => {
     const request = startRead('branches');
@@ -517,6 +563,7 @@ const UpdatesPage = () => {
       setRunError(null);
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/rollback', { from_job_id: fromJobId, force_active_calls: force });
       followJob(response.data.job_id);
@@ -592,6 +639,7 @@ const UpdatesPage = () => {
       if (!accepted || !stillOwned()) return;
       submitted = true;
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
       setRecoveryNotice(null);
       const result = await axios.post('/api/system/updates/run', {
         ref: sourceJob.ref, include_ui: Boolean(sourceJob.include_ui), checkout: false,
@@ -599,11 +647,14 @@ const UpdatesPage = () => {
       });
       followJob(result.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse = isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
         const message = apiErrorMessage(error, 'Retry refused. Review the current build and connection before trying again.');
-        if (submitted) setSubmissionError(message);
-        else if (stillOwned()) setRunError(message);
+        if (submitted || (ownershipResponse && stillOwned())) {
+          setSubmissionError(message);
+          setSubmissionOwnershipRefusal(ownershipResponse);
+        } else if (stillOwned()) setRunError(message);
       }
     } finally {
       request.finish();
@@ -660,14 +711,18 @@ const UpdatesPage = () => {
       if (!accepted || !stillOwned()) return;
       setRecoveryNotice(null);
       setSubmissionError(null);
+      setSubmissionOwnershipRefusal(false);
       submitted = true;
       const response = await axios.post('/api/system/updates/run', payload);
       followJob(response.data.job_id);
     } catch (error) {
-      const recovered = submitted && isUncertainSubmission(error) && await reconcileSubmission();
+      const ownershipResponse = isOwnershipRefusalResponse(error);
+      const recovered = submitted && !ownershipResponse && isUncertainSubmission(error) && await reconcileSubmission();
       if (submitted) {
         if (mounted.current && (!recovered || describeApiError(error).status === 409)) {
-          setSubmissionError(`Update to ${payload.ref} failed: ${apiErrorMessage(error, 'Failed to start update')}`);
+          const message = apiErrorMessage(error, 'Failed to start update');
+          setSubmissionError(ownershipResponse ? message : `Update to ${payload.ref} failed: ${message}`);
+          setSubmissionOwnershipRefusal(ownershipResponse);
         }
       } else if (stillOwned()) {
         setRunError(apiErrorMessage(error, 'Failed to confirm update'));
@@ -1005,7 +1060,7 @@ const UpdatesPage = () => {
             <div className="rounded-lg border border-destructive/40 bg-destructive/5 p-3 text-sm">
               <div className="flex items-center justify-between gap-3">
                 <div className="font-medium text-destructive">Update preview failed</div>
-                {planRecoveryCommands && (
+                {planRecoveryCommands && !planOwnershipRefusal && (
                   <button
                     type="button"
                     onClick={copyPlanErrorRecovery}
@@ -1015,17 +1070,25 @@ const UpdatesPage = () => {
                   </button>
                 )}
               </div>
-              <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">
-                {planError}
-              </pre>
-              <a
+              {planOwnershipRefusal ? <div className="mt-2 space-y-2">
+                <OwnershipRecoveryNotice />
+                <details>
+                  <summary className="cursor-pointer text-xs text-muted-foreground">Technical details</summary>
+                  <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">{planError}</pre>
+                </details>
+              </div> : <>
+                <pre className="mt-2 max-h-[420px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-background/80 p-3 font-mono text-xs text-foreground">
+                  {planError}
+                </pre>
+                <a
                 href="https://github.com/hkjarral/AVA-AI-Voice-Agent-for-Asterisk/blob/main/docs/INSTALLATION.md#update-planner-recovery-including-issue-518"
                 target="_blank"
                 rel="noreferrer"
                 className="mt-2 inline-block text-xs text-primary hover:underline"
               >
                 Open the full upgrade recovery guide
-              </a>
+                </a>
+              </>}
             </div>
           )}
           {renderUpdaterImageStatus('plan')}
@@ -1173,7 +1236,15 @@ const UpdatesPage = () => {
         </div>
 
         <div className="space-y-3">
-          {submissionError && <div role="alert" className="text-sm text-destructive">{submissionError}</div>}
+          {submissionError && <div role="alert" className="text-sm text-destructive">
+            {submissionOwnershipRefusal ? <div className="space-y-2">
+              {!planOwnershipRefusal && <OwnershipRecoveryNotice />}
+              <details>
+                <summary className="cursor-pointer text-xs">Technical details</summary>
+                <pre className="mt-2 max-h-64 overflow-auto whitespace-pre-wrap break-words text-xs">{submissionError}</pre>
+              </details>
+            </div> : submissionError}
+          </div>}
           {runError && <div className="text-sm text-destructive">{runError}</div>}
           {recoveryNotice && <div role="status" className="text-sm text-muted-foreground">{recoveryNotice}</div>}
           {renderUpdaterImageStatus('run')}
@@ -1222,7 +1293,10 @@ const UpdatesPage = () => {
             </div>
           )}
 
-          {job?.failure_reason && (
+          {jobOwnershipRefusal && !planOwnershipRefusal && !submissionOwnershipRefusal && <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3">
+            <OwnershipRecoveryNotice />
+          </div>}
+          {job?.failure_reason && !jobOwnershipRefusal && (
             <FailedBuildEvidence reason={job.failure_reason} stage={job.failed_stage} evidence={job.build_failure} runtimeEvidence={job.runtime_failure} retryReason={job.build_retry?.reason}
               onReviewUpdate={() => checkUpdates()}
               onRetry={canRetryBuild(job) ? () => retryBuild(job) : undefined} retryDisabled={actionPending || running}/>
