@@ -2,6 +2,7 @@
 import base64
 import io
 import os
+import stat
 import subprocess
 import tarfile
 
@@ -27,7 +28,7 @@ def _index_state(root):
         not os.getenv("U1_ROOT_GIT_IMAGE"), reason="requires a disposable local Linux Git image",
     )),
 ])
-@pytest.mark.parametrize("change", ["clean", "stat-only", "modified", "staged", "deleted", "untracked", "mode", "untagged", "corrupt-index"])
+@pytest.mark.parametrize("change", ["clean", "stat-only", "ctime-only", "binary-stat-only", "binary-modified", "modified", "staged", "deleted", "untracked", "mode", "untagged", "corrupt-index"])
 async def test_web_status_root_command_preserves_index(monkeypatch, tmp_path, change, execution):
     monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
@@ -38,14 +39,28 @@ async def test_web_status_root_command_preserves_index(monkeypatch, tmp_path, ch
     _git(root, "config", "user.name", "Synthetic")
     _git(root, "config", "user.email", "synthetic@example.invalid")
     tracked = root / "tracked"
-    tracked.write_text("unchanged\n")
+    if change == "ctime-only":
+        tracked.write_bytes(b"")
+    elif change in {"binary-stat-only", "binary-modified"}:
+        tracked.write_bytes(b"\x00\xffunchanged\x00")
+    else:
+        tracked.write_text("unchanged\n")
     _git(root, "add", "tracked")
     _git(root, "commit", "-qm", "fixture")
     if change != "untagged":
         _git(root, "tag", "v0.0.1")
-    if change == "stat-only":
+    if change in {"stat-only", "binary-stat-only"}:
         info = tracked.stat()
         os.utime(tracked, ns=(info.st_atime_ns, info.st_mtime_ns + 60_000_000_000))
+    elif change == "ctime-only":
+        info = tracked.stat()
+        tracked.chmod(stat.S_IMODE(info.st_mode))
+        after = tracked.stat()
+        assert (after.st_ino, after.st_uid, after.st_gid, after.st_mode, after.st_mtime_ns) == (
+            info.st_ino, info.st_uid, info.st_gid, info.st_mode, info.st_mtime_ns)
+        assert after.st_ctime_ns != info.st_ctime_ns
+    elif change == "binary-modified":
+        tracked.write_bytes(b"\x00\xffUnchanged\x00")
     elif change in {"modified", "staged"}:
         tracked.write_text("changed\n")
         if change == "staged":
@@ -142,7 +157,7 @@ exit "$code"
         assert _index_state(root) == before
         return
     assert result.error is None
-    dirty = change in {"modified", "staged", "deleted", "mode"}
+    dirty = change in {"binary-modified", "modified", "staged", "deleted", "mode"}
     description = _git(root, "rev-parse", "--short", "HEAD") if change == "untagged" else "v0.0.1"
     assert result.local["describe"] == description + ("-dirty" if dirty else "")
     assert len(calls) == 1
