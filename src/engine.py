@@ -110,7 +110,7 @@ from .core.transport_orchestrator import (
     TransportOrchestrator, TransportProfile, agent_selector, apply_context_voice,
     effective_session_provider, selected_provider, use_default_pipeline,
 )
-from .core.models import CallSession
+from .core.models import CallSession, EffectiveRoute, topology_identifier
 from .core.call_diagnostics import build_call_diagnostics_snapshot
 from .core.no_input_watchdog import NoInputPolicy, NoInputWatchdog
 from .core.outbound_config import voicemail_drop_enabled
@@ -20422,6 +20422,9 @@ class Engine:
                 remediation="Select an active Agent slug in the dialplan or Agents UI",
             )
             return
+        # Capture the identity that actually resolved, not the dialplan alias.
+        session.agent_slug = topology_identifier(getattr(no_input_context, "agent_slug", None)) if no_input_context else None
+        await self._save_session(session)
         # Resolve agent-scoped tools from the generation captured when the call
         # entered Stasis. A reload racing with routing cannot move this call to
         # the newly published generation.
@@ -22094,7 +22097,29 @@ class Engine:
         self._apply_pipeline_output_resampler_policy(session, resolution)
  
         component_summary = resolution.component_summary()
-        updated = False
+        from .pipelines.local import LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter
+        local_types = (LocalSTTAdapter, LocalLLMAdapter, LocalTTSAdapter)
+        from .pipelines import orchestrator as adapters_module
+        remote_types = (
+            adapters_module.OpenAISTTAdapter, adapters_module.OpenAILLMAdapter, adapters_module.OpenAITTSAdapter,
+            adapters_module.GoogleSTTAdapter, adapters_module.GoogleLLMAdapter, adapters_module.GoogleTTSAdapter,
+            adapters_module.DeepgramSTTAdapter, adapters_module.DeepgramTTSAdapter, adapters_module.DeepgramFluxSTTAdapter,
+            adapters_module.AzureSTTFastAdapter, adapters_module.AzureSTTRealtimeAdapter, adapters_module.AzureTTSAdapter,
+            adapters_module.GroqSTTAdapter, adapters_module.GroqTTSAdapter, adapters_module.ElevenLabsTTSAdapter,
+            adapters_module.CambAiTTSAdapter, adapters_module.FishAudioTTSAdapter,
+            adapters_module.MiniMaxLLMAdapter, adapters_module.TelnyxLLMAdapter,
+        )
+        adapters = (resolution.stt_adapter, resolution.llm_adapter, resolution.tts_adapter)
+        local = [isinstance(adapter, local_types) for adapter in adapters]
+        known = all(isinstance(adapter, (*local_types, *remote_types)) for adapter in adapters)
+        mode = ("fully_local" if all(local) else "hybrid" if any(local) else "pipeline") if known else "unresolved"
+        route = EffectiveRoute(
+            kind="pipeline", pipeline_name=resolution.pipeline_name,
+            components=tuple((role, component_summary[role]) for role in ("stt", "llm", "tts")), mode=mode,
+            local_components=tuple(role for role, is_local in zip(("stt", "llm", "tts"), local) if is_local),
+        )
+        updated = session.effective_route != route
+        session.effective_route = route
  
         if session.pipeline_name != resolution.pipeline_name:
             session.pipeline_name = resolution.pipeline_name
@@ -22167,6 +22192,7 @@ class Engine:
         """Persist an explicit pipeline-selection failure without changing providers."""
         requested = pipeline_name or getattr(session, "pipeline_name", None) or "<default>"
         message = f"pipeline_resolution_failed: {requested}: {detail}"
+        session.effective_route = EffectiveRoute()
         session.pipeline_resolution_error = message
         session.error_message = message
         await self._save_session(session)
@@ -22466,6 +22492,9 @@ class Engine:
             # Idempotent fast-path.
             if getattr(session, "provider_session_active", False) and call_id in self._call_providers:
                 return
+            # A new start attempt cannot keep advertising a previous route while
+            # selection is pending or exits without a usable factory.
+            session.effective_route = EffectiveRoute()
 
             # Execute pre-call tools before provider starts (Milestone 24)
             # This runs CRM lookups etc. and injects results into session for prompt templating
@@ -22929,6 +22958,11 @@ class Engine:
                 )
                 provider_context["hangup_marker_digest"] = marker_meta.get("digest")
 
+            from .config.provider_instances import FULL_AGENT_KINDS
+            kind = self._get_provider_kind(provider_name)
+            session.effective_route = (EffectiveRoute(
+                kind="provider", provider_instance=provider_name, provider_kind=kind, mode="full_agent",
+            ) if kind in FULL_AGENT_KINDS else EffectiveRoute())
             await provider.start_session(call_id, context=provider_context if provider_context else None)
             logger.info("Provider session started", call_id=call_id, provider=provider_name)
             # If provider supports an explicit greeting (e.g., LocalProvider), trigger it now
@@ -23014,6 +23048,7 @@ class Engine:
             _sess = locals().get("session")
             try:
                 if _sess is not None:
+                    _sess.effective_route = EffectiveRoute()
                     _sess.stage_events.error("provider_setup", exc)
                     if not getattr(_sess, "error_message", None):
                         _sess.error_message = f"provider_start_failed: {exc}"
@@ -25809,7 +25844,13 @@ class Engine:
                 state="ready",
                 summary=f"{session_stats.get('active_calls', 0)} active calls",
                 details={
-                    **session_stats,
+                    "active_calls": session_stats.get("active_calls", 0),
+                    "active_agent_calls": session_stats.get("active_agent_calls", 0),
+                    "active_playbacks": session_stats.get("active_playbacks", 0),
+                    "provider_sessions": session_stats.get("provider_sessions", 0),
+                    "topology_sessions": session_stats.get("topology_sessions", []),
+                    "topology_agent_counts": session_stats.get("topology_agent_counts", []),
+                    "topology_sessions_truncated": session_stats.get("topology_sessions_truncated", False),
                     "reachable": True,
                 },
                 metrics={

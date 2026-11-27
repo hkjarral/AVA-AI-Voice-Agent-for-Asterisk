@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Dashboard read APIs provide ordinary-call outcomes for the last 24 hours, exact observed pipeline-turn latency, recent calls, and read-only Agent route issues. Call history and content retain their existing permission boundaries; configured topology catalogs expose names and kinds without private configuration.
+
+- Runtime status publishes resolved Agent and provider or pipeline observations with opaque call references and actual local adapter roles. Admin joins current Agent names through a shared cache, preserves unavailable and legacy count scopes, and scopes per-call topology to authorized readers. Runtime observations require an engine restart in an idle window when deploying this change.
+
 - Update preflight can verify a narrow native rootful external-containerd overlayfs layout after explicit root host preparation. Live plugin exports, daemon/process identity and store mount topology bind fresh capacity checks to the actual content, snapshots and metadata filesystem; unknown, changed or remote layouts still refuse.
 
 - The 7.x backup saves a private summary of source, running image IDs, agent and call counts, and login count. After restore, operators can compare that summary with the running installation in one command.

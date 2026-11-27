@@ -126,6 +126,13 @@ def normalize_push_payload(payload: Dict[str, Any]) -> Dict[str, dict]:
             errors=raw.get("errors") if isinstance(raw.get("errors"), list) else [],
             updated_at=raw.get("updated_at") if isinstance(raw.get("updated_at"), str) else None,
         )
+        if name == "sessions":
+            from services.topology import session_details
+            updates[name]["details"] = session_details(raw.get("details"), include_calls=True, include_names=False)
+            updates[name]["summary"] = "Active call observation"
+            updates[name]["metrics"] = {}
+            updates[name]["warnings"] = []
+            updates[name]["errors"] = []
         updates[name]["publisher"] = source
     return updates
 
@@ -226,15 +233,12 @@ def normalize_probe_results(results: Dict[str, Any]) -> Dict[str, dict]:
         components["sessions"] = _exception_component("Sessions", sessions)
     else:
         sessions = sessions or {}
+        from services.topology import session_details
+        safe_sessions = session_details(sessions, include_calls=True, include_names=False)
         reachable = sessions.get("reachable")
         components["sessions"] = component(
-            state=_state_from_bool(reachable),
-            summary=f"{sessions.get('active_calls', 0)} active calls",
-            details={
-                "active_calls": sessions.get("active_calls", 0),
-                "sessions": sessions.get("sessions") or [],
-                "reachable": reachable,
-            },
+            state=_state_from_bool(reachable), summary="Active call observation",
+            details=safe_sessions,
         )
 
     directories = results.get("directories")
@@ -454,7 +458,8 @@ def _viewer_snapshot(snapshot):
 @policy(cap("config.read"))
 async def read_live_status(principal: Principal = Depends(get_principal)):
     snapshot = await get_live_status()
-    return snapshot if principal.is_admin else _viewer_snapshot(snapshot)
+    from services.topology import public_snapshot_for
+    return await public_snapshot_for(snapshot, principal)
 
 
 async def get_live_status():
@@ -510,7 +515,8 @@ async def stream_live_status(request: Request, principal: Principal = Depends(ge
                 if event is None:
                     yield ": ping\n\n"
                 else:
-                    payload = event["data"] if current.is_admin else _viewer_snapshot(event["data"])
+                    from services.topology import public_snapshot_for
+                    payload = await public_snapshot_for(event["data"], current)
                     yield encode_sse(event["event"], payload, event.get("id"))
         finally:
             await status_hub.unsubscribe(queue)

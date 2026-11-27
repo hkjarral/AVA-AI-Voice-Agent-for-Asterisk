@@ -3328,11 +3328,10 @@ async def get_active_sessions():
     try:
         data = await _fetch_ai_engine_sessions_stats()
         if data:
-            return {
-                "active_calls": data.get("active_calls", 0),
-                "sessions": data.get("sessions", []),
-                "reachable": True,
-            }
+            from services.topology import session_details, agent_names
+            from services.connection_check import _worker_read
+            names = await _worker_read(agent_names)
+            return session_details({**data, "reachable": True}, include_calls=True, names=names)
     except Exception as e:
         logger.debug("Could not fetch active sessions: %s", e)
     

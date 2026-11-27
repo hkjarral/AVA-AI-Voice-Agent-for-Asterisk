@@ -305,7 +305,10 @@ async def test_missing_provider_stops_connection_audio_before_returning():
     engine._stop_connection_audio = AsyncMock()
     session = await _register_session(engine)
 
+    from src.core.models import EffectiveRoute
+    session.effective_route = EffectiveRoute(kind="provider", provider_instance="stale", provider_kind="google_live", mode="full_agent")
     await engine._start_provider_session("call-1")
+    assert session.effective_route.kind == "unresolved"
 
     engine._stop_connection_audio.assert_awaited_once_with(
         session, reason="provider-unavailable"
@@ -473,3 +476,23 @@ def test_unknown_provider_failure_policy_is_rejected_at_config_load():
             llm={"initial_greeting": "hi", "prompt": "prompt"},
             on_provider_failure="typo_fallback",
         )
+
+
+@pytest.mark.asyncio
+async def test_topology_route_records_actual_fallback_and_clears_failed_start():
+    engine = _make_engine("leave_open")
+    engine.provider_factories = {"local": _NoGreetingProvider}
+    session = await _register_session(engine)
+    session.provider_name = "unloaded_instance"
+    await engine._start_provider_session(session.call_id)
+    assert session.effective_route.kind == "provider"
+    assert session.effective_route.provider_instance == "local"
+    assert session.effective_route.provider_kind == "local"
+    assert session.effective_route.mode == "full_agent"
+    engine._assign_session_provider(session, "temporary_playback_label")
+    assert session.effective_route.provider_instance == "local"
+    failed_engine = _make_engine("leave_open")
+    failed_session = await _register_session(failed_engine)
+    failed_session.effective_route = session.effective_route
+    await failed_engine._start_provider_session(failed_session.call_id)
+    assert failed_session.effective_route.kind == "unresolved"

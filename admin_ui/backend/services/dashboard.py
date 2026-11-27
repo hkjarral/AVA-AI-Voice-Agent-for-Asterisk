@@ -1,0 +1,347 @@
+"""Read-only Dashboard aggregates and configured catalog, never runtime route proof."""
+from contextlib import closing
+from datetime import datetime, timedelta, timezone
+import json
+import math
+import os
+from pathlib import Path
+import re
+import sqlite3
+import time
+from uuid import UUID
+
+from agents_store import has_agent_routing
+from services.agent_writes import _agent_reader
+from services.onboarding import effective_config
+from services.viewer_projection import display_id, routing_id
+from src.core.call_history import ordinary_call_predicate
+from src.config.provider_instances import credential_provider_kind, provider_kind, FULL_AGENT_KINDS, MODULAR_ROLE_KINDS
+from src.utils.voice_catalog import full_agent_kind
+
+OUTCOMES = ('completed','transferred','abandoned','no_response','failed','unknown')
+ROLES = ('stt','llm','tts')
+DURATION_DENOMINATOR = 'Ordinary call records with a finite non-negative numeric duration in this window'
+LATENCY_DEFINITION = 'AVA caller-turn processing to first reply audio; observed modular pipeline turns only'
+_KEYS = {'deepgram':'DEEPGRAM_API_KEY','openai':'OPENAI_API_KEY','openai_realtime':'OPENAI_API_KEY',
+         'google':'GOOGLE_API_KEY','google_live':'GOOGLE_API_KEY','grok':'XAI_API_KEY',
+         'elevenlabs':'ELEVENLABS_API_KEY','elevenlabs_agent':'ELEVENLABS_API_KEY','minimax':'MINIMAX_API_KEY',
+         'telnyx':'TELNYX_API_KEY','telenyx':'TELNYX_API_KEY','fishaudio':'FISH_AUDIO_API_KEY',
+         'groq':'GROQ_API_KEY','azure':'AZURE_SPEECH_KEY','cambai':'CAMB_API_KEY'}
+
+
+def _iso(value):
+    return value.astimezone(timezone.utc).isoformat()
+
+
+def _name(value, fallback='Unnamed agent'):
+    from api.support import sanitize_text
+    return sanitize_text(str(value or fallback)[:128], mask_phones=True)
+
+
+def _outcome(value):
+    if value == 'no_input_timeout': return 'no_response'
+    if value in {'error','failed'}: return 'failed'
+    return value if value in {'completed','transferred','abandoned'} else 'unknown'
+
+
+def _number(value):
+    return float(value) if type(value) in (int,float) and math.isfinite(value) and value >= 0 else None
+
+
+def _roster():
+    with _agent_reader() as db:
+        if db is None: raise FileNotFoundError('Agent roster unavailable')
+        return [dict(row) for row in db.execute('SELECT slug,display_name,provider,extra_json,is_active FROM agents ORDER BY slug LIMIT 10001')]
+
+
+def _kind(name, config):
+    if not isinstance(name,str) or not isinstance(config, dict): return None
+    raw = config.get('type')
+    if raw is not None and not isinstance(raw,str): return None
+    if not raw and name in {'local_stt','local_llm','local_tts'}: return 'local'
+    if raw in {'local','ollama'}: return raw
+    # Legacy role declarations use the registered adapter prefix as their kind.
+    if raw in {'modular','stt','llm','tts'}:
+        config={**config,'type':name.rsplit('_',1)[0]}
+    kind=provider_kind(name,config) or credential_provider_kind(name,config)
+    return kind if kind in FULL_AGENT_KINDS | set().union(*MODULAR_ROLE_KINDS.values()) else None
+
+
+def _component_kind(name, raw, role):
+    kind=_kind(name,raw)
+    return kind if kind in MODULAR_ROLE_KINDS[role] | {'local'} else None
+
+
+def _full_agent(name, raw):
+    """Configured grouping only; runtime route provenance remains authoritative."""
+    if not isinstance(name,str) or not isinstance(raw,dict): return False
+    if 'capabilities' in raw and not isinstance(raw['capabilities'],list): return False
+    if _kind(name,raw)=='local' and 'capabilities' in raw:
+        caps=raw['capabilities']
+        if not isinstance(caps,list) or not all(role in caps for role in ROLES): return False
+    return full_agent_kind(name,raw) is not None
+
+
+def _credential_presence(name, config):
+    """Presence only: no file contents, endpoint probe or credential value returned."""
+    kind = _kind(name,config)
+    if kind not in _KEYS: return True if kind in {'local','ollama'} else None
+    from api.system import _dotenv_value
+    from src.config.loaders import substitute_braced_env_vars
+    def env(key):
+        return str(os.getenv(key) or _dotenv_value(key) or '').strip()
+    def expand(value):
+        raw=str(value or '').strip()
+        raw=substitute_braced_env_vars(raw,lambda key,operator,default,original:env(key) or (default if operator else ''))
+        raw=re.sub(r'\$([A-Za-z_][A-Za-z0-9_]*)',lambda match:env(match[1]),raw)
+        return None if '${' in raw else raw.strip()
+    def file_present(path):
+        try:
+            path=expand(path)
+            candidate=Path(path) if isinstance(path,str) and path.strip() and '\x00' not in path else None
+            return bool(candidate and '..' not in candidate.parts and not candidate.is_symlink()
+                        and candidate.is_file() and candidate.stat().st_size)
+        except (OSError,ValueError): return False
+    def present(field, defaults):
+        if file_present(config.get(field+'_file')): return True
+        selected=config.get(field+'_env')
+        if selected: return bool(env(str(selected)))
+        if config.get(field):
+            inline=expand(config[field])
+            return bool(inline) if inline is not None else None
+        return any(env(key) for key in defaults)
+    defaults=(_KEYS[kind],)
+    if name.endswith('_llm'):
+        prefix=name[:-4].upper()+'_API_KEY'
+        defaults=(prefix,) if kind=='openai' else (prefix,*defaults)
+    api_key=present('api_key',defaults)
+    if kind in {'google','google_live'}:
+        path=config.get('credentials_path') or env('GOOGLE_APPLICATION_CREDENTIALS')
+        if api_key or file_present(path): return True
+        # ADC may be supplied by the runtime identity. Its absence cannot be
+        # established by this pure validator without an authentication probe.
+        return None if config.get('use_vertex_ai') and not path else False
+    if kind=='elevenlabs_agent':
+        return api_key and present('agent_id',('ELEVENLABS_AGENT_ID',))
+    return api_key
+
+
+def _pipeline_mode(parts, providers):
+    if parts.get('enabled') is False: return 'unresolved'
+    kinds = []
+    for role in ROLES:
+        name = parts.get(role)
+        raw = providers.get(name) if isinstance(name,str) else None
+        if not isinstance(raw,dict) or raw.get('enabled') is False or _component_kind(name,raw,role) is None:
+            return 'unresolved'
+        kinds.append(_component_kind(name,raw,role))
+    if any(kind == 'ollama' for kind in kinds): return 'unresolved'
+    local = [kind == 'local' for kind in kinds]
+    return 'fully_local' if all(local) else 'hybrid' if any(local) else 'pipeline'
+
+
+def _agent_pipeline(row):
+    raw = row.get('extra_json')
+    if isinstance(raw,str): raw=json.loads(raw or '{}')
+    if raw is not None and not isinstance(raw,dict): raise ValueError('Invalid Agent route')
+    pipeline=(raw or {}).get('pipeline')
+    if pipeline is not None and not isinstance(pipeline,str): raise ValueError('Invalid Agent pipeline')
+    return pipeline
+
+
+def _route(row, providers, pipelines):
+    try: pipeline = _agent_pipeline(row)
+    except (ValueError,TypeError): pipeline = None
+    if pipeline:
+        parts = pipelines.get(pipeline)
+        mode = _pipeline_mode(parts,providers) if isinstance(parts,dict) else 'unresolved'
+        return {'kind':'pipeline' if mode!='unresolved' else 'unresolved','provider_instance':None,
+                'pipeline_name':routing_id(pipeline,None),'mode':mode}
+    name=row.get('provider')
+    raw=providers.get(name) if isinstance(name,str) else None
+    valid=isinstance(raw,dict) and raw.get('enabled') is not False and _full_agent(name,raw)
+    return {'kind':'provider' if valid else 'unresolved','provider_instance':routing_id(name,None),
+            'pipeline_name':None,'mode':'full_agent' if valid else 'unresolved'}
+
+
+def _issues(row, providers, pipelines, presence):
+    issues=[]
+    def add(code,detail,href='/providers'):
+        issues.append({'code':code,'detail':detail,'href':href})
+    def provider(name, role=None):
+        component=role is not None
+        raw=providers.get(name) if isinstance(name,str) else None
+        if not isinstance(raw,dict):
+            add('component_missing' if component else 'provider_missing','A configured pipeline component is missing.' if component else 'The selected provider is missing.')
+            return
+        if raw.get('enabled') is False:
+            add('component_disabled' if component else 'provider_disabled','A referenced provider is disabled.')
+            return
+        if (_component_kind(name,raw,role) is None if component else not _full_agent(name,raw)):
+            add('provider_invalid','The referenced provider type is invalid.')
+            return
+        try:
+            from src.config import validate_provider_settings
+            validate_provider_settings(providers, provider_names={name})
+        except Exception:
+            add('provider_invalid','The referenced provider settings are invalid.')
+            return
+        if name in {'openai_stt','openai_llm','openai_tts'} and _kind(name,raw)=='openai':
+            base=providers.get('openai')
+            if isinstance(base,dict) and base.get('enabled') is not False: raw={**base,**raw}
+        if presence(name,raw) is False: add('credential_missing','A required provider credential is not set.','/env')
+    try:
+        pipeline=_agent_pipeline(row)
+    except (ValueError,TypeError):
+        add('route_invalid','The Agent route settings cannot be read.','/agents')
+        return issues
+    if not has_agent_routing(row.get('provider'),row.get('extra_json')):
+        add('route_missing','Choose a provider or pipeline for this Agent.','/agents')
+    elif pipeline:
+        entry=pipelines.get(pipeline)
+        if not isinstance(entry,dict): add('pipeline_missing','The selected pipeline is missing.','/pipelines')
+        elif entry.get('enabled') is False: add('pipeline_disabled','The selected pipeline is disabled.','/pipelines')
+        else:
+            for role in ROLES: provider(entry.get(role),role)
+    else: provider(row.get('provider'))
+    return issues
+
+
+def agent_catalog(rows, config, *, credential_presence=_credential_presence):
+    providers=config.get('providers') or {}
+    pipelines=config.get('pipelines') or {}
+    if not isinstance(providers,dict) or not isinstance(pipelines,dict): raise ValueError('Invalid route catalog')
+    result=[]
+    issue_count=0
+    for row in rows:
+        slug=display_id(row.get('slug'),None)
+        enabled=row.get('is_active')==1
+        problems=_issues(row,providers,pipelines,credential_presence) if enabled else []
+        issue_count+=bool(problems)
+        if slug is None: continue
+        result.append({'slug':slug,'name':_name(row.get('display_name')),'enabled':enabled,
+                       'issues':problems})
+    return {'state':'ready','enabled':sum(row.get('is_active')==1 for row in rows),
+            'disabled':sum(row.get('is_active')==0 for row in rows),'total':len(rows),
+            'issues':issue_count,'rows':result}
+
+
+def topology_catalog():
+    stamp=_iso(datetime.now(timezone.utc))
+    try:
+        rows=_roster()
+        if len(rows)>10000: raise ValueError('Roster exceeds bound')
+        config=effective_config()
+        providers=config.get('providers') or {}
+        pipelines=config.get('pipelines') or {}
+        if not isinstance(providers,dict) or not isinstance(pipelines,dict): raise ValueError('Invalid catalog')
+        return {'state':'ready','observed_at':stamp,
+                'providers':[{'name':name,'kind':_kind(name,raw),'enabled':raw.get('enabled') is not False,'full_agent':_full_agent(key,raw)}
+                             for key,raw in providers.items() if (name:=routing_id(key,None)) and isinstance(raw,dict)],
+                'pipelines':[{'name':name,'components':{role:routing_id(raw.get(role),None) for role in ROLES},'mode':_pipeline_mode(raw,providers)}
+                             for key,raw in pipelines.items() if (name:=routing_id(key,None)) and isinstance(raw,dict)],
+                'agents':[{'slug':slug,'name':_name(row.get('display_name')),'enabled':row.get('is_active')==1,'route':_route(row,providers,pipelines)}
+                          for row in rows if (slug:=display_id(row.get('slug'),None))]}
+    except Exception:
+        return {'state':'unavailable','observed_at':stamp,'providers':[],'pipelines':[],'agents':[]}
+
+
+def _history(path, since, until, minutes, roster, principal):
+    if not path.is_file(): raise FileNotFoundError('History unavailable')
+    with closing(sqlite3.connect(path.absolute().as_uri()+'?mode=ro',uri=True,timeout=.25)) as db:
+        db.row_factory=sqlite3.Row
+        deadline=time.monotonic()+2
+        db.set_progress_handler(lambda:int(time.monotonic()>deadline),1000)
+        db.execute('BEGIN')
+        columns={row[1] for row in db.execute('PRAGMA table_info(call_records)')}
+        if not {'start_time','outcome'} <= columns: raise sqlite3.DatabaseError('History schema unavailable')
+        predicate=ordinary_call_predicate(db)
+        where=f"{predicate} AND julianday(start_time)>=julianday(?) AND julianday(start_time)<julianday(?)"
+        params=(_iso(since),_iso(until))
+        outcomes=dict.fromkeys(OUTCOMES,0)
+        for outcome,count in db.execute(f'SELECT outcome,count(*) FROM call_records WHERE {where} GROUP BY outcome',params):
+            outcomes[_outcome(outcome)]+=count
+        duration={'average_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR}
+        if 'duration_seconds' in columns:
+            # Divide before summing so individually finite samples cannot
+            # overflow SQLite's intermediate AVG accumulator.
+            avg,count=db.execute(f"""WITH eligible AS (
+                SELECT duration_seconds FROM call_records WHERE {where}
+                AND typeof(duration_seconds) IN ('integer','real') AND duration_seconds>=0
+                AND duration_seconds<=1.7976931348623157e308)
+                SELECT sum(duration_seconds / (SELECT count(*) FROM eligible)),count(*) FROM eligible""",params).fetchone()
+            duration.update(average_seconds=avg,sample_calls=count)
+        latency={'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION}
+        turn_columns={row[1] for row in db.execute('PRAGMA table_info(call_turns)')}
+        if {'call_id','turn_index','total_ms'} <= turn_columns:
+            median,turns,calls=db.execute(f"""WITH eligible AS (
+                SELECT t.call_id,t.turn_index,t.total_ms FROM call_turns t WHERE
+                typeof(t.total_ms) IN ('real','integer') AND t.total_ms>=0 AND t.total_ms<=1.7976931348623157e308
+                AND EXISTS(SELECT 1 FROM call_records WHERE call_id=t.call_id AND {where})),
+                ranked AS(SELECT *,row_number() OVER(ORDER BY total_ms,call_id,turn_index)-1 AS i,count(*) OVER() AS n FROM eligible)
+                SELECT sum(CASE WHEN i IN ((n-1)/2,n/2) THEN total_ms / CASE WHEN n%2=0 THEN 2.0 ELSE 1.0 END END),
+                       count(*),count(DISTINCT call_id) FROM ranked""",params).fetchone()
+            latency.update(median_ms=median,sample_turns=turns,sample_calls=calls)
+        start=until-timedelta(minutes=minutes)
+        buckets=[{'since':_iso(start+timedelta(minutes=i)),'calls':0} for i in range(minutes)]
+        for slot,count in db.execute(f'SELECT (unixepoch(start_time)-?)/60 AS slot,count(*) FROM call_records WHERE {predicate} AND julianday(start_time)>=julianday(?) AND julianday(start_time)<julianday(?) GROUP BY slot',
+                                     (int(start.timestamp()),_iso(start),_iso(until))):
+            if type(slot) is int and 0<=slot<minutes: buckets[slot]['calls']+=count
+        fields=('id','start_time','duration_seconds','outcome','context_name','caller_name','caller_number')
+        select=','.join(name if name in columns else 'NULL AS '+name for name in fields)
+        if principal.has('calls.content') and 'conversation_history' in columns:
+            select+=",CASE WHEN json_valid(conversation_history) THEN CASE WHEN json_type(conversation_history)='array' THEN json_array_length(conversation_history)>0 ELSE NULL END ELSE NULL END AS has_transcript"
+        else: select+=',NULL AS has_transcript'
+        recent=[]
+        by_slug={row['slug']:row for row in roster}
+        by_name={}
+        for row in roster:
+            key=str(row.get('display_name') or '').casefold()
+            by_name[key]=row if key not in by_name else None
+        for raw in db.execute(f'SELECT {select} FROM call_records WHERE {where} ORDER BY julianday(start_time) DESC,id DESC LIMIT 5',params):
+            row=dict(raw)
+            agent=by_slug.get(row.get('context_name')) or by_name.get(str(row.get('context_name') or '').casefold())
+            try: record_id=str(UUID(row.get('id')))
+            except (ValueError,TypeError,AttributeError): record_id=None
+            label=None
+            if principal.has('calls.content'):
+                from assistant.redaction import redact_for
+                safe=redact_for(principal,{'caller_name':row.get('caller_name'),'caller_number':row.get('caller_number')})
+                label=safe.get('caller_name') or safe.get('caller_number')
+            recent.append({'record_id':record_id,'start_time':row.get('start_time'),'duration_seconds':_number(row.get('duration_seconds')),
+                           'outcome':_outcome(row.get('outcome')),'caller_label':label,
+                           'has_transcript':bool(row['has_transcript']) if row.get('has_transcript') is not None else None,'has_recording':None,
+                           'agent_slug':display_id(agent['slug'],None) if agent else None,
+                           'agent_name':_name(agent.get('display_name')) if agent else 'Unmatched or removed agent',
+                           'agent_join_state':'matched' if agent else 'unmatched'})
+        return {'state':'ready','total':sum(outcomes.values()),'outcomes':outcomes,'duration':duration,'latency':latency,'recent_calls':recent},buckets
+
+
+def overview(principal, minutes=5, *, now=None):
+    if minutes not in (5,30): raise ValueError('Arrivals window must be 5 or 30 minutes')
+    until=(now or datetime.now(timezone.utc)).astimezone(timezone.utc).replace(microsecond=0)
+    since=until-timedelta(hours=24)
+    try:
+        roster=_roster()
+        if len(roster)>10000: raise ValueError('Roster exceeds bound')
+    except (OSError,sqlite3.Error,ValueError): roster=None
+    agents={'state':'unavailable','enabled':None,'disabled':None,'total':None,'issues':None,'rows':[]}
+    if roster is not None:
+        try: agents=agent_catalog(roster,effective_config())
+        except Exception:
+            agents=agent_catalog(roster,{'providers':{},'pipelines':{}})
+            agents['issues']=None
+            agents['issues_state']='unavailable'
+            for row in agents['rows']: row['issues']=[]
+    state='unavailable' if principal.has('calls.read') else 'forbidden'
+    history={'state':state,'total':None,'outcomes':None,
+             'duration':{'average_seconds':None,'sample_calls':0,'denominator':DURATION_DENOMINATOR},
+             'latency':{'median_ms':None,'sample_calls':0,'sample_turns':0,'coverage':'pipeline_calls_only','definition':LATENCY_DEFINITION},'recent_calls':[]}
+    arrivals={'state':state,'minutes':minutes,'bucket_seconds':60,'buckets':[]}
+    if principal.has('calls.read'):
+        try:
+            history,buckets=_history(Path(os.getenv('CALL_HISTORY_DB_PATH') or '/app/data/call_history.db'),since,until,minutes,roster or [],principal)
+            arrivals.update(state='ready',buckets=buckets)
+        except (OSError,sqlite3.Error,ValueError,TypeError): pass
+    return {'window':{'since':_iso(since),'until':_iso(until),'hours':24,'timezone':'UTC'},
+            'observed_at':_iso(until),'history':history,'arrivals':arrivals,'agents':agents}

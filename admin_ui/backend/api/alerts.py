@@ -74,3 +74,19 @@ async def home_activity():
         if type(n) is int and n>=0:
             count=n
     return {"window_hours":24,"bucket_hours":4,"buckets":trend if isinstance(trend,list) else None,"active_calls":count}
+
+
+@router.get("/home/overview")
+@policy(cap("config.read"))
+async def home_overview(minutes: int = Query(5), principal: Principal = Depends(get_principal)):
+    if minutes not in (5,30):
+        raise HTTPException(422, "Arrivals window must be 5 or 30 minutes.")
+    from services.dashboard import overview
+    return await asyncio.to_thread(overview, principal, minutes)
+
+
+@router.get("/home/topology")
+@policy(cap("config.read"))
+async def home_topology():
+    from services.dashboard import topology_catalog
+    return await asyncio.to_thread(topology_catalog)

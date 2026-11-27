@@ -8,6 +8,7 @@ in the original engine.py implementation.
 from dataclasses import dataclass, field
 from typing import Optional, Set, Dict, Any, List, TYPE_CHECKING
 import time
+import re
 from datetime import datetime
 from uuid import uuid4
 
@@ -70,6 +71,38 @@ class GreetingMediaState:
     fallback_started: bool = False
 
 
+def topology_identifier(value):
+    """Identifiers only: never send arbitrary config prose/addresses as labels."""
+    return value if isinstance(value, str) and re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", value) else None
+
+
+@dataclass(frozen=True)
+class EffectiveRoute:
+    """Call-local routing evidence, independent of playback labels/config edits."""
+    kind: str = "unresolved"
+    provider_instance: Optional[str] = None
+    provider_kind: Optional[str] = None
+    pipeline_name: Optional[str] = None
+    components: tuple[tuple[str, str], ...] = ()
+    mode: str = "unresolved"
+    local_components: tuple[str, ...] = ()
+
+    def public_fields(self):
+        from src.config.provider_instances import FULL_AGENT_KINDS
+        fields = {"kind": "unresolved", "provider_instance": None, "provider_kind": None,
+                  "pipeline_name": None, "components": {}, "mode": "unresolved", "local_components": []}
+        if self.kind == "provider" and topology_identifier(self.provider_instance) and self.provider_kind in FULL_AGENT_KINDS:
+            fields.update(kind="provider", provider_instance=self.provider_instance,
+                          provider_kind=self.provider_kind, mode="full_agent")
+        elif self.kind == "pipeline" and topology_identifier(self.pipeline_name):
+            components = dict(self.components)
+            if set(components) == {"stt", "llm", "tts"} and all(topology_identifier(value) for value in components.values()):
+                mode = self.mode if self.mode in {"pipeline", "hybrid", "fully_local"} else "unresolved"
+                fields.update(kind="pipeline", pipeline_name=self.pipeline_name, components=components, mode=mode,
+                              local_components=[role for role in ("stt", "llm", "tts") if role in self.local_components])
+        return fields
+
+
 @dataclass
 class CallSession:
     """Complete session state for a call."""
@@ -110,6 +143,8 @@ class CallSession:
     bridge_id: Optional[str] = None
     
     # Provider and conversation state
+    agent_slug: Optional[str] = None
+    effective_route: EffectiveRoute = field(default_factory=EffectiveRoute)
     provider_name: str = "local"
     provider_kind: str = "local"
     pipeline_name: Optional[str] = None

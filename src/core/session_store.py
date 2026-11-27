@@ -6,6 +6,10 @@ with a single, thread-safe store that enforces invariants.
 """
 
 import asyncio
+import hashlib
+import hmac
+import math
+import secrets
 from copy import deepcopy
 from collections import OrderedDict
 import time
@@ -14,7 +18,7 @@ from datetime import datetime, timezone
 from typing import Any, Optional, Dict, Set, List
 import structlog
 
-from src.core.models import CallSession, PlaybackRef, ProviderSession
+from src.core.models import CallSession, PlaybackRef, ProviderSession, topology_identifier
 
 logger = structlog.get_logger(__name__)
 
@@ -96,6 +100,7 @@ class SessionStore:
 
         # Thread safety
         self._lock = asyncio.Lock()
+        self._topology_reference_key = secrets.token_bytes(32)
         
         logger.info("SessionStore initialized")
     
@@ -878,30 +883,60 @@ class SessionStore:
             return count
     
     async def get_session_stats(self) -> Dict[str, any]:
-        """Get statistics about active sessions including per-call details."""
+        """Internal IDs remain private to trusted consumers; topology is allowlisted."""
         async with self._lock:
-            # Build list of active call details for Admin UI topology
             active_sessions = []
+            topology = []
+            agent_counts = {}
+            ordinary_calls = 0
             for call_id, session in self._sessions_by_call_id.items():
                 active_sessions.append({
-                    "call_id": call_id,
-                    "provider": session.provider_name,
-                    "pipeline": session.pipeline_name,
-                    "context": session.context_name,
-                    "status": session.status,
-                    "conversation_state": session.conversation_state,
+                    "call_id": call_id, "provider": session.provider_name,
+                    "pipeline": session.pipeline_name, "context": session.context_name,
+                    "status": session.status, "conversation_state": session.conversation_state,
                 })
-            
-            return {
+                if session.routing_method == "system_phone":
+                    continue
+                ordinary_calls += 1
+                slug = topology_identifier(session.agent_slug)
+                agent_counts[slug] = agent_counts.get(slug, 0) + 1
+                if len(topology) < 256:
+                    # Only immutable/scalar evidence is copied while locked. No
+                    # agent lookup, config read, serialization or I/O here.
+                    topology.append((call_id, session.created_at, slug, session.effective_route,
+                                     session.routing_method, session.status, session.conversation_state))
+            stats = {
                 "active_calls": len(self._sessions_by_call_id),
-                "active_agent_calls": sum(
-                    session.routing_method != "system_phone" for session in self._sessions_by_call_id.values()
-                ),
+                "active_agent_calls": ordinary_calls,
                 "active_playbacks": len(self._playbacks),
                 "provider_sessions": len(self._provider_sessions),
                 "sessions": active_sessions,
+                "topology_sessions_truncated": ordinary_calls > len(topology),
+                "topology_agent_counts": [{"agent_slug": slug, "count": count}
+                                          for slug, count in agent_counts.items()],
             }
-    
+        observed_at = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+        rows = []
+        for call_id, created_at, slug, route, routing, status, conversation in topology:
+            started_at = None
+            if isinstance(created_at, (int, float)) and math.isfinite(created_at) and created_at > 0:
+                try:
+                    started_at = datetime.fromtimestamp(created_at, timezone.utc).isoformat().replace("+00:00", "Z")
+                except (OverflowError, OSError, ValueError):
+                    pass
+            reference = hmac.new(self._topology_reference_key,
+                                 f"{call_id}\0{created_at}".encode(), hashlib.sha256).hexdigest()[:16]
+            routing = routing if routing in {"ai_agent", "ai_context", "default"} else None
+            status = status if status in {"initializing", "external_media_created", "websocket_media_connected",
+                                          "connected", "audiosocket_channel_connected", "audiosocket_bound"} else "unknown"
+            conversation = conversation if conversation in {"greeting", "listening", "processing", "speaking"} else "unknown"
+            rows.append({"reference": reference, "agent_slug": slug,
+                         "effective_route": route.public_fields(), "routing_method": routing,
+                         "started_at": started_at, "status": status,
+                         "conversation_state": conversation, "observed_at": observed_at})
+        stats["topology_sessions"] = rows
+        return stats
+
     async def cleanup_expired_sessions(self, max_age_seconds: float = 3600) -> int:
         """Clean up sessions older than max_age_seconds."""
         # First pass: identify expired calls while holding lock
