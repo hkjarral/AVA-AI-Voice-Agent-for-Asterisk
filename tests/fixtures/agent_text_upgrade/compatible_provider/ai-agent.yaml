@@ -1,0 +1,16 @@
+config_version: 6
+asterisk:
+  app_name: fixture-routing
+audio_transport: audiosocket
+default_provider: desk_voice
+active_pipeline: null
+llm:
+  prompt: Help callers with office opening hours.
+providers:
+  local:
+    enabled: false
+  desk_voice:
+    type: openai_realtime
+    enabled: true
+    greeting: Welcome to the visitor desk.
+contexts: {}

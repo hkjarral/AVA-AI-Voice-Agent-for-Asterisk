@@ -27,11 +27,14 @@ jobs:
           cache-dependency-path: |
             requirements.txt
             requirements-dev.txt
+            admin_ui/backend/requirements.txt
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt -r requirements-dev.txt
+          python scripts/root_test_requirements.py > "$RUNNER_TEMP/ava-root-test-requirements.txt"
+          python -m pip install -r "$RUNNER_TEMP/ava-root-test-requirements.txt"
+          python -m pip check
 
       - name: Compile sources
         run: |
@@ -39,7 +42,7 @@ jobs:
 
       - name: Run tests with coverage
         env:
-          PYTHONPATH: ${{ github.workspace }}
+          PYTHONPATH: ${{ github.workspace }}:${{ github.workspace }}/admin_ui/backend
         run: |
           pytest -v \
             -k "not integration and not test_deepgram_stt_adapter_transcribes and not test_resolve_stream_targets and not test_output_rate_drift_adjusts_active_rate and not test_session_requests_g711_when_target_mulaw" \

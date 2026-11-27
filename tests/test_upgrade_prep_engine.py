@@ -93,7 +93,7 @@ def installed(tmp_path):
             else:self.send_error(404);return
             self.send_response(200);self.end_headers();self.wfile.write(json.dumps(value).encode())
     class Unix(socketserver.ThreadingMixIn,socketserver.UnixStreamServer):daemon_threads=True
-    with tempfile.TemporaryDirectory(prefix='t3e-',dir='/private/tmp') as socketdir:
+    with tempfile.TemporaryDirectory(prefix='t3e-',dir='/tmp') as socketdir:
         sock=Path(socketdir)/'docker.sock';docker=Unix(str(sock),Docker)
         docker_thread=threading.Thread(target=lambda:docker.serve_forever(poll_interval=.01),daemon=True);docker_thread.start()
         state.update({'root':tmp_path,'database':database,'source':source,'profile':{
