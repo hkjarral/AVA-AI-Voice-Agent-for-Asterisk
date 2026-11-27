@@ -6769,7 +6769,19 @@ async def updates_status(check_remote: bool = False, build_updater: bool = False
                 "cd \"$PROJECT_ROOT\"; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" rev-parse --abbrev-ref HEAD; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" rev-parse HEAD; "
-                "git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --always --dirty; "
+                # describe --dirty refreshes/replaces the index, even with
+                # optional locks disabled. This entrypoint runs as root, so use
+                # read-only comparisons and preserve the checkout owner's index.
+                "description=$(git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --always); "
+                "dirty=0; "
+                "if git -c safe.directory=\"$PROJECT_ROOT\" diff-index --cached --no-ext-diff --no-textconv --quiet HEAD --; then :; "
+                "else code=$?; [ \"$code\" -eq 1 ] || exit \"$code\"; dirty=1; fi; "
+                # --quiet/--exit-code on diff-files considers stale stat data
+                # dirty. numstat compares contents, without refreshing the index.
+                "unstaged=$(git -c safe.directory=\"$PROJECT_ROOT\" diff-files --no-ext-diff --no-textconv --numstat --); "
+                "[ -z \"$unstaged\" ] || dirty=1; "
+                "if [ \"$dirty\" -eq 1 ]; then printf '%s-dirty\\n' \"$description\"; "
+                "else printf '%s\\n' \"$description\"; fi; "
                 "git -c safe.directory=\"$PROJECT_ROOT\" describe --tags --abbrev=0 --match 'v*' 2>/dev/null || true"
             ),
             timeout_sec=30,
