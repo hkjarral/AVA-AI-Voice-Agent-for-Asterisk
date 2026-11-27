@@ -38,5 +38,17 @@
   "contexts: {demo_project_expert: {description: operator description, provider: local}}",
   "contexts: {Other: {description: synthetic-private-description, provider: local, _retired_demo: true}}",
   "defaults: &retired {description: \"AI agent that answers questions about the Asterisk AI Voice Agent project\"}\ncontexts: {demo_project_expert: {<<: *retired, description: operator description, provider: local}}",
-  "contexts: {demo_project_expert: {description: \"${DEMO_DESCRIPTION}\", provider: local}}"
+  "contexts: {demo_project_expert: {description: \"${DEMO_DESCRIPTION}\", provider: local}}",
+  "providers: {fixture: {type: openai, api_key: \"\"}}",
+  "providers: {fixture: {type: openai, api_key: \" \"}}",
+  "providers: {fixture: {type: openai, api_key: \"\\t\"}}",
+  "providers: {fixture: {type: openai, api_key: \"fixture\"}}",
+  "providers:\n  fixture:\n    api_key: \"${SOURCE}\"\n",
+  "providers:\n  fixture:\n    api_key: \"${SOURCE:-}\"\n",
+  "providers:\n  fixture:\n    api_key: \"${SOURCE:- }\"\n",
+  "providers:\n  fixture:\n    api_key: \"${SOURCE:-fixture}\"\n",
+  "providers:\n  fixture:\n    api_key: ${SOURCE:=fixture}\n",
+  "providers: {fixture: {chat_base_url: \"https://synthetic.invalid\", tts_base_url: \"https://synthetic.invalid\", realtime_base_url: \"wss://synthetic.invalid\"}}",
+  "providers: {fixture: {api_key: \" ${SOURCE} \"}}",
+  "providers: {fixture: {base_url: \"${SOURCE}\", api_key_env: \"${SOURCE}\", api_key_file: \"${SOURCE}\"}}"
 ]

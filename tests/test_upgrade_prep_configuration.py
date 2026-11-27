@@ -212,7 +212,6 @@ def test_actual_extra_json_is_bounded_and_only_typed_pipeline_leaves_sqlite(tmp_
 
 
 def test_current_committed_wal_routing_is_seen_without_checkpoint_or_prompt_selection(tmp_path,monkeypatch):
-    import sqlite3
     path,writer=database(tmp_path);writer.execute('PRAGMA journal_mode=WAL')
     writer.execute("UPDATE agents SET provider='disabled'");writer.commit()
     connect=report.sqlite3.connect;statements=[]
@@ -483,4 +482,8 @@ def test_explicit_custom_llm_sources_are_not_overwritten_by_its_legacy_fallback(
     assert runtime_registered('llm',runtime['providers']['cloud_llm'],monkeypatch,environment={'OPENAI_API_KEY':key})
     inputs=sources(text);inputs['environment']['values']={'OPENAI_API_KEY':True,'CLOUD_API_KEY':False}
     roster=agents({'slug':'fixture','active':True,'default':True,'provider':'','pipeline':'fixture'})
-    assert evaluate(inputs,roster)['reason']=='config_agents_compatible'
+    # Nonempty presence alone does not prove safe YAML splicing; the actual
+    # synthetic runtime assertion above remains positive. A direct selector
+    # does not splice a value into YAML and retains its qualified lookup.
+    expected = 'config_credentials_unavailable' if selector=='reference' else 'config_agents_compatible'
+    assert evaluate(inputs,roster)['reason']==expected

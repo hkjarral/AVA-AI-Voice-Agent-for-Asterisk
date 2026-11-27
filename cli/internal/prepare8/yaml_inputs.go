@@ -19,10 +19,10 @@ const maxMetadataEntries = 1000
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}$`)
 var environmentPattern = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]{0,127}$`)
 var contextNamePattern = regexp.MustCompile(`^[\pL\pN_ -]{1,256}$`)
-var credentialReference = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::[-=]([^}]*))?\}$`)
+var credentialReference = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::([-=])([^}]*))?\}$`)
 var legacyScalars = map[string]bool{"yes": true, "no": true, "on": true, "off": true, "y": true, "n": true}
 var metadataFields = map[string]map[string]string{
-	"providers": {"type": "identifier", "enabled": "boolean", "use_vertex_ai": "boolean", "api_key": "credential", "agent_id": "credential", "api_key_env": "environment", "agent_id_env": "environment", "api_key_file": "file", "agent_id_file": "file", "credentials_path": "file", "capabilities": "capabilities", "base_url": "endpoint", "ws_url": "endpoint"},
+	"providers": {"type": "identifier", "enabled": "boolean", "use_vertex_ai": "boolean", "api_key": "credential", "agent_id": "credential", "api_key_env": "environment", "agent_id_env": "environment", "api_key_file": "file", "agent_id_file": "file", "credentials_path": "file", "capabilities": "capabilities", "base_url": "endpoint", "ws_url": "endpoint", "chat_base_url": "endpoint", "tts_base_url": "endpoint", "realtime_base_url": "endpoint"},
 	"pipelines": {"provider": "identifier", "options": "options", "enabled": "boolean", "stt": "identifier", "llm": "identifier", "tts": "identifier"},
 	"contexts":  {"provider": "identifier", "pipeline": "identifier"},
 }
@@ -77,15 +77,33 @@ func credentialMetadata(original *yaml.Node) any {
 		return ambiguous()
 	}
 	raw := strings.TrimSpace(node.Value)
-	if utf8.RuneCountInString(raw) > 16384 {
+	if utf8.RuneCountInString(node.Value) > 16384 {
 		return ambiguous()
 	}
 	if match := credentialReference.FindStringSubmatch(raw); match != nil {
-		return map[string]any{"environment": match[1], "default_present": strings.TrimSpace(match[2]) != ""}
+		if node.Value != raw {
+			return ambiguous()
+		}
+		kind := "bare"
+		if match[2] != "" {
+			kind = "default"
+		}
+		safe := true
+		for _, char := range match[3] {
+			if char < 32 || char > 126 || strings.ContainsRune("\\\"'$", char) {
+				safe = false
+			}
+		}
+		return map[string]any{"environment": match[1], "default_present": strings.TrimSpace(match[3]) != "",
+			"reference_kind": kind, "quoted": node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0,
+			"default_raw_nonempty": match[3] != "", "default_safe": safe}
 	}
 	quoted := node.Style&(yaml.SingleQuotedStyle|yaml.DoubleQuotedStyle) != 0
 	if strings.Contains(raw, "$") || !quoted && legacyScalars[strings.ToLower(raw)] {
 		return ambiguous()
+	}
+	if node.Value != "" && raw == "" {
+		return map[string]any{"literal_present": false, "raw_nonempty": true}
 	}
 	return map[string]any{"literal_present": raw != ""}
 }
@@ -198,10 +216,15 @@ func projectMetadataFields(node *yaml.Node, fields map[string]string) (map[strin
 		case "credential":
 			selected[field] = credentialMetadata(&value)
 		case "file":
-			selected[field] = map[string]any{"file_state": "unknown"}
+			file := dereference(&value)
+			if file.Kind == yaml.ScalarNode && strings.Contains(file.Value, "$") {
+				selected[field] = ambiguous()
+			} else {
+				selected[field] = map[string]any{"file_state": "unknown"}
+			}
 		case "endpoint":
 			endpoint := dereference(&value)
-			if endpoint.Kind == yaml.ScalarNode && endpoint.ShortTag() == "!!str" {
+			if endpoint.Kind == yaml.ScalarNode && endpoint.ShortTag() == "!!str" && !strings.Contains(endpoint.Value, "$") {
 				selected[field] = map[string]any{"endpoint_configured": strings.TrimSpace(endpoint.Value) != ""}
 			} else {
 				selected[field] = ambiguous()

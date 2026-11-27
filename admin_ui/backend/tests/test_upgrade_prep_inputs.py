@@ -29,7 +29,8 @@ def test_credential_metadata_never_forwards_literal_or_default_values():
     assert sentinel not in encoded and '/synthetic/private/path' not in encoded and 'instructions' not in encoded
     fields=result['providers'][0]['fields']
     assert fields['api_key']=={'literal_present':True}
-    assert fields['agent_id']=={'environment':'FIXTURE_AGENT','default_present':True}
+    assert fields['agent_id']=={'environment':'FIXTURE_AGENT','default_present':True,
+        'reference_kind':'default','quoted':False,'default_raw_nonempty':True,'default_safe':True}
     assert fields['api_key_file']=={'file_state':'unknown'}
 
 

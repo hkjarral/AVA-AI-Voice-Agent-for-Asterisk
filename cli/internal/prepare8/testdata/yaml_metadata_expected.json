@@ -178,7 +178,11 @@
         "fields": {
           "agent_id": {
             "default_present": true,
-            "environment": "FIXTURE_AGENT"
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "FIXTURE_AGENT",
+            "quoted": true,
+            "reference_kind": "default"
           },
           "api_key": {
             "literal_present": true
@@ -576,6 +580,249 @@
         },
         "name": {
           "value": "demo_project_expert"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": false
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": false,
+            "raw_nonempty": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": false,
+            "raw_nonempty": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "literal_present": true
+          },
+          "type": {
+            "value": "openai"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": false,
+            "default_raw_nonempty": false,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "bare"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": false,
+            "default_raw_nonempty": false,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": false,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": true,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": true,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "default_present": true,
+            "default_raw_nonempty": true,
+            "default_safe": true,
+            "environment": "SOURCE",
+            "quoted": false,
+            "reference_kind": "default"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "chat_base_url": {
+            "endpoint_configured": true
+          },
+          "realtime_base_url": {
+            "endpoint_configured": true
+          },
+          "tts_base_url": {
+            "endpoint_configured": true
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key": {
+            "typing": "ambiguous"
+          }
+        },
+        "name": {
+          "value": "fixture"
+        }
+      }
+    ],
+    "schema_version": 1,
+    "source_state": "observed"
+  },
+  {
+    "providers": [
+      {
+        "fields": {
+          "api_key_env": {
+            "typing": "ambiguous"
+          },
+          "api_key_file": {
+            "typing": "ambiguous"
+          },
+          "base_url": {
+            "typing": "ambiguous"
+          }
+        },
+        "name": {
+          "value": "fixture"
         }
       }
     ],

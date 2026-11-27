@@ -22,7 +22,8 @@ _FIELDS = {
     'providers': {'type':'identifier','enabled':'boolean','use_vertex_ai':'boolean',
                   'api_key':'credential','agent_id':'credential','api_key_env':'environment',
                   'agent_id_env':'environment','api_key_file':'file','agent_id_file':'file',
-                  'credentials_path':'file','capabilities':'capabilities','base_url':'endpoint','ws_url':'endpoint'},
+                  'credentials_path':'file','capabilities':'capabilities','base_url':'endpoint','ws_url':'endpoint',
+                  'chat_base_url':'endpoint','tts_base_url':'endpoint','realtime_base_url':'endpoint'},
     'pipelines': {'provider':'identifier','enabled':'boolean','stt':'identifier','llm':'identifier','tts':'identifier','options':'options'},
     'contexts': {'provider':'identifier','pipeline':'identifier'},
 }
@@ -65,15 +66,24 @@ def _credential(node):
     if not isinstance(node, ScalarNode) or node.tag != 'tag:yaml.org,2002:str':
         return {'typing':'ambiguous'}
     raw = node.value.strip()
-    if len(raw) > 16384:
+    if len(node.value) > 16384:
         return {'typing':'ambiguous'}
     # Lexical source metadata only, matching the existing finite reference
     # syntax. Canonical presence/precedence rules consume these booleans later.
-    match = re.fullmatch(r'\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::[-=]([^}]*))?\}', raw)
+    match = re.fullmatch(r'\$\{([A-Za-z_][A-Za-z0-9_]{0,127})(?::([-=])([^}]*))?\}', raw)
     if match:
-        return {'environment':match[1], 'default_present':bool(match[2] and match[2].strip())}
+        if node.value != raw:
+            return {'typing':'ambiguous'}
+        default = match[3] or ''
+        return {'environment':match[1], 'default_present':bool(default.strip()),
+                'reference_kind':'default' if match[2] else 'bare',
+                'quoted':node.style in ('"', "'"),
+                'default_raw_nonempty':bool(default),
+                'default_safe':all(32 <= ord(char) <= 126 and char not in ('\\','"',"'",'$') for char in default)}
     if '$' in raw or not node.style and raw.lower() in _LEGACY:
         return {'typing':'ambiguous'}
+    if node.value and not raw:
+        return {'literal_present':False,'raw_nonempty':True}
     return {'literal_present':bool(raw)}
 
 
@@ -119,6 +129,9 @@ def _selected_fields(loader, declaration, fields, file_presence):
         elif kind == 'credential':
             selected[name] = _credential(field_node)
         elif kind == 'file':
+            if isinstance(field_node,ScalarNode) and '$' in field_node.value:
+                selected[name] = {'typing':'ambiguous'}
+                continue
             try:
                 state = file_presence(field_node.value) if file_presence and isinstance(field_node,ScalarNode) else 'unknown'
             except (OSError,ValueError):
@@ -126,7 +139,7 @@ def _selected_fields(loader, declaration, fields, file_presence):
             selected[name] = {'file_state':state if state in ('present','missing','unknown') else 'unknown'}
         elif kind == 'endpoint':
             selected[name] = ({'endpoint_configured':bool(field_node.value.strip())}
-                if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str' else {'typing':'ambiguous'})
+                if isinstance(field_node,ScalarNode) and field_node.tag == 'tag:yaml.org,2002:str' and '$' not in field_node.value else {'typing':'ambiguous'})
         elif kind == 'options':
             slots = {}
             option_fields = {key:value for key,value in _FIELDS['providers'].items()

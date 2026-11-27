@@ -515,7 +515,149 @@ _CREDENTIAL_ENV = {
 }
 
 
-def credential_presence(kind, fields, environment):
+_INJECTION_FAMILIES = (
+    {'name':'openai','secret_fields':{'OPENAI_API_KEY':'api_key'},'types':('openai','openai_realtime'),'gated_types':('openai',),'prefixes':('openai',),'exact':(),'suffixes':(),'url_fields':('chat_base_url','tts_base_url','realtime_base_url','base_url','ws_url'),'has_hosts':True},
+    {'name':'groq','secret_fields':{'GROQ_API_KEY':'api_key'},'types':('groq',),'gated_types':(),'prefixes':('groq',),'exact':(),'suffixes':(),'url_fields':('chat_base_url',),'has_hosts':True},
+    {'name':'minimax','secret_fields':{'MINIMAX_API_KEY':'api_key'},'types':('minimax',),'gated_types':(),'prefixes':('minimax',),'exact':(),'suffixes':(),'url_fields':('chat_base_url','base_url'),'has_hosts':True},
+    {'name':'telnyx','secret_fields':{'TELNYX_API_KEY':'api_key'},'types':('telnyx',),'gated_types':(),'prefixes':('telnyx','telenyx'),'exact':(),'suffixes':(),'url_fields':('chat_base_url','base_url'),'has_hosts':True},
+    {'name':'azure','secret_fields':{'AZURE_SPEECH_KEY':'api_key'},'types':('azure',),'gated_types':(),'prefixes':('azure_stt',),'exact':('azure_tts',),'suffixes':(),'url_fields':(),'has_hosts':False},
+    {'name':'grok','secret_fields':{'XAI_API_KEY':'api_key'},'types':('grok','xai'),'gated_types':(),'prefixes':('grok','xai'),'exact':(),'suffixes':(),'url_fields':(),'has_hosts':False},
+    {'name':'elevenlabs','secret_fields':{'ELEVENLABS_API_KEY':'api_key','ELEVENLABS_AGENT_ID':'agent_id'},'types':('elevenlabs','elevenlabs_agent'),'gated_types':(),'prefixes':('elevenlabs',),'exact':(),'suffixes':(),'url_fields':(),'has_hosts':False},
+    {'name':'deepgram','secret_fields':{'DEEPGRAM_API_KEY':'api_key'},'types':('deepgram',),'gated_types':(),'prefixes':('deepgram',),'exact':(),'suffixes':(),'url_fields':(),'has_hosts':False},
+    {'name':'google_live','secret_fields':{'GOOGLE_API_KEY':'api_key'},'types':('google_live',),'gated_types':(),'prefixes':('google_live',),'exact':(),'suffixes':('_google_live',),'url_fields':(),'has_hosts':False},
+)
+
+
+def apply_provider_injection_metadata(name, selected, environment):
+    """Canonical env-only injection on metadata, before factory admission.
+
+    No compatible host is guessed from endpoint presence. An earlier possible
+    host match keeps injection unknown, even if a later family matches by type.
+    File/env selectors survive exactly as they do in the actual loader.
+    """
+    if (not isinstance(name,str) or not isinstance(selected,dict) or not isinstance(environment,dict)
+            or any(key not in _CONFIG_METADATA_FIELDS['providers'] or not _valid_metadata_token(value,_CONFIG_METADATA_FIELDS['providers'][key]) for key,value in selected.items())):
+        raise _UnavailableInput
+    result = dict(selected)
+    for token in selected.values():
+        if token == {'typing':'ambiguous'}:
+            raise _AmbiguousMetadata
+        if isinstance(token,dict) and 'environment' in token:
+            # YAML expansion precedes injection. A later overwritten secret
+            # cannot make an unproved earlier parse safe.
+            if 'reference_kind' not in token:
+                raise _AmbiguousMetadata
+            fact = environment.get(token['environment'])
+            if (not _valid_presence_fact(fact) or fact['state'] in ('unavailable','nonempty')
+                    or token['reference_kind'] == 'default' and not (
+                        token['default_safe'] and (token['quoted'] or not token['default_present']))):
+                raise _AmbiguousMetadata
+    def unknown():
+        return {**result,'api_key':{'typing':'ambiguous'},'agent_id':{'typing':'ambiguous'}}
+    try:
+        kind = _scalar(selected.get('type'),default='')
+    except _AmbiguousMetadata:
+        return unknown()
+    if not isinstance(kind,str):
+        return unknown()
+    lower,kind = name.lower(),kind.lower()
+    for spec in _INJECTION_FAMILIES:
+        direct = (kind in spec['types'] and kind not in spec['gated_types']
+                  or any(lower.startswith(prefix) for prefix in spec['prefixes'])
+                  or lower in spec['exact'] or any(lower.endswith(suffix) for suffix in spec['suffixes']))
+        if direct:
+            for env_name,field in spec['secret_fields'].items():
+                fact = environment.get(env_name)
+                if not _valid_presence_fact(fact) or fact['state'] == 'unavailable':
+                    result[field] = {'typing':'ambiguous'}
+                elif fact['state'] in ('unset','empty'):
+                    result.pop(field,None)
+                elif fact['nonblank']:
+                    result[field] = {'literal_present':True}
+                else:
+                    result[field] = {'literal_present':False,'raw_nonempty':True}
+            return result
+        if spec['has_hosts'] and any(selected.get(field) is not None and selected[field] != {'endpoint_configured':False} for field in spec['url_fields']):
+            return unknown()
+    return result
+
+
+def _valid_presence_fact(value):
+    if not isinstance(value,dict):
+        return False
+    if value.get('state') in ('unset','empty','unavailable'):
+        return set(value) == {'state'}
+    return (value.get('state') == 'nonempty' and set(value) == {'state','nonblank'}
+            and type(value['nonblank']) is bool)
+
+
+def _environment_presence(value):
+    # Old booleans remain an internal component protocol, never a qualified
+    # real-source observation. New observations preserve definition/truthiness.
+    if type(value) is bool:
+        return value
+    if not _valid_presence_fact(value) or value['state'] == 'unavailable':
+        return None
+    return value['nonblank'] if value['state'] == 'nonempty' else False
+
+
+def qualified_environment_facts(observation):
+    """Use only decisions invariant across the two observed source profiles.
+
+    Agreement proves presence/truthiness, not secret identity, authentication,
+    or a running engine's environment. Disagreement never invents precedence.
+    A failed whole source is not rescued by a known process fact.
+    """
+    if not isinstance(observation,dict) or type(observation.get('schema_version')) is not int or observation['schema_version'] != 2:
+        raise _UnavailableInput
+    if set(observation) == {'schema_version','source_state'}:
+        if observation['source_state'] == 'changed':
+            raise _ChangedInput
+        if observation['source_state'] == 'too_large':
+            raise _OversizedInput
+        raise _UnavailableInput
+    if (set(observation) != {'schema_version','source_state','process_profile','process','file'}
+            or observation['source_state'] != 'observed' or observation['process_profile'] != 'caller_process'):
+        raise _UnavailableInput
+    file,process = observation['file'],observation['process']
+    if (not isinstance(file,dict) or set(file) != {'schema_version','source_state','parser_profile','values'}
+            or type(file['schema_version']) is not int or file['schema_version'] != 1
+            or file['source_state'] != 'observed'
+            or file['parser_profile'] not in ('python_dotenv_last_binding','go_cli_first_binding')
+            or not isinstance(process,dict) or not isinstance(file['values'],dict)
+            or len(process) > 256 or set(process) != set(file['values'])):
+        raise _UnavailableInput
+    result = {}
+    for name,fact in process.items():
+        other = file['values'][name]
+        if (not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None
+                or not _valid_presence_fact(fact) or not _valid_presence_fact(other)):
+            raise _UnavailableInput
+        result[name] = fact if fact == other else {'state':'unavailable'}
+    return result
+
+
+def _reference_resolution(token, environment):
+    """Resolve only proved zero-length/default cases, never raw expansion."""
+    if not _valid_metadata_token(token,'credential') or 'reference_kind' not in token:
+        return 'unknown'
+    fact = environment.get(token['environment'])
+    if not _valid_presence_fact(fact) or fact['state'] in ('unavailable','nonempty'):
+        # Presence alone cannot prove that a nonempty value is safe to splice
+        # into this YAML scalar. Unresolved bare placeholders stay unknown too.
+        return 'unknown'
+    if token['reference_kind'] == 'bare':
+        return 'empty' if fact['state'] == 'empty' else 'unknown'
+    if not token['default_safe']:
+        return 'unknown'
+    if not token['default_raw_nonempty']:
+        return 'empty'
+    if token['quoted']:
+        return 'present' if token['default_present'] else 'blank'
+    return 'unknown' if token['default_present'] else 'empty'
+
+
+def credential_presence(kind, fields, environment, *, api_key_legacy_names=None):
     """Presence only, from whitelisted metadata; never authenticate a provider.
 
     File/environment/literal precedence and ADC uncertainty are evaluated once
@@ -525,10 +667,11 @@ def credential_presence(kind, fields, environment):
         return 'not_required'
     if not isinstance(kind, str) or kind not in _CREDENTIAL_ENV or not isinstance(fields, dict) or not isinstance(environment, dict):
         return 'unknown'
+    legacy_valid = (isinstance(api_key_legacy_names,tuple) and 1 <= len(api_key_legacy_names) <= 2
+                    and all(isinstance(name,str) and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is not None for name in api_key_legacy_names))
 
     def env(name):
-        value = environment.get(name)
-        return value if type(value) is bool else None
+        return _environment_presence(environment.get(name))
 
     def file_state(field):
         value = fields.get(field)
@@ -553,18 +696,40 @@ def credential_presence(kind, fields, environment):
         if source is not None:
             if not isinstance(source, dict):
                 return None
-            if set(source) == {'environment', 'default_present'}:
+            if 'reference_kind' in source:
+                resolution = _reference_resolution(source,environment)
+                if resolution == 'present':
+                    return True
+                if resolution == 'blank':
+                    return None if file_value is None else False
+                if resolution != 'empty':
+                    return None
+                # Expanded empty strings (or unquoted YAML null) allow the
+                # existing resolver's legacy fallback, unlike nonempty blanks.
+            elif set(source) == {'environment', 'default_present'}:
                 if not isinstance(source['environment'], str) or type(source['default_present']) is not bool:
+                    return None
+                if isinstance(environment.get(source['environment']),dict):
+                    # This old reference token loses bare/default/quoting
+                    # provenance; precise observations must not guess it back.
                     return None
                 value = env(source['environment'])
                 if value is True or source['default_present']:
                     return True
                 return None if file_value is None else value
-            if set(source) != {'literal_present'} or type(source['literal_present']) is not bool:
+            elif source == {'literal_present':False,'raw_nonempty':True} and type(source['literal_present']) is bool and type(source['raw_nonempty']) is bool:
+                return None if file_value is None else False
+            elif set(source) != {'literal_present'} or type(source['literal_present']) is not bool:
                 return None
-            if source['literal_present']:
+            elif source['literal_present']:
                 return True
-        value = env(default)
+        if field == 'api_key' and api_key_legacy_names is not None:
+            if not legacy_valid:
+                return None
+            candidates = [env(name) for name in api_key_legacy_names]
+            value = True if any(value is True for value in candidates) else False if all(value is False for value in candidates) else None
+        else:
+            value = env(default)
         return None if value is False and file_value is None else value
 
     api = present('api_key', _CREDENTIAL_ENV[kind])
@@ -592,7 +757,8 @@ _CONFIG_METADATA_FIELDS = {
         'api_key':'credential', 'agent_id':'credential', 'api_key_env':'environment',
         'agent_id_env':'environment', 'api_key_file':'file', 'agent_id_file':'file',
         'credentials_path':'file', 'capabilities':'capabilities',
-        'base_url':'endpoint', 'ws_url':'endpoint'},
+        'base_url':'endpoint', 'ws_url':'endpoint', 'chat_base_url':'endpoint',
+        'tts_base_url':'endpoint','realtime_base_url':'endpoint'},
     'pipelines': {'provider':'identifier', 'provider_shorthand':'identifier',
                   'enabled':'boolean', 'stt':'identifier', 'llm':'identifier',
                   'tts':'identifier', 'options':'options'},
@@ -613,8 +779,18 @@ def _valid_metadata_token(value, kind):
         return (all(name in ('stt','llm','tts') for name in value)
                 and all(slot is None or isinstance(slot,dict) and all(name in fields and _valid_metadata_token(token,fields[name]) for name,token in slot.items()) for slot in value.values()))
     if kind == 'credential':
+        if set(value) == {'literal_present','raw_nonempty'}:
+            return (type(value['literal_present']) is bool and value['literal_present'] is False
+                    and type(value['raw_nonempty']) is bool and value['raw_nonempty'] is True)
         if set(value) == {'literal_present'}:
             return type(value['literal_present']) is bool
+        if set(value) == {'environment','default_present','reference_kind','quoted','default_raw_nonempty','default_safe'}:
+            return (isinstance(value['environment'],str)
+                    and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',value['environment']) is not None
+                    and all(type(value[field]) is bool for field in ('default_present','quoted','default_raw_nonempty','default_safe'))
+                    and value['reference_kind'] in ('bare','default')
+                    and (value['default_raw_nonempty'] or not value['default_present'] and value['default_safe'])
+                    and (value['reference_kind'] != 'bare' or not value['default_raw_nonempty'] and not value['default_present'] and value['default_safe']))
         return (set(value) == {'environment','default_present'}
                 and isinstance(value['environment'],str)
                 and re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',value['environment']) is not None
@@ -678,9 +854,9 @@ def _merge_config_metadata(base, override):
     wrapped = (isinstance(base,dict) and
                (base == {'typing':'ambiguous'} or
                 set(base) == {'value'} and type(base['value']) in (str,bool) or
-                set(base) in ({'literal_present'},{'endpoint_configured'}) and type(next(iter(base.values()))) is bool or
+                set(base) in ({'literal_present'},{'literal_present','raw_nonempty'},{'endpoint_configured'}) and type(next(iter(base.values()))) is bool or
                 set(base) == {'file_state'} and isinstance(base['file_state'],str) or
-                set(base) == {'environment','default_present'} and isinstance(base['environment'],str)))
+                'environment' in base and _valid_metadata_token(base,'credential')))
     if not isinstance(base,dict) or not isinstance(override,dict) or wrapped:
         return override
     merged = dict(base)
@@ -746,7 +922,7 @@ def _scalar(token, *, default=None):
 
 def _configuration_sources(inputs):
     if (not isinstance(inputs,dict) or set(inputs) != {'schema_version','main','local','external','environment'}
-            or type(inputs['schema_version']) is not int or inputs['schema_version'] != 1):
+            or type(inputs['schema_version']) is not int or inputs['schema_version'] not in (1,2)):
         raise _UnavailableInput
     for role in ('main','local'):
         value = inputs[role]
@@ -762,24 +938,30 @@ def _configuration_sources(inputs):
             raise _OversizedInput
     for role in ('external','environment'):
         value = inputs[role]
-        if (not isinstance(value,dict) or type(value.get('schema_version')) is not int or value['schema_version'] != 1):
+        expected_version = 2 if role == 'environment' and inputs['schema_version'] == 2 else 1
+        if (not isinstance(value,dict) or type(value.get('schema_version')) is not int or value['schema_version'] != expected_version):
             raise _UnavailableInput
         if value.get('source_state') in ('changed','too_large') and set(value) == {'schema_version','source_state'}:
             raise _ChangedInput if value['source_state'] == 'changed' else _OversizedInput
         if value.get('source_state') != 'observed':
             raise _UnavailableInput
     external,environment = inputs['external'],inputs['environment']
-    if set(external) != {'schema_version','source_state','contexts'} or set(environment) != {'schema_version','source_state','values'}:
+    if set(external) != {'schema_version','source_state','contexts'}:
         raise _UnavailableInput
     external_model = _config_metadata_model({'schema_version':1,'source_state':'observed','contexts':external['contexts']})
     if not isinstance(external_model.get('contexts'),dict) or external_model['contexts'] == {'typing':'ambiguous'}:
         raise _UnavailableInput
-    values = environment['values']
-    if (not isinstance(values,dict) or len(values) > 256
-            or any(not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None
-                   or type(value) not in (bool,type(None)) for name,value in values.items())):
-        raise _UnavailableInput
-    return external_model['contexts'],values
+    if inputs['schema_version'] == 2:
+        values = qualified_environment_facts(environment)
+    else:
+        if set(environment) != {'schema_version','source_state','values'}:
+            raise _UnavailableInput
+        values = environment['values']
+        if (not isinstance(values,dict) or len(values) > 256
+                or any(not isinstance(name,str) or re.fullmatch(r'[A-Za-z_][A-Za-z0-9_]{0,127}',name) is None
+                       or type(value) not in (bool,type(None)) for name,value in values.items())):
+            raise _UnavailableInput
+    return external_model['contexts'],values,inputs['schema_version'] == 2
 
 
 def _configuration_agents(agents):
@@ -872,23 +1054,18 @@ def _credential_failure(presence):
 
 
 def _provider_credential_presence(kind,selected,environment,*,role,name):
-    effective_environment = environment
-    source = selected.get('api_key')
-    explicit_environment = (selected.get('api_key_env') is not None or
-        isinstance(source,dict) and set(source) == {'environment','default_present'})
-    if role == 'llm' and kind in ('openai','google','telnyx','telenyx','minimax') and not explicit_environment:
+    legacy_names = None
+    if role == 'llm' and kind in ('openai','google','telnyx','telenyx','minimax'):
         # Match configured-LLM registration's actual legacy_env_names. A custom
         # OpenAI instance uses its prefix, not an unrelated OPENAI_API_KEY.
-        # Keep explicit selectors/references in the original environment map;
-        # the instance fact replaces only the legacy-fallback lookup.
+        # Explicit references/selectors retain their original name lookup;
+        # prefix names apply only if inline resolution actually falls through.
         instance_env = name.rsplit('_',1)[0].upper()+'_API_KEY'
-        candidates = [environment.get(instance_env)]
+        legacy_names = (instance_env,)
         if kind != 'openai':
-            candidates.append(environment.get(_CREDENTIAL_ENV[kind]))
-        fact = True if True in candidates else False if all(value is False for value in candidates) else None
-        effective_environment = {**environment,_CREDENTIAL_ENV[kind]:fact}
-    presence = credential_presence(kind,selected,effective_environment)
-    if presence == 'missing' and kind in ('google','google_live') and environment.get('GOOGLE_APPLICATION_CREDENTIALS') is not False:
+            legacy_names += (_CREDENTIAL_ENV[kind],)
+    presence = credential_presence(kind,selected,environment,api_key_legacy_names=legacy_names)
+    if presence == 'missing' and kind in ('google','google_live') and _environment_presence(environment.get('GOOGLE_APPLICATION_CREDENTIALS')) is not False:
         presence = 'unknown'
     return presence
 
@@ -900,6 +1077,10 @@ def _option_key_presence(token,environment):
         return 'missing'
     if isinstance(token,dict) and set(token) == {'literal_present'} and type(token['literal_present']) is bool:
         return 'present' if token['literal_present'] else 'missing'
+    if token == {'literal_present':False,'raw_nonempty':True} and _valid_metadata_token(token,'credential'):
+        return 'missing'
+    if isinstance(token,dict) and 'reference_kind' in token:
+        return {'present':'present','empty':'missing','blank':'missing','unknown':'unknown'}[_reference_resolution(token,environment)]
     if isinstance(token,dict) and set(token) == {'environment','default_present'}:
         fact = environment.get(token['environment'])
         if fact is True or token['default_present'] is True:
@@ -971,7 +1152,7 @@ def assess_configuration(inputs, agents, *, checked_at):
     fixed codes leave this function; a readable census alone is insufficient.
     """
     try:
-        external,environment = _configuration_sources(inputs)
+        external,environment,precise = _configuration_sources(inputs)
         combined = combine_config_metadata(inputs['main'],inputs['local'])
         state = combined['source_state']
         if state == 'changed':
@@ -983,6 +1164,12 @@ def assess_configuration(inputs, agents, *, checked_at):
         if state != 'observed':
             raise _UnavailableInput
         model = combined['model']
+        if precise and isinstance(model.get('providers'),dict):
+            # Injection runs on each original provider block before the runtime
+            # hydrates shared OpenAI component settings or registers factories.
+            model['providers'] = {name:apply_provider_injection_metadata(name,fields,environment)
+                                  if isinstance(fields,dict) else fields
+                                  for name,fields in model['providers'].items()}
         contexts = model.get('contexts') or {}
         if not isinstance(contexts,dict) or contexts == {'typing':'ambiguous'}:
             raise _UnavailableInput
