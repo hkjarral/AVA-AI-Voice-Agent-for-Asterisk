@@ -189,13 +189,24 @@ export function PrepareFor8View({
                                     </ul>
                                 )}
                                 {check.id === 'accounts' && (
-                                    <p>
-                                        8.0 copies each existing login to a named administrator with
-                                        the same password. A login still using the default password
-                                        will need a one-time reset on the server. API keys created
-                                        by the shared admin login stop working after 8.0 and must be
-                                        created again from a named account.
-                                    </p>
+                                    <>
+                                        <p>
+                                            8.0 copies each existing login to a named administrator
+                                            with the same password. A login still using the default
+                                            password will need a one-time reset on the server. API
+                                            keys created by the shared admin login stop working
+                                            after 8.0 and must be created again from a named
+                                            account.
+                                        </p>
+                                        <p>
+                                            Before upgrading to 8.0, install the <code>agent</code>{' '}
+                                            CLI version specified in that release’s trusted upgrade
+                                            instructions. Check{' '}
+                                            <code>agent users first-password --help</code> on the
+                                            server before upgrading. Updating the Web UI alone does
+                                            not update the server’s CLI.
+                                        </p>
+                                    </>
                                 )}
                                 {check.id === 'active_calls' && (
                                     <p>

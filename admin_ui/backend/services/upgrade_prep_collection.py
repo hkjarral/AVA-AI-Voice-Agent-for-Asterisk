@@ -89,7 +89,7 @@ class _Sources:
 
     def read(self, relative, limit):
         parts = tuple(Path(relative).parts)
-        allowed = (parts in (('.env',),('config','ai-agent.yaml'),('config','ai-agent.local.yaml'))
+        allowed = (parts in (('.env',),('config','ai-agent.yaml'),('config','ai-agent.local.yaml'),('config','users.json'))
                    or len(parts)==3 and parts[:2]==('config','contexts') and not parts[-1].startswith('.') and parts[-1].endswith(('.yaml','.yml'))
                    or len(parts)>=2 and parts[0]=='secrets')
         if (not allowed or any(part in ('','..','.') or '\x00' in part for part in parts)
@@ -221,14 +221,36 @@ def _credential_files(sources, inputs, references, required):
         selected[entry['field']] = {'file_state':'present' if present else 'missing'}
 
 
-def collect_configuration_observation(root, database, request_facts, *, checked_at):
+def _account_observation(sources, configured_source, canonical, checked_at):
+    unavailable = canonical._observation('accounts_unavailable',checked_at,item='accounts')
+    try:
+        # The configured source must match the qualified 7.x layout. Never
+        # replace another configured path with a convenient default or probe it.
+        if (configured_source is None or not Path(configured_source).is_absolute()
+                or Path(configured_source) != sources.root/'config/users.json'):
+            return unavailable
+        raw = sources.read('config/users.json',256*1024)
+        if raw is None:
+            return unavailable
+        return canonical.assess_accounts(json.loads(raw),checked_at=checked_at)
+    except _TooLarge:
+        return canonical._unchecked('input_too_large')
+    except _Changed:
+        return canonical._unchecked('input_changed')
+    except (OSError,ValueError,TypeError,UnicodeError,RecursionError,_Unavailable):
+        return unavailable
+
+
+def _collect_observations(root, database, request_facts, *, checked_at, configured_source=None):
     """Child-only: one transaction and one bracket for all selected sources."""
     canonical = _canonical()
     result = canonical._observation('config_inputs_unavailable',checked_at)
+    accounts = canonical._observation('accounts_unavailable',checked_at,item='accounts')
     sources = connection = family = None
     handles = []
     try:
         sources = _Sources(root)
+        accounts = _account_observation(sources,configured_source,canonical,checked_at)
         inputs,references = _documents(sources)
         deadline = time.monotonic()+canonical.COLLECTION_SECONDS
         family = canonical._family_witness(database,handles)
@@ -270,21 +292,33 @@ def collect_configuration_observation(root, database, request_facts, *, checked_
             if family is not None:canonical._check_family(database,family,handles)
         except (_Changed,canonical._ChangedInput,OSError):
             result = canonical._unchecked('input_changed')
+            accounts = canonical._unchecked('input_changed')
         except (_TooLarge,canonical._OversizedInput):
             result = canonical._unchecked('input_too_large')
+            accounts = canonical._unchecked('input_too_large')
         except canonical._UnavailableInput:
             result = canonical._observation('config_inputs_unavailable',checked_at)
+            accounts = canonical._observation('accounts_unavailable',checked_at,item='accounts')
         finally:
             if connection is not None:connection.close()
             for fd in handles:os.close(fd)
             if sources is not None:sources.close()
-    return result
+    return {'accounts':accounts,'config_agents':result}
+
+
+def collect_configuration_observation(root, database, request_facts, *, checked_at):
+    return _collect_observations(root,database,request_facts,checked_at=checked_at)['config_agents']
+
+
+def collect_preparation_observations(root, database, configured_source, request_facts, *, checked_at):
+    return _collect_observations(root,database,request_facts,checked_at=checked_at,
+                                 configured_source=configured_source)
 
 
 def _collection_main(argv):
     """Fixed immutable Admin observer; not a route or operator command."""
     import sys
-    if len(argv)!=3 or _canonical()._timestamp(argv[2]) is None:
+    if len(argv) not in (3,4) or _canonical()._timestamp(argv[2]) is None:
         return 2
     signal.signal(signal.SIGALRM,signal.SIG_DFL)
     signal.setitimer(signal.ITIMER_REAL,2.0)
@@ -299,8 +333,13 @@ def _collection_main(argv):
                 or value['kind']!='environment_facts'):
             raise _Unavailable
         return value['values']
-    observation = collect_configuration_observation(argv[0],argv[1],request,checked_at=argv[2])
-    encoded = json.dumps({'schema_version':1,'kind':'observation','observation':observation},allow_nan=False)
+    if len(argv)==4:
+        observations = collect_preparation_observations(argv[0],argv[1],argv[3],request,checked_at=argv[2])
+        value = {'schema_version':2,'kind':'observations','observations':observations}
+    else:
+        observation = collect_configuration_observation(argv[0],argv[1],request,checked_at=argv[2])
+        value = {'schema_version':1,'kind':'observation','observation':observation}
+    encoded = json.dumps(value,allow_nan=False)
     if len(encoded.encode())>16384:
         return 2
     print(encoded,flush=True)

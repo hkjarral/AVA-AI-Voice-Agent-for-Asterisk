@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Internal preparation checks now bind legacy account metadata to the same bounded source generation as settings and Agents, while keeping unavailable sections independent. The preparation checklist also explains the release-specific CLI prerequisite; these changes do not authorize an upgrade.
 - Shared preparation-report projection and bounded, isolated read-only Agent census; this partial component does not certify upgrade readiness or create preparation records.
 - Added preparation metadata adapters for existing native YAML parsers, with preserved override uncertainty and value-free legacy account-format/credential-presence reporting. Upgrade readiness remains separate.
 - Preparation configuration reads share the existing strict YAML parser in a bounded, cancellable child, with combined-source change detection and explicit paired-parser CI coverage. This internal component does not expose a preparation action or certify readiness.

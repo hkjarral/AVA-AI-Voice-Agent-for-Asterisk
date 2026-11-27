@@ -36,6 +36,46 @@ const report: PreparationReport = {
 };
 
 describe('PrepareFor8View presentation boundary', () => {
+    it.each(['initial', 'current', 'unknown'] as const)(
+        'keeps the release-specific CLI prerequisite visible for %s results without new controls',
+        state => {
+            const selected =
+                state === 'unknown'
+                    ? {
+                          ...report,
+                          items: [
+                              {
+                                  id: 'accounts' as const,
+                                  state: 'pass' as const,
+                                  reason: 'UNRECOGNIZED',
+                                  actions: [],
+                                  checked_at: null,
+                              },
+                          ],
+                      }
+                    : report;
+            render(
+                <PrepareFor8View
+                    status={state === 'initial' ? 'initial' : 'available'}
+                    report={state === 'initial' ? undefined : selected}
+                />
+            );
+            const guidance = screen.getByText(/Before upgrading to 8.0, install/, {
+                selector: 'p',
+            });
+            expect(guidance.textContent).toContain(
+                'CLI version specified in that release’s trusted upgrade instructions'
+            );
+            expect(screen.getByText('agent users first-password --help')).toBeTruthy();
+            expect(guidance.textContent).toContain(
+                'Updating the Web UI alone does not update the server’s CLI.'
+            );
+            expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(7);
+            for (const button of screen.getAllByRole('button'))
+                expect((button as HTMLButtonElement).disabled).toBe(true);
+            expect(screen.queryByRole('checkbox')).toBeNull();
+        }
+    );
     it('starts with seven numbered checks and no asserted facts or enabled actions', () => {
         render(<PrepareFor8View />);
         expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(7);
