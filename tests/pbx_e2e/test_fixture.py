@@ -1,9 +1,13 @@
 """Offline package checks and opt-in slow checks on a dedicated local daemon."""
 
 from pathlib import Path
+import sys
 
 import pytest
 import yaml
+
+BACKEND_ROOT = Path(__file__).resolve().parents[2] / "admin_ui" / "backend"
+sys.path.insert(0, str(BACKEND_ROOT))
 
 HERE = Path(__file__).parent
 
