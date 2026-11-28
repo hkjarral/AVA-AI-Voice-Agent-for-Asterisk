@@ -1930,14 +1930,16 @@ def _save_editor_config(content, *, preserve_agent_text=False):
             content = yaml.safe_dump(restored, sort_keys=False, allow_unicode=True)
         result = persist_config_content(content)
         if isinstance(result, dict) and result.get("status") == "success":
-            _record_pipeline_edits(before_pipelines, yaml.safe_load(content).get("pipelines"))
+            _record_pipeline_edits(before_pipelines, content)
         return result
 
 
-def _record_pipeline_edits(before, after):
+def _record_pipeline_edits(before, content):
     from services import pipeline_edits
     try:
-        pipeline_edits.record(before, after)
+        saved = yaml.safe_load(content)
+        if isinstance(saved, dict):
+            pipeline_edits.record(before, saved.get("pipelines"))
     except Exception:
         # The edit time is display metadata; a saved configuration stays saved.
         logger.warning("Unable to record pipeline edit times")
