@@ -320,7 +320,7 @@ def test_authenticated_agent_history_undo_and_slug_reuse(stores, tmp_path, monke
     monkeypatch.setattr(auth, 'SECRET_KEY', token_hex())
     for name in ('CONFIG_PATH','LOCAL_CONFIG_PATH','ENV_PATH'):
         path = tmp_path / name
-        path.write_text('')
+        path.write_text('providers: {local: {}}\n' if name == 'CONFIG_PATH' else '')
         monkeypatch.setattr(settings, name, str(path))
     password = token_hex()
     auth.save_users({'operator':{'username':'operator', 'hashed_password':auth.get_password_hash(password)}})

@@ -35,21 +35,21 @@ def client(tmp_path, monkeypatch):
 
 def test_create_rejects_invalid_email_recipient(client):
     r = client.post("/api/agents", json={
-        "display_name": "Bad", "provider": "x", "prompt": "p",
+        "display_name": "Bad", "provider": "local", "prompt": "p",
         "email_recipient": "not-an-email"})
     assert r.status_code == 422, r.text
 
 
 def test_create_rejects_invalid_email_from(client):
     r = client.post("/api/agents", json={
-        "display_name": "Bad2", "provider": "x", "prompt": "p",
+        "display_name": "Bad2", "provider": "local", "prompt": "p",
         "email_from": "nope@@bad"})
     assert r.status_code == 422, r.text
 
 
 def test_create_accepts_valid_email(client):
     r = client.post("/api/agents", json={
-        "display_name": "Good", "provider": "x", "prompt": "p",
+        "display_name": "Good", "provider": "local", "prompt": "p",
         "email_recipient": "ops@example.com", "email_from": "ava@example.com"})
     assert r.status_code == 201, r.text
 
@@ -57,28 +57,28 @@ def test_create_accepts_valid_email(client):
 def test_create_accepts_omitted_email(client):
     # None / omitted means inherit -> allowed.
     r = client.post("/api/agents", json={
-        "display_name": "NoMail", "provider": "x", "prompt": "p"})
+        "display_name": "NoMail", "provider": "local", "prompt": "p"})
     assert r.status_code == 201, r.text
 
 
 def test_create_accepts_empty_email(client):
     # Empty string clears the field -> allowed.
     r = client.post("/api/agents", json={
-        "display_name": "EmptyMail", "provider": "x", "prompt": "p",
+        "display_name": "EmptyMail", "provider": "local", "prompt": "p",
         "email_recipient": "", "email_from": ""})
     assert r.status_code == 201, r.text
 
 
 def test_patch_rejects_invalid_email(client):
     client.post("/api/agents", json={
-        "display_name": "PatchMe", "provider": "x", "prompt": "p"})
+        "display_name": "PatchMe", "provider": "local", "prompt": "p"})
     r = client.patch("/api/agents/patchme", json={"email_recipient": "broken"})
     assert r.status_code == 422, r.text
 
 
 def test_patch_accepts_valid_email(client):
     client.post("/api/agents", json={
-        "display_name": "PatchOk", "provider": "x", "prompt": "p"})
+        "display_name": "PatchOk", "provider": "local", "prompt": "p"})
     r = client.patch("/api/agents/patchok", json={"email_recipient": "ok@example.com"})
     assert r.status_code == 200, r.text
 

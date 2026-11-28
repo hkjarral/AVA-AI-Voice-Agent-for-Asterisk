@@ -546,7 +546,7 @@ def _agent_fixture(label):
         }
 
     return {
-        "display_name": label, "slug": label, "prompt": PUBLIC, "provider": "local",
+        "display_name": label, "slug": label, "prompt": PUBLIC, "provider": "openai_realtime",
         "extra_json": json.dumps(document("extra_json")), "mcp_json": json.dumps(document("mcp_json")),
     }
 
